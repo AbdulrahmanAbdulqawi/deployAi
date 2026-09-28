@@ -32,6 +32,19 @@ public interface IDotnetProjectLocator
         string? branch,
         string directory,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// A file beside the app's project file — <c>appsettings.json</c>, typically — for a directory
+    /// where the project is not. Null when no project is found or the file is not there.
+    /// </summary>
+    Task<string?> ReadProjectFileAsync(
+        string token,
+        string owner,
+        string repo,
+        string? branch,
+        string directory,
+        string fileName,
+        CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -132,6 +145,34 @@ public sealed class DotnetProjectLocator(IGitHubService gitHub) : IDotnetProject
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// A file that lives beside the app's project rather than at the directory it builds from.
+    /// </summary>
+    /// <remarks>
+    /// A multi-project solution keeps <c>appsettings.json</c> inside the startup project, and the
+    /// deployment is rooted at the directory above it. An env scan that reads only the build root
+    /// finds nothing and reports it as "this app needs no configuration" — said confidently about
+    /// TicketHub, which needs a connection string, a JWT signing key and two storage credentials.
+    /// </remarks>
+    public async Task<string?> ReadProjectFileAsync(
+        string token,
+        string owner,
+        string repo,
+        string? branch,
+        string directory,
+        string fileName,
+        CancellationToken cancellationToken)
+    {
+        var project = await LocateAsync(token, owner, repo, branch, directory, cancellationToken);
+        if (project is null || string.IsNullOrEmpty(project.Directory))
+        {
+            return null;
+        }
+
+        var path = Join(Join(directory, project.Directory), fileName);
+        return await _gitHub.GetFileContentAsync(token, owner, repo, path, branch, cancellationToken);
     }
 
     /// <summary>

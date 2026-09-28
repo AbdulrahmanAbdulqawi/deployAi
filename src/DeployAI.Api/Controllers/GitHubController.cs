@@ -273,6 +273,14 @@ public sealed class GitHubController : ControllerBase
             [".env.example", ".env.sample"], cancellationToken))?.Content;
         var appsettings = (await FindNearestAsync(token, owner, repo, @ref, layout,
             ["appsettings.json"], cancellationToken))?.Content;
+
+        // A multi-project solution keeps appsettings.json inside the startup project, and the
+        // deployment is rooted at the directory above it — which is also the directory the wizard
+        // sends, because that is where the build runs. TicketHub's scan read the repository root,
+        // found nothing, and reported that an app needing a connection string, a JWT signing key
+        // and two storage credentials needs no configuration at all.
+        appsettings ??= await _projectLocator.ReadProjectFileAsync(
+            token, owner, repo, @ref, normalizedServerPath ?? string.Empty, "appsettings.json", cancellationToken);
         var readme = (await FindNearestAsync(token, owner, repo, @ref, layout,
             ["README.md"], cancellationToken))?.Content;
 
