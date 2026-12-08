@@ -445,6 +445,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 ### Process — [docs/gaps/process.md](docs/gaps/process.md)
 - ~~Generated commit messages were generic~~ — closed; the real cause was silently-failing no-op detection.
 - `README.md` and `docs/00-README.md` describe a Vercel+Railway product still in "planning phase"; nothing keeps them honest as the code moves.
+- Regenerating setup opens a new PR and leaves every earlier setup PR open beside it; nothing in DeployAt closes them.
 
 ### Repository scanning
 - Ranking which sibling directory is the server (`ServerBuildProfileDiscovery`'s whole-repository case) is still a separate answer from the shared resolver — see `docs/12-repository-scanning.md`'s "What did not move" section directly rather than a copy here.

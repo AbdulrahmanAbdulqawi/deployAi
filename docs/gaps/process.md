@@ -1,6 +1,21 @@
 # Process and git hygiene
 
-**Status:** one closed, two open.
+**Status:** one closed, three open.
+
+## Regenerating setup leaves the previous setup PR open
+
+`DeploymentSetupService` names every run's branch `deployai/setup-{timestamp}` and opens a new
+pull request each time, whether or not an open setup PR already exists for the same repository.
+Deploying DeployAt itself on 2026-12-08 took three generations in one afternoon — the first
+wrote a stray controller, the second had no environment block, the third passed only 2 of 14
+settings — and each left its predecessor open beside it. Nothing in DeployAt can close them;
+#17 and #18 were closed by hand in GitHub, which is the manual step the core rule forbids, and a
+non-technical user facing three identically titled PRs has no way to tell which one is current.
+
+The reflected fix: when a run opens a setup PR, close (with a comment naming the replacement)
+any other open PR whose head is a `deployai/setup-` branch on the same repository. Closing is
+reversible and the branch survives, so nothing is lost. Merging a stale one is the failure to
+prevent — it would put superseded deployment files on the default branch.
 
 ## Generated commit messages were generic — closed, and the cause was worse than the symptom
 
