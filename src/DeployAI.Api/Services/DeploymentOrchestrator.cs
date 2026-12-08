@@ -857,6 +857,11 @@ public sealed class DeploymentJobRunner
                         healthGate.LogLine,
                         cancellationToken);
                 }
+
+                if (!targetConfig.IsComposeTarget)
+                {
+                    await ReportPreflightAsync(project, deployTarget, deployment, target, targetConfig, syncRequest, cancellationToken);
+                }
             }
 
             // Coolify's /deploy cannot name a commit; it builds whatever the application is pinned
@@ -1226,6 +1231,63 @@ public sealed class DeploymentJobRunner
         }
 
         return build;
+    }
+
+    /// <summary>
+    /// Logs the static preflight and the "repository changed since you chose this" notices for the
+    /// build the config sync just sent (plan item 1.26). Runs after the sync, so the provisioners and
+    /// 1.22's mapping have settled the target, and at the deployment's commit as it stands now: a
+    /// provisioner that committed a generated Dockerfile re-pinned it, and that commit is what Coolify
+    /// builds. Advisory: a failure logs a warning and the deploy goes on.
+    /// </summary>
+    /// <remarks>
+    /// D12 failed minutes into Coolify's build on a COPY of a path the build context did not hold —
+    /// something the repository at the pinned commit could have said before the build started.
+    /// </remarks>
+    private async Task ReportPreflightAsync(
+        Data.Entities.Project project,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        DeploymentTarget target,
+        DeployTargetConfig targetConfig,
+        UpdateProviderApplicationConfigRequest sent,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            TargetDetection detection;
+            try
+            {
+                detection = await _detection.DetectForTargetAsync(
+                    project, deployTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
+            }
+            finally
+            {
+                DetachDeployTargetChanges();
+            }
+
+            // What Coolify was just told to build, not the stored target: 1.22 may have moved the base
+            // directory and Dockerfile for this deploy only, and checking the stored ones would report
+            // a D12 failure on exactly the build that was fixed.
+            var built = DeployTargetConfig.Parse(targetConfig.ToJson());
+            built.RootDirectory = sent.RootDirectory;
+            built.BuildContextDirectory = sent.BuildContextDirectory;
+            built.DockerfilePath = sent.DockerfilePath;
+            if (string.Equals(sent.CoolifyBuildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase) &&
+                string.IsNullOrWhiteSpace(built.DockerfilePath))
+            {
+                built.Framework = "docker";
+            }
+
+            foreach (var line in DeployDetectionReport.Lines(detection, built))
+            {
+                await LogAsync(target, deployment.Id, line, cancellationToken);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Preflight failed for target {TargetId}; deploying without it.", target.Id);
+        }
     }
 
     /// <summary>

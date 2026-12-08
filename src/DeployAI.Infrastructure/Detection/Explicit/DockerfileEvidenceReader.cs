@@ -151,7 +151,7 @@ public static partial class DockerfileEvidenceReader
     /// Whether a COPY source exists. A glob needs only its non-glob prefix directory; which files it
     /// matches is Docker's business, and an empty match is not a missing context.
     /// </summary>
-    private static PathPresence SourcePresence(RepositorySnapshot snapshot, string resolved, string candidate)
+    internal static PathPresence SourcePresence(RepositorySnapshot snapshot, string resolved, string candidate)
     {
         var segments = resolved.Split('/');
         var glob = Array.FindIndex(segments, IsGlob);
@@ -244,9 +244,9 @@ public static partial class DockerfileEvidenceReader
     /// <param name="Sources">Repo-checkable sources, in order, without duplicates.</param>
     /// <param name="CopiesWholeContext">Whether a <c>COPY .</c> (or <c>./</c>) was seen.</param>
     /// <param name="Unresolvable">Sources naming a build argument, which cannot be checked.</param>
-    private sealed record CopySources(IReadOnlyList<string> Sources, bool CopiesWholeContext, IReadOnlyList<string> Unresolvable);
+    internal sealed record CopySources(IReadOnlyList<string> Sources, bool CopiesWholeContext, IReadOnlyList<string> Unresolvable);
 
-    private static CopySources ReadCopies(string text)
+    internal static CopySources ReadCopies(string text)
     {
         var sources = new List<string>();
         var unresolvable = new List<string>();

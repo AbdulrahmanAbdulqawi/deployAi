@@ -600,6 +600,85 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             d => d.EnsureFromRepoAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    // Plan item 1.26: the static preflight and the "repository changed since you chose this" notice,
+    // in the deploy log before Coolify's build log. Advisory: the deploy is queued either way.
+
+    private static RepositorySnapshot ApiRepo(string dockerfile) => DeployAI.Tests.Detection.SnapshotFixture.Repo("o/r")
+        .At("abc123")
+        .File("apps/api/Dockerfile", dockerfile)
+        .File("apps/api/package.json", "{}")
+        .File("packages/shared/index.js", "")
+        .Build();
+
+    private static void BindUnitAt(Harness harness, DeployableUnit unit, RepositorySnapshot snapshot, params SpecOverride[] overrides) =>
+        harness.Detection
+            .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TargetDetection(
+                snapshot,
+                new DetectionResult(snapshot.CommitSha, 2, [], [], [unit], [], overrides, false, []),
+                unit,
+                null,
+                false));
+
+    [Fact]
+    public async Task ADockerfileCopyingAPathTheRepositoryDoesNotHave_IsAPreflightLine_AndStillDeploys()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtAppsApi);
+        BindUnitAt(harness, UserDockerfileUnit(), ApiRepo("FROM node:20\nCOPY packages/missing ./shared\nCOPY apps/api/package.json ./\n"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        // Throws when the deploy was never queued.
+        LastBuildConfigBeforeDeploy(coolify);
+        Assert.Single(await harness.LogLinesAsync(), line =>
+            line == "Preflight: apps/api/Dockerfile copies packages/missing, which is not in its build context (the repository root); the build will fail on that COPY.");
+    }
+
+    [Fact]
+    public async Task DetectionThatThrows_LogsNoPreflightLine_AndStillDeploys()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtAppsApi);
+        harness.Detection
+            .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("GitHub returned 502"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        LastBuildConfigBeforeDeploy(coolify);
+        Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.StartsWith("Preflight", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AChoiceTheRepositoryChangedUnder_IsNoticedInTheDeployLog()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtAppsApi);
+        var unit = UserDockerfileUnit();
+        unit = unit with
+        {
+            Build = unit.Build with
+            {
+                DockerfilePath = DetectedValue<string>.UserSet("apps/api/Dockerfile", [CopyNeedsShared], changedSinceChosen: true),
+            },
+        };
+        BindUnitAt(
+            harness,
+            unit,
+            ApiRepo("FROM node:20\nCOPY packages/shared ./shared\nCOPY apps/api/package.json ./\n"),
+            new SpecOverride("apps/api", SpecOverrideFields.DockerfilePath, "apps/api/Dockerfile", "old", "user", DateTimeOffset.UnixEpoch));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        LastBuildConfigBeforeDeploy(coolify);
+        var lines = await harness.LogLinesAsync();
+        Assert.Single(lines, line =>
+            line.StartsWith("You chose apps/api/Dockerfile for the Dockerfile path of apps/api; the repository changed since you chose this (", StringComparison.Ordinal) &&
+            line.Contains(CopyNeedsShared.Fact, StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.StartsWith("Preflight", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// The config sync's body: the last application PATCH carrying a build pack before the deploy
     /// was queued. The SSR provisioner's own switch also carries one, earlier; the sync is what
