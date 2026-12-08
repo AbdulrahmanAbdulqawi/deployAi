@@ -283,7 +283,7 @@ means it needs a live check.
 | # | Code paths | Disagreement scenario | Status |
 |---|---|---|---|
 | D18 | Website ranking has no exclusions | A NestJS API at `api/` with `vite` in devDependencies (vitest setups). Website discovery ranks every root directory and accepts `api` as a "vite" website (`WebsiteBuildProfileDiscovery.cs:67-88`) whenever no better-named directory has a frontend. | Verified |
-| D19 | Settings panel vs the stored config | "Change how this deploys" (the settings panel) rebuilds `ConfigJson` from scratch with only root, role, service, output, commands, framework and Dockerfile (`project-config-panel.component.ts:371-404`). `ApplyTargetUpdates` replaces the JSON wholesale (`ProjectsController.cs:466-470`). Saving drops `composeFileLocation`, `composeServer*`, `customDomain`, `domainServiceName`, `ExposedPort` and `dockerUsesRepositoryRoot`, so a compose app reverts to a plain website target. `onFolderSelected` sets `rootDirectory = serviceDirectory = path` for every target with that **provider name** (`:167-177`). On CoolifyFullStack that is both the website and the server, and it collapses the build-root/service split. | Verified |
+| D19 | Settings panel vs the stored config | "Change how this deploys" (the settings panel) rebuilds `ConfigJson` from scratch with only root, role, service, output, commands, framework and Dockerfile (`project-config-panel.component.ts:371-404`). `ApplyTargetUpdates` replaces the JSON wholesale (`ProjectsController.cs:466-470`). Saving drops `composeFileLocation`, `composeServer*`, `customDomain`, `domainServiceName`, `ExposedPort` and `dockerUsesRepositoryRoot`, so a compose app reverts to a plain website target. `onFolderSelected` sets `rootDirectory = serviceDirectory = path` for every target with that **provider name** (`:167-177`). On CoolifyFullStack that is both the website and the server, and it collapses the build-root/service split. | Closed by plan item 0.2: the page sends only changed fields with the target's id, the server merges through `DeployTargetConfig.MergeUpdate`, and a folder pick moves one target. Keys `DeployTargetConfig` does not model (`coolifyGitBranch`, `coolifyBuildPack`) are still dropped by any round-trip writer. |
 | D20 | FixBuild vs everything else | `FixBuildCommandResolver` treats any `role=website` as Vercel/npm. Any other role runs `dotnet build`, including a Node or Python server (`FixBuildCommandResolver.cs:21-44`). It infers the csproj as `{dir}/{leaf}.csproj` (`:124-129`), which is yet another rule. Only `FixBuildPlanRefiner` checks the disk. | Verified |
 
 ### Example layouts
@@ -381,7 +381,7 @@ so later readers re-infer the shape from the target fields (`IsComposeTarget`, r
 to the config:
 - the SSR provisioner (`DockerfilePath`, `ExposedPort`);
 - Railway DB linking (`RailwayDatabaseProvisioningService.cs:279-287,599-607`);
-- the settings panel (a wholesale replace, see D19).
+- the settings panel (a merge since plan item 0.2; a wholesale replace before it, see D19).
 
 **Re-computed on every deploy**, never stored:
 - the resolved `ProjectDirectory` and entry csproj;
@@ -401,7 +401,7 @@ to the config:
 - The Dockerfile at `{RootDirectory}/Dockerfile` is regenerated on every deploy whatever the user
   put there (D10).
 - The base directory the SSR provisioner chose is undone by the config sync (D11).
-- The settings panel itself loses fields on save (D19).
+- ~~The settings panel itself loses fields on save (D19).~~ Closed by plan item 0.2.
 - There is no field that means "the user pinned this; do not re-derive". Every value is equally
   overwritable.
 

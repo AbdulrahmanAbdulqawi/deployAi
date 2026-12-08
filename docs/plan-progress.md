@@ -19,7 +19,7 @@ Owner decisions assumed until told otherwise:
 | Item | Status | Commit | Notes |
 |---|---|---|---|
 | 0.1 Never overwrite a user's Dockerfile | todo | | |
-| 0.2 Settings panel merges, folder pick per target | todo | | |
+| 0.2 Settings panel merges, folder pick per target | done | squash of `wip/p0-0.2` | Unmodelled keys (`coolifyGitBranch`, `coolifyBuildPack`) still dropped on any `ToJson` round-trip; Coolify targets have no folder picker yet |
 | 0.3 Pin and reset the commit on Coolify | todo | | |
 | 0.4 Health checks on for non-compose Coolify apps | todo | | |
 | 0.5 Env read honours `is_preview` | todo | | live confirmation of the duplicate cause needed |

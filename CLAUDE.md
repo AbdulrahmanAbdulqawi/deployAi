@@ -448,9 +448,10 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   unmarked one that is not the old generators' output is kept, built from, and named in the deploy log.
 - Coolify always builds HEAD of the branch chosen at creation: deploys send no commit, `git_branch`
   is never patched, so "deploy this branch" and restore-to-a-previous-deploy do not do what they say.
-- "Change how this deploys" replaces a target's stored config wholesale, dropping compose, domain and
-  port fields, and a folder pick sets the root of every target on the same provider (verified;
-  `project-config-panel.component.ts:167-177, 371-404`, `ProjectsController.cs:466-470`).
+- ~~"Change how this deploys" replaced a target's stored config wholesale, and a folder pick set the
+  root of every target on the same provider~~ — closed; the save is merged through
+  `DeployTargetConfig.MergeUpdate` (null or `""` clears a field, role never changes), the page sends
+  only changed fields with the target's id, and a folder pick moves one target.
 - Where an app lives and what its build context is still have two or three independent answers each,
   re-derived at deploy time and never persisted — `docs/research/deployat-current-detection.md` §3.
 - Coolify health checks are never set, so a container that crashes after start replaces a working one.

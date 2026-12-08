@@ -62,7 +62,7 @@
     <section class="edit__section">
       <h2 class="section__label u-label-caps">Deployment targets</h2>
       <div class="edit__targets">
-        @for (target of editableTargets(); track target.providerName) {
+        @for (target of editableTargets(); track targetKey(target)) {
           <article class="edit__target u-glass-panel">
             <div class="edit__target-header">
               <div class="edit__target-brand">
@@ -105,7 +105,7 @@
                     [gitRef]="defaultBranch"
                     [initialPath]="target.serviceDirectory ?? target.rootDirectory ?? ''"
                     [confirmedSelection]="targetFolderPath(target)"
-                    (pathSelected)="onFolderSelected(target.providerName, $event)"
+                    (pathSelected)="onFolderSelected(target, $event)"
                   />
                   @if (target.providerName === 'railway') {
                     <app-ui-button

@@ -442,6 +442,12 @@ public sealed class ProjectsController : ControllerBase
     private static string TargetKey(string providerName, string? role) =>
         $"{providerName.Trim().ToLowerInvariant()}|{role?.Trim().ToLowerInvariant()}";
 
+    /// <summary>
+    /// Applies the settings page's target list: an existing target is matched by its id when one is
+    /// sent, otherwise by provider+role, and the sent config is merged into the stored one (see
+    /// <see cref="DeployTargetConfig.MergeUpdate"/> for how a field is cleared); a sent target that
+    /// matches nothing is added; an app target the list leaves out is removed.
+    /// </summary>
     private static void ApplyTargetUpdates(Project project, IReadOnlyList<ProjectTargetRequest> targets)
     {
         // Keyed by provider+role (not just provider) so a project can hold more than one
@@ -455,18 +461,30 @@ public sealed class ProjectsController : ControllerBase
         foreach (var target in targets)
         {
             var config = DeployTargetConfig.Parse(target.Config);
-            if (config.IsDatabaseTarget)
+            string? keyById = null;
+            if (target.Id is { } id)
+            {
+                keyById = existingAppTargets.FirstOrDefault(kvp => kvp.Value.Id == id).Key
+                    ?? throw new DeployAIException(
+                        "target_not_found",
+                        "One of those settings belongs to a deployment target this app no longer has. Reload the page and try again.");
+            }
+            else if (config.IsDatabaseTarget)
             {
                 continue;
             }
 
-            var key = TargetKey(target.ProviderName, config.Role);
+            var key = keyById ?? TargetKey(target.ProviderName, config.Role);
             updatedKeys.Add(key);
             if (existingAppTargets.TryGetValue(key, out var existing))
             {
                 existing.CredentialId = target.CredentialId;
                 existing.ProviderProjectId = target.ProviderProjectId;
-                existing.ConfigJson = target.Config ?? "{}";
+                // Merged, never replaced: the page sends only what it can edit, and a replace
+                // erased the compose file, custom domain and exposed port of every app it saved.
+                existing.ConfigJson = DeployTargetConfig.Parse(existing.ConfigJson)
+                    .MergeUpdate(target.Config)
+                    .ToJson();
                 continue;
             }
 
@@ -730,11 +748,17 @@ public sealed class ProjectsController : ControllerBase
         string? LogoKey = null,
         bool? AutoDeployEnabled = null);
 
+    /// <param name="Config">
+    /// For an existing target, a partial update merged into its stored config: keys sent overwrite,
+    /// keys left out are kept, a key sent as null or "" is cleared, and role is ignored.
+    /// </param>
+    /// <param name="Id">The existing target this entry updates; when omitted, matched by provider and role.</param>
     public sealed record ProjectTargetRequest(
         string ProviderName,
         Guid CredentialId,
         string ProviderProjectId,
-        string? Config);
+        string? Config,
+        Guid? Id = null);
 
     public sealed record ProvisionRailwayDatabasesRequest(bool Postgres, bool Redis);
 

@@ -11,6 +11,25 @@ import { IconComponent } from '../../../shared/ui/icon/icon.component';
 
 type TargetConfig = ReturnType<typeof parseTargetConfig> & ProjectTarget;
 
+/** Which target an action applies to: its id, or provider+role where there is no id. */
+type TargetIdentity = Pick<TargetConfig, 'id' | 'providerName' | 'role'>;
+
+/**
+ * The fields this page can change. Only these are ever sent, and only when they differ from
+ * what was loaded: the server merges the update into the stored config, so anything sent is a
+ * change and anything left out is kept.
+ */
+const EditableConfigKeys = [
+  'rootDirectory',
+  'serviceDirectory',
+  'outputDirectory',
+  'buildCommand',
+  'installCommand',
+  'startCommand',
+  'framework',
+  'dockerfilePath'
+] as const;
+
 @Component({
   selector: 'app-project-config-panel',
   standalone: true,
@@ -36,6 +55,7 @@ export class ProjectConfigPanelComponent implements OnInit {
   defaultBranch = '';
   autoDeployEnabled = false;
   private projectId = '';
+  private loadedConfigs = new Map<string, TargetConfig>();
 
   constructor(
     private readonly api: ApiService,
@@ -53,24 +73,20 @@ export class ProjectConfigPanelComponent implements OnInit {
         this.name = project.name;
         this.defaultBranch = project.defaultBranch;
         this.autoDeployEnabled = project.autoDeployEnabled ?? false;
-        this.editableTargets.set(
-          project.targets
-            .filter(target => parseTargetConfig(target.config).role !== 'database')
-            .map(target => ({
-              ...target,
-              ...parseTargetConfig(target.config)
-            }))
-        );
-        for (const target of project.targets) {
-          const parsed = parseTargetConfig(target.config);
-          if (parsed.role === 'database') {
-            continue;
+        const targets: TargetConfig[] = project.targets
+          .filter(target => parseTargetConfig(target.config).role !== 'database')
+          .map(target => ({
+            ...target,
+            ...parseTargetConfig(target.config)
+          }));
+        this.loadedConfigs = new Map(targets.map(target => [this.targetKey(target), target]));
+        this.editableTargets.set(targets);
+        for (const target of targets) {
+          if (target.providerName === 'vercel' && target.rootDirectory && !target.outputDirectory) {
+            this.detectBuildProfile(target.rootDirectory, target, false);
           }
-          if (target.providerName === 'vercel' && parsed.rootDirectory && !parsed.outputDirectory) {
-            this.detectBuildProfile(parsed.rootDirectory, target.providerName, false);
-          }
-          if (target.providerName === 'railway' && (parsed.serviceDirectory ?? parsed.rootDirectory)) {
-            this.detectBuildProfile(parsed.serviceDirectory ?? parsed.rootDirectory ?? '', target.providerName, false);
+          if (target.providerName === 'railway' && (target.serviceDirectory ?? target.rootDirectory)) {
+            this.detectBuildProfile(target.serviceDirectory ?? target.rootDirectory ?? '', target, false);
           }
         }
         this.loadBranches(project.githubRepoFullName);
@@ -81,6 +97,11 @@ export class ProjectConfigPanelComponent implements OnInit {
         this.pageLoading.set(false);
       }
     });
+  }
+
+  /** Stable identity for a target: its id, or provider+role where there is no id. */
+  targetKey(target: TargetIdentity): string {
+    return target.id ?? `${target.providerName}|${target.role ?? ''}`;
   }
 
   repoOwner(): string | null {
@@ -164,17 +185,30 @@ export class ProjectConfigPanelComponent implements OnInit {
     return this.editableTargets().some(target => target.providerName === 'railway');
   }
 
-  onFolderSelected(providerName: string, path: string): void {
+  /**
+   * Points one target at a new folder. A coolify-fullstack app has a website and a server on the
+   * same provider; matching on provider name moved both, and setting serviceDirectory along with
+   * the root collapsed a root-context build (root '.', source 'server/Api') into one folder. So
+   * only the chosen target changes, and its service directory follows only if it was the root.
+   */
+  onFolderSelected(target: TargetIdentity, path: string): void {
+    const key = this.targetKey(target);
     this.editableTargets.update(targets =>
-      targets.map(t =>
-        t.providerName === providerName
-          ? { ...t, rootDirectory: path, serviceDirectory: path }
-          : t
-      )
+      targets.map(t => {
+        if (this.targetKey(t) !== key) {
+          return t;
+        }
+        const serviceFollowsRoot = t.serviceDirectory !== undefined && t.serviceDirectory === t.rootDirectory;
+        return {
+          ...t,
+          rootDirectory: path,
+          serviceDirectory: serviceFollowsRoot ? path : t.serviceDirectory
+        };
+      })
     );
 
-    if (providerName === ProviderName.Vercel || providerName === ProviderName.Railway) {
-      this.detectBuildProfile(path, providerName, false);
+    if (target.providerName === ProviderName.Vercel || target.providerName === ProviderName.Railway) {
+      this.detectBuildProfile(path, target, false);
     }
   }
 
@@ -183,7 +217,7 @@ export class ProjectConfigPanelComponent implements OnInit {
       return;
     }
 
-    this.detectBuildProfile(target.rootDirectory ?? '', target.providerName, true);
+    this.detectBuildProfile(target.rootDirectory ?? '', target, true);
   }
 
   autoDetectServerFolder(): void {
@@ -243,20 +277,22 @@ export class ProjectConfigPanelComponent implements OnInit {
       !target.startCommand;
   }
 
-  private detectBuildProfile(path: string, providerName: string, showSuccessMessage: boolean): void {
+  private detectBuildProfile(path: string, target: TargetIdentity, showSuccessMessage: boolean): void {
     const owner = this.repoOwner();
     const repo = this.repoName();
     if (!owner || !repo || !this.defaultBranch) {
       return;
     }
 
+    const providerName = target.providerName;
+    const key = this.targetKey(target);
     this.detectingProvider.set(providerName);
     if (providerName === 'railway') {
       this.api.detectServerBuildProfile(owner, repo, path, this.defaultBranch).subscribe({
         next: (profile) => {
           this.editableTargets.update(targets =>
             targets.map(t =>
-              t.providerName === providerName ? this.applyServerProfile(t, profile) : t
+              this.targetKey(t) === key ? this.applyServerProfile(t, profile) : t
             )
           );
           if (showSuccessMessage) {
@@ -279,7 +315,7 @@ export class ProjectConfigPanelComponent implements OnInit {
       next: (profile) => {
         this.editableTargets.update(targets =>
           targets.map(t =>
-            t.providerName === providerName ? this.applyFrontendProfile(t, profile) : t
+            this.targetKey(t) === key ? this.applyFrontendProfile(t, profile) : t
           )
         );
         if (showSuccessMessage) {
@@ -334,11 +370,13 @@ export class ProjectConfigPanelComponent implements OnInit {
     this.saving.set(true);
     this.message.set(null);
 
+    const savedTargets = this.editableTargets();
     this.api.updateProject(this.projectId, {
       name: this.name,
       defaultBranch: this.defaultBranch,
       autoDeployEnabled: this.autoDeployEnabled,
-      targets: this.editableTargets().map(target => ({
+      targets: savedTargets.map(target => ({
+        id: target.id,
         providerName: target.providerName,
         credentialId: target.credentialId,
         providerProjectId: target.providerProjectId,
@@ -346,6 +384,7 @@ export class ProjectConfigPanelComponent implements OnInit {
       }))
     }).subscribe({
       next: () => {
+        this.loadedConfigs = new Map(savedTargets.map(target => [this.targetKey(target), target]));
         this.saving.set(false);
         this.message.set('Changes saved.');
         this.isError.set(false);
@@ -368,38 +407,27 @@ export class ProjectConfigPanelComponent implements OnInit {
     });
   }
 
+  /**
+   * The update sent for one target: its role (so a target without an id can still be matched)
+   * plus each editable field that differs from what was loaded, with null for one now empty.
+   * This used to be a config rebuilt from the fields above, which the server stored wholesale,
+   * erasing the compose file, custom domain and exposed port of every app saved from here.
+   */
   private buildTargetConfig(target: TargetConfig): string {
-    const config: Record<string, string> = {
-      rootDirectory: target.rootDirectory ?? '',
-      role: target.role ?? (target.providerName === 'vercel' ? 'website' : 'server')
-    };
-
-    if (target.serviceDirectory) {
-      config['serviceDirectory'] = target.serviceDirectory;
+    const loaded = this.loadedConfigs.get(this.targetKey(target));
+    const update: Record<string, string | null> = {};
+    if (target.role) {
+      update['role'] = target.role;
     }
 
-    if (target.outputDirectory) {
-      config['outputDirectory'] = target.outputDirectory;
-    }
-    if (target.buildCommand) {
-      config['buildCommand'] = target.buildCommand;
-    }
-    if (target.installCommand) {
-      config['installCommand'] = target.installCommand;
-    }
-    if (target.startCommand) {
-      config['startCommand'] = target.startCommand;
-    }
-    if (target.framework) {
-      config['framework'] = target.framework;
-    }
-    if (target.dockerfilePath) {
-      config['dockerfilePath'] = target.dockerfilePath;
-    }
-    if (target.serviceDirectory) {
-      config['serviceDirectory'] = target.serviceDirectory;
+    for (const key of EditableConfigKeys) {
+      const current = target[key] || undefined;
+      const before = loaded?.[key] || undefined;
+      if (current !== before) {
+        update[key] = current ?? null;
+      }
     }
 
-    return JSON.stringify(config);
+    return JSON.stringify(update);
   }
 }

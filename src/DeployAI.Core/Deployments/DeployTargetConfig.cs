@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace DeployAI.Core.Deployments;
@@ -172,6 +173,81 @@ public sealed class DeployTargetConfig
 
     /// <summary>Serializes this config back to the JSON stored in <c>DeployTarget.ConfigJson</c>.</summary>
     public string ToJson() => JsonSerializer.Serialize(this);
+
+    /// <summary>
+    /// Applies a partial update to this config and returns the result, leaving this instance as it
+    /// was. A key present in <paramref name="updateJson"/> overwrites the stored value; a key the
+    /// update does not mention keeps the stored value; a key sent as <c>null</c> or as an empty or
+    /// whitespace string clears that field (a cleared flag becomes <c>false</c>). <see cref="Role"/>
+    /// is never changed by an update — a target is created with its role and keeps it. Keys match
+    /// property names case-insensitively, and keys that are not config fields are ignored.
+    /// </summary>
+    /// <remarks>
+    /// The settings page used to send a config rebuilt from the handful of fields it shows, and the
+    /// endpoint stored it wholesale. Everything the page did not know about — the compose file,
+    /// the compose server's directories, the custom domain, the exposed port — was erased by one
+    /// click of Save, and a compose app came back as a plain website deploying its client alone.
+    /// </remarks>
+    /// <exception cref="Exceptions.DeployAIException">
+    /// The update is not a JSON object, or gives a field a value of the wrong type.
+    /// </exception>
+    public DeployTargetConfig MergeUpdate(string? updateJson)
+    {
+        var stored = JsonSerializer.SerializeToNode(this)!.AsObject();
+        if (string.IsNullOrWhiteSpace(updateJson))
+        {
+            return Deserialize(stored);
+        }
+
+        JsonObject update;
+        try
+        {
+            update = JsonNode.Parse(updateJson) as JsonObject
+                ?? throw new Exceptions.DeployAIException(
+                    "invalid_target_config", "A target's settings must be sent as a JSON object.");
+        }
+        catch (JsonException)
+        {
+            throw new Exceptions.DeployAIException(
+                "invalid_target_config", "A target's settings could not be read.");
+        }
+
+        // The stored node holds every serialized property, so its keys are the canonical names;
+        // matching through them lets "exposedPort" reach ExposedPort, which has no camelCase name.
+        var canonicalKeys = stored.Select(kvp => kvp.Key).ToDictionary(k => k, StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, value) in update)
+        {
+            if (!canonicalKeys.TryGetValue(key, out var canonical) ||
+                string.Equals(canonical, "role", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (value is null ||
+                (value.GetValueKind() == JsonValueKind.String && string.IsNullOrWhiteSpace(value.GetValue<string>())))
+            {
+                stored.Remove(canonical);
+                continue;
+            }
+
+            stored[canonical] = value.DeepClone();
+        }
+
+        return Deserialize(stored);
+    }
+
+    private static DeployTargetConfig Deserialize(JsonObject node)
+    {
+        try
+        {
+            return node.Deserialize<DeployTargetConfig>() ?? new DeployTargetConfig();
+        }
+        catch (JsonException)
+        {
+            throw new Exceptions.DeployAIException(
+                "invalid_target_config", "One of the target's settings has a value of the wrong type.");
+        }
+    }
 
     /// <summary>Builds a database-role config linking to a provisioned Railway database service.</summary>
     public static DeployTargetConfig FromDatabaseService(

@@ -85,4 +85,78 @@ public class DeployTargetConfigTests
         Assert.Equal("iDaara.Server/Dockerfile", entries["dockerfilePath"]);
         Assert.Equal("true", entries["dockerUsesRepositoryRoot"]);
     }
+
+    private const string StoredCompose = """
+        {"role":"website","rootDirectory":"client","framework":"angular","composeFileLocation":"/docker-compose.yml",
+         "customDomain":"app.example.com","ExposedPort":"8080","dockerUsesRepositoryRoot":true}
+        """;
+
+    [Fact]
+    public void MergeUpdate_OverwritesSentKeys_AndKeepsKeysTheUpdateLeftOut()
+    {
+        var merged = DeployTargetConfig.Parse(StoredCompose).MergeUpdate("""{"rootDirectory":"web","buildCommand":"npm run build"}""");
+
+        Assert.Equal("web", merged.RootDirectory);
+        Assert.Equal("npm run build", merged.BuildCommand);
+        Assert.Equal("angular", merged.Framework);
+        Assert.Equal("/docker-compose.yml", merged.ComposeFileLocation);
+        Assert.Equal("app.example.com", merged.CustomDomain);
+        Assert.Equal("8080", merged.ExposedPort);
+        Assert.True(merged.DockerUsesRepositoryRoot);
+    }
+
+    [Fact]
+    public void MergeUpdate_ClearsAField_SentAsNullOrEmpty()
+    {
+        var merged = DeployTargetConfig.Parse(StoredCompose)
+            .MergeUpdate("""{"customDomain":null,"framework":"  ","dockerUsesRepositoryRoot":null}""");
+
+        Assert.Null(merged.CustomDomain);
+        Assert.Null(merged.Framework);
+        Assert.False(merged.DockerUsesRepositoryRoot);
+        Assert.Equal("client", merged.RootDirectory);
+    }
+
+    [Fact]
+    public void MergeUpdate_NeverChangesTheRole()
+    {
+        var merged = DeployTargetConfig.Parse(StoredCompose).MergeUpdate("""{"role":"server"}""");
+        var cleared = DeployTargetConfig.Parse(StoredCompose).MergeUpdate("""{"role":null}""");
+
+        Assert.Equal("website", merged.Role);
+        Assert.Equal("website", cleared.Role);
+    }
+
+    // ExposedPort is stored under its PascalCase name; a client naturally sends camelCase.
+    [Fact]
+    public void MergeUpdate_MatchesKeysCaseInsensitively_AndIgnoresUnknownKeys()
+    {
+        var merged = DeployTargetConfig.Parse(StoredCompose).MergeUpdate("""{"exposedPort":"3000","notAField":"x"}""");
+
+        Assert.Equal("3000", merged.ExposedPort);
+        Assert.DoesNotContain("notAField", merged.ToJson());
+    }
+
+    [Fact]
+    public void MergeUpdate_LeavesTheOriginalUntouched()
+    {
+        var stored = DeployTargetConfig.Parse(StoredCompose);
+
+        stored.MergeUpdate("""{"rootDirectory":"web","customDomain":null}""");
+
+        Assert.Equal("client", stored.RootDirectory);
+        Assert.Equal("app.example.com", stored.CustomDomain);
+    }
+
+    [Theory]
+    [InlineData("""[1,2]""")]
+    [InlineData("""not json""")]
+    [InlineData("""{"dockerUsesRepositoryRoot":"yes"}""")]
+    public void MergeUpdate_RefusesAnUpdateItCannotRead(string update)
+    {
+        var ex = Assert.Throws<DeployAI.Core.Exceptions.DeployAIException>(
+            () => DeployTargetConfig.Parse(StoredCompose).MergeUpdate(update));
+
+        Assert.Equal("invalid_target_config", ex.ErrorCode);
+    }
 }
