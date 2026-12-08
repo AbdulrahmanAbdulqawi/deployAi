@@ -73,12 +73,25 @@ public sealed record ExplicitCompose(
 public sealed record ExplicitConfigResult(
     IReadOnlyList<ExplicitDockerfile> Dockerfiles,
     IReadOnlyList<ExplicitCompose> ComposeFiles,
-    IReadOnlyList<string> InconclusiveReasons);
+    IReadOnlyList<string> InconclusiveReasons,
+    IReadOnlyList<ExplicitProcfile>? Procfiles = null,
+    IReadOnlyList<ExplicitServiceDeclaration>? Services = null)
+{
+    /// <summary>Every file named exactly <c>Procfile</c>, in path order.</summary>
+    public IReadOnlyList<ExplicitProcfile> Procfiles { get; init; } = Procfiles ?? [];
+
+    /// <summary>
+    /// Every service a Procfile, <c>render.yaml</c>, <c>railway.json</c>/<c>railway.toml</c> or
+    /// <c>deployat.json</c> declares, normalised to one shape, in path order.
+    /// </summary>
+    public IReadOnlyList<ExplicitServiceDeclaration> Services { get; init; } = Services ?? [];
+}
 
 /// <summary>
 /// The explicit-config tier (doc 14, §2.3): files in which the repository says itself how it is built.
-/// Pure: reads only the snapshot. This is the contract later explicit readers — Procfile,
-/// <c>render.yaml</c>, <c>railway.json</c>, <c>deployat.json</c> — extend.
+/// Pure: reads only the snapshot. Dockerfiles and compose files, plus (plan item 1.20) every
+/// Procfile, <c>render.yaml</c>, <c>railway.json</c>/<c>railway.toml</c> and <c>deployat.json</c>,
+/// normalised into <see cref="ExplicitConfigResult.Services"/>. Nothing applies the latter yet (1.23).
 /// </summary>
 /// <remarks>
 /// Only files named exactly <c>Dockerfile</c> are read on their own. A <c>Dockerfile.prod</c> or an
@@ -90,7 +103,7 @@ public static class ExplicitConfig
     /// <summary>The detector name every piece of explicit-config evidence carries.</summary>
     public const string Detector = "explicit-config";
 
-    /// <summary>The Dockerfiles and compose files in <paramref name="snapshot"/>, read as evidence.</summary>
+    /// <summary>The Dockerfiles, compose files, Procfiles and platform config files in <paramref name="snapshot"/>, read as evidence.</summary>
     public static ExplicitConfigResult Read(RepositorySnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -131,14 +144,55 @@ public static class ExplicitConfig
                 .Select(s => $"{compose.Path}, service '{s.Name}': {s.BuildContext.Reason}"));
         }
 
+        // Procfile, render.yaml, railway.json/railway.toml and deployat.json: read, never written (doc 14
+        // open question 5). Path order across all five, so a declaration's position does not depend on
+        // which reader produced it.
+        var procfiles = new List<ExplicitProcfile>();
+        var services = new List<ExplicitServiceDeclaration>();
+        foreach (var file in snapshot.Tree.Files.Where(f => IsPlatformFile(f.Path)))
+        {
+            if (RepositoryPath.FileName(file.Path) == ProcfileReader.FileName)
+            {
+                var procfile = ProcfileReader.Read(snapshot, file.Path);
+                procfiles.Add(procfile);
+                if (procfile.Reason is not null)
+                    reasons.Add(Prefixed(procfile.Path, procfile.Reason));
+                services.AddRange(PlatformConfigReader.FromProcfile(procfile));
+                continue;
+            }
+
+            var config = PlatformConfigReader.Read(snapshot, file.Path);
+            reasons.AddRange(config.Reasons.Select(r => Prefixed(config.Path, r)));
+            services.AddRange(config.Services);
+        }
+
         // A Dockerfile under a region the listing could not see is not in either list above, and must
         // not read as "this repository has none".
         reasons.AddRange(snapshot.Unreadable
             .Where(u => u.Reason is UnreadableReason.TreeTruncated or UnreadableReason.Submodule)
-            .Select(u => $"the repository listing could not see inside {Label(u.Path)}, so a Dockerfile or compose file there is not read"));
+            .Select(u => $"the repository listing could not see inside {Label(u.Path)}, so a Dockerfile, compose file or platform config file there is not read"));
 
-        return new ExplicitConfigResult(dockerfiles, composeFiles, reasons);
+        return new ExplicitConfigResult(dockerfiles, composeFiles, reasons, procfiles, services);
     }
+
+    /// <summary>
+    /// A Procfile or platform config file, by exact name, outside excluded and hidden directories: a
+    /// <c>.github/Procfile</c> or <c>.devcontainer/railway.json</c> is not how the app is deployed.
+    /// </summary>
+    private static bool IsPlatformFile(string path)
+    {
+        var fileName = RepositoryPath.FileName(path);
+        if (fileName != ProcfileReader.FileName && !PlatformConfigReader.IsPlatformConfigFileName(fileName))
+            return false;
+        if (!ManifestSelector.IsManifest(path))
+            return false;
+        var segments = path.Split('/');
+        return !segments.Take(segments.Length - 1).Any(s => s.StartsWith('.'));
+    }
+
+    /// <summary><paramref name="reason"/>, starting with the file it is about.</summary>
+    private static string Prefixed(string path, string reason) =>
+        reason.StartsWith(path, StringComparison.Ordinal) ? reason : $"{path}: {reason}";
 
     /// <summary>Whether <paramref name="fileName"/> is a compose file name compose itself looks for, or a <c>docker-compose.*</c> variant.</summary>
     internal static bool IsComposeFileName(string fileName) =>
