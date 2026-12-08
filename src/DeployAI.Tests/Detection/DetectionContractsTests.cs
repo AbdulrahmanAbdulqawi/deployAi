@@ -1,0 +1,464 @@
+using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
+
+namespace DeployAI.Tests.Detection;
+
+/// <summary>
+/// The contracts every Phase 1 detector is written against (doc 14 DD-2..DD-5).
+///
+/// Two of them exist because of specific failures. The path form is D17 in
+/// <c>docs/research/deployat-current-detection.md</c>: one Vite app's output directory was spelled
+/// <c>dist/web</c>, <c>dist</c> and the provider's fallback by three components, and Coolify was sent
+/// the wrong one. <see cref="RepositorySnapshot.Lookup"/> is the standing rule that "found nothing" and
+/// "could not look" are different answers: before it, a truncated tree listing read as a repository
+/// with no Dockerfile in it.
+/// </summary>
+public class DetectionContractsTests
+{
+    private static Evidence Ev(string path, string fact, string detector = "test", int tier = EvidenceTiers.OwnManifest) =>
+        new(path, fact, detector, tier);
+
+    // ---- RepositoryPath -------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("/client/", "client")]
+    [InlineData("./a//b", "a/b")]
+    [InlineData("a\\b", "a/b")]
+    [InlineData("", "")]
+    [InlineData(null, "")]
+    [InlineData("/", "")]
+    [InlineData(".", "")]
+    [InlineData("web/./dist/", "web/dist")]
+    [InlineData("..", null)]
+    [InlineData("a/../b", null)]
+    [InlineData("a\\..\\b", null)]
+    public void Normalize_ProducesTheContractForm(string? input, string? expected)
+    {
+        Assert.Equal(expected, RepositoryPath.Normalize(input));
+    }
+
+    [Fact]
+    public void Parent_Combine_IsUnder_AreSegmentAware()
+    {
+        Assert.Equal("web", RepositoryPath.Parent("web/package.json"));
+        Assert.Equal("", RepositoryPath.Parent("package.json"));
+        Assert.Null(RepositoryPath.Parent(""));
+
+        // D17: a Vite app at web/ builds to web/dist, never dist/web.
+        Assert.Equal("web/dist", RepositoryPath.Combine("web", "dist"));
+        Assert.Equal("web/dist", RepositoryPath.Combine("/web/", "./dist/"));
+        Assert.Equal("dist", RepositoryPath.Combine("", "dist"));
+        Assert.Null(RepositoryPath.Combine("web", "../secrets"));
+
+        Assert.True(RepositoryPath.IsUnder("web/src/main.ts", "web"));
+        Assert.True(RepositoryPath.IsUnder("web", "web"));
+        Assert.True(RepositoryPath.IsUnder("anything", ""));
+        Assert.False(RepositoryPath.IsUnder("webapp/x", "web"));
+        Assert.False(RepositoryPath.IsUnder("web", "web/src"));
+
+        Assert.Equal("package.json", RepositoryPath.FileName("apps/web/package.json"));
+        Assert.Equal("", RepositoryPath.FileName(""));
+    }
+
+    // ---- PathIndex ------------------------------------------------------------------------------
+
+    [Fact]
+    public void PathIndex_InfersParents_AndAnswersChildrenAndFilesNamedAtDepthFour()
+    {
+        var index = new PathIndex(
+        [
+            new PathEntry("apps/web/src/app/package.json", PathEntryKind.File, 10),
+            new PathEntry("apps/api/package.json", PathEntryKind.File, 20),
+            new PathEntry("package.json", PathEntryKind.File),
+            new PathEntry("/apps/web/README.md", PathEntryKind.File),
+            new PathEntry("vendor/lib", PathEntryKind.Submodule),
+        ]);
+
+        Assert.Equal(PathEntryKind.Directory, index.KindOf("apps"));
+        Assert.Equal(PathEntryKind.Directory, index.KindOf("apps/web/src/app"));
+        Assert.Equal(PathEntryKind.Directory, index.KindOf("vendor"));
+        Assert.Equal(PathEntryKind.Submodule, index.KindOf("vendor/lib"));
+        Assert.True(index.Contains(""));
+        Assert.True(index.Contains("apps/web/README.md"));
+        Assert.False(index.Contains("Apps/web/README.md")); // case-sensitive, like git
+        Assert.Null(index.KindOf("apps/missing"));
+
+        Assert.Equal(["apps", "package.json", "vendor"], index.Children("").Select(e => e.Path));
+        Assert.Equal(["apps/web/README.md", "apps/web/src"], index.Children("apps/web").Select(e => e.Path));
+        Assert.Equal(["apps/api", "apps/web"], index.ChildDirectories("apps").Select(e => e.Path));
+        Assert.Equal(["apps/web/src/app/package.json"], index.Children("apps/web/src/app").Select(e => e.Path));
+
+        Assert.Equal(
+            ["apps/api/package.json", "apps/web/src/app/package.json", "package.json"],
+            index.FilesNamed("package.json").Select(e => e.Path));
+        Assert.Equal(
+            ["apps/web/README.md", "apps/web/src/app/package.json"],
+            index.FilesUnder("apps/web").Select(e => e.Path));
+        Assert.Equal(4, index.Files.Count);
+        Assert.Equal(
+            ["apps", "apps/api", "apps/web", "apps/web/src", "apps/web/src/app", "vendor"],
+            index.Directories.Select(e => e.Path));
+        Assert.Equal(10, index.Entries.Single(e => e.Path == "apps/web/src/app/package.json").Size);
+    }
+
+    // ---- RepositorySnapshot.Lookup --------------------------------------------------------------
+
+    [Fact]
+    public void Lookup_MissingPathInACompleteTree_IsAbsent()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r").File("package.json", "{}").Build();
+
+        Assert.Equal(PathState.Absent, snapshot.Lookup("Dockerfile"));
+        Assert.Equal(PathState.Absent, snapshot.Lookup("web/Dockerfile"));
+        Assert.Equal(PathState.Directory, snapshot.Lookup(""));
+    }
+
+    [Fact]
+    public void Lookup_MissingPathUnderATruncatedSubtree_IsUnreadable_NotAbsent()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", "{}")
+            .Dir("apps/web")
+            .Truncated("apps")
+            .Build();
+
+        Assert.Equal(PathState.Unreadable, snapshot.Lookup("apps/web/Dockerfile"));
+        Assert.Equal(PathState.Unreadable, snapshot.Lookup("apps/api"));
+        Assert.Equal(PathState.Absent, snapshot.Lookup("server/Dockerfile"));
+        Assert.Equal(PathState.Directory, snapshot.Lookup("apps/web"));
+    }
+
+    [Fact]
+    public void Lookup_AnyMissingPathInAWhollyTruncatedTree_IsUnreadable()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r").File("package.json", "{}").Truncated().Build();
+
+        Assert.Equal(PathState.Unreadable, snapshot.Lookup("Dockerfile"));
+        Assert.Equal(PathState.FileRead, snapshot.Lookup("package.json"));
+    }
+
+    [Fact]
+    public void Lookup_PathUnderASubmodule_IsUnreadable()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r").Submodule("libs/shared").Build();
+
+        Assert.Equal(PathState.Unreadable, snapshot.Lookup("libs/shared"));
+        Assert.Equal(PathState.Unreadable, snapshot.Lookup("libs/shared/package.json"));
+        Assert.Equal(PathState.Directory, snapshot.Lookup("libs"));
+        Assert.Equal(PathState.Absent, snapshot.Lookup("libs/other/package.json"));
+    }
+
+    [Fact]
+    public void Lookup_Files_AreReadNotReadOrUnreadable()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("web/package.json", """{"name":"web"}""")
+            .Path("web/src/main.ts", 120)
+            .Path("web/assets/logo.png", 9000)
+            .Unreadable("web/assets/logo.png", UnreadableReason.Binary)
+            .Path("api/big.lock", 50_000_000)
+            .Unreadable("api/big.lock", UnreadableReason.TooLarge)
+            .Build();
+
+        Assert.Equal(PathState.FileRead, snapshot.Lookup("web/package.json"));
+        Assert.Equal(PathState.FileRead, snapshot.Lookup("/web/package.json"));
+        Assert.Equal(PathState.FileNotRead, snapshot.Lookup("web/src/main.ts"));
+        Assert.Equal(PathState.Unreadable, snapshot.Lookup("web/assets/logo.png"));
+        Assert.Equal(PathState.Unreadable, snapshot.Lookup("api/big.lock"));
+
+        Assert.True(snapshot.TryReadText("./web/package.json", out var text));
+        Assert.Equal("""{"name":"web"}""", text);
+        Assert.False(snapshot.TryReadText("web/src/main.ts", out _));
+        Assert.False(snapshot.TryReadText("nowhere", out _));
+    }
+
+    // ---- DetectedValue --------------------------------------------------------------------------
+
+    [Fact]
+    public void Detected_WithoutEvidence_IsRefused()
+    {
+        Assert.Throws<ArgumentException>(() => DetectedValue<string>.Detected("next", 0.9));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Inconclusive_WithoutReason_IsRefused(string? reason)
+    {
+        Assert.ThrowsAny<ArgumentException>(() => DetectedValue<string>.Inconclusive(reason!));
+    }
+
+    [Fact]
+    public void Factories_SetStatusValueAndReason()
+    {
+        var ev = Ev("web/package.json", "depends on next@14");
+
+        var detected = DetectedValue<string>.Detected("next", 0.9, ev);
+        Assert.Equal(DetectionStatus.Detected, detected.Status);
+        Assert.Equal("next", detected.Value);
+        Assert.Equal(0.9, detected.Confidence);
+        Assert.Equal([ev], detected.Evidence);
+        Assert.False(detected.RepositoryChangedSinceChosen);
+
+        var defaulted = DetectedValue<int>.Defaulted(3000, "no port in code; Node default");
+        Assert.Equal(DetectionStatus.Defaulted, defaulted.Status);
+        Assert.Equal(3000, defaulted.Value);
+        Assert.Equal("no port in code; Node default", defaulted.Reason);
+
+        var inconclusive = DetectedValue<string>.Inconclusive("package.json could not be read", ev);
+        Assert.Equal(DetectionStatus.Inconclusive, inconclusive.Status);
+        Assert.Null(inconclusive.Value);
+        Assert.Equal("package.json could not be read", inconclusive.Reason);
+
+        var notApplicable = DetectedValue<string>.NotApplicable("static site has no start command");
+        Assert.Equal(DetectionStatus.NotApplicable, notApplicable.Status);
+        Assert.Null(notApplicable.Value);
+
+        var userSet = DetectedValue<string>.UserSet("vite", [ev], changedSinceChosen: true);
+        Assert.Equal(DetectionStatus.UserSet, userSet.Status);
+        Assert.Equal("vite", userSet.Value);
+        Assert.True(userSet.RepositoryChangedSinceChosen);
+    }
+
+    // ---- EvidenceFingerprint --------------------------------------------------------------------
+
+    [Fact]
+    public void Fingerprint_IsOrderIndependent_IgnoresDetectorAndTier_AndChangesWithAFact()
+    {
+        var a = Ev("web/package.json", "depends on next@14");
+        var b = Ev("web/next.config.js", "exists", tier: EvidenceTiers.ConfigFileOnly);
+
+        var forward = EvidenceFingerprint.Compute([a, b]);
+        var backward = EvidenceFingerprint.Compute([b, a, a]);
+        Assert.Equal(forward, backward);
+        Assert.Matches("^[0-9a-f]{64}$", forward);
+
+        var renamedDetector = EvidenceFingerprint.Compute([a with { Detector = "renamed", Tier = 1 }, b]);
+        Assert.Equal(forward, renamedDetector);
+
+        var changedFact = EvidenceFingerprint.Compute([a with { Fact = "depends on next@15" }, b]);
+        Assert.NotEqual(forward, changedFact);
+
+        var changedPath = EvidenceFingerprint.Compute([a with { Path = "apps/web/package.json" }, b]);
+        Assert.NotEqual(forward, changedPath);
+
+        Assert.Equal(forward, DetectedValue<string>.Detected("next", 1, b, a).Fingerprint());
+    }
+
+    // ---- OverrideApplication --------------------------------------------------------------------
+
+    private static SpecOverride Override(string value, string fingerprint) =>
+        new("web", SpecOverrideFields.Port, value, fingerprint, "user-1", DateTimeOffset.UnixEpoch);
+
+    [Fact]
+    public void Apply_WithNoOverride_ReturnsTheDetectedValueUnchanged()
+    {
+        var detected = DetectedValue<int>.Detected(3000, 0.8, Ev("web/server.js", "listen(3000)"));
+
+        var applied = OverrideApplication.Apply(detected, null, int.Parse);
+
+        Assert.Same(detected, applied);
+    }
+
+    [Fact]
+    public void Apply_WithSameFingerprint_IsUserSet_NotFlagged()
+    {
+        var ev = Ev("web/server.js", "listen(3000)");
+        var detected = DetectedValue<int>.Detected(3000, 0.8, ev);
+
+        var applied = OverrideApplication.Apply(detected, Override("8080", detected.Fingerprint()), int.Parse);
+
+        Assert.Equal(DetectionStatus.UserSet, applied.Status);
+        Assert.Equal(8080, applied.Value);
+        Assert.False(applied.RepositoryChangedSinceChosen);
+        Assert.Equal([ev], applied.Evidence);
+    }
+
+    [Fact]
+    public void Apply_WithDifferentFingerprint_KeepsTheOverride_AndFlagsTheChange()
+    {
+        var chosenAgainst = DetectedValue<int>.Detected(3000, 0.8, Ev("web/server.js", "listen(3000)"));
+        var now = DetectedValue<int>.Detected(4000, 0.8, Ev("web/server.js", "listen(4000)"));
+
+        var applied = OverrideApplication.Apply(now, Override("8080", chosenAgainst.Fingerprint()), int.Parse);
+
+        Assert.Equal(DetectionStatus.UserSet, applied.Status);
+        Assert.Equal(8080, applied.Value);
+        Assert.True(applied.RepositoryChangedSinceChosen);
+    }
+
+    // ---- UnitRoles ------------------------------------------------------------------------------
+
+    [Fact]
+    public void UnitRoles_MapOnlyTheRolesThatDeploy()
+    {
+        Assert.Equal(DeploymentPartRoles.Website, UnitRoles.ToDeploymentPartRole(UnitRole.Website));
+        Assert.Equal(DeploymentPartRoles.Server, UnitRoles.ToDeploymentPartRole(UnitRole.Server));
+        Assert.Null(UnitRoles.ToDeploymentPartRole(UnitRole.Worker));
+        Assert.Null(UnitRoles.ToDeploymentPartRole(UnitRole.Job));
+    }
+
+    // ---- DetectionJson --------------------------------------------------------------------------
+
+    [Fact]
+    public void Snapshot_RoundTripsThroughJson()
+    {
+        var snapshot = SnapshotFixture.Repo("acme/shop")
+            .At("fedcba9876543210fedcba9876543210fedcba98")
+            .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"}}""")
+            .Path("web/src/main.ts", 120)
+            .Dir("docs")
+            .Submodule("libs/shared")
+            .Unreadable("web/logo.png", UnreadableReason.Binary, "not utf-8")
+            .Truncated("vendor")
+            .Requests(7)
+            .Build();
+
+        var json = DetectionJson.SerializeSnapshot(snapshot);
+        var back = DetectionJson.DeserializeSnapshot(json);
+
+        Assert.NotNull(back);
+        Assert.Equal("acme", back!.Owner);
+        Assert.Equal("shop", back.Repo);
+        Assert.Equal("main", back.RequestedRef);
+        Assert.Equal(snapshot.CommitSha, back.CommitSha);
+        Assert.True(back.Truncated);
+        Assert.Equal(7, back.RequestsSpent);
+        Assert.Equal(snapshot.TakenAt, back.TakenAt);
+        Assert.Equal(snapshot.Tree.Entries, back.Tree.Entries);
+        Assert.Equal(snapshot.Unreadable, back.Unreadable);
+        Assert.Equal(snapshot.Files["web/package.json"], back.Files["web/package.json"]);
+        Assert.Equal(PathState.Unreadable, back.Lookup("vendor/x"));
+        Assert.Equal(PathState.Unreadable, back.Lookup("libs/shared/package.json"));
+
+        Assert.Contains("\"TreeTruncated\"", json);
+        Assert.Contains("\"Submodule\"", json);
+        Assert.Contains("\"commitSha\"", json);
+        Assert.DoesNotContain("\n", json);
+    }
+
+    [Fact]
+    public void DetectionResult_RoundTripsThroughJson_WithEveryEnumAsAString()
+    {
+        var ev = Ev("web/package.json", "depends on vite@5");
+        var result = new DetectionResult(
+            CommitSha: SnapshotFixture.DefaultSha,
+            PipelineVersion: 1,
+            Workspaces:
+            [
+                new WorkspaceRoot("", Ecosystem.Node, DetectedValue<string>.Detected("pnpm", 1, Ev("pnpm-lock.yaml", "lockfile")),
+                    "package.json", "pnpm-lock.yaml", ["apps/*"], ["turbo"]),
+            ],
+            Units:
+            [
+                new Unit("apps/web", "web", Ecosystem.Node, "apps/web/package.json", "", UnitKind.Application,
+                    ["packages/ui"], InExampleDirectory: false, ManifestReadable: true),
+            ],
+            Deployables:
+            [
+                new DeployableUnit(
+                    "apps/web",
+                    UnitRole.Website,
+                    DetectedValue<string>.Detected("vite", 0.95, ev),
+                    DetectedValue<string>.Defaulted("20", "no engines field; current LTS"),
+                    new DetectedBuild(
+                        DetectedValue<Builder>.Detected(Builder.Static, 0.9, ev),
+                        DetectedValue<string>.Detected("", 0.9, ev),
+                        DetectedValue<string>.Detected("apps/web", 0.9, ev),
+                        DetectedValue<string>.Detected("pnpm install --frozen-lockfile", 0.9, ev),
+                        DetectedValue<string>.UserSet("pnpm build", [ev], changedSinceChosen: true),
+                        DetectedValue<string>.Detected("apps/web/dist", 0.9, ev),
+                        DetectedValue<string>.NotApplicable("static build")),
+                    new DetectedRun(
+                        DetectedValue<string>.NotApplicable("static site"),
+                        DetectedValue<int>.Inconclusive("server file could not be read"),
+                        DetectedValue<string>.Defaulted("/", "static site root")),
+                    0.95),
+            ],
+            Ambiguities: [new Ambiguity(SpecOverrideFields.OutputDirectory, "apps/web", ["apps/web/dist", "apps/web/build"], "two outputs")],
+            OverridesApplied: [Override("8080", "abc")],
+            IsInconclusive: true,
+            InconclusiveReasons: ["tree truncated under vendor"]);
+
+        var json = DetectionJson.SerializeResult(result);
+        var back = DetectionJson.DeserializeResult(json);
+
+        Assert.Contains("\"UserSet\"", json);
+        Assert.Contains("\"Website\"", json);
+        Assert.Contains("\"Static\"", json);
+        Assert.Contains("\"Node\"", json);
+        Assert.Contains("\"Application\"", json);
+        Assert.DoesNotContain("\"status\":3", json);
+
+        Assert.NotNull(back);
+        Assert.Equal(result.CommitSha, back!.CommitSha);
+        Assert.Equal(1, back.PipelineVersion);
+        Assert.True(back.IsInconclusive);
+        Assert.Equal(["tree truncated under vendor"], back.InconclusiveReasons);
+        Assert.Equal("pnpm", back.Workspaces.Single().Manager.Value);
+        Assert.Equal(["apps/*"], back.Workspaces.Single().MemberGlobs);
+        Assert.Equal(["packages/ui"], back.Units.Single().DependsOn);
+        Assert.Equal(UnitKind.Application, back.Units.Single().Kind);
+
+        var web = back.Deployables.Single();
+        Assert.Equal(UnitRole.Website, web.Role);
+        Assert.Equal(Builder.Static, web.Build.Builder.Value);
+        Assert.Equal("apps/web/dist", web.Build.OutputDirectory.Value);
+        Assert.Equal(DetectionStatus.UserSet, web.Build.BuildCommand.Status);
+        Assert.True(web.Build.BuildCommand.RepositoryChangedSinceChosen);
+        Assert.Equal(DetectionStatus.Inconclusive, web.Run.Port.Status);
+        Assert.Equal(result.Deployables[0].Framework.Fingerprint(), web.Framework.Fingerprint());
+        Assert.Equal(result.Ambiguities[0].Candidates, back.Ambiguities.Single().Candidates);
+        Assert.Equal(result.OverridesApplied[0], back.OverridesApplied.Single());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("not json")]
+    [InlineData("{\"owner\":")]
+    [InlineData("{}")]
+    [InlineData("[]")]
+    [InlineData("{\"owner\":\"o\",\"repo\":\"r\",\"commitSha\":\"x\",\"tree\":null,\"files\":{},\"unreadable\":[]}")]
+    public void MalformedJson_DeserializesToNull_NotAnException(string? json)
+    {
+        Assert.Null(DetectionJson.DeserializeSnapshot(json));
+        Assert.Null(DetectionJson.DeserializeResult(json));
+    }
+
+    // ---- SnapshotFixture ------------------------------------------------------------------------
+
+    [Fact]
+    public void SnapshotFixture_BuildsWhatItWasTold()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .At("1111111111111111111111111111111111111111")
+            .File("./api/Api.csproj", "<Project />")
+            .Path("api/Program.cs", 300)
+            .Dir("empty")
+            .Submodule("ext/lib")
+            .Unreadable("api/data.bin", UnreadableReason.Binary)
+            .Truncated("node_modules")
+            .Build();
+
+        Assert.Equal("o", snapshot.Owner);
+        Assert.Equal("r", snapshot.Repo);
+        Assert.Equal("1111111111111111111111111111111111111111", snapshot.CommitSha);
+        Assert.True(snapshot.Truncated);
+        Assert.Equal(["api/Api.csproj"], snapshot.Files.Keys);
+        Assert.Equal(11, snapshot.Files["api/Api.csproj"].Size);
+        Assert.Equal(PathEntryKind.File, snapshot.Tree.KindOf("api/Api.csproj"));
+        Assert.Equal(300, snapshot.Tree.Entries.Single(e => e.Path == "api/Program.cs").Size);
+        Assert.Equal(PathEntryKind.Directory, snapshot.Tree.KindOf("empty"));
+        Assert.Equal(PathEntryKind.Submodule, snapshot.Tree.KindOf("ext/lib"));
+        Assert.Equal(
+            [
+                new UnreadablePath("ext/lib", UnreadableReason.Submodule),
+                new UnreadablePath("api/data.bin", UnreadableReason.Binary),
+                new UnreadablePath("node_modules", UnreadableReason.TreeTruncated),
+            ],
+            snapshot.Unreadable);
+        Assert.False(snapshot.Tree.Contains("api/data.bin"));
+    }
+}
