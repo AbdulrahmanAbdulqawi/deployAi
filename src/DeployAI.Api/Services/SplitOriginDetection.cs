@@ -139,10 +139,13 @@ internal static class SplitOriginDetection
             $"{serverRoot}/Controllers/HealthController.cs"
         };
 
+        // No railway.toml: Railway stops reading config-as-code on 2027-01-01, and the Dockerfile
+        // build and restart policy it carried are set through Railway's API on every deploy
+        // (RailwayProvider.AddDockerfileBuildSettings). Requiring it here would block a repository
+        // until DeployAI committed a file Railway ignores.
         if (!coolifyStack)
         {
-            paths.Insert(0, "railway.toml");
-            paths.Insert(1, $"{clientPrefix}vercel.json");
+            paths.Insert(0, $"{clientPrefix}vercel.json");
         }
 
         return paths;

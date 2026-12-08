@@ -31,6 +31,11 @@ internal static class GeneratedDeploymentFilePathRules
         }
 
         var fileName = Path.GetFileName(normalized);
+        if (IsRailwayConfigAsCode(fileName))
+        {
+            return false;
+        }
+
         if (IsDockerfileName(fileName))
         {
             return true;
@@ -49,6 +54,17 @@ internal static class GeneratedDeploymentFilePathRules
 
         return normalized;
     }
+
+    /// <summary>
+    /// Railway's config-as-code files. Railway no longer offers them to new services and stops
+    /// reading them on 2027-01-01; the settings DeployAI used to commit in one (Dockerfile build,
+    /// restart policy) now go through Railway's API. The setup agent had been told for months to
+    /// "use railway.toml for Railway", so the refusal lives here rather than in a prompt. A file
+    /// already in a user's repository is never deleted by this — DeployAI only stops writing one.
+    /// </summary>
+    private static bool IsRailwayConfigAsCode(string fileName) =>
+        string.Equals(fileName, "railway.toml", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(fileName, "railway.json", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsDockerfileName(string fileName) =>
         string.Equals(fileName, "Dockerfile", StringComparison.OrdinalIgnoreCase) ||

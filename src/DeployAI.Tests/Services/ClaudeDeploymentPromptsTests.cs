@@ -142,6 +142,32 @@ public class ClaudeDeploymentPromptsTests
         Assert.Contains("### Split-Origin Angular (Vercel + Railway)", prompt);
     }
 
+    /// <summary>
+    /// The setup agent was told to "use railway.toml for Railway" and that "railway.toml points at
+    /// the API Dockerfile" — so even with the template gone, the AI generator would have kept
+    /// writing a file Railway stops reading on 2027-01-01.
+    /// </summary>
+    [Fact]
+    public void BuildMissingFilesPrompt_ForVercelRailway_NeverAsksForRailwayConfigAsCode()
+    {
+        var parts = new List<DeploymentPlanPart>
+        {
+            new("website", "vercel", RootDirectory: "client", Framework: "Angular"),
+            new("server", "railway", ServiceDirectory: "src/Api", Framework: "AspNetCore", DockerfilePath: "src/Api/Dockerfile")
+        };
+        var missing = new List<MissingDeploymentFile>
+        {
+            new("client/vercel.json", "SPA routing config missing", DeploymentFileSeverity.Blocking)
+        };
+
+        var prompt = ClaudeDeploymentPrompts.BuildMissingFilesPrompt("owner", "repo", "main", parts, missing);
+
+        Assert.DoesNotContain("railway.toml for Railway", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("railway.toml points at", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("(vercel.json, railway.toml", prompt, StringComparison.Ordinal);
+        Assert.Contains("Do NOT add railway.toml or railway.json", prompt, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void BuildMissingFilesPrompt_IncludesReferenceTemplates_WhenProvided()
     {

@@ -191,65 +191,44 @@ internal static class RailwayGraphQlMapping
         }
     }
 
+    /// <summary>
+    /// Builds the update input from only the settings present. Strawberry Shake tracks each input
+    /// field as set-or-not and serializes a set <c>null</c> as an explicit null, which Railway reads
+    /// as "clear this setting" — so a field is assigned only when its key is in
+    /// <paramref name="settings"/>, never defaulted. Inputs are generated as records with init-only
+    /// properties, hence <c>with</c> per field rather than one initializer.
+    /// </summary>
     internal static ServiceInstanceUpdateInput ToServiceInstanceUpdateInput(Dictionary<string, object?> settings)
     {
-        var hasRoot = settings.TryGetValue("rootDirectory", out var rootDirectory);
-        var hasBuild = settings.TryGetValue("buildCommand", out var buildCommand);
-        var hasStart = settings.TryGetValue("startCommand", out var startCommand);
+        var input = new ServiceInstanceUpdateInput();
 
-        if (hasRoot && hasBuild && hasStart)
+        if (settings.TryGetValue("rootDirectory", out var rootDirectory))
         {
-            return new ServiceInstanceUpdateInput
-            {
-                RootDirectory = rootDirectory?.ToString(),
-                BuildCommand = buildCommand?.ToString(),
-                StartCommand = startCommand?.ToString()
-            };
+            input = input with { RootDirectory = rootDirectory?.ToString() };
         }
 
-        if (hasRoot && hasBuild)
+        if (settings.TryGetValue("buildCommand", out var buildCommand))
         {
-            return new ServiceInstanceUpdateInput
-            {
-                RootDirectory = rootDirectory?.ToString(),
-                BuildCommand = buildCommand?.ToString()
-            };
+            input = input with { BuildCommand = buildCommand?.ToString() };
         }
 
-        if (hasRoot && hasStart)
+        if (settings.TryGetValue("startCommand", out var startCommand))
         {
-            return new ServiceInstanceUpdateInput
-            {
-                RootDirectory = rootDirectory?.ToString(),
-                StartCommand = startCommand?.ToString()
-            };
+            input = input with { StartCommand = startCommand?.ToString() };
         }
 
-        if (hasRoot)
+        if (settings.TryGetValue(RailwayProvider.DockerfilePathSetting, out var dockerfilePath))
         {
-            return new ServiceInstanceUpdateInput { RootDirectory = rootDirectory?.ToString() };
+            input = input with { DockerfilePath = dockerfilePath?.ToString() };
         }
 
-        if (hasBuild && hasStart)
+        if (settings.TryGetValue(RailwayProvider.RestartPolicyTypeSetting, out var restartPolicyType) &&
+            restartPolicyType is RestartPolicyType policy)
         {
-            return new ServiceInstanceUpdateInput
-            {
-                BuildCommand = buildCommand?.ToString(),
-                StartCommand = startCommand?.ToString()
-            };
+            input = input with { RestartPolicyType = policy };
         }
 
-        if (hasBuild)
-        {
-            return new ServiceInstanceUpdateInput { BuildCommand = buildCommand?.ToString() };
-        }
-
-        if (hasStart)
-        {
-            return new ServiceInstanceUpdateInput { StartCommand = startCommand?.ToString() };
-        }
-
-        return new ServiceInstanceUpdateInput();
+        return input;
     }
 
     internal static IReadOnlyDictionary<string, string?> ParseVariablesJson(string? variablesJson)

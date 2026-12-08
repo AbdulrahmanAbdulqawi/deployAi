@@ -239,7 +239,7 @@ public sealed class DeploymentSetupService : IDeploymentSetupService
         return new SetupPullRequestMessaging(
             "DeployAt: add split-origin deployment files for Vercel + Railway",
             "DeployAt: split-origin deployment setup",
-            "Adds SPA-only vercel.json, write-api-env.mjs, api-base interceptor, railway.toml, CORS, and health endpoint for Vercel + Railway split-origin deployment.");
+            "Adds SPA-only vercel.json, write-api-env.mjs, api-base interceptor, CORS, and health endpoint for Vercel + Railway split-origin deployment.");
     }
 
     private sealed record SetupPullRequestMessaging(

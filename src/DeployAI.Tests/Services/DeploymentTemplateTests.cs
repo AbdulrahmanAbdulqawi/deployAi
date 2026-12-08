@@ -27,7 +27,7 @@ public class DeploymentTemplateCatalogTests
     public void ReadTemplateContent_RendersPlaceholders()
     {
         var catalog = new DeploymentTemplateCatalog();
-        var definition = catalog.FindTemplateById("split-origin.angular.vercel.railway.railway-toml");
+        var definition = catalog.FindTemplateById("split-origin.angular.vercel.railway.write-api-env");
         Assert.NotNull(definition);
 
         var raw = catalog.ReadTemplateContent(definition.ResourcePath);
@@ -45,7 +45,28 @@ public class DeploymentTemplateCatalogTests
                 "process.env.DEPLOYAI_API_URL ?? process.env.API_BASE_URL",
                 "Api.Controllers"));
 
-        Assert.Contains("dockerfilePath = \"src/Api/Dockerfile\"", rendered, StringComparison.Ordinal);
+        Assert.Contains(
+            "const apiBaseUrl = (process.env.DEPLOYAI_API_URL ?? process.env.API_BASE_URL)",
+            rendered,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("{{", rendered, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Railway deprecated config-as-code: new services cannot opt in, and existing
+    /// <c>railway.toml</c>/<c>railway.json</c> files stop being read on 2027-01-01. A file DeployAI
+    /// commits into a user's repository lives in their history for good, so it must not author one
+    /// that the provider is about to ignore; the settings it carried now go through Railway's API.
+    /// </summary>
+    [Fact]
+    public void Catalog_HasNoRailwayConfigAsCodeTemplate()
+    {
+        var catalog = new DeploymentTemplateCatalog();
+
+        Assert.DoesNotContain(catalog.Templates, template =>
+            template.FileName.Equals("railway.toml", StringComparison.OrdinalIgnoreCase) ||
+            template.FileName.Equals("railway.json", StringComparison.OrdinalIgnoreCase));
+        Assert.Null(catalog.FindTemplateById("split-origin.angular.vercel.railway.railway-toml"));
     }
 
     [Fact]
@@ -208,6 +229,7 @@ public class DeploymentFileScaffolderIntegrationTests
         };
         var missing = new List<MissingDeploymentFile>
         {
+            // A gap recorded before railway.toml was dropped: the scaffolder must not answer it.
             new("railway.toml", "missing", DeploymentFileSeverity.Blocking),
             new("client/vercel.json", "missing", DeploymentFileSeverity.Blocking),
             new("client/scripts/write-api-env.mjs", "missing", DeploymentFileSeverity.Blocking),
@@ -216,8 +238,8 @@ public class DeploymentFileScaffolderIntegrationTests
 
         var generated = scaffolder.ScaffoldMissingFiles(parts, missing);
 
-        Assert.Equal(4, generated.Count);
-        Assert.Contains(generated, file => file.Path == "railway.toml" && file.Content.Contains("src/Api/Dockerfile"));
+        Assert.Equal(3, generated.Count);
+        Assert.DoesNotContain(generated, file => file.Path.EndsWith("railway.toml", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(generated, file => file.Path == "client/vercel.json" && !file.Content.Contains("/api"));
         Assert.Contains(generated, file => file.Path == "client/scripts/write-api-env.mjs" && file.Content.Contains("process.env.DEPLOYAI_API_URL"));
         Assert.Contains(generated, file => file.Path.EndsWith("api-base.interceptor.ts") && file.Content.Contains("apiBaseInterceptor"));
@@ -411,14 +433,14 @@ public class HybridDeploymentFileGeneratorTests
         var ai = new[]
         {
             new GeneratedDeploymentFile("client/vercel.json", "{ \"version\": 2, \"ai\": true }"),
-            new GeneratedDeploymentFile("railway.toml", "[build]")
+            new GeneratedDeploymentFile("src/Api/Dockerfile", "FROM scratch")
         };
 
         var merged = HybridDeploymentFileGenerator.MergeFiles(deterministic, ai);
 
         Assert.Equal(2, merged.Count);
         Assert.Contains(merged, file => file.Path == "client/vercel.json" && file.Content.Contains("\"ai\": true"));
-        Assert.Contains(merged, file => file.Path == "railway.toml");
+        Assert.Contains(merged, file => file.Path == "src/Api/Dockerfile");
     }
 
     [Fact]
@@ -433,15 +455,15 @@ public class HybridDeploymentFileGeneratorTests
             // Claude wasn't asked to touch vercel.json (not in allowedAiOverwritePaths) but its
             // free-roaming tool-using agent submitted a file at that path anyway.
             new GeneratedDeploymentFile("client/vercel.json", "{ \"version\": 2, \"ai\": true }"),
-            new GeneratedDeploymentFile("railway.toml", "[build]")
+            new GeneratedDeploymentFile("src/Api/Dockerfile", "FROM scratch")
         };
-        var allowedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "railway.toml" };
+        var allowedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "src/Api/Dockerfile" };
 
         var merged = HybridDeploymentFileGenerator.MergeFiles(deterministic, ai, allowedPaths);
 
         Assert.Equal(2, merged.Count);
         Assert.Contains(merged, file => file.Path == "client/vercel.json" && file.Content.Contains("\"deterministic\": true"));
-        Assert.Contains(merged, file => file.Path == "railway.toml" && file.Content == "[build]");
+        Assert.Contains(merged, file => file.Path == "src/Api/Dockerfile" && file.Content == "FROM scratch");
     }
 
     [Fact]

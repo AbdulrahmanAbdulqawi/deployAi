@@ -10,10 +10,27 @@ public class GeneratedDeploymentFilePathRulesTests
     [InlineData("src/Api/Dockerfile.prod")]
     [InlineData("tickethub.client/tickethub.client.esproj")]
     [InlineData("src/app/app.component.ts")]
-    [InlineData("railway.toml")]
+    [InlineData("nixpacks.toml")]
     public void IsAllowedPath_AllowsCommonFixPaths(string path)
     {
         Assert.True(GeneratedDeploymentFilePathRules.IsAllowedPath(path));
+    }
+
+    /// <summary>
+    /// Railway stops reading config-as-code files on 2027-01-01 and no longer offers them to new
+    /// services; the settings they carried are now written through Railway's API. Generation must
+    /// not reintroduce one — the AI generator was told for months to "use railway.toml for Railway",
+    /// so refusing the path is the guard, not the prompt. Files already in a user's repository are
+    /// left alone: this only stops DeployAI authoring new ones.
+    /// </summary>
+    [Theory]
+    [InlineData("railway.toml")]
+    [InlineData("railway.json")]
+    [InlineData("src/Api/railway.toml")]
+    [InlineData("/RAILWAY.JSON")]
+    public void IsAllowedPath_RefusesRailwayConfigAsCode(string path)
+    {
+        Assert.False(GeneratedDeploymentFilePathRules.IsAllowedPath(path));
     }
 
     [Theory]

@@ -31,7 +31,7 @@ DeployAI orchestrates **split-origin deployments**: Angular/React frontends on *
 
 1. `get_deployment_plan` — classify repo structure
 2. `scan_deployment_readiness` — find missing files
-3. `generate_deployment_setup` — Claude/template generates `vercel.json`, `railway.toml`, etc.
+3. `generate_deployment_setup` — Claude/template generates `vercel.json`, `write-api-env.mjs`, etc.
 4. `merge_deployment_setup` — merge PR and sync env URLs
 
 ### Fix a failed build

@@ -52,7 +52,7 @@ export function registerGitHubTools(server: McpServer, client: DeployAIApiClient
   registerTool(
     server,
     'scan_deployment_readiness',
-    'Scan a repo for missing split-origin deployment files (vercel.json, railway.toml, env files, etc.).',
+    'Scan a repo for missing split-origin deployment files (vercel.json, write-api-env.mjs, env files, etc.).',
     {
       owner: z.string().describe('GitHub repository owner.'),
       repo: z.string().describe('GitHub repository name.'),

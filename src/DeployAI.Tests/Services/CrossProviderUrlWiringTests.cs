@@ -190,6 +190,25 @@ public class SplitOriginDetectionTests
         Assert.DoesNotContain(paths, path => path.Equals("client/vercel.json", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// Vercel + Railway used to require a <c>railway.toml</c>; Railway stops reading it on
+    /// 2027-01-01 and the Dockerfile builder and restart policy it carried are now set through
+    /// Railway's API on every deploy. A readiness gate still demanding the file would block every
+    /// such repository until DeployAI committed a file Railway ignores.
+    /// </summary>
+    [Fact]
+    public void BuildReadinessFilePaths_ForVercelRailway_DoesNotRequireRailwayConfigAsCode()
+    {
+        var website = new DeploymentPlanPart("website", "vercel", RootDirectory: "client", Framework: "angular");
+        var server = new DeploymentPlanPart("server", "railway", ServiceDirectory: "src/Api", Framework: "dotnet", DockerfilePath: "src/Api/Dockerfile");
+
+        var paths = SplitOriginDetection.BuildReadinessFilePaths(website, server);
+
+        Assert.Contains(paths, path => path.Equals("client/vercel.json", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(paths, path => path.EndsWith("railway.toml", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(paths, path => path.EndsWith("railway.json", StringComparison.OrdinalIgnoreCase));
+    }
+
     // A frontend with its own server runtime can't be fronted by nginx as a static bundle, so it
     // stays on the split-origin path even when both halves land on Coolify.
     [Fact]

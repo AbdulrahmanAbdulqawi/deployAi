@@ -8,6 +8,7 @@
 - `app.config.ts` must register `apiBaseInterceptor` so relative `/api/*` calls reach Railway
 
 ## Railway (API)
+- DeployAt sets the service's Dockerfile path and restart-on-failure policy through Railway's API; no `railway.toml` is needed
 - `AllowedOrigins__0` → current production Vercel URL (update after domain changes)
 - `AllowedOrigins__1` → additional preview origins as needed
 - CORS must allow `*.vercel.app` preview deployments

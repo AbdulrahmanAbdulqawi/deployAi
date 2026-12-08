@@ -457,7 +457,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - Coolify health checks are never set, so a container that crashes after start replaces a working one.
 - Coolify creates a preview twin of every env var; suspected cause of the duplicate-variable gap,
   unconfirmed until checked against a live app.
-- The split-origin template writes `railway.toml`, which Railway stops reading on 2027-01-01.
+- ~~The split-origin template writes `railway.toml`, which Railway stops reading on 2027-01-01~~ —
+  closed; the Dockerfile path and restart policy go on the service instance through
+  `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
 - No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
   non-.NET stacks; PHP/Ruby/Java/Elixir are not detected at all. The plan's §3.2 matrix tracks each.
 

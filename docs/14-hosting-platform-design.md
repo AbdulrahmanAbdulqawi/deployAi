@@ -98,8 +98,9 @@ These are corrections to doc 13, or new facts that change priorities.
    first.** That can be a test project. It also defaults the port to 3000. .NET must never fall
    through to Nixpacks.
 8. **Railway is dropping `railway.json` / `railway.toml`** (read until 2027-01-01). DeployAt's
-   split-origin template writes a `railway.toml` (`DeploymentTemplates/catalog.json:30`); those
-   settings must move to Railway's API.
+   split-origin template wrote a `railway.toml` (`DeploymentTemplates/catalog.json:30`); those
+   settings must move to Railway's API. *Done in item 0.7: the template is gone, and the Dockerfile
+   path and restart policy are set through `serviceInstanceUpdate` on every deploy.*
 9. **On Coolify v4.4+, `/logs` reads stopped containers and selects compose services.** Two
    runtime-diagnostics gaps are narrower than CLAUDE.md says. One case remains: a container that
    failed its health check during deploy is removed, and its output survives only in the deployment

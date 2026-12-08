@@ -24,7 +24,7 @@ Owner decisions assumed until told otherwise:
 | 0.4 Health checks on for non-compose Coolify apps | todo | | |
 | 0.5 Env read honours `is_preview` | todo | | live confirmation of the duplicate cause needed |
 | 0.6 SSR base directory no longer reverted | todo | | |
-| 0.7 `railway.toml` settings moved to Railway's API | todo | | |
+| 0.7 `railway.toml` settings moved to Railway's API | blocked-live | squash of `wip/p0-0.7` | `dockerfilePath` + `restartPolicyType: ON_FAILURE` sent via `serviceInstanceUpdate` every deploy; no `builder` sent (committed schema has no DOCKERFILE). Live check: a service explicitly set to RAILPACK/NIXPACKS builds from the Dockerfile. Restart policy overwrites a user-chosen one each deploy; a user's own `railway.toml` is now silently un-repairable by the fix flow |
 | 0.8 Stale docs and comments corrected | todo | | |
 
 ## Phase 1 — One snapshot, one detection result
