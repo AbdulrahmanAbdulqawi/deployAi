@@ -1,47 +1,82 @@
 # Runtime diagnostics
 
-**Status:** two distinct limits on the same capability (`runtime-logs`), both open. Neither is a
-DeployAI bug in the sense of "wrong code" — both are the Coolify API's own shape — but both mean
-DeployAI (and anyone using it to debug) can be looking at the wrong evidence without knowing it.
+**Status:** two limits on the same capability (`runtime-logs`), both narrowed by Coolify v4.4 and
+both still open. As first recorded, both were the Coolify API's own shape. On a v4.4+ instance most
+of what remains is DeployAI's: it does not use what the API now offers.
+
+**Corrected 2026-12-08** against `docs/research/coolify-api.md` (Coolify v4.7.10 source, with the
+OpenAPI spec diffed across every v4 tag). The sections below said Coolify could not read a stopped
+container and could not choose a compose service. Both were true of the instance they were observed
+on and are not true of Coolify v4.4 or later.
+
+What DeployAI sends today: `CoolifyProvider.GetRuntimeLogsAsync`
+(`CoolifyProvider.ServiceOperations.cs`) calls `GET applications/{uuid}/logs?lines=N` and nothing
+else: no `service_name`, no `show_timestamps`. It does not read the instance version, so it cannot
+tell which of the behaviours below it is getting. `RuntimeExceptionCheck` and the `runtime-logs`
+endpoints all go through that one call.
 
 ## Runtime logs are unavailable exactly when they are needed
 
-`runtime-logs` returns "Application is not running" for a stopped container, so the capability
-added for "an app that builds fine but crash-loops" cannot read the crash. It took a
-`lifecycle/start` first, and a container that has hit Coolify's restart limit stays stopped
-until something starts it. For a *running* container it works well — it is what diagnosed a
+**As observed:** `runtime-logs` returned "Application is not running" for a stopped container, so
+the capability added for "an app that builds fine but crash-loops" could not read the crash. It took
+a `lifecycle/start` first, and a container that has hit Coolify's restart limit stays stopped until
+something starts it. For a *running* container it works well: it is what diagnosed a
 `/public/stats` 500, returning the full EF translation error and the SQL around it in one call.
 
-## Coolify's logs API only ever returns one container, with no way to choose another
+**Per Coolify version:**
 
-For a Docker Compose application with multiple services, `GetRuntimeLogsAsync` (`GET
-applications/{uuid}/logs`) always returns exactly one container's output — whichever Coolify's
-own container-status query lists first — and there is no query parameter to request a different
-one.
+- **Older instances (as observed):** a stopped container's output cannot be read through the API.
+- **Current Coolify (v4.7.10 source):** the endpoint lists containers with `docker ps -a`, so a
+  stopped or exited container *is* read, crash-looped ones included. It still answers 400
+  "Application is not running" when no container exists at all. The research dates `service_name`
+  to v4.4 from the spec diff but gives no version for `docker ps -a`; that it arrived with v4.4 too
+  is an assumption, unconfirmed against Coolify's tag history.
+- **Every version:** a container that fails Coolify's health check during a deploy is stopped **and
+  removed**. The old container keeps serving and the deploy is marked failed. The new container's
+  last 100 lines go into that deployment's own log (`GET deployments/{uuid}`, the `logs` field) and
+  nowhere `/logs` can read afterwards.
 
-**Confirmed at the source, not guessed**: Coolify's own controller
-(`ApplicationsController::logs_by_uuid` in `coollabsio/coolify`) does
-`$container = $containers->first();` with no `container_name` or `service` parameter accepted
-anywhere in the method. This is a hard limit of the API DeployAI calls, not a bug in how
-DeployAI calls it.
+**What DeployAI still does not do:** it streams that deployment log into the deploy log the user
+reads, so the lines are not lost. But `runtime-logs` and `RuntimeExceptionCheck` never fall back to
+it. After a health-check rollback they read whatever container is left, normally the *old*,
+healthy one, and can report a clean log for a release that never started. This case needs a Coolify health check or a Dockerfile
+`HEALTHCHECK`. Coolify's own check is off by default and DeployAI never sets it (a separate
+hosting-parity gap), so today it arises only for images that carry their own `HEALTHCHECK`.
 
-Found diagnosing Mirqab's `api`/`web` compose pair: `runtime-logs` consistently returned nginx's
-(`web`'s) entrypoint log, never the `.NET` `api` container's — including at points where `api`
-was the one crash-looping. `RuntimeExceptionCheck`, which runs this same endpoint before and
-after every deploy to catch startup crashes, inherits the same blind spot for any compose app
-whose non-primary service is the one failing: it can report "this app logged no errors of its
-own while starting" while genuinely only having read the healthy container.
+## A compose app's non-primary service is invisible to `runtime-logs`
 
-**Fallback that sometimes works**: Coolify's own web UI lets a human pick a specific container
-via a dropdown on the Logs and Terminal tabs — but both of those depend on a websocket/broadcasting
-channel that may not be reachable from a sandboxed browser session ("Cannot connect to real-time
-service"). When that channel is down, a Livewire component's *current* server-rendered state is
-still readable directly from its `wire:snapshot` DOM attribute — but that snapshot does not carry
-streaming log content, so it can confirm configuration (e.g. `parsedServiceDomains.web.domain`)
-without ever substituting for the log stream itself. See the `diagnose-coolify-deploy` skill for
-the concrete steps.
+For a Docker Compose application with several services, `GetRuntimeLogsAsync` returns exactly one
+container's output: whichever Coolify's own container-status query lists first.
 
-**What would close this**: nothing on DeployAI's side can add a parameter Coolify's API doesn't
-accept. The only real fix is upstream (a Coolify feature request) or a different diagnostic path
-entirely — e.g. having the generated Dockerfile/entrypoint write each service's own log to a
-distinguishable, separately-fetchable location, which is speculative and not attempted.
+**As first recorded** this was a hard limit of the API. Coolify's controller
+(`ApplicationsController::logs_by_uuid` in `coollabsio/coolify`) did
+`$container = $containers->first();` and accepted no parameter to choose another. That reading was
+correct for the version it was checked against.
+
+**Per Coolify version:**
+
+- **Before v4.4:** as above. No parameter selects a service.
+- **v4.4 and later:** the endpoint accepts `service_name`, which selects that compose service's
+  container, stopped ones included.
+
+**What DeployAI still does not do:** it never sends `service_name`, so on every version it still
+reads only the first container. Found diagnosing Mirqab's `api`/`web` compose pair: `runtime-logs`
+consistently returned nginx's (`web`'s) entrypoint log, never the .NET `api` container's, including
+at points where `api` was the one crash-looping. `RuntimeExceptionCheck` runs this same call before
+and after every deploy to catch startup crashes, and inherits the same blind spot for any compose
+app whose non-primary service is failing: it can report "this app logged no errors of its own while
+starting" while having read only the healthy container.
+
+**What would close it:** read the instance version (`GET version`). On v4.4+, ask for each
+compose service by `service_name` (`ComposeFileReader` already reads the names at scan time) and attribute
+the output per service. On older instances, say that only one container was read instead of implying
+the app was checked. The services endpoint's `sub_service_name` parameter is the equivalent for
+apps deployed as a Coolify service, which DeployAI does not create.
+
+**Fallback for a human, any version:** Coolify's own web UI lets you pick a specific container
+from a dropdown on the Logs and Terminal tabs. Both depend on a websocket/broadcasting channel that
+may not be reachable from a sandboxed browser session ("Cannot connect to real-time service"). When
+that channel is down, a Livewire component's *current* server-rendered state is still readable from
+its `wire:snapshot` DOM attribute. That snapshot carries no streaming log content, so it can confirm
+configuration (e.g. `parsedServiceDomains.web.domain`) but never substitutes for the log stream. See
+the `diagnose-coolify-deploy` skill for the concrete steps.

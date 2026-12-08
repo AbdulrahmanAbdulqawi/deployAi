@@ -1,12 +1,23 @@
 # Database provisioning
 
-**Status:** all three open.
+**Status:** one closed, two open.
 
-## DeployAI cannot create a Coolify project, only deploy into an existing one
+## ~~DeployAI cannot create a Coolify project, only deploy into an existing one~~ — closed
 
-A missing environment is now created rather than dead-ending, but the project picker still only
-offers projects that already exist. Coolify exposes `POST /projects`, so nothing prevents
-closing this — until then, the first deploy into a new Coolify instance is a manual step.
+Closed in `7b23dff` (2026-09-21); this section and CLAUDE.md's one-liner kept saying otherwise
+for eleven weeks afterwards.
+`CoolifyProvider.ResolveProjectUuidAsync` (`CoolifyProvider.Management.cs`) now creates one through
+`CreateCoolifyProjectAsync`, which `POST`s Coolify's `projects` endpoint (`name`; see
+`docs/research/coolify-api.md` §2.9), in two cases: when the wizard names a new project
+(`newCoolifyProjectName` in `project-wizard.component.ts`), and when the instance has no project at
+all. A named project is reused case-insensitively before one is created, because Coolify's
+`POST /projects` is not idempotent and a retried wizard step must not leave two projects with the
+same name. Several existing projects and no choice still refuses with `coolify_project_ambiguous`
+rather than guessing. Covered by `CoolifyProviderManagementTests`
+(`CreateProjectAsync_CreatesNamedCoolifyProject_WhenSeveralAlreadyExist`,
+`…_ReusesTheCoolifyProjectThatAlreadyHasThatName`, `…_StillRefusesToGuess_WhenSeveralExistAndNothingWasChosen`).
+
+The first deploy into a fresh Coolify instance is therefore no longer a manual step in Coolify's UI.
 
 ## Only .NET apps get their schema created
 
@@ -15,15 +26,27 @@ Nothing equivalent exists for the other runtimes DeployAI deploys — a Node or 
 provisioned a database still meets an empty one, and the failure looks like a healthy app
 returning 500s.
 
-## DeployAI provisions a Coolify database it then cannot reach
+## A provisioned Coolify database is reachable from outside only if a human makes it public
 
-`IProviderDataServiceInspection` is implemented by `RailwayProvider` only, so `data-info`
-answers `unsupported_provider` for every Coolify database — which is the default. The
-connection string DeployAI writes onto the app uses Coolify's internal Docker hostname,
-reachable only from inside that network, so nothing outside the container can look at the data:
-not the tables panel, not a migration check, not the user.
+**Narrowed in `6a67d38`, ten minutes after the gap was first recorded in `957669c`** — and the
+record was never updated, so for four months this section said `IProviderDataServiceInspection` was
+implemented by `RailwayProvider` only, so `data-info` answered `unsupported_provider` for every
+Coolify database. That is no longer true: `CoolifyProvider.DataServiceInspection.cs` implements it
+and `ProviderFactory` registers it, covered by `CoolifyDataServiceInspectionTests`. A Coolify
+database now reports its engine, name and internal host and port.
 
-Found while trying to remove three throwaway accounts a test had created; the only routes to
-them are SSH onto the Hetzner host or an endpoint in the app itself, and the first is precisely
-what the core rule says must not become routine. A provisioned database nobody can inspect is
-also why "did the migrations apply" still has no answer for the provider DeployAI defaults to.
+What is still open is the reach. The connection string DeployAI writes onto the app is Coolify's
+`internal_db_url`, a Docker-network hostname reachable only from inside that network. Connection
+details are returned only when the database has Coolify's public access turned on, which publishes
+a port on the instance's host — and nothing in DeployAI turns it on. That is deliberate (exposing a
+database to the internet is not a decision a deploy step should make on someone's behalf), but it
+means the tables panel and any migration check still have nothing to connect to unless a human
+flips the switch in Coolify's UI, which is the manual step the core rule says must not become
+routine.
+
+Originally found while trying to remove three throwaway accounts a test had created; the only
+routes to them were SSH onto the Hetzner host or an endpoint in the app itself. A provisioned
+database nobody can inspect is also why "did the migrations apply" still has no answer for the
+provider DeployAI defaults to. Closing it needs a reach that does not publish the database to the
+internet — for example a short-lived, DeployAI-initiated tunnel or a query run inside the network —
+which is a design decision, not yet made.

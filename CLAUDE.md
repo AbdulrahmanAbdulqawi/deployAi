@@ -123,7 +123,7 @@ migration with:
 dotnet ef migrations add <Name> --project src/DeployAI.Data --startup-project src/DeployAI.Api
 ```
 
-Migrations are few and long-lived (9 as of writing). Before adding one, check the standing rule
+Migrations are few and long-lived (14 as of writing). Before adding one, check the standing rule
 on validating the chain — a migration that duplicates a table or lands out of order applies to
 no database at all.
 
@@ -372,8 +372,8 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~A compose app never received a domain, so its Traefik route never existed~~ — closed (`5967a81`).
 
 ### Runtime diagnostics — [docs/gaps/runtime-diagnostics.md](docs/gaps/runtime-diagnostics.md)
-- `runtime-logs` can't read a stopped container's crash — the exact case it exists for.
-- Coolify's logs API only ever returns one container's output, with no way to pick another — a compose app's non-primary service is invisible to it.
+- `runtime-logs` can't read a stopped container's crash on older Coolify instances (current source reads one; the version it changed in is unconfirmed, assumed v4.4); on any version, a container removed after failing its deploy health check survives only in that deploy's log, which `runtime-logs` and `RuntimeExceptionCheck` never consult.
+- A compose app's non-primary service is invisible to `runtime-logs` — Coolify v4.4+ accepts `service_name` to pick one, but DeployAI never sends it, so it still reads only the first container.
 
 ### Verification & required config — [docs/gaps/verification-and-config-checks.md](docs/gaps/verification-and-config-checks.md)
 - ~~The wizard shows nothing different for an inconclusive env scan vs. a genuinely empty one~~ —
@@ -407,9 +407,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - Nothing requires a change to arrive with tests; CI runs the suite but doesn't gate on coverage.
 
 ### Database provisioning — [docs/gaps/database-provisioning.md](docs/gaps/database-provisioning.md)
-- DeployAI can't create a Coolify project, only deploy into one that already exists.
+- ~~DeployAI can't create a Coolify project~~ — closed in `7b23dff`; `CreateCoolifyProjectAsync` POSTs `projects`, and the wizard names a new one. This line outlived the fix.
 - Only .NET apps get their schema/migrations applied automatically.
-- A provisioned Coolify database is reachable from nothing outside its own container network.
+- A provisioned Coolify database is reachable from outside only after a human turns on Coolify's public access; `data-info` now answers for it (`6a67d38`), but DeployAI never turns that on.
 
 ### Object storage — [docs/gaps/object-storage.md](docs/gaps/object-storage.md)
 - The file-storage layer is still hand-written per app, though it is platform code.

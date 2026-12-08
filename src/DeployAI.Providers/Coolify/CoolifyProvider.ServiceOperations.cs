@@ -9,8 +9,11 @@ public sealed partial class CoolifyProvider : IProviderServiceOperations, IProvi
 {
     /// <summary>
     /// Container stdout via <c>GET applications/{uuid}/logs</c> — Coolify runs
-    /// <c>docker logs</c> server-side, so this works for stopped/crash-looped containers
-    /// that the UI's live log stream (running containers only) can't show.
+    /// <c>docker logs</c> server-side. On Coolify v4.4+ it lists containers with
+    /// <c>docker ps -a</c>, so a stopped or crash-looped container is read; older instances
+    /// answer "Application is not running" instead. Sends no <c>service_name</c>, so a compose
+    /// app yields only whichever container Coolify lists first — see
+    /// <c>docs/gaps/runtime-diagnostics.md</c>.
     /// </summary>
     public async Task<string> GetRuntimeLogsAsync(
         ProviderCredentials credentials,
@@ -141,16 +144,20 @@ public sealed partial class CoolifyProvider : IProviderServiceOperations, IProvi
         CancellationToken cancellationToken) =>
         DeleteProjectAsync(credentials, providerProjectId, cancellationToken);
 
-    // Coolify has no "promote this old deployment" API — a rollback means redeploying an
-    // earlier commit. Point at what does work rather than leaving a bare "unsupported".
+    // Coolify v4.3+ can roll back: POST applications/{uuid}/rollback {commit} redeploys a
+    // retained image for a previously successful commit (docs/research/coolify-api.md §2.2).
+    // DeployAI does not call it yet — that is Phase 4 of docs/14-hosting-platform-design.md,
+    // which also needs a release record holding the commit, since providerDeploymentId here is
+    // a Coolify deployment uuid, not a SHA. This comment used to say Coolify had no rollback
+    // API at all; the message below said the same to users, and both were wrong.
     public Task RollbackDeploymentAsync(
         ProviderCredentials credentials,
         string providerDeploymentId,
         CancellationToken cancellationToken) =>
         throw new DeployAIException(
             "unsupported_provider",
-            "Coolify can't promote a previous deployment. Redeploy the commit you want, or stop " +
-            "the app while you sort the problem out.");
+            "DeployAI can't roll a Coolify app back to a previous deployment yet. Redeploy the " +
+            "commit you want, or stop the app while you sort the problem out.");
 
     /// <summary>Maps Coolify's raw application status string to DeployAI's coarse status vocabulary (running/failed/deploying/not_deployed/unknown).</summary>
     private static string MapApplicationStatus(string? status, string? deployUrl)

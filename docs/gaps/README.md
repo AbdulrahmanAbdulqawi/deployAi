@@ -10,9 +10,9 @@ given gap can follow it standalone.
 |---|---|
 | [provisioning-and-env-vars.md](provisioning-and-env-vars.md) | Duplicate env-var repair, batched upserts, the project-wide store (closed), CORS key guessing, unrecoverable generated secrets |
 | [compose-deployments.md](compose-deployments.md) | Coolify proxy labels/domains, compose plans collapsing to a lone frontend, duplicate compose generators, the connection-string and domain-assignment fixes (both closed) |
-| [runtime-diagnostics.md](runtime-diagnostics.md) | `runtime-logs`'s two limits: unavailable for a stopped container, and — for a compose app — only ever one container's output |
+| [runtime-diagnostics.md](runtime-diagnostics.md) | `runtime-logs`'s two limits, both narrowed on Coolify v4.4+: a health-check-removed container's crash, and — for a compose app — only ever one container's output, because DeployAI never sends `service_name` |
 | [verification-and-config-checks.md](verification-and-config-checks.md) | Required-config checks that warn but don't block, the fleet sweep that closed shallow verification and provider revalidation, and what is still open: no divergence/migration-chain checks, no test-coverage gate |
-| [database-provisioning.md](database-provisioning.md) | Can't create a Coolify project, only .NET gets schema applied, a provisioned Coolify database nothing outside it can reach |
+| [database-provisioning.md](database-provisioning.md) | ~~Can't create a Coolify project~~ (closed), only .NET gets schema applied, a provisioned Coolify database nothing outside it can reach unless made public |
 | [object-storage.md](object-storage.md) | The file-storage layer hand-written per app, and the account-wide credentials handed to every app |
 | [domains-and-certificates.md](domains-and-certificates.md) | The DNS-before-certificate gate, conclusive vs inconclusive checks, the live-domain re-check and the enum-as-string convention (both closed), and what is still open: the single-server wildcard, and a TLS failure still reported as "redeploy the server" |
 | [operator-credentials.md](operator-credentials.md) | DeployAI's own provider secrets: plaintext on disk, no validity check, no rotation path, and why an OAuth client secret cannot be re-acquired by re-authing |

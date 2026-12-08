@@ -1036,7 +1036,7 @@ public sealed partial class CoolifyProvider
             .ToList();
     }
 
-    /// <summary>Resolves which Coolify project to create the application in: an explicit uuid if given, else the first existing project, else a newly created one.</summary>
+    /// <summary>Resolves which Coolify project to create the application in: an explicit uuid if given; else a project with the given name, reused or created; else the only existing project; else, with several and none chosen, a <c>coolify_project_ambiguous</c> refusal; else, with none, a newly created one.</summary>
     private async Task<string> ResolveProjectUuidAsync(
         CoolifyApiSupport.CoolifySession session,
         CreateProviderProjectRequest request,

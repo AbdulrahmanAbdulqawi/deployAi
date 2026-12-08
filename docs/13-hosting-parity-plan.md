@@ -148,7 +148,7 @@ its API. Our gaps are mostly *things we don't call*, not things that don't exist
 | Idea | Coolify primitive | API | DeployAt uses it? |
 |---|---|---|---|
 | 1.1 Deploy exact commit | application `git_commit_sha` + `git_branch` | PATCH `applications/{uuid}` | **Yes** (plan 0.3 in doc 14): PATCHed before every deploy, commit reset to `HEAD` after (`CoolifyProvider.CommitPinning.cs`). Before that, `git_branch` was set only at create |
-| 1.1 Rollback | Retained images per commit; rollback redeploys an older image ([docs](https://coolify.io/docs/applications/deployments/rollbacks)) | UI; via API by redeploying a pinned SHA | **No.** `RollbackDeploymentAsync` throws; its comment says Coolify can't, which is stale |
+| 1.1 Rollback | Retained images per commit; rollback redeploys an older image ([docs](https://coolify.io/docs/applications/deployments/rollbacks)) | UI; via API by redeploying a pinned SHA | **No.** `RollbackDeploymentAsync` throws; its comment and message now say DeployAI doesn't use Coolify's rollback yet (Phase 4), not that Coolify can't |
 | 1.2 Zero-config builds | `build_pack`: `railpack` (beta, needs buildx), `nixpacks`, `static`, `dockerfile`, `dockercompose` ([docs](https://coolify.io/docs/applications/build-packs/railpack)) | create / PATCH | nixpacks, static, dockerfile and compose; the `railpack` enum value exists but nothing picks it |
 | 1.3 Web / private / worker | An application with or without a domain and port | create / PATCH | web only, plus workers inside compose |
 | 1.3 Cron | Scheduled tasks per application or service | `applications/{uuid}/scheduled-tasks` (CRUD, execute, executions) | **No** |
