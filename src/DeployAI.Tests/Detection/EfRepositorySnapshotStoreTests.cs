@@ -1,0 +1,308 @@
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Detection;
+using DeployAI.Data;
+using DeployAI.Data.Entities;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DeployAI.Tests.Detection;
+
+/// <summary>
+/// The (repo, sha) cache of repository snapshots (DD-1, DD-2), against a real relational database so
+/// the unique index on the key is the one production has.
+/// </summary>
+/// <remarks>
+/// A commit's tree never changes, so a stored snapshot is the answer for that commit forever. That
+/// cuts both ways: a stored row that cannot be read back must be a miss (re-read, never "the
+/// repository is empty"), and a detection result is only an answer for the pipeline version that
+/// produced it.
+/// </remarks>
+public class EfRepositorySnapshotStoreTests : IAsyncLifetime
+{
+    private const string Sha = SnapshotFixture.DefaultSha;
+    private static readonly DateTimeOffset Now = new(2026, 12, 8, 18, 0, 0, TimeSpan.Zero);
+
+    private readonly SqliteConnection _connection = new("DataSource=:memory:");
+    private readonly FixedClock _clock = new(Now);
+
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    public async Task InitializeAsync()
+    {
+        await _connection.OpenAsync();
+        await using var db = NewContext();
+        await db.Database.EnsureCreatedAsync();
+    }
+
+    public async Task DisposeAsync() => await _connection.DisposeAsync();
+
+    private DbContextOptions<DeployAIDbContext> Options(params IInterceptor[] interceptors) =>
+        new DbContextOptionsBuilder<DeployAIDbContext>().UseSqlite(_connection).AddInterceptors(interceptors).Options;
+
+    private DeployAIDbContext NewContext() => new(Options());
+
+    private EfRepositorySnapshotStore Store(params IInterceptor[] interceptors) =>
+        new(Options(interceptors), NullLogger<EfRepositorySnapshotStore>.Instance, _clock);
+
+    private static RepositorySnapshot Sample(string ownerAndRepo = "Acme/Shop") =>
+        SnapshotFixture.Repo(ownerAndRepo)
+            .At(Sha)
+            .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"}}""")
+            .File("api/Api.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />")
+            .Path("web/src/main.ts", 120)
+            .Dir("docs")
+            .Submodule("libs/shared")
+            .Unreadable("web/logo.png", UnreadableReason.Binary, "not utf-8")
+            .Unreadable("data/huge.json", UnreadableReason.TooLarge)
+            .Truncated("vendor")
+            .Requests(3)
+            .Build();
+
+    private static DetectionResult Result(int pipelineVersion, string reason = "tree truncated under vendor") =>
+        new(Sha, pipelineVersion, [], [], [], [], [], IsInconclusive: true, InconclusiveReasons: [reason]);
+
+    // ---- snapshots --------------------------------------------------------------------------
+
+    [Fact]
+    public async Task SavedSnapshot_IsFoundAgain_WithEveryPathFileAndUnreadableEntry()
+    {
+        var snapshot = Sample();
+
+        await Store().SaveAsync(snapshot, CancellationToken.None);
+        var found = await Store().FindAsync("Acme", "Shop", Sha, CancellationToken.None);
+
+        Assert.NotNull(found);
+        Assert.Equal(snapshot.CommitSha, found!.CommitSha);
+        Assert.Equal(snapshot.Tree.Entries, found.Tree.Entries);
+        Assert.Equal(snapshot.Unreadable, found.Unreadable);
+        Assert.Equal(snapshot.Files.OrderBy(f => f.Key), found.Files.OrderBy(f => f.Key));
+        Assert.True(found.Truncated);
+        Assert.Equal(3, found.RequestsSpent);
+        Assert.Equal(snapshot.TakenAt, found.TakenAt);
+        Assert.Equal(DetectionJson.SerializeSnapshot(snapshot), DetectionJson.SerializeSnapshot(found));
+        // What could not be seen stays unseeable: the cached copy must not harden into "absent".
+        Assert.Equal(PathState.Unreadable, found.Lookup("libs/shared/package.json"));
+        Assert.Equal(PathState.Unreadable, found.Lookup("vendor/x/package.json"));
+    }
+
+    [Fact]
+    public async Task SavedSnapshot_IsOneRow_KeyedOnTheLowercasedRepoAndSha()
+    {
+        await Store().SaveAsync(Sample() with { CommitSha = Sha.ToUpperInvariant() }, CancellationToken.None);
+
+        await using var db = NewContext();
+        var row = await db.RepositorySnapshots.AsNoTracking().SingleAsync();
+        Assert.Equal("acme/shop", row.RepoFullName);
+        Assert.Equal(Sha, row.CommitSha);
+        Assert.Equal("main", row.RequestedRef);
+        Assert.True(row.Truncated);
+        Assert.Equal(3, row.RequestsSpent);
+        Assert.Equal(Now, row.CreatedAt);
+    }
+
+    [Theory]
+    [InlineData("acme", "shop")]
+    [InlineData("ACME", "SHOP")]
+    [InlineData("Acme", "Shop")]
+    public async Task RepoName_IsMatchedWhateverItsCase(string owner, string repo)
+    {
+        // GitHub resolves Acme/Shop and acme/shop to one repository; a cache keyed on the name as
+        // typed would read the same commit twice.
+        await Store().SaveAsync(Sample("Acme/Shop"), CancellationToken.None);
+
+        Assert.NotNull(await Store().FindAsync(owner, repo, Sha, CancellationToken.None));
+        Assert.NotNull(await Store().FindAsync(owner, repo, Sha.ToUpperInvariant(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task UnknownCommitOrRepo_IsAMiss()
+    {
+        await Store().SaveAsync(Sample(), CancellationToken.None);
+
+        Assert.Null(await Store().FindAsync("acme", "shop", "ffffffffffffffffffffffffffffffffffffffff", CancellationToken.None));
+        Assert.Null(await Store().FindAsync("acme", "other", Sha, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Find_BumpsLastUsedAt()
+    {
+        await Store().SaveAsync(Sample(), CancellationToken.None);
+        _clock.Now = Now.AddHours(5);
+
+        await Store().FindAsync("acme", "shop", Sha, CancellationToken.None);
+
+        await using var db = NewContext();
+        var row = await db.RepositorySnapshots.AsNoTracking().SingleAsync();
+        Assert.Equal(Now, row.CreatedAt);
+        Assert.Equal(Now.AddHours(5), row.LastUsedAt);
+    }
+
+    [Fact]
+    public async Task SavingTheSameCommitTwice_DoesNotThrow_AndLeavesOneRow()
+    {
+        await Store().SaveAsync(Sample(), CancellationToken.None);
+        await Store().SaveAsync(Sample(), CancellationToken.None);
+
+        await using var db = NewContext();
+        Assert.Equal(1, await db.RepositorySnapshots.CountAsync());
+        Assert.NotNull(await Store().FindAsync("acme", "shop", Sha, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task AConcurrentScanInsertingTheSameCommitFirst_IsNotAnError()
+    {
+        // Two scans of one commit both miss, both read GitHub, both save: the second insert hits the
+        // unique index. The snapshot it carries is the same one already stored, so that is success.
+        var race = new InsertsTheSameRowFirst(Options());
+
+        await Store(race).SaveAsync(Sample(), CancellationToken.None);
+
+        Assert.True(race.Fired);
+        await using var db = NewContext();
+        Assert.Equal(1, await db.RepositorySnapshots.CountAsync());
+        Assert.NotNull(await Store().FindAsync("acme", "shop", Sha, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task AFailedInsertThatWasNotARace_IsNotSwallowed()
+    {
+        // Only a concurrent scan storing the same commit first is success. Any other refused write — a
+        // value too long for a Postgres column, a constraint added later — would otherwise be dropped
+        // silently on every scan, and that repository would miss the cache forever with nothing logged.
+        var refuse = new RefusesTheInsert();
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => Store(refuse).SaveAsync(Sample(), CancellationToken.None));
+
+        await using var db = NewContext();
+        Assert.Equal(0, await db.RepositorySnapshots.CountAsync());
+    }
+
+    [Theory]
+    [InlineData("{not json")]
+    [InlineData("{}")]
+    [InlineData("""{"owner":"acme","repo":"shop","commitSha":"0123456789abcdef0123456789abcdef01234567"}""")]
+    public async Task UnreadableStoredSnapshot_IsAMiss_AndTheNextSaveReplacesIt(string json)
+    {
+        await using (var db = NewContext())
+        {
+            db.RepositorySnapshots.Add(Row("acme/shop", Sha, json));
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Null(await Store().FindAsync("acme", "shop", Sha, CancellationToken.None));
+
+        // Otherwise the unique index would keep the broken row forever and every scan of this
+        // commit would go back to GitHub.
+        await Store().SaveAsync(Sample(), CancellationToken.None);
+        Assert.NotNull(await Store().FindAsync("acme", "shop", Sha, CancellationToken.None));
+    }
+
+    // ---- detection results ------------------------------------------------------------------
+
+    [Fact]
+    public async Task DetectionResult_IsReturnedOnlyForThePipelineVersionThatProducedIt()
+    {
+        await Store().SaveAsync(Sample(), CancellationToken.None);
+        await Store().SaveDetectionAsync("Acme", "Shop", Sha, Result(2), CancellationToken.None);
+
+        var current = await Store().FindDetectionAsync("acme", "shop", Sha, 2, CancellationToken.None);
+        Assert.NotNull(current);
+        Assert.Equal(2, current!.PipelineVersion);
+        Assert.Equal(["tree truncated under vendor"], current.InconclusiveReasons);
+
+        Assert.Null(await Store().FindDetectionAsync("acme", "shop", Sha, 1, CancellationToken.None));
+        Assert.Null(await Store().FindDetectionAsync("acme", "shop", Sha, 3, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task DetectionResult_FromANewerPipeline_ReplacesTheOlderOne()
+    {
+        await Store().SaveAsync(Sample(), CancellationToken.None);
+        await Store().SaveDetectionAsync("acme", "shop", Sha, Result(1, "old"), CancellationToken.None);
+        await Store().SaveDetectionAsync("acme", "shop", Sha, Result(2, "new"), CancellationToken.None);
+
+        Assert.Null(await Store().FindDetectionAsync("acme", "shop", Sha, 1, CancellationToken.None));
+        Assert.Equal(["new"], (await Store().FindDetectionAsync("acme", "shop", Sha, 2, CancellationToken.None))!.InconclusiveReasons);
+    }
+
+    [Fact]
+    public async Task DetectionResult_ForACommitWithNoSnapshot_IsNotStored()
+    {
+        await Store().SaveDetectionAsync("acme", "shop", Sha, Result(1), CancellationToken.None);
+
+        await using var db = NewContext();
+        Assert.Equal(0, await db.RepositorySnapshots.CountAsync());
+        Assert.Null(await Store().FindDetectionAsync("acme", "shop", Sha, 1, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task StoringASnapshot_WritesNoProjectOrDeployTargetRows()
+    {
+        await Store().SaveAsync(Sample(), CancellationToken.None);
+        await Store().SaveDetectionAsync("acme", "shop", Sha, Result(1), CancellationToken.None);
+        await Store().FindAsync("acme", "shop", Sha, CancellationToken.None);
+
+        await using var db = NewContext();
+        Assert.Equal(0, await db.Projects.CountAsync());
+        Assert.Equal(0, await db.DeployTargets.CountAsync());
+    }
+
+    private RepositorySnapshotRecord Row(string repo, string sha, string json) => new()
+    {
+        Id = Guid.NewGuid(),
+        RepoFullName = repo,
+        CommitSha = sha,
+        RequestedRef = "main",
+        SnapshotJson = json,
+        CreatedAt = Now,
+        LastUsedAt = Now,
+    };
+
+    /// <summary>A database that refuses the insert for a reason of its own; nothing else stored the row.</summary>
+    private sealed class RefusesTheInsert : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+            throw new DbUpdateException("value too long for type character varying(255)");
+    }
+
+    /// <summary>
+    /// Stands in for the other scan: just before the store's insert reaches the database, a second
+    /// context inserts the same (repo, sha). Fires once.
+    /// </summary>
+    private sealed class InsertsTheSameRowFirst(DbContextOptions<DeployAIDbContext> options) : SaveChangesInterceptor
+    {
+        public bool Fired { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            var added = eventData.Context!.ChangeTracker.Entries<RepositorySnapshotRecord>()
+                .FirstOrDefault(e => e.State == EntityState.Added);
+            if (!Fired && added is not null)
+            {
+                Fired = true;
+                await using var other = new DeployAIDbContext(options);
+                other.RepositorySnapshots.Add(new RepositorySnapshotRecord
+                {
+                    Id = Guid.NewGuid(),
+                    RepoFullName = added.Entity.RepoFullName,
+                    CommitSha = added.Entity.CommitSha,
+                    RequestedRef = added.Entity.RequestedRef,
+                    SnapshotJson = added.Entity.SnapshotJson,
+                    CreatedAt = added.Entity.CreatedAt,
+                    LastUsedAt = added.Entity.LastUsedAt,
+                });
+                await other.SaveChangesAsync(cancellationToken);
+            }
+
+            return result;
+        }
+    }
+}

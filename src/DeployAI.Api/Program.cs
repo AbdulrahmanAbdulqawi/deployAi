@@ -3,8 +3,10 @@ using DeployAI.Api.Hubs;
 using DeployAI.Api.Middleware;
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.Checks;
+using DeployAI.Api.Services.Detection;
 using DeployAI.Api.Services.DeploymentTemplates;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Data;
 using DeployAI.Infrastructure;
 using DeployAI.Infrastructure.Options;
@@ -15,6 +17,7 @@ using Hangfire.MemoryStorage;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http.Timeouts;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
@@ -55,6 +58,13 @@ builder.Services.AddDbContext<DeployAIDbContext>(options =>
 
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddDeploymentProviders();
+
+// The (repo, sha) snapshot cache (doc 14 DD-1, DD-2). Infrastructure registers the GitHub-reading
+// RepositorySnapshotService as the source; it is replaced here, not added beside, so every consumer
+// of IRepositorySnapshotSource goes through the cache and the uncached service is reachable only
+// as the decorator's inner. The store lives in the API because Infrastructure does not reference Data.
+builder.Services.AddScoped<IRepositorySnapshotStore, EfRepositorySnapshotStore>();
+builder.Services.Replace(ServiceDescriptor.Scoped<IRepositorySnapshotSource, CachingRepositorySnapshotSource>());
 
 builder.Services.AddSingleton<IOAuthStateStore, InMemoryOAuthStateStore>();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
