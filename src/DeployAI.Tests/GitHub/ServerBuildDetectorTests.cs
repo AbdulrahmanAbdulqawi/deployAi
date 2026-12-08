@@ -84,6 +84,36 @@ public class ServerBuildDetectorTests
         Assert.Equal("src/Mirqab.Api", profile.ServiceDirectory);
     }
 
+    /// <summary>
+    /// The entry project's path is written in the Dockerfile's COPY lines, which are relative to
+    /// the build context — not to the repository. Mirqab builds from the repository root, so the two
+    /// coincide and the gap never showed. DeployAt's own API builds from <c>src/</c>: COPY says
+    /// <c>DeployAI.Api/</c>, ServiceDirectory came back <c>DeployAI.Api</c>, and every caller that
+    /// reads it as a repository path looked in a directory that does not exist. The setup run then
+    /// reported the API's HealthController missing — it is at src/DeployAI.Api/Controllers — and
+    /// wrote a stray one to DeployAI.Api/Controllers at the repository root.
+    /// </summary>
+    [Fact]
+    public void Detect_ReturnsTheEntryProjectAsARepositoryPath_WhenTheBuildContextIsASubdirectory()
+    {
+        const string dockerfile = """
+            FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+            COPY DeployAI.Api/DeployAI.Api.csproj DeployAI.Api/
+            COPY DeployAI.Core/DeployAI.Core.csproj DeployAI.Core/
+            RUN dotnet restore DeployAI.Api/DeployAI.Api.csproj
+            COPY . .
+            RUN dotnet publish DeployAI.Api/DeployAI.Api.csproj -c Release -o out
+            FROM mcr.microsoft.com/dotnet/sdk:8.0
+            COPY --from=build /app/out .
+            ENTRYPOINT ["dotnet", "DeployAI.Api.dll"]
+            """;
+
+        var profile = _detector.Detect("src", true, dockerfile, null, null);
+
+        Assert.Equal("src", profile.RootDirectory);
+        Assert.Equal("src/DeployAI.Api", profile.ServiceDirectory);
+    }
+
     [Fact]
     public void Detect_FallsBackToTheBuildRoot_WhenNoEntrypointCanBeMatched()
     {

@@ -147,11 +147,11 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
     }
 
     /// <summary>
-    /// The API's Program.cs, where it maps its own hubs. Tried under the source directory both as a
-    /// repository path and as a path beneath the build root, because plans record it both ways:
-    /// Mirqab's says <c>src/Mirqab.Api</c> from the repository root, DeployAt's own says
-    /// <c>DeployAI.Api</c> beneath <c>src</c>. Absent is not an error — an API with no hubs is the
-    /// ordinary case, and the proxy it gets is the one it always got.
+    /// The API's Program.cs, where it maps its own hubs. ServiceDirectory is a repository path, but
+    /// targets created before that was fixed may still carry it relative to the build root
+    /// (DeployAt's own plan said <c>DeployAI.Api</c> beneath <c>src</c>), so both readings are tried
+    /// rather than leaving those targets with an unrouted hub. Absent is not an error — an API with
+    /// no hubs is the ordinary case, and the proxy it gets is the one it always got.
     /// </summary>
     private async Task<string?> ReadServerProgramAsync(
         string token,

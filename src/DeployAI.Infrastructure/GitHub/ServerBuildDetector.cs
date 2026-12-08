@@ -50,8 +50,17 @@ public sealed class ServerBuildDetector : IServerBuildDetector
             // the whole repository and builds a nested project reports normalizedRoot ("", the
             // repository root) here unless the entry project can be resolved from the Dockerfile
             // itself, which is exactly the case this exists for.
-            var serviceDirectory = DockerfileBuildAnalyzer.ResolveEntryProjectDirectory(dockerfileContent)
-                ?? normalizedRoot;
+            //
+            // The entry project's path comes from the Dockerfile's COPY lines, so it is relative to
+            // the build context, not the repository. Mirqab builds from the repository root, where
+            // the two coincide, which is why this went unseen. DeployAt's own API builds from src/:
+            // COPY says DeployAI.Api/, and returning that bare sent every caller reading it as a
+            // repository path to a directory that does not exist — the setup run called the API's
+            // HealthController missing and wrote a stray one at the repository root.
+            var entryProject = DockerfileBuildAnalyzer.ResolveEntryProjectDirectory(dockerfileContent);
+            var serviceDirectory = entryProject is null
+                ? normalizedRoot
+                : JoinPath(profileRootDirectory, entryProject);
 
             return new ServerBuildProfile(
                 profileRootDirectory,
@@ -247,4 +256,11 @@ public sealed class ServerBuildDetector : IServerBuildDetector
 
     private static string NormalizeRootDirectory(string rootDirectory) =>
         string.IsNullOrWhiteSpace(rootDirectory) ? string.Empty : rootDirectory.Trim().Trim('/');
+
+    private static string JoinPath(string left, string right)
+    {
+        var start = NormalizeRootDirectory(left);
+        var end = NormalizeRootDirectory(right);
+        return string.IsNullOrEmpty(start) ? end : string.IsNullOrEmpty(end) ? start : $"{start}/{end}";
+    }
 }
