@@ -534,6 +534,19 @@ host agent. Plan for API churn.)
     teams.
 15. Inline-Dockerfile apps (`/applications/dockerfile`) always tag `:latest`, so they have no commit images and no
     rollback.
+16. **A build pack switch leaves the old build pack's fields behind, and only some of them are harmless.** Read from
+    `ApplicationDeploymentJob.php` and `Models/Application.php` on the `v4.x` branch (2026-12-08, source only, not yet
+    observed on a live instance). `build_command`, `install_command` and `start_command` are read only by the
+    Nixpacks plan (`generate_nixpacks_confs`) and the Railpack paths, so stale values are **ignored** for
+    `build_pack=dockerfile`. DeployAt's config sync now omits all four of these fields for a Dockerfile build (plan
+    item 1.18) and does not need to clear them. `publish_directory` is different: `build_image()` reads it whenever
+    `settings.is_static` is true, **whatever the build pack**. It then wraps the built image in an nginx stage
+    (`COPY --from=<image> /app{publish_directory}`), and `Application` reports port 80 instead of `ports_exposes`.
+    The model's `build_pack` switch cleanup clears only compose fields (leaving compose) and Dockerfile fields
+    (leaving dockerfile). It never clears `is_static`, and the API's PATCH does not either. So an application
+    created with `is_static=true` (DeployAt sets it at creation for the static build pack) and later moved to a
+    Dockerfile still has its Dockerfile image served as static files on port 80. **Not yet handled:** the config
+    sync does not send `is_static: false` for a Dockerfile build.
 
 ---
 

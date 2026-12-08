@@ -27,7 +27,8 @@ public sealed partial class CoolifyProvider
             request.Framework,
             request.OutputDirectory,
             request.BuildCommand,
-            request.ComposeFileLocation);
+            request.ComposeFileLocation,
+            request.BuildContextDirectory);
 
         var body = new Dictionary<string, object?>
         {
@@ -106,24 +107,38 @@ public sealed partial class CoolifyProvider
             return;
         }
 
-        if (!string.IsNullOrWhiteSpace(request.OutputDirectory))
-        {
-            body["publish_directory"] = CoolifyApiSupport.NormalizeDirectoryPath(request.OutputDirectory);
-        }
+        // A Dockerfile build is the whole build: the image's own RUN and CMD lines install, build and
+        // start it. These four describe a Nixpacks build Coolify is not running -- the same mistake
+        // the compose branch above stopped making. A .NET server switched to DeployAt's Dockerfile
+        // was still sent the Nixpacks `dotnet publish ... -o out` it was created with, and an SSR
+        // site its `npm run build` and `.next`, on every deploy. Omitted rather than cleared, because
+        // Coolify's deployment job reads the three commands only for Nixpacks and Railpack, so stale
+        // ones are inert here. publish_directory is the exception: Coolify reads it whenever the
+        // application's is_static setting is on, whatever the build pack (docs/research/coolify-api.md §7.16).
+        var isDockerfileBuild = string.Equals(
+            buildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase);
 
-        if (!string.IsNullOrWhiteSpace(request.BuildCommand))
+        if (!isDockerfileBuild)
         {
-            body["build_command"] = request.BuildCommand;
-        }
+            if (!string.IsNullOrWhiteSpace(request.OutputDirectory))
+            {
+                body["publish_directory"] = CoolifyApiSupport.NormalizeDirectoryPath(request.OutputDirectory);
+            }
 
-        if (!string.IsNullOrWhiteSpace(request.InstallCommand))
-        {
-            body["install_command"] = request.InstallCommand;
-        }
+            if (!string.IsNullOrWhiteSpace(request.BuildCommand))
+            {
+                body["build_command"] = request.BuildCommand;
+            }
 
-        if (!string.IsNullOrWhiteSpace(request.StartCommand))
-        {
-            body["start_command"] = request.StartCommand;
+            if (!string.IsNullOrWhiteSpace(request.InstallCommand))
+            {
+                body["install_command"] = request.InstallCommand;
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.StartCommand))
+            {
+                body["start_command"] = request.StartCommand;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(request.DockerfilePath))

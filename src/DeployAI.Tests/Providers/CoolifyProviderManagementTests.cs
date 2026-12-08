@@ -679,13 +679,37 @@ public class CoolifyProviderManagementTests
     [Fact]
     public async Task UpdateApplicationConfigAsync_IgnoresABuildContextForABuildThatIsNotADockerfile()
     {
-        // The build context belongs to DeployAt's Dockerfile build. A target explicitly put back on
-        // Nixpacks builds from its configured root.
+        // The build context belongs to DeployAt's Dockerfile build. A target on Nixpacks with no
+        // recorded Dockerfile builds from its configured root, whatever stale context it carries.
         var (provider, body) = CaptureConfigSync("app-5");
 
         await provider.UpdateApplicationConfigAsync(
             Credentials,
             "app-5",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "next",
+                RootDirectory: "apps",
+                CoolifyBuildPack: "nixpacks",
+                BuildContextDirectory: "/apps/web"),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        Assert.Equal("nixpacks", document.RootElement.GetProperty("build_pack").GetString());
+        Assert.Equal("/apps", document.RootElement.GetProperty("base_directory").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_AnExplicitNixpacksPack_DoesNotUndoARecordedDockerfileBuild()
+    {
+        // Plan item 1.18. The wizard stores coolifyBuildPack at creation, before any provisioner has
+        // run. A provisioner that later moved the app onto DeployAt's Dockerfile recorded where it
+        // put the build; letting the creation-time "nixpacks" win would send the app straight back
+        // to the build that could not see its environment (D9/D11).
+        var (provider, body) = CaptureConfigSync("app-6");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-6",
             new UpdateProviderApplicationConfigRequest(
                 Framework: "next",
                 RootDirectory: "apps",
@@ -695,8 +719,114 @@ public class CoolifyProviderManagementTests
             CancellationToken.None);
 
         using var document = JsonDocument.Parse(body());
-        Assert.Equal("nixpacks", document.RootElement.GetProperty("build_pack").GetString());
-        Assert.Equal("/apps", document.RootElement.GetProperty("base_directory").GetString());
+        Assert.Equal("dockerfile", document.RootElement.GetProperty("build_pack").GetString());
+        Assert.Equal("/apps/web", document.RootElement.GetProperty("base_directory").GetString());
+        Assert.Equal("/Dockerfile", document.RootElement.GetProperty("dockerfile_location").GetString());
+    }
+
+    [Theory]
+    // A .NET server switched to DeployAt's Dockerfile still carries the Nixpacks publish commands
+    // it was created with.
+    [InlineData("dotnet", null, "dotnet publish -c Release -o out", "dotnet restore", "dotnet out/Api.dll")]
+    // An SSR site carries its npm scripts and output directory.
+    [InlineData("next", ".next", "npm run build", "npm ci", "npm run start")]
+    public async Task UpdateApplicationConfigAsync_ADockerfileBuild_CarriesNoBuildInstallStartOrPublishSettings(
+        string framework, string? outputDirectory, string buildCommand, string installCommand, string startCommand)
+    {
+        // Plan item 1.18. The Dockerfile is the whole build; these four describe a Nixpacks build
+        // Coolify is not running -- the same mistake the compose branch already stopped making.
+        var (provider, body) = CaptureConfigSync("app-df");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-df",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: framework,
+                RootDirectory: "api",
+                OutputDirectory: outputDirectory,
+                BuildCommand: buildCommand,
+                InstallCommand: installCommand,
+                StartCommand: startCommand,
+                DockerfilePath: "/Dockerfile",
+                ExposedPort: "8080",
+                BuildContextDirectory: "/api",
+                HealthCheck: new ApplicationHealthCheck("/api/v1/health", "8080")),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        var root = document.RootElement;
+        Assert.Equal("dockerfile", root.GetProperty("build_pack").GetString());
+        Assert.False(root.TryGetProperty("build_command", out _));
+        Assert.False(root.TryGetProperty("install_command", out _));
+        Assert.False(root.TryGetProperty("start_command", out _));
+        Assert.False(root.TryGetProperty("publish_directory", out _));
+
+        // What the Dockerfile build does need is still sent.
+        Assert.Equal("/Dockerfile", root.GetProperty("dockerfile_location").GetString());
+        Assert.Equal("/api", root.GetProperty("base_directory").GetString());
+        Assert.Equal("8080", root.GetProperty("ports_exposes").GetString());
+        Assert.True(root.GetProperty("health_check_enabled").GetBoolean());
+        Assert.Equal("/api/v1/health", root.GetProperty("health_check_path").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_ANixpacksBuild_StillCarriesItsBuildInstallStartAndPublishSettings()
+    {
+        var (provider, body) = CaptureConfigSync("app-nx");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-nx",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "angular",
+                RootDirectory: "client",
+                OutputDirectory: "dist/client/browser",
+                BuildCommand: "npm run build",
+                InstallCommand: "npm ci",
+                StartCommand: "npx serve dist/client/browser"),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        var root = document.RootElement;
+        Assert.Equal("nixpacks", root.GetProperty("build_pack").GetString());
+        Assert.Equal("npm run build", root.GetProperty("build_command").GetString());
+        Assert.Equal("npm ci", root.GetProperty("install_command").GetString());
+        Assert.Equal("npx serve dist/client/browser", root.GetProperty("start_command").GetString());
+        Assert.Equal("/dist/client/browser", root.GetProperty("publish_directory").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_ACompose_IsUnchangedByTheDockerfileRule()
+    {
+        // Compose wins over an explicit pack and over a recorded Dockerfile build, and carries none of
+        // the single-build fields.
+        var (provider, body) = CaptureConfigSync("app-cmp");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-cmp",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "angular",
+                RootDirectory: "client",
+                OutputDirectory: "dist/client/browser",
+                BuildCommand: "npm run build",
+                InstallCommand: "npm ci",
+                StartCommand: "npm start",
+                DockerfilePath: "/Dockerfile",
+                CoolifyBuildPack: "dockerfile",
+                ComposeFileLocation: "docker-compose.coolify.yml",
+                BuildContextDirectory: "/client"),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        var root = document.RootElement;
+        Assert.Equal("dockercompose", root.GetProperty("build_pack").GetString());
+        Assert.Equal("/", root.GetProperty("base_directory").GetString());
+        Assert.Equal("/docker-compose.coolify.yml", root.GetProperty("docker_compose_location").GetString());
+        foreach (var key in new[] { "build_command", "install_command", "start_command", "publish_directory", "dockerfile_location" })
+        {
+            Assert.False(root.TryGetProperty(key, out _), $"{key} was sent for a compose app.");
+        }
     }
 
     private static (CoolifyProvider Provider, Func<string> Body) CaptureConfigSync(string appUuid)

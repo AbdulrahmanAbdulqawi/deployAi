@@ -285,23 +285,30 @@ internal static class CoolifyApiSupport
     }
 
     /// <summary>
-    /// Field-based form, for a config sync that holds individual settings rather than a create
-    /// request. There is no compose branch here: compose location is not part of an update.
+    /// Field-based form, for the config sync that runs before every deploy. Its precedence differs
+    /// from the create form's in one place: the explicit pack is not first.
     /// </summary>
+    /// <remarks>
+    /// Order: compose location, then a Dockerfile build DeployAt recorded on the target
+    /// (<paramref name="buildContextDirectory"/> and <paramref name="dockerfilePath"/> both set), then
+    /// the explicit pack, then a Dockerfile path or the <c>docker</c> framework, then static, then
+    /// Nixpacks. The explicit pack is the wizard's <c>coolifyBuildPack</c>, derived at creation before
+    /// any provisioner ran. A provisioner that later moved the app onto DeployAt's Dockerfile -- a
+    /// Next.js site whose Nixpacks build could not see its environment, a .NET server -- made its
+    /// decision after that one, and letting the creation-time answer win would undo it on every
+    /// deploy, the same way re-deriving the directory from the configured root undid the recorded
+    /// build context (D9/D11). The create form keeps the explicit pack first: there it is the choice
+    /// being made, and nothing has been recorded yet.
+    /// </remarks>
     internal static string ResolveBuildPack(
         string? coolifyBuildPack,
         string? dockerfilePath,
         string? framework,
         string? outputDirectory,
         string? buildCommand,
-        string? composeFileLocation = null)
+        string? composeFileLocation = null,
+        string? buildContextDirectory = null)
     {
-        if (!string.IsNullOrWhiteSpace(coolifyBuildPack) &&
-            CoolifyBuildPackValues.TryParse(coolifyBuildPack, out var explicitPack))
-        {
-            return CoolifyBuildPackValues.ToApiValue(explicitPack);
-        }
-
         // Same precedence as the create path above, and for the same reason: a compose app's
         // services have their own Dockerfiles and its website half has a framework and a build
         // command, so every rule below would answer confidently and wrongly. This overload had no
@@ -311,6 +318,20 @@ internal static class CoolifyApiSupport
         if (!string.IsNullOrWhiteSpace(composeFileLocation))
         {
             return CoolifyBuildPackValues.DockerCompose;
+        }
+
+        // A recorded DeployAt Dockerfile build. Both halves are required: a build context alone can
+        // be left on a target that no longer has a Dockerfile to build from.
+        if (!string.IsNullOrWhiteSpace(buildContextDirectory) &&
+            !string.IsNullOrWhiteSpace(dockerfilePath))
+        {
+            return CoolifyBuildPackValues.Dockerfile;
+        }
+
+        if (!string.IsNullOrWhiteSpace(coolifyBuildPack) &&
+            CoolifyBuildPackValues.TryParse(coolifyBuildPack, out var explicitPack))
+        {
+            return CoolifyBuildPackValues.ToApiValue(explicitPack);
         }
 
         if (!string.IsNullOrWhiteSpace(dockerfilePath) ||
