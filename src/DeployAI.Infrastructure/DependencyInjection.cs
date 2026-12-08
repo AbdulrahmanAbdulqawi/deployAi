@@ -31,6 +31,9 @@ public static class DependencyInjection
         services.AddSingleton<IJwtTokenService, JwtTokenService>();
         services.AddSingleton<DeployAI.Infrastructure.Email.IEmailSender, DeployAI.Infrastructure.Email.SmtpEmailSender>();
         services.AddHttpClient<IGitHubService, GitHubService>();
+        // The snapshot's reads (SHA pin, one tree call, batched manifest reads). Kept apart from
+        // IGitHubService so the 21 test files that mock that interface are untouched by it.
+        services.AddHttpClient<IGitHubTreeReader, GitHubTreeReader>();
         services.AddHttpClient<IVercelOAuthService, VercelOAuthService>();
         services.AddHttpClient<IRailwayOAuthService, RailwayOAuthService>();
         services.AddSingleton<IFrontendBuildDetector, FrontendBuildDetector>();

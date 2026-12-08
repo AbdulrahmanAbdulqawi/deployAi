@@ -26,8 +26,9 @@ public sealed class ExceptionHandlingMiddleware
         {
             context.Response.StatusCode = ex.ErrorCode switch
             {
-                "unauthorized" or "github_auth_expired" => (int)HttpStatusCode.Unauthorized,
+                "unauthorized" or GitHubErrorCodes.AuthExpired => (int)HttpStatusCode.Unauthorized,
                 "project_not_found" or "not_found" => (int)HttpStatusCode.NotFound,
+                GitHubErrorCodes.RepositoryNotFound or GitHubErrorCodes.TreeNotFound => (int)HttpStatusCode.NotFound,
                 "provider_token_invalid" or "invalid_credential" => (int)HttpStatusCode.BadRequest,
                 "credential_in_use" => (int)HttpStatusCode.Conflict,
                 // Neither of these says the caller did anything wrong, and the default 400 claims
@@ -36,6 +37,10 @@ public sealed class ExceptionHandlingMiddleware
                 // new one cannot quietly fall through to 400 by spelling its code differently.
                 DnsErrorCodes.RateLimited => (int)HttpStatusCode.TooManyRequests,
                 DnsErrorCodes.Unreachable => (int)HttpStatusCode.ServiceUnavailable,
+                // The same reasoning for GitHub: once a throttled 403 stopped reading as access
+                // denied it started arriving here as github_rate_limited, and fell through to 400.
+                GitHubErrorCodes.RateLimited => (int)HttpStatusCode.TooManyRequests,
+                GitHubErrorCodes.Unavailable => (int)HttpStatusCode.ServiceUnavailable,
                 _ => (int)HttpStatusCode.BadRequest
             };
 

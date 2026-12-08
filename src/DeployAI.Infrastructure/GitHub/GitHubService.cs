@@ -3,7 +3,6 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using DeployAI.Core.Exceptions;
 
 namespace DeployAI.Infrastructure.GitHub;
 public sealed record GitHubUserProfile(
@@ -725,52 +724,11 @@ public sealed class GitHubService : IGitHubService
         return path.Trim().Trim('/');
     }
 
-    private static void EnsureGitHubSuccess(HttpResponseMessage response)
-    {
-        if (response.StatusCode == HttpStatusCode.TooManyRequests)
-        {
-            throw new DeployAIException(
-                "github_rate_limited",
-                "GitHub is busy right now. Wait a moment and try again.");
-        }
+    private static void EnsureGitHubSuccess(HttpResponseMessage response) => GitHubErrors.EnsureSuccess(response);
 
-        if (response.StatusCode is HttpStatusCode.BadGateway
-            or HttpStatusCode.ServiceUnavailable
-            or HttpStatusCode.GatewayTimeout)
-        {
-            throw new DeployAIException(
-                "github_unavailable",
-                "We couldn't reach GitHub right now. Try again in a moment.");
-        }
+    private static void EnsureGitHubAuthorized(HttpResponseMessage response) => GitHubErrors.EnsureAuthorized(response);
 
-        EnsureGitHubAuthorized(response);
-
-        if (!response.IsSuccessStatusCode)
-        {
-            throw new DeployAIException(
-                "github_unavailable",
-                "We couldn't reach GitHub right now. Try again in a moment.");
-        }
-    }
-
-    private static void EnsureGitHubAuthorized(HttpResponseMessage response)
-    {
-        if (response.StatusCode == HttpStatusCode.Unauthorized)
-        {
-            throw new DeployAIException(
-                "github_auth_expired",
-                "Your GitHub connection expired. Sign in again.");
-        }
-
-        if (response.StatusCode == HttpStatusCode.Forbidden)
-        {
-            throw new DeployAIException(
-                "github_access_denied",
-                "DeployAt can't access this repository. Check that your GitHub account still has access.");
-        }
-    }
-
-    private static HttpRequestMessage CreateAuthorizedRequest(HttpMethod method, string url, string accessToken)
+    internal static HttpRequestMessage CreateAuthorizedRequest(HttpMethod method, string url, string accessToken)
     {
         var request = new HttpRequestMessage(method, url);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
