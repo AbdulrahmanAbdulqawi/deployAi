@@ -1,4 +1,6 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
@@ -265,6 +267,354 @@ public class SsrWebsiteBuildProvisionerTests
         Assert.Equal(string.Empty, harness.LastConfigSyncBody);
     }
 
+    // ---- Plan item 1.17: the website build takes its app and framework from the detected unit ----
+
+    [Fact]
+    public async Task EnsureAsync_BuildsTheDetectedApp_NotTheDirectoryTheTargetWasConfiguredAt()
+    {
+        // The 0.6 live case: a monorepo whose Next.js app is apps/web, under a website target the scan
+        // configured at apps. The generator had to guess its way down from apps -- a resolver descent
+        // plus a check that the package.json it landed on looked like the configured framework -- and a
+        // wrong guess left the site on Nixpacks with its API URL baked to localhost. Detection already
+        // knows where the app is; the build is handed that, and records it as the build context.
+        var detection = FakeDetection.For(NextUnit("apps/web"));
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None, deployedCommitSha: "abc123");
+
+        Assert.Equal("apps/web", harness.AppDirectory);
+        Assert.Equal("next", harness.Framework);
+        var config = DeployTargetConfig.Parse(target.ConfigJson);
+        Assert.Equal("/apps/web", config.BuildContextDirectory);
+        Assert.Contains("\"base_directory\":\"/apps/web\"", harness.LastConfigSyncBody);
+        // What the user chose is still what they chose.
+        Assert.Equal("apps", config.RootDirectory);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_TakesTheFrameworkFromTheUnit_WhenTheTargetRecordsNone()
+    {
+        // With no framework on the target, SsrFrontendFrameworks.Inlines(null) said no, and a Vite
+        // site that inlines VITE_API_URL stayed on Nixpacks with no build args at all.
+        var detection = FakeDetection.For(ViteUnit("web", output: "web/dist"));
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: null,
+            configJson: """{"role":"website","rootDirectory":"web"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None, deployedCommitSha: "abc123");
+
+        Assert.True(harness.Called, "A Vite unit's build must be generated even when the target names no framework.");
+        Assert.Equal("vite", harness.Framework);
+        Assert.Contains("VITE_API_URL", harness.BuildTimeEnvKeys);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_ANextUnitGetsTheNextJsKeyConvention()
+    {
+        // Detection's slug is "next"; the wiring's own convention was written as "nextjs". Both are
+        // accepted names, and the build must declare the key Next actually inlines.
+        var detection = FakeDetection.For(NextUnit("apps/web"));
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: null,
+            configJson: """{"role":"website","rootDirectory":"apps"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None, deployedCommitSha: "abc123");
+
+        Assert.True(harness.Called);
+        Assert.Contains("NEXT_PUBLIC_API_URL", harness.BuildTimeEnvKeys);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AnInconclusiveDetectionKeepsTheConfiguredDirectory()
+    {
+        // Detection that could not see enough is not an answer to build from; the legacy path, with
+        // the directory the user configured, is.
+        var detection = FakeDetection.Inconclusive(NextUnit("apps/web"));
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "next",
+            configJson: """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None, deployedCommitSha: "abc123");
+
+        Assert.True(harness.Called);
+        Assert.Equal("apps", harness.AppDirectory);
+        Assert.Equal("abc123", harness.ReadRef);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_NoUnitKeepsTheConfiguredDirectory()
+    {
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "next",
+            configJson: """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            detection: FakeDetection.NotRead());
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.True(harness.Called);
+        Assert.Equal("apps", harness.AppDirectory);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AServerUnitIsNotTakenForTheWebsite()
+    {
+        var server = NextUnit("api") with { Role = UnitRole.Server };
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "next",
+            configJson: """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            detection: FakeDetection.For(server));
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.Equal("apps", harness.AppDirectory);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_DetectsAtThePinnedCommit_AndReadsTheAppThere()
+    {
+        // DD-1 for both reads: detection and the generator see the commit Coolify builds.
+        var detection = FakeDetection.For(NextUnit("apps/web"));
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "next",
+            configJson: """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None, deployedCommitSha: "abc123");
+
+        Assert.Equal(["abc123"], detection.Refs);
+        Assert.Equal("abc123", harness.ReadRef);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_DetectsAtTheBranch_WhenTheDeploymentIsNotPinned()
+    {
+        var detection = FakeDetection.For(NextUnit("apps/web"));
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "next",
+            configJson: """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.Equal(["main"], detection.Refs);
+        Assert.Null(harness.ReadRef);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_PassesTheUnitsOutputRelativeToTheApp()
+    {
+        // Detection speaks repo-relative paths (D17); the generator copies the output from inside the
+        // app directory. Handing it web/dist for an app at web would make the image serve
+        // web/web/dist -- an empty root and a blank page.
+        var detection = FakeDetection.For(ViteUnit("web", output: "web/dist"));
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "vite",
+            configJson: """{"role":"website","framework":"vite","rootDirectory":"web"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.Equal("dist", harness.OutputDirectory);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_TheTargetsOwnSettingsWinOverTheUnits()
+    {
+        var detection = FakeDetection.For(ViteUnit("web", output: "web/dist"));
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "react",
+            configJson: """
+                {"role":"website","framework":"react","rootDirectory":"web","outputDirectory":"build",
+                 "buildCommand":"npm run build:prod","installCommand":"npm install"}
+                """,
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.Equal("web", harness.AppDirectory);
+        Assert.Equal("react", harness.Framework);
+        Assert.Equal("build", harness.OutputDirectory);
+        Assert.Equal("npm run build:prod", harness.BuildCommand);
+        Assert.Equal("npm install", harness.InstallCommand);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_UsesTheUnitsCommands_WhenTheTargetHasNone()
+    {
+        var detection = FakeDetection.For(ViteUnit("web", output: "web/dist"));
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "vite",
+            configJson: """{"role":"website","framework":"vite","rootDirectory":"web"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.Equal("npm run build", harness.BuildCommand);
+        Assert.Equal("npm ci", harness.InstallCommand);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_DoesNotHandTheNpmImageAnotherPackageManagersCommand()
+    {
+        // The generated image installs with npm from package.json and package-lock.json alone; a
+        // pnpm install there fails before the build starts. The generator's own npm choice stands.
+        var unit = ViteUnit("web", output: "web/dist");
+        unit = unit with
+        {
+            Build = unit.Build with
+            {
+                InstallCommand = Detected("pnpm install --frozen-lockfile"),
+                BuildCommand = Detected("pnpm run build"),
+            }
+        };
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "vite",
+            configJson: """{"role":"website","framework":"vite","rootDirectory":"web"}""",
+            detection: FakeDetection.For(unit));
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.True(harness.Called);
+        Assert.Null(harness.InstallCommand);
+        Assert.Null(harness.BuildCommand);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_SaysWhenAWorkspaceMemberIsStillBuiltFromItsOwnDirectory()
+    {
+        // A workspace member installs from the workspace root, which the app-directory image never
+        // sees. That build is unchanged here (workspace-context images are later work), but the user
+        // is told, so a missing workspace package in the build log has an explanation beside it.
+        var unit = NextUnit("apps/web");
+        unit = unit with { Build = unit.Build with { BuildContext = Detected("") } };
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            detection: FakeDetection.For(unit));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("apps/web", harness.AppDirectory);
+        Assert.Contains(
+            "apps/web installs from the workspace at the repository root; DeployAt still builds it from apps/web",
+            result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_KeepsTheUnitBindingDetectionStored()
+    {
+        // Detection writes the target's binding; the build-switch record written after it must not put
+        // back the config read before it.
+        var detection = FakeDetection.For(NextUnit("apps/web"), storesBinding: true);
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.Equal("apps/web", DeployTargetConfig.Parse(target.ConfigJson).DetectionUnitPath);
+    }
+
+    private static DetectedValue<string> Detected(string value) =>
+        DetectedValue<string>.Detected(value, 0.9, new Evidence("package.json", "test", "test", EvidenceTiers.OwnManifest));
+
+    private static DeployableUnit NextUnit(string appRoot) => new(
+        appRoot,
+        UnitRole.Website,
+        Detected("next"),
+        Detected("22"),
+        new DetectedBuild(
+            DetectedValue<Builder>.Detected(Builder.OwnedDockerfile, 0.9, new Evidence("package.json", "test", "test", EvidenceTiers.OwnManifest)),
+            Detected(appRoot),
+            Detected(appRoot),
+            Detected("npm ci"),
+            Detected("npm run build"),
+            Detected($"{appRoot}/.next"),
+            DetectedValue<string>.NotApplicable("no Dockerfile")),
+        new DetectedRun(
+            Detected("npm run start"),
+            DetectedValue<int>.Defaulted(3000, "next listens on 3000 by default"),
+            DetectedValue<string>.Defaulted("/", "the site root")),
+        0.9,
+        $"{appRoot}/package.json");
+
+    private static DeployableUnit ViteUnit(string appRoot, string output)
+    {
+        var unit = NextUnit(appRoot);
+        return unit with
+        {
+            Framework = Detected("vite"),
+            Build = unit.Build with { OutputDirectory = Detected(output) },
+            Run = unit.Run with { StartCommand = DetectedValue<string>.NotApplicable("served as files") },
+        };
+    }
+
+    /// <summary>
+    /// <see cref="IDetectionService"/> answering with one unit, recording each ref it was asked at.
+    /// </summary>
+    private sealed class FakeDetection : IDetectionService
+    {
+        private readonly DeployableUnit? _unit;
+        private readonly bool _inconclusive;
+        private readonly bool _storesBinding;
+
+        private FakeDetection(DeployableUnit? unit, bool inconclusive, bool storesBinding)
+        {
+            _unit = unit;
+            _inconclusive = inconclusive;
+            _storesBinding = storesBinding;
+        }
+
+        public List<string> Refs { get; } = [];
+
+        public static FakeDetection For(DeployableUnit unit, bool storesBinding = false) => new(unit, false, storesBinding);
+
+        /// <summary>An inconclusive run that still names a unit, so only the inconclusive flag can refuse it.</summary>
+        public static FakeDetection Inconclusive(DeployableUnit unit) => new(unit, true, false);
+
+        public static FakeDetection NotRead() => new(null, false, false);
+
+        public Task<ProjectDetection> DetectAsync(Project project, string gitRef, CancellationToken ct) =>
+            throw new NotSupportedException("The website build asks for its target's unit.");
+
+        public Task<TargetDetection> DetectForTargetAsync(Project project, DeployTarget target, string gitRef, CancellationToken ct)
+        {
+            Refs.Add(gitRef);
+            if (_unit is null)
+                return Task.FromResult(new TargetDetection(null, null, null, "the repository could not be read in this test", false));
+
+            var result = new DetectionResult(
+                gitRef, 1, [], [], [_unit], [], [], _inconclusive,
+                _inconclusive ? ["the tree listing was cut short"] : []);
+
+            if (_storesBinding)
+            {
+                // What DetectionService does: the binding is written to the entity the caller holds.
+                var config = DeployTargetConfig.Parse(target.ConfigJson);
+                config.DetectionUnitPath = _unit.AppRoot;
+                target.ConfigJson = config.ToJson();
+            }
+
+            return Task.FromResult(new TargetDetection(null, result, _unit, null, _storesBinding));
+        }
+    }
+
     /// <summary>
     /// Mirqab as the wizard's compose plan describes it: the client is what the browser reaches, the
     /// API is a sibling service inside the same compose file.
@@ -293,7 +643,9 @@ public class SsrWebsiteBuildProvisionerTests
 
     private static (SsrWebsiteBuildProvisionerHarness, Project, DeployTarget) Create(
         string[]? storedKeys,
-        string framework)
+        string? framework,
+        string? configJson = null,
+        FakeDetection? detection = null)
     {
         var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -327,7 +679,8 @@ public class SsrWebsiteBuildProvisionerTests
             ProjectId = project.Id,
             ProviderName = "coolify",
             ProviderProjectId = "app-uuid",
-            ConfigJson = $$"""{"role":"website","framework":"{{framework}}","serviceDirectory":"apps/web"}""",
+            ConfigJson = configJson
+                ?? $$"""{"role":"website","framework":"{{framework}}","serviceDirectory":"apps/web"}""",
             CreatedAt = DateTimeOffset.UtcNow
         };
 
@@ -343,13 +696,7 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
                 It.IsAny<string?>()))
-            .Callback((string _, string _, string _, string _, string _, string? _,
-                       IReadOnlyList<string> keys, string? _, string? _, string? _, string? _, CancellationToken _, string? readRef) =>
-            {
-                harness.Called = true;
-                harness.BuildTimeEnvKeys = keys;
-                harness.ReadRef = readRef;
-            })
+            .Callback(harness.Capture)
             .ReturnsAsync((ServerDockerfileResult?)null);
 
         harness.Provisioner = new SsrWebsiteBuildProvisioner(
@@ -358,6 +705,7 @@ public class SsrWebsiteBuildProvisionerTests
             new DeployAI.Providers.Coolify.CoolifyProvider(new HttpClient()),
             Mock.Of<IProviderCredentialTokenService>(),
             encryption.Object,
+            harness.Detection = detection ?? FakeDetection.NotRead(),
             NullLogger<SsrWebsiteBuildProvisioner>.Instance);
 
         return (harness, project, target);
@@ -376,7 +724,8 @@ public class SsrWebsiteBuildProvisionerTests
     /// </remarks>
     private static (SsrWebsiteBuildProvisionerHarness, Project, DeployTarget) CreateSwitchable(
         string? configJson = null,
-        IServerDockerfileProvisioner? realDockerfiles = null)
+        IServerDockerfileProvisioner? realDockerfiles = null,
+        FakeDetection? detection = null)
     {
         var connection = new Microsoft.Data.Sqlite.SqliteConnection("DataSource=:memory:");
         connection.Open();
@@ -445,10 +794,13 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
                 It.IsAny<string?>()))
-            .Callback(() => harness.Called = true)
-            // NodeMajor is what the real generator resolves from package.json (engines, else its
-            // default) -- Mirqab declares no engines, so 22.
-            .ReturnsAsync(new ServerDockerfileResult("client", "/Dockerfile", 3000, DockerfileProvisionOutcome.Updated, NodeMajor: 22));
+            .Callback(harness.Capture)
+            // The build runs where the generator was told the app is, as the real one resolves it
+            // when it finds a package.json there. NodeMajor is what the real generator resolves from
+            // package.json (engines, else its default) -- Mirqab declares no engines, so 22.
+            .ReturnsAsync((string _, string _, string _, string _, string appDirectory, string? _,
+                           IReadOnlyList<string> _, string? _, string? _, string? _, string? _, CancellationToken _, string? _) =>
+                new ServerDockerfileResult(appDirectory, "/Dockerfile", 3000, DockerfileProvisionOutcome.Updated, NodeMajor: 22));
 
         var coolify = new MockHttpMessageHandler();
         coolify.When(HttpMethod.Get, $"{CoolifyUrl}/api/v1/applications/app-uuid/envs")
@@ -487,6 +839,7 @@ public class SsrWebsiteBuildProvisionerTests
             harness.Provider,
             tokens.Object,
             encryption.Object,
+            harness.Detection = detection ?? FakeDetection.NotRead(),
             NullLogger<SsrWebsiteBuildProvisioner>.Instance);
 
         return (harness, project, target);
@@ -497,9 +850,33 @@ public class SsrWebsiteBuildProvisionerTests
     private sealed class SsrWebsiteBuildProvisionerHarness
     {
         public SsrWebsiteBuildProvisioner Provisioner { get; set; } = null!;
+        public FakeDetection Detection { get; set; } = null!;
         public bool Called { get; set; }
         public IReadOnlyList<string> BuildTimeEnvKeys { get; set; } = [];
         public string? ReadRef { get; set; }
+        public string? AppDirectory { get; set; }
+        public string? Framework { get; set; }
+        public string? BuildCommand { get; set; }
+        public string? StartCommand { get; set; }
+        public string? InstallCommand { get; set; }
+        public string? OutputDirectory { get; set; }
+
+        /// <summary>Everything the provisioner handed the Dockerfile generator.</summary>
+        public void Capture(
+            string githubToken, string owner, string repo, string branch, string appDirectory, string? framework,
+            IReadOnlyList<string> keys, string? buildCommand, string? startCommand, string? installCommand,
+            string? outputDirectory, CancellationToken cancellationToken, string? readRef)
+        {
+            Called = true;
+            AppDirectory = appDirectory;
+            Framework = framework;
+            BuildTimeEnvKeys = keys;
+            BuildCommand = buildCommand;
+            StartCommand = startCommand;
+            InstallCommand = installCommand;
+            OutputDirectory = outputDirectory;
+            ReadRef = readRef;
+        }
         public DeployAI.Providers.Coolify.CoolifyProvider Provider { get; set; } = null!;
         public string LastConfigSyncBody { get; set; } = string.Empty;
         public string EnvVarBodies { get; set; } = string.Empty;

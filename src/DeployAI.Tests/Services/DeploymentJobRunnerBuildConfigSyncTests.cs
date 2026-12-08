@@ -620,6 +620,9 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 provider,
                 tokens.Object,
                 encryption.Object,
+                // Its own not-read detection, so a test that binds the server to a detected unit
+                // leaves the website build on its configured folders.
+                NoDetection().Object,
                 NullLogger<SsrWebsiteBuildProvisioner>.Instance);
 
             var hub = new Mock<IHubContext<DeploymentHub>> { DefaultValue = DefaultValue.Mock };

@@ -1,5 +1,7 @@
 using System.Text.Json;
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -50,6 +52,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
     private readonly Providers.Coolify.CoolifyProvider _coolifyProvider;
     private readonly IProviderCredentialTokenService _tokens;
     private readonly IEncryptionService _encryption;
+    private readonly IDetectionService _detection;
     private readonly ILogger<SsrWebsiteBuildProvisioner> _logger;
 
     public SsrWebsiteBuildProvisioner(
@@ -58,6 +61,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         Providers.Coolify.CoolifyProvider coolifyProvider,
         IProviderCredentialTokenService tokens,
         IEncryptionService encryption,
+        IDetectionService detection,
         ILogger<SsrWebsiteBuildProvisioner> logger)
     {
         _db = db;
@@ -65,6 +69,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         _coolifyProvider = coolifyProvider;
         _tokens = tokens;
         _encryption = encryption;
+        _detection = detection;
         _logger = logger;
     }
 
@@ -92,20 +97,31 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             return null;
         }
 
-        if (!SsrFrontendFrameworks.Inlines(config.Framework))
-        {
-            return null;
-        }
-
         var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2 || string.IsNullOrWhiteSpace(websiteTarget.ProviderProjectId))
         {
             return null;
         }
 
+        // Plan item 1.17 (DD-2): where the app is and what it is come from the unit detection bound
+        // this target to, at the commit Coolify builds. A job that already detected pays nothing; the
+        // service memoises per (project, ref).
+        var unit = await DetectWebsiteUnitAsync(
+            project, websiteTarget, deployedCommitSha ?? branch, cancellationToken);
+
+        // Detection may have just stored the target's binding on the entity. Everything written below
+        // is written from this config, so it is read again rather than putting back the one from before.
+        config = DeployTargetConfig.Parse(websiteTarget.ConfigJson);
+        var build = ResolveBuild(config, unit);
+
+        if (!SsrFrontendFrameworks.Inlines(build.Framework))
+        {
+            return null;
+        }
+
         var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
         var githubToken = _encryption.Decrypt(user.GitHubTokenEncrypted);
-        var appDirectory = config.ServiceDirectory ?? config.RootDirectory ?? string.Empty;
+        var appDirectory = build.AppDirectory;
 
         if (string.IsNullOrWhiteSpace(deployedCommitSha))
         {
@@ -123,12 +139,12 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             parts[1],
             branch,
             appDirectory,
-            config.Framework,
-            ResolveBuildTimeEnvKeys(project, config.Framework),
-            config.BuildCommand,
-            config.StartCommand,
-            config.InstallCommand,
-            config.OutputDirectory,
+            build.Framework,
+            ResolveBuildTimeEnvKeys(project, build.Framework),
+            build.BuildCommand,
+            build.StartCommand,
+            build.InstallCommand,
+            build.OutputDirectory,
             cancellationToken,
             readRef: deployedCommitSha);
 
@@ -184,15 +200,179 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         // is a healthy container behind a 502, with nothing in the build log to say why.
         if (provisioned.Outcome == DockerfileProvisionOutcome.UserOwned)
         {
-            return provisioned with
+            provisioned = provisioned with
             {
                 Notice = $"{provisioned.Notice} Traffic is routed to port {config.ExposedPort}; "
                          + "if your image listens elsewhere, add an EXPOSE line with that port."
             };
         }
 
+        if (build.WorkspaceNotice is { } workspaceNotice)
+        {
+            provisioned = provisioned with
+            {
+                Notice = string.IsNullOrWhiteSpace(provisioned.Notice)
+                    ? workspaceNotice
+                    : $"{provisioned.Notice} {workspaceNotice}"
+            };
+        }
+
         return provisioned;
     }
+
+    /// <summary>What the website image is built from, and where each answer came from.</summary>
+    /// <param name="WorkspaceNotice">For a workspace member built from its own directory, the deploy-log
+    /// line saying so; null otherwise.</param>
+    private sealed record WebsiteBuild(
+        string AppDirectory,
+        string? Framework,
+        string? BuildCommand,
+        string? StartCommand,
+        string? InstallCommand,
+        string? OutputDirectory,
+        string? WorkspaceNotice);
+
+    /// <summary>
+    /// The website unit detection bound this target to, or null — with the reason logged once — when
+    /// there is none to build from: the repository could not be read, the run was inconclusive, the
+    /// bound unit is not a website, or its framework is not one detection could stand behind.
+    /// </summary>
+    /// <remarks>
+    /// Advisory like everything around it: a detection that throws leaves the build on the path it
+    /// took before detection existed, rather than costing a deploy that path would have finished.
+    /// </remarks>
+    private async Task<DeployableUnit?> DetectWebsiteUnitAsync(
+        Project project,
+        DeployTarget websiteTarget,
+        string gitRef,
+        CancellationToken cancellationToken)
+    {
+        TargetDetection detection;
+        try
+        {
+            detection = await _detection.DetectForTargetAsync(project, websiteTarget, gitRef, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                ex,
+                "Detection failed for website target {TargetId} at {Ref}; building from the configured directory.",
+                websiteTarget.Id, gitRef);
+            return null;
+        }
+
+        var reason = detection switch
+        {
+            { Result: null } => detection.Reason ?? "the repository could not be read",
+            { Result.IsInconclusive: true } => "detection was inconclusive: "
+                + string.Join("; ", detection.Result.InconclusiveReasons),
+            { Unit: null } => detection.Reason ?? "no detected app is bound to this target",
+            { Unit.Role: not UnitRole.Website } => $"the bound app at '{detection.Unit.AppRoot}' is a {detection.Unit.Role}, not a website",
+            { Unit.Framework.Status: not (DetectionStatus.Detected or DetectionStatus.UserSet) } =>
+                $"the framework of '{detection.Unit.AppRoot}' was not detected ({detection.Unit.Framework.Reason})",
+            _ => null,
+        };
+
+        if (reason is not null)
+        {
+            _logger.LogInformation(
+                "Website target {TargetId} builds from its configured directory at {Ref}: {Reason}.",
+                websiteTarget.Id, gitRef, reason);
+            return null;
+        }
+
+        return detection.Unit;
+    }
+
+    /// <summary>
+    /// The configured value wherever the target has one — it is what the user chose, or what they
+    /// accepted — else the unit's. With no unit, exactly what the target says, as before detection.
+    /// </summary>
+    private static WebsiteBuild ResolveBuild(DeployTargetConfig config, DeployableUnit? unit)
+    {
+        var configuredDirectory = config.ServiceDirectory ?? config.RootDirectory ?? string.Empty;
+        if (unit is null)
+        {
+            return new WebsiteBuild(
+                configuredDirectory,
+                config.Framework,
+                config.BuildCommand,
+                config.StartCommand,
+                config.InstallCommand,
+                config.OutputDirectory,
+                WorkspaceNotice: null);
+        }
+
+        // The app root, not the configured directory. A Next.js app at apps/web under a target the scan
+        // configured at apps was found only by the generator descending from apps and then guessing
+        // whether the package.json it landed on was the configured framework; a wrong guess left the
+        // site on Nixpacks with localhost baked into its bundle. Detection already knows.
+        var appRoot = RepositoryPath.Normalize(unit.AppRoot) ?? unit.AppRoot;
+
+        // Detection's slug ("next") is one of the names SsrFrontendFrameworks and CrossProviderUrlWiring
+        // accept for Next.js alongside "nextjs", so it selects the same NEXT_PUBLIC_* keys unchanged.
+        var framework = string.IsNullOrWhiteSpace(config.Framework) ? unit.Framework.Value : config.Framework;
+
+        // A workspace member's install and build run at the workspace root (turbo/nx filters, a root
+        // lockfile); the image built here sees only the app directory, so the unit's commands would
+        // fail in it. Its build stays what it was, and the deploy log says so.
+        var buildContext = RepositoryPath.Normalize(unit.Build.BuildContext.Value);
+        var isWorkspaceMember = unit.Build.BuildContext.Status != DetectionStatus.Inconclusive
+                                && buildContext is not null
+                                && !string.Equals(buildContext, appRoot, StringComparison.Ordinal);
+
+        return new WebsiteBuild(
+            appRoot,
+            framework,
+            Configured(config.BuildCommand) ?? (isWorkspaceMember ? null : NpmCommand(unit.Build.BuildCommand)),
+            Configured(config.StartCommand) ?? (isWorkspaceMember ? null : NpmCommand(unit.Run.StartCommand)),
+            Configured(config.InstallCommand) ?? (isWorkspaceMember ? null : NpmCommand(unit.Build.InstallCommand)),
+            Configured(config.OutputDirectory) ?? AppRelativeOutput(unit, appRoot),
+            isWorkspaceMember
+                ? $"{appRoot} installs from the workspace at {DisplayPath(buildContext!)}; DeployAt still builds it from {appRoot}."
+                : null);
+    }
+
+    private static string? Configured(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
+
+    /// <summary>
+    /// The unit's command when the generated image can run it. That image installs with npm from
+    /// <c>package.json</c> and <c>package-lock.json</c> alone, so a pnpm, yarn or bun command fails in it
+    /// before the build starts; the generator's own npm default is the one that works there.
+    /// </summary>
+    private static string? NpmCommand(DetectedValue<string> command)
+    {
+        if (command.Status is not (DetectionStatus.Detected or DetectionStatus.UserSet or DetectionStatus.Defaulted)
+            || string.IsNullOrWhiteSpace(command.Value))
+        {
+            return null;
+        }
+
+        var value = command.Value.Trim();
+        return value.StartsWith("npm ", StringComparison.Ordinal) ? value : null;
+    }
+
+    /// <summary>
+    /// The unit's output as the generator reads it: relative to the app directory. Detection's paths
+    /// are repo-relative (D17), so a Vite app at <c>web</c> builds to <c>web/dist</c>; handed over
+    /// unchanged, the image would copy <c>web/web/dist</c> and serve an empty root.
+    /// </summary>
+    private static string? AppRelativeOutput(DeployableUnit unit, string appRoot)
+    {
+        var output = unit.Build.OutputDirectory;
+        if (output.Status is not (DetectionStatus.Detected or DetectionStatus.UserSet or DetectionStatus.Defaulted)
+            || string.IsNullOrWhiteSpace(output.Value))
+        {
+            return null;
+        }
+
+        // An output outside the app cannot be served from an image of the app; leave it to the
+        // generator, which keeps the current build pack when a static site has no output.
+        var relative = RepositoryPath.RelativeTo(output.Value, appRoot);
+        return string.IsNullOrEmpty(relative) ? (relative is null ? null : ".") : relative;
+    }
+
+    private static string DisplayPath(string path) => path.Length == 0 ? "the repository root" : path;
 
     /// <summary>
     /// Tells Coolify which Node major to use if it ever builds this app with Nixpacks.
