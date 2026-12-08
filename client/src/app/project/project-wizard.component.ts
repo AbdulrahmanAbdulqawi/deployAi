@@ -1331,7 +1331,10 @@ export class ProjectWizardComponent implements OnInit {
         if (!this.selectedCoolifyProjectUuid) {
           this.selectedCoolifyProjectUuid = this.pickCoolifyProject(response.projects);
         }
-        if (!this.selectedCoolifyServerUuid && response.servers.length > 0) {
+        // Only when there is exactly one — the same rule the GitHub App below already follows.
+        // Taking servers[0] put the app on whichever machine Coolify listed first, silently: asked
+        // for the Helsinki server, it could land on the box Coolify itself runs on.
+        if (!this.selectedCoolifyServerUuid && response.servers.length === 1) {
           this.selectedCoolifyServerUuid = response.servers[0].id;
         }
         if (!this.selectedCoolifyGithubAppId && response.githubApps.length === 1) {

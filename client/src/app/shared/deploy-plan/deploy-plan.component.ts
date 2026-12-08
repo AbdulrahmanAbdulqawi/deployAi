@@ -75,9 +75,23 @@ export class DeployPlanComponent {
       : [];
   }
 
-  canAccept(): boolean {
-    return !this.deploying && this.activeParts.length > 0 && this.blockingFindings().length === 0;
+  /** The Coolify servers an app could run on. A choice is only asked for when there are two or more. */
+  @Input() servers: { id: string; name: string }[] = [];
+  @Input() selectedServerId = '';
+
+  /** Whether the card is still waiting for the user to say which machine. */
+  needsServerChoice(): boolean {
+    return this.servers.length > 1 && !this.selectedServerId;
   }
+
+  canAccept(): boolean {
+    return !this.deploying &&
+      this.activeParts.length > 0 &&
+      this.blockingFindings().length === 0 &&
+      !this.needsServerChoice();
+  }
+
+  @Output() serverChange = new EventEmitter<string>();
 
   @Output() customDomainChange = new EventEmitter<string>();
   @Output() destinationChange = new EventEmitter<string>();

@@ -126,6 +126,69 @@ describe('DeployPlanComponent', () => {
     expect(text).not.toContain('to set up these files, then come back');
   });
 
+  /**
+   * With two servers the recommended path picked one silently — `servers[0]`, in whatever order
+   * Coolify listed them — and the card never said which. Asked for the Helsinki box, an app could
+   * land on the machine Coolify itself runs on, and nothing on screen would disagree.
+   */
+  describe('when the instance has more than one server', () => {
+    const servers = [
+      { id: 'srv-local', name: 'localhost' },
+      { id: 'srv-hel1', name: 'hetzner-hel1-small' }
+    ];
+
+    beforeEach(() => {
+      fixture.componentRef.setInput('servers', servers);
+    });
+
+    it('asks which server to deploy to', () => {
+      fixture.componentRef.setInput('selectedServerId', '');
+      fixture.detectChanges();
+
+      const options = [...fixture.nativeElement.querySelectorAll('select option')]
+        .map((option: HTMLOptionElement) => option.textContent?.trim());
+      expect(options).toContain('localhost');
+      expect(options).toContain('hetzner-hel1-small');
+    });
+
+    it('refuses to deploy until a server is chosen', () => {
+      fixture.componentRef.setInput('selectedServerId', '');
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.canAccept()).toBeFalse();
+    });
+
+    it('deploys once one is', () => {
+      fixture.componentRef.setInput('selectedServerId', 'srv-hel1');
+      fixture.detectChanges();
+
+      expect(fixture.componentInstance.canAccept()).toBeTrue();
+    });
+
+    it('reports the chosen server to its parent', () => {
+      fixture.componentRef.setInput('selectedServerId', '');
+      fixture.detectChanges();
+
+      const emitted: string[] = [];
+      fixture.componentInstance.serverChange.subscribe(id => emitted.push(id));
+      const select: HTMLSelectElement = fixture.nativeElement.querySelector('select[aria-label="Server"]');
+      select.value = select.options[2].value;
+      select.dispatchEvent(new Event('change'));
+
+      expect(emitted).toEqual(['srv-hel1']);
+    });
+  });
+
+  /** One server is not a choice, and asking would be a question with one answer. */
+  it('does not ask about the server when there is only one', () => {
+    fixture.componentRef.setInput('servers', [{ id: 'srv-local', name: 'localhost' }]);
+    fixture.componentRef.setInput('selectedServerId', 'srv-local');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('select[aria-label="Server"]')).toBeNull();
+    expect(fixture.componentInstance.canAccept()).toBeTrue();
+  });
+
   it('reports the typed project name to its parent', () => {
     fixture.componentRef.setInput('destinations', [
       { id: 'proj-a', name: 'alpha' },

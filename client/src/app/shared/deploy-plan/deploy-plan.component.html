@@ -110,6 +110,31 @@
     }
 
     <!--
+      With two servers the recommended path used to pick servers[0] — whichever Coolify listed
+      first — and say nothing. Asked for one machine, an app could land on another. One server is
+      not a choice, so the question only appears when there is a real one to make.
+    -->
+    @if (servers.length > 1) {
+      <div class="plan-card__config">
+        <div class="plan-card__config-header">
+          <span class="u-label-caps">Server</span>
+        </div>
+        <label class="plan-card__destination">
+          <select
+            aria-label="Server"
+            [ngModel]="selectedServerId"
+            (ngModelChange)="serverChange.emit($event)">
+            <option value="">Choose…</option>
+            @for (server of servers; track server.id) {
+              <option [value]="server.id">{{ server.name }}</option>
+            }
+          </select>
+        </label>
+        <p class="plan-card__hint">The machine your app runs on. Your Coolify instance has more than one.</p>
+      </div>
+    }
+
+    <!--
       Without a domain, Coolify autogenerates one at the application level — which for a compose
       resource attaches to no service, so the proxy answers 404 and the deployment looks broken
       despite both containers running.
