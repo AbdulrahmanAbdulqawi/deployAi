@@ -45,7 +45,8 @@ public class GraphComposeFileGeneratorTests
                 [new AngularAdapter(), new ViteAdapter(), new DotnetAdapter(), new NodeExpressAdapter()]),
             new TemplateDeploymentFileGenerator(
                 new DeploymentFileScaffolder(resolver),
-                new DeploymentSetupFileFetcher(gitHub.Object)));
+                new DeploymentSetupFileFetcher(gitHub.Object)),
+            gitHub.Object);
     }
 
     private static Mock<IGitHubService> Repository(

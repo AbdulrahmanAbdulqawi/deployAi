@@ -33,16 +33,19 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
     private readonly IComposeSignalsReader _signalsReader;
     private readonly IFrameworkAdapterFactory _adapters;
     private readonly TemplateDeploymentFileGenerator _templates;
+    private readonly IGitHubService _gitHub;
     private readonly ComposeGenerator _compose = new();
 
     public GraphComposeFileGenerator(
         IComposeSignalsReader signalsReader,
         IFrameworkAdapterFactory adapters,
-        TemplateDeploymentFileGenerator templates)
+        TemplateDeploymentFileGenerator templates,
+        IGitHubService gitHub)
     {
         _signalsReader = signalsReader;
         _adapters = adapters;
         _templates = templates;
+        _gitHub = gitHub;
     }
 
     public async Task<IReadOnlyList<GeneratedDeploymentFile>> GenerateMissingFilesAsync(
@@ -81,7 +84,15 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
                 + "so there is nothing to work out what to build there. Check the directories on the plan.");
         }
 
-        var graph = SingleOriginGraphBuilder.Build(website, server, signals.SignalsByDirectory, _adapters.All);
+        var programCs = await ReadServerProgramAsync(githubAccessToken, owner, repo, gitRef, server, cancellationToken);
+        var hubs = RealtimeEndpoints.Read(programCs);
+        if (hubs.Count > 0)
+        {
+            await ReportAsync(reportActivity,
+                $"The API serves real-time endpoints at {string.Join(", ", hubs)}; routing them through the proxy with WebSocket upgrade.");
+        }
+
+        var graph = SingleOriginGraphBuilder.Build(website, server, signals.SignalsByDirectory, _adapters.All, hubs);
 
         if (!SingleOriginTransform.CanApply(graph))
         {
@@ -134,6 +145,47 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
                + $"what the repository shows: {string.Join("; ", found)}. Point the plan at the directories "
                + "that hold the site and the API, or add a Dockerfile to each.";
     }
+
+    /// <summary>
+    /// The API's Program.cs, where it maps its own hubs. Tried under the source directory both as a
+    /// repository path and as a path beneath the build root, because plans record it both ways:
+    /// Mirqab's says <c>src/Mirqab.Api</c> from the repository root, DeployAt's own says
+    /// <c>DeployAI.Api</c> beneath <c>src</c>. Absent is not an error — an API with no hubs is the
+    /// ordinary case, and the proxy it gets is the one it always got.
+    /// </summary>
+    private async Task<string?> ReadServerProgramAsync(
+        string token,
+        string owner,
+        string repo,
+        string gitRef,
+        DeploymentPlanPart server,
+        CancellationToken cancellationToken)
+    {
+        var root = (server.RootDirectory ?? string.Empty).Trim().Trim('/');
+        var service = (server.ServiceDirectory ?? string.Empty).Trim().Trim('/');
+
+        var candidates = new[]
+            {
+                Join(Join(root, service), "Program.cs"),
+                Join(service, "Program.cs"),
+                Join(root, "Program.cs")
+            }
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var path in candidates)
+        {
+            var content = await _gitHub.GetFileContentAsync(token, owner, repo, path, gitRef, cancellationToken);
+            if (!string.IsNullOrWhiteSpace(content))
+            {
+                return content;
+            }
+        }
+
+        return null;
+    }
+
+    private static string Join(string left, string right) =>
+        string.IsNullOrEmpty(left) ? right : string.IsNullOrEmpty(right) ? left : $"{left}/{right}";
 
     private static string Describe(string directory) =>
         string.IsNullOrEmpty(directory) ? "the repository root" : $"`{directory}`";
