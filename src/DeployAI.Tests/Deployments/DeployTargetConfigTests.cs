@@ -214,6 +214,52 @@ public class DeployTargetConfigTests
     }
 
     [Fact]
+    public void DetectionUnitPath_RoundTrips_AndTheRepositoryRootStaysDistinctFromUnbound()
+    {
+        var bound = DeployTargetConfig.Parse("""{"role":"website","rootDirectory":"apps","detectionUnitPath":"apps/web"}""");
+        var atRoot = DeployTargetConfig.Parse("""{"role":"website","detectionUnitPath":""}""");
+        var unbound = DeployTargetConfig.Parse("""{"role":"website"}""");
+
+        Assert.Equal("apps/web", bound.DetectionUnitPath);
+        Assert.Equal("apps/web", StoredString(bound.ToJson(), "detectionUnitPath"));
+        Assert.Equal("apps/web", DeployTargetConfig.Parse(bound.ToJson()).DetectionUnitPath);
+
+        // "" is the repository root in detection's path form; null is "not bound yet".
+        Assert.Equal(string.Empty, DeployTargetConfig.Parse(atRoot.ToJson()).DetectionUnitPath);
+        Assert.Null(DeployTargetConfig.Parse(unbound.ToJson()).DetectionUnitPath);
+    }
+
+    [Theory]
+    [InlineData("""{"rootDirectory":"web"}""")]
+    [InlineData("""{"serviceDirectory":"src/Other"}""")]
+    public void MergeUpdate_MovingTheAppDropsTheBoundDetectionUnit(string update)
+    {
+        // The binding was made for the app where it was. Kept after the user points the target
+        // somewhere else, the stored path would outrank their choice and the next deploy would keep
+        // reading the old unit's build and run settings.
+        var stored = DeployTargetConfig.Parse(
+            """{"role":"server","rootDirectory":"apps","serviceDirectory":"apps/api","detectionUnitPath":"apps/api"}""");
+
+        var merged = stored.MergeUpdate(update);
+
+        Assert.Null(merged.DetectionUnitPath);
+    }
+
+    [Theory]
+    [InlineData("""{"rootDirectory":"apps","buildCommand":"npm run build"}""")]
+    [InlineData("""{"rootDirectory":"/apps/","serviceDirectory":"apps/api"}""")]
+    [InlineData("""{"dockerfilePath":"docker/api.Dockerfile"}""")]
+    public void MergeUpdate_KeepsTheBoundDetectionUnitWhenTheAppHasNotMoved(string update)
+    {
+        var stored = DeployTargetConfig.Parse(
+            """{"role":"server","rootDirectory":"apps","serviceDirectory":"apps/api","detectionUnitPath":"apps/api"}""");
+
+        var merged = stored.MergeUpdate(update);
+
+        Assert.Equal("apps/api", merged.DetectionUnitPath);
+    }
+
+    [Fact]
     public void RecordDockerfileBuild_StoresWhereTheBuildRunsWithoutMovingTheConfiguredRoot()
     {
         // DD-3: the build context is its own field. The configured root is still what the user

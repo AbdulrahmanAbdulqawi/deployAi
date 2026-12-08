@@ -66,6 +66,11 @@ builder.Services.AddDeploymentProviders();
 builder.Services.AddScoped<IRepositorySnapshotStore, EfRepositorySnapshotStore>();
 builder.Services.Replace(ServiceDescriptor.Scoped<IRepositorySnapshotSource, CachingRepositorySnapshotSource>());
 
+// The one entry point deploy-time consumers call for detection. Scoped because it memoises per
+// (project, ref) for one Hangfire job, so the orchestrator and the SSR provisioner detect once.
+// It needs an IDetectionPipeline, which the pipeline's own change (plan item 1.13) registers.
+builder.Services.AddScoped<IDetectionService, DetectionService>();
+
 builder.Services.AddSingleton<IOAuthStateStore, InMemoryOAuthStateStore>();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddScoped<IProviderCredentialTokenService, ProviderCredentialTokenService>();

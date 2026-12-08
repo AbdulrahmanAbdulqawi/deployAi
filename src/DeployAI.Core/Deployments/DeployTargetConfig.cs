@@ -63,6 +63,22 @@ public sealed class DeployTargetConfig
     public string? BuildContextDirectory { get; set; }
 
     /// <summary>
+    /// The app root of the detected unit this target deploys, in detection's path form
+    /// (<c>Detection.RepositoryPath</c>): <c>""</c> is the repository root, <c>null</c> means the
+    /// target has not been bound yet.
+    /// </summary>
+    /// <remarks>
+    /// Where an app lives had two or three independent answers, re-derived at deploy time by each
+    /// reader and never persisted (<c>docs/research/deployat-current-detection.md</c> §3), so the
+    /// orchestrator, the SSR provisioner and the config sync could each settle on a different
+    /// directory within one deploy. Binding is recorded once and read by all of them. It is cleared
+    /// when the user moves the target, like <see cref="BuildContextDirectory"/>, and rebound on the
+    /// next deploy.
+    /// </remarks>
+    [JsonPropertyName("detectionUnitPath")]
+    public string? DetectionUnitPath { get; set; }
+
+    /// <summary>
     /// The compose file this target deploys, set only when the whole app is one Docker Compose
     /// resource rather than one application per role.
     /// </summary>
@@ -300,6 +316,16 @@ public sealed class DeployTargetConfig
              MovedBy(update, "dockerfilePath", DockerfilePath)))
         {
             stored.Remove("buildContextDirectory");
+        }
+
+        // The detected unit was bound for the app where it was, and it outranks the root when the next
+        // deploy binds again; kept after a move, it would keep the old unit's build and run settings
+        // under the user's new choice. A different Dockerfile does not move the app, so it keeps it.
+        if (!update.Any(kvp => string.Equals(kvp.Key, "detectionUnitPath", StringComparison.OrdinalIgnoreCase)) &&
+            (MovedBy(update, "rootDirectory", RootDirectory) ||
+             MovedBy(update, "serviceDirectory", ServiceDirectory)))
+        {
+            stored.Remove("detectionUnitPath");
         }
 
         return Deserialize(stored);
