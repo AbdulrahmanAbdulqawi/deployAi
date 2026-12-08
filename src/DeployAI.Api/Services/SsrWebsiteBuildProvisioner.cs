@@ -32,7 +32,15 @@ public interface ISsrWebsiteBuildProvisioner
 {
     /// <returns>The Dockerfile build the application was switched to, or null when it was left on
     /// its current build pack.</returns>
-    Task<ServerDockerfileResult?> EnsureAsync(Project project, DeployTarget websiteTarget, string branch, CancellationToken cancellationToken);
+    /// <param name="deployedCommitSha">The commit the deployment is pinned to. The app is read there
+    /// (DD-1), since that is what Coolify builds; the Dockerfile is still written to
+    /// <paramref name="branch"/>. Null reads at the branch head.</param>
+    Task<ServerDockerfileResult?> EnsureAsync(
+        Project project,
+        DeployTarget websiteTarget,
+        string branch,
+        CancellationToken cancellationToken,
+        string? deployedCommitSha = null);
 }
 
 public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
@@ -64,7 +72,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         Project project,
         DeployTarget websiteTarget,
         string branch,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? deployedCommitSha = null)
     {
         var config = DeployTargetConfig.Parse(websiteTarget.ConfigJson);
 
@@ -98,6 +107,16 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         var githubToken = _encryption.Decrypt(user.GitHubTokenEncrypted);
         var appDirectory = config.ServiceDirectory ?? config.RootDirectory ?? string.Empty;
 
+        if (string.IsNullOrWhiteSpace(deployedCommitSha))
+        {
+            // The deploy log already says this deploy is not pinned; this is for whoever reads the
+            // server log and wonders why the Dockerfile matches a newer package.json than was built.
+            _logger.LogWarning(
+                "Website target {TargetId} has no pinned commit; reading its app at the head of {Branch}.",
+                websiteTarget.Id,
+                branch);
+        }
+
         var provisioned = await _dockerfileProvisioner.EnsureSsrWebsiteDockerfileAsync(
             githubToken,
             parts[0],
@@ -110,7 +129,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             config.StartCommand,
             config.InstallCommand,
             config.OutputDirectory,
-            cancellationToken);
+            cancellationToken,
+            readRef: deployedCommitSha);
 
         if (provisioned is null)
         {

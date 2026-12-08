@@ -37,6 +37,31 @@ public class SsrWebsiteBuildProvisionerTests
     }
 
     [Fact]
+    public async Task EnsureAsync_ReadsTheAppAtTheCommitTheDeploymentIsPinnedTo()
+    {
+        // DD-1. Coolify builds the deployment's pinned commit; the package.json the Dockerfile is
+        // generated from was read at branch HEAD, which can be ahead of it -- a Dockerfile for code
+        // the build never sees.
+        var (harness, project, target) = Create(storedKeys: null, framework: "next");
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None, deployedCommitSha: "abc123");
+
+        Assert.True(harness.Called, "The Dockerfile generator was never reached.");
+        Assert.Equal("abc123", harness.ReadRef);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_ReadsAtTheBranch_WhenTheDeploymentIsNotPinned()
+    {
+        var (harness, project, target) = Create(storedKeys: null, framework: "next");
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.True(harness.Called, "The Dockerfile generator was never reached.");
+        Assert.Null(harness.ReadRef);
+    }
+
+    [Fact]
     public async Task EnsureAsync_KeepsTheProjectsOwnKeysAlongsideTheDerivedOne()
     {
         // A union, not a replacement: a public value the user set themselves has to reach the build
@@ -316,12 +341,14 @@ public class SsrWebsiteBuildProvisionerTests
         dockerfiles.Setup(d => d.EnsureSsrWebsiteDockerfileAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<string?>()))
             .Callback((string _, string _, string _, string _, string _, string? _,
-                       IReadOnlyList<string> keys, string? _, string? _, string? _, string? _, CancellationToken _) =>
+                       IReadOnlyList<string> keys, string? _, string? _, string? _, string? _, CancellationToken _, string? readRef) =>
             {
                 harness.Called = true;
                 harness.BuildTimeEnvKeys = keys;
+                harness.ReadRef = readRef;
             })
             .ReturnsAsync((ServerDockerfileResult?)null);
 
@@ -416,7 +443,8 @@ public class SsrWebsiteBuildProvisionerTests
         dockerfiles.Setup(d => d.EnsureSsrWebsiteDockerfileAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<string?>()))
             .Callback(() => harness.Called = true)
             // NodeMajor is what the real generator resolves from package.json (engines, else its
             // default) -- Mirqab declares no engines, so 22.
@@ -471,6 +499,7 @@ public class SsrWebsiteBuildProvisionerTests
         public SsrWebsiteBuildProvisioner Provisioner { get; set; } = null!;
         public bool Called { get; set; }
         public IReadOnlyList<string> BuildTimeEnvKeys { get; set; } = [];
+        public string? ReadRef { get; set; }
         public DeployAI.Providers.Coolify.CoolifyProvider Provider { get; set; } = null!;
         public string LastConfigSyncBody { get; set; } = string.Empty;
         public string EnvVarBodies { get; set; } = string.Empty;

@@ -50,9 +50,9 @@ Remaining for a later run: Phase 1 after these nine items (next run, roughly in 
 - Snapshot retention: the sweep prunes repository_snapshots by LastUsedAt.
 - Tarball escalation for source-wide scans (env-var usage) with a size cap.
 - Phase 0 leftovers not folded in here:
-  - On the server deploy path, a user Dockerfile's EXPOSE port is not recorded when the scan set DockerfilePath (DeploymentOrchestrator.RecordServerDockerfileBuildAsync returns early).
   - The config sync still sends build/install/start commands with a Dockerfile build pack.
   - The wizard's coolifyBuildPack is stored but never sent (the sync passes CoolifyBuildPack: null).
+  - A server whose Dockerfile path the scan recorded (root build context, `api/Dockerfile`) still runs the .NET provisioner against `<rootDirectory>/Dockerfile`: with no file there it commits a generated root Dockerfile that Coolify never builds, and re-pins the deploy to that commit. Found in the 1.15 review; the port is now read from the scan's file, but the stray write is not stopped.
 - Live checks belonging to this run:
   - Item 1.2: a GraphQL batch read with a real user OAuth token on a private repo, and the real rate-limit headers.
   - Nothing in these items needs Coolify or Hetzner.

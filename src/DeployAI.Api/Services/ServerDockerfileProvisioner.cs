@@ -42,6 +42,11 @@ public interface IServerDockerfileProvisioner
     /// <param name="framework">What the target is configured as. Used only to confirm a package.json
     /// found somewhere other than the configured directory really belongs to this website — a repo
     /// root holding both a backend and a frontend must not have its API's manifest picked up.</param>
+    /// <param name="readRef">The commit the deploy is pinned to, when there is one. The layout, the
+    /// package.json and the lockfile the Dockerfile is generated from are read there rather than at
+    /// <paramref name="branch"/>'s HEAD, which can be ahead of what Coolify builds. Who owns the
+    /// existing Dockerfile, and the write, stay on <paramref name="branch"/>: that is where the commit
+    /// lands. Null reads at <paramref name="branch"/>.</param>
     Task<ServerDockerfileResult?> EnsureSsrWebsiteDockerfileAsync(
         string githubToken,
         string owner,
@@ -54,7 +59,8 @@ public interface IServerDockerfileProvisioner
         string? startCommand,
         string? installCommand,
         string? outputDirectory,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? readRef = null);
 }
 
 /// <summary>The build directory (Coolify base directory) and the Dockerfile path relative to it.</summary>
@@ -74,6 +80,12 @@ public interface IServerDockerfileProvisioner
 /// <param name="HealthEndpoint">Why <paramref name="HealthCheckPath"/> is or is not set.</param>
 /// <param name="HealthEndpointDetail">For <see cref="HealthEndpointStatus.NotServedToTheCheck"/>, what
 /// would refuse the check, in words for the deploy log.</param>
+/// <param name="DeclaredPort">For a user's own Dockerfile, the port it EXPOSEs at the commit the
+/// deploy builds; null when DeployAt wrote the file, or when no EXPOSE could be read. It is the port of
+/// <c>&lt;BaseDirectory&gt;/Dockerfile</c> -- the file this provisioner judges -- which is not the
+/// file a Dockerfile path the scan recorded elsewhere points at. <paramref name="ExposedPort"/> cannot say this on
+/// its own: with no EXPOSE it falls back to the generator's port, and a caller that already has a
+/// port must not overwrite it with that guess.</param>
 public sealed record ServerDockerfileResult(
     string BaseDirectory,
     string DockerfileLocation,
@@ -84,7 +96,8 @@ public sealed record ServerDockerfileResult(
     string? CommitSha = null,
     string? HealthCheckPath = null,
     HealthEndpointStatus HealthEndpoint = HealthEndpointStatus.NotChecked,
-    string? HealthEndpointDetail = null);
+    string? HealthEndpointDetail = null,
+    int? DeclaredPort = null);
 
 /// <summary>What DeployAt learned about a path the built app answers its health check on.</summary>
 /// <remarks>
@@ -206,7 +219,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             DotnetServerDockerfile.ContainerPort,
             nodeMajor: null,
             purpose: "for Coolify deployment",
-            cancellationToken);
+            cancellationToken,
+            builtRef: deployedCommitSha);
 
         // Only DeployAt's image is known to carry curl for the check; a user's image may have none.
         if (result.Outcome == DockerfileProvisionOutcome.UserOwned)
@@ -336,9 +350,15 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         string? startCommand,
         string? installCommand,
         string? outputDirectory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? readRef = null)
     {
         var configured = Normalize(appDirectory);
+
+        // What the app is made of is read where the deploy builds: the pinned commit, not branch
+        // HEAD. A push between trigger and build moved HEAD ahead, and the Dockerfile was generated
+        // from a package.json (its Node engine, its lockfile, its start script) the build never saw.
+        var sourceRef = string.IsNullOrWhiteSpace(readRef) ? branch : readRef;
 
         // The same resolver the server side uses. This read only the configured directory, so a
         // frontend one level down -- a repo whose website target points at "apps" and whose Next.js
@@ -346,7 +366,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         // Nixpacks. That is precisely the failure this generator exists to prevent, arriving through
         // the scan instead of the generator.
         var layout = await _layoutResolver.ResolveAsync(
-            githubToken, owner, repo, branch, configured, cancellationToken);
+            githubToken, owner, repo, sourceRef, configured, cancellationToken);
 
         if (layout.IsInconclusive)
         {
@@ -355,7 +375,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             _logger.LogWarning(
                 "Could not read {Owner}/{Repo}@{Branch} under '{Directory}', so the website stays on "
                 + "its current build pack; whether it needs a generated Dockerfile is unknown.",
-                owner, repo, branch, configured);
+                owner, repo, sourceRef, configured);
             return null;
         }
 
@@ -363,7 +383,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         var appDir = layout.ProjectDirectory;
         var packageJsonPath = string.IsNullOrEmpty(appDir) ? "package.json" : $"{appDir}/package.json";
         var packageJson = await _gitHubService.GetFileContentAsync(
-            githubToken, owner, repo, packageJsonPath, branch, cancellationToken);
+            githubToken, owner, repo, packageJsonPath, sourceRef, cancellationToken);
         if (string.IsNullOrWhiteSpace(packageJson))
         {
             // Not a Node app. Correct to do nothing, and worth saying where it looked -- "no
@@ -372,7 +392,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
                 "No package.json under [{SearchPath}] in {Owner}/{Repo}@{Branch}; "
                 + "leaving the website on its current build pack.",
                 string.Join(", ", layout.SearchPath.Select(p => string.IsNullOrEmpty(p) ? "<repo root>" : p)),
-                owner, repo, branch);
+                owner, repo, sourceRef);
             return null;
         }
 
@@ -393,7 +413,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
 
         var lockPath = string.IsNullOrEmpty(appDir) ? "package-lock.json" : $"{appDir}/package-lock.json";
         var hasLockfile = !string.IsNullOrWhiteSpace(await _gitHubService.GetFileContentAsync(
-            githubToken, owner, repo, lockPath, branch, cancellationToken));
+            githubToken, owner, repo, lockPath, sourceRef, cancellationToken));
 
         // An app that builds to files needs somewhere to serve them from. Without a known output
         // directory the generated image would serve an empty root, so leave the build pack alone and
@@ -403,7 +423,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             _logger.LogInformation(
                 "{Owner}/{Repo}@{Branch} builds to static files but has no configured output "
                 + "directory, so it keeps its current build pack.",
-                owner, repo, branch);
+                owner, repo, sourceRef);
             return null;
         }
 
@@ -426,7 +446,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             SsrFrontendDockerfile.ContainerPort,
             SsrFrontendDockerfile.ResolveNodeMajorOrDefault(packageJson),
             purpose: "for the website build",
-            cancellationToken);
+            cancellationToken,
+            builtRef: sourceRef);
 
         // The site root: the static image serves index.html there and a server-rendered app renders
         // or redirects it, and Coolify passes 2xx and 3xx. Both runtime stages are alpine, whose busybox
@@ -434,6 +455,32 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         return result.Outcome == DockerfileProvisionOutcome.UserOwned
             ? result
             : result with { HealthCheckPath = "/", HealthEndpoint = HealthEndpointStatus.Found };
+    }
+
+    /// <summary>
+    /// The user's Dockerfile as the commit the deploy builds holds it; the branch's copy when the
+    /// deploy is not pinned, or when that commit has no user Dockerfile there to read.
+    /// </summary>
+    private async Task<string?> UserDockerfileAtBuiltRefAsync(
+        string githubToken,
+        string owner,
+        string repo,
+        string dockerfilePath,
+        string branch,
+        string? builtRef,
+        string? atBranch,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(builtRef) || string.Equals(builtRef, branch, StringComparison.Ordinal))
+        {
+            return atBranch;
+        }
+
+        var atBuild = await _gitHubService.GetFileMetadataAsync(
+            githubToken, owner, repo, dockerfilePath, builtRef, cancellationToken);
+        return GeneratedDockerfile.Classify(atBuild?.Content) == DockerfileOwnership.User
+            ? atBuild!.Content
+            : atBranch;
     }
 
     /// <summary>
@@ -447,7 +494,13 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
     /// commit was all the user had to find out why their build changed. Ownership is decided by the
     /// marker the generators write (<see cref="GeneratedDockerfile.Classify"/>), never by comparing
     /// content.
+    /// <para>
+    /// A user's file is never written, so the deploy is not re-pinned and builds
+    /// <paramref name="builtRef"/>; the port it EXPOSEs is read there. Branch HEAD can carry a port
+    /// that commit does not, and routing to it is a healthy container behind a 502.
+    /// </para>
     /// </remarks>
+    /// <param name="builtRef">The commit the deploy builds when it is pinned; null when it is not.</param>
     private async Task<ServerDockerfileResult> WriteUnlessUserOwnedAsync(
         string githubToken,
         string owner,
@@ -458,7 +511,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         int generatedPort,
         int? nodeMajor,
         string purpose,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? builtRef = null)
     {
         var dockerfilePath = string.IsNullOrEmpty(buildDirectory) ? "Dockerfile" : $"{buildDirectory}/Dockerfile";
         var existing = await _gitHubService.GetFileMetadataAsync(
@@ -473,7 +527,10 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             // With no readable EXPOSE the generator's port is the best guess there is, and the
             // caller that applies the port says so to the user; this notice does not, because not
             // every caller applies it.
-            var port = GeneratedDockerfile.ResolveExposedPort(existing!.Content) ?? generatedPort;
+            var declaredPort = GeneratedDockerfile.ResolveExposedPort(
+                await UserDockerfileAtBuiltRefAsync(
+                    githubToken, owner, repo, dockerfilePath, branch, builtRef, existing!.Content, cancellationToken));
+            var port = declaredPort ?? generatedPort;
             var notice =
                 $"Using your Dockerfile at {dockerfilePath}; DeployAt did not change it. "
                 + "To have DeployAt generate and maintain it instead, delete the file.";
@@ -483,7 +540,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
                 dockerfilePath, owner, repo, branch, port);
 
             return new ServerDockerfileResult(
-                buildDirectory, "/Dockerfile", port, DockerfileProvisionOutcome.UserOwned, nodeMajor, notice);
+                buildDirectory, "/Dockerfile", port, DockerfileProvisionOutcome.UserOwned, nodeMajor, notice,
+                DeclaredPort: declaredPort);
         }
 
         // Every generator emits the marker itself; this only guarantees nothing this method writes

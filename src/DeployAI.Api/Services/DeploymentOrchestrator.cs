@@ -1,5 +1,6 @@
 using DeployAI.Api.Hubs;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
@@ -471,11 +472,15 @@ public sealed class DeploymentJobRunner
                 // this can't be arranged, deploy on the existing build pack rather than failing.
                 try
                 {
+                    // Read at the commit this deploy builds (DD-1). Branch HEAD can be ahead of it,
+                    // and a Dockerfile generated from a newer package.json than the build checks out
+                    // installs and starts something the commit does not have.
                     var websiteBuild = await _ssrWebsiteBuildProvisioner.EnsureAsync(
                         project,
                         deployTarget,
                         deployment.Branch,
-                        cancellationToken);
+                        cancellationToken,
+                        deployment.GitCommitSha);
                     DetachDeployTargetChanges();
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
                     dockerfileBuild = websiteBuild;
@@ -515,10 +520,28 @@ public sealed class DeploymentJobRunner
                     // below is pinned to a commit, so it must be the one holding this Dockerfile.
                     await RecordDeploymentCommitAsync(deployment, serverBuild?.CommitSha, cancellationToken);
 
-                    if (await RecordServerDockerfileBuildAsync(project, deployTarget, serverBuild, cancellationToken))
+                    // After the re-pin above: the commit Coolify builds is the one a scan-chosen
+                    // Dockerfile's port is read at.
+                    var recorded = await RecordServerDockerfileBuildAsync(
+                        project,
+                        deployTarget,
+                        serverBuild,
+                        deployment.GitCommitSha ?? deployment.Branch,
+                        cancellationToken);
+                    if (recorded.Wrote)
                     {
                         DetachDeployTargetChanges();
                         targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+                    }
+
+                    if (recorded.LogLine is { } portLine)
+                    {
+                        await PersistAndBroadcastLogAsync(
+                            target,
+                            deployment.Id,
+                            await NextSequenceAsync(target.Id, cancellationToken),
+                            portLine,
+                            cancellationToken);
                     }
                 }
                 catch (Exception buildEx) when (buildEx is not OperationCanceledException)
@@ -1059,33 +1082,137 @@ public sealed class DeploymentJobRunner
     /// (it carries a build context). A Dockerfile path the scan found is the user's choice and is not
     /// replaced by the location of a file the provisioner wrote elsewhere.
     /// </para>
+    /// <para>
+    /// Except for the port: see <see cref="RecordScanChosenDockerfilePortAsync"/>.
+    /// </para>
     /// </remarks>
-    private async Task<bool> RecordServerDockerfileBuildAsync(
+    /// <param name="buildRef">The commit this deploy builds (the branch when it is not pinned).</param>
+    /// <returns>Whether the target was written, and a line for the deploy log about its port.</returns>
+    private async Task<(bool Wrote, string? LogLine)> RecordServerDockerfileBuildAsync(
         Data.Entities.Project project,
         DeployTarget serverTarget,
         ServerDockerfileResult? result,
+        string buildRef,
         CancellationToken cancellationToken)
     {
-        if (result is null)
+        var config = DeployTargetConfig.Parse(serverTarget.ConfigJson);
+        if (TheScanChoseTheDockerfile(config))
         {
-            return false;
+            // Asked whatever the provisioner answered, null included: the provisioner only looks
+            // for .NET, and a Node server's own Dockerfile listens somewhere just the same.
+            return await RecordScanChosenDockerfilePortAsync(project, serverTarget, config, buildRef, cancellationToken);
         }
 
-        var config = DeployTargetConfig.Parse(serverTarget.ConfigJson);
-        if (!string.IsNullOrWhiteSpace(config.DockerfilePath) && config.BuildContextDirectory is null)
+        if (result is null)
         {
-            return false;
+            return (false, null);
         }
 
         var before = config.ToJson();
         config.RecordDockerfileBuild(result.BaseDirectory, result.DockerfileLocation, result.ExposedPort);
         if (string.Equals(before, config.ToJson(), StringComparison.Ordinal))
         {
-            return false;
+            return (false, null);
         }
 
         await DeployTargetConfigStore.SaveAsync(_db, project, serverTarget, config, cancellationToken);
-        return true;
+        return (true, null);
+    }
+
+    /// <summary>
+    /// A Dockerfile path the scan found in the repository, rather than one DeployAt recorded (which
+    /// always carries a build context). It is the user's choice, and only its port is ever updated.
+    /// </summary>
+    private static bool TheScanChoseTheDockerfile(DeployTargetConfig config) =>
+        !string.IsNullOrWhiteSpace(config.DockerfilePath) && config.BuildContextDirectory is null;
+
+    /// <summary>
+    /// Routes a server whose own Dockerfile the scan found to the port that file EXPOSEs, read from
+    /// that file at the commit this deploy builds. Writes only the port.
+    /// </summary>
+    /// <remarks>
+    /// Before this, the scan-chosen record returned before any EXPOSE was read into anything, so a
+    /// user's Dockerfile listening on 5000 was routed to the target's old port -- 8080 for .NET: a
+    /// healthy container behind a 502, and nothing in the build log to say why.
+    /// <para>
+    /// The first fix took the port from the provisioner's answer, and that was the wrong file. The
+    /// provisioner judges <c>&lt;rootDirectory&gt;/Dockerfile</c>; the scan records a Dockerfile path
+    /// only when the build context is the repository root and the file sits in the service's folder
+    /// (<c>api/Dockerfile</c>). So a frontend's own Dockerfile at the root re-routed a working API
+    /// to the frontend's port, under a log line naming api/Dockerfile; and with no root file the
+    /// provisioner wrote its own there, answered Created, and the real file's port was never read.
+    /// The file read here is the one Coolify builds, at the commit Coolify builds.
+    /// </para>
+    /// <para>
+    /// Three different absences, three different lines: a file with no EXPOSE (add one), a file that
+    /// is not at that commit, and a file DeployAt could not read. None of them writes a port -- a
+    /// guess over the port the target already has would trade a known answer for an invented one.
+    /// A file carrying DeployAt's marker is not the user's and is left to the generator's port.
+    /// </para>
+    /// </remarks>
+    private async Task<(bool Wrote, string? LogLine)> RecordScanChosenDockerfilePortAsync(
+        Data.Entities.Project project,
+        DeployTarget serverTarget,
+        DeployTargetConfig config,
+        string buildRef,
+        CancellationToken cancellationToken)
+    {
+        var path = config.DockerfilePath!.Trim().Trim('/');
+        var routed = string.IsNullOrWhiteSpace(config.ExposedPort)
+            ? "the port this app is already routed to"
+            : $"port {config.ExposedPort.Trim()}";
+
+        var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2)
+        {
+            return (false, null);
+        }
+
+        string? content;
+        try
+        {
+            var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
+            var token = _encryption.Decrypt(user.GitHubTokenEncrypted);
+            content = await _gitHubService.GetFileContentAsync(
+                token, parts[0], parts[1], path, buildRef, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                ex,
+                "Could not read {Path} in {Repo}@{Ref} to find the port it EXPOSEs; target {TargetId} keeps its port.",
+                path, project.GitHubRepoFullName, buildRef, serverTarget.Id);
+            return (false,
+                $"DeployAt could not read your Dockerfile at {path} to find the port it EXPOSEs, so traffic stays on {routed}.");
+        }
+
+        switch (GeneratedDockerfile.Classify(content))
+        {
+            case DockerfileOwnership.Absent:
+                return (false,
+                    $"There is no Dockerfile at {path} in the commit being deployed, "
+                    + $"so DeployAt could not read its port and traffic stays on {routed}.");
+            case DockerfileOwnership.DeployAt:
+            case DockerfileOwnership.DeployAtLegacy:
+                return (false, null);
+        }
+
+        if (GeneratedDockerfile.ResolveExposedPort(content) is not int declared)
+        {
+            return (false,
+                $"Your Dockerfile at {path} has no EXPOSE line DeployAt could read, so traffic stays on {routed}; "
+                + "if your image listens elsewhere, add an EXPOSE line with that port.");
+        }
+
+        var port = declared.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (string.Equals(config.ExposedPort?.Trim(), port, StringComparison.Ordinal))
+        {
+            return (false, null);
+        }
+
+        config.ExposedPort = port;
+        await DeployTargetConfigStore.SaveAsync(_db, project, serverTarget, config, cancellationToken);
+        return (true, $"Routing traffic to port {port}, the port your Dockerfile at {path} EXPOSEs.");
     }
 
     /// <summary>

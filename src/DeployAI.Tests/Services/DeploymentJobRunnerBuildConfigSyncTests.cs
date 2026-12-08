@@ -50,7 +50,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             .Setup(d => d.EnsureSsrWebsiteDockerfileAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 "apps", It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<string?>()))
             // What the real generator answers for this layout: the package.json, and so the build
             // context, is one level below the configured directory.
             .ReturnsAsync(new ServerDockerfileResult("apps/web", "/Dockerfile", 3000, DockerfileProvisionOutcome.Created));
@@ -75,7 +76,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             .Setup(d => d.EnsureSsrWebsiteDockerfileAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<string?>()))
             .ReturnsAsync(new ServerDockerfileResult("apps/web", "/Dockerfile", 3000, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -137,6 +139,162 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         Assert.Equal("docker/api.Dockerfile", sync.GetProperty("dockerfile_location").GetString());
         Assert.Equal("/api", sync.GetProperty("base_directory").GetString());
         Assert.Null((await harness.StoredConfigAsync()).BuildContextDirectory);
+    }
+
+    // The shape ServerBuildDetector actually records when it sets a Dockerfile path: the build
+    // context is the repository root and the Dockerfile sits in the service's folder. The
+    // provisioner's own file is <root>/Dockerfile -- a different file from the one Coolify builds.
+    private const string ScanChoseApiDockerfile =
+        """{"role":"server","rootDirectory":"","serviceDirectory":"api","framework":"docker","dockerfilePath":"api/Dockerfile","ExposedPort":"8080"}""";
+
+    private static void SetUpRepositoryFile(Harness harness, string path, string gitRef, string? content) =>
+        harness.GitHub
+            .Setup(g => g.GetFileContentAsync(
+                It.IsAny<string>(), "tester", "demo", path, gitRef, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(content);
+
+    [Fact]
+    public async Task AUsersOwnServerDockerfileFoundByTheScanIsRoutedToThePortItExposes()
+    {
+        // The scan found api/Dockerfile and it is the user's. The record of it is the user's choice,
+        // so the provisioner's answer was never written -- and with it the port. The proxy kept the
+        // target's old port (8080 for a .NET server): a healthy container listening on 5000 behind a
+        // 502, with nothing in the build log to say why. The provisioner meanwhile looked at the
+        // repository root, a different file, and committed its own there: the deploy is re-pinned to
+        // that commit, and the port must come from api/Dockerfile as that commit holds it.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, ScanChoseApiDockerfile);
+        harness.Dockerfiles
+            .Setup(p => p.EnsureDockerfileAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .ReturnsAsync(new ServerDockerfileResult(
+                "", "/Dockerfile", 8080, DockerfileProvisionOutcome.Created, CommitSha: "def456"));
+        SetUpRepositoryFile(harness, "api/Dockerfile", "def456", "FROM mcr.microsoft.com/dotnet/aspnet:8.0\nEXPOSE 5000\n");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("5000", sync.GetProperty("ports_exposes").GetString());
+        Assert.Equal("api/Dockerfile", sync.GetProperty("dockerfile_location").GetString());
+
+        // Only the port. The Dockerfile path and build context are the scan's, which is the user's.
+        var stored = await harness.StoredConfigAsync();
+        Assert.Equal("5000", stored.ExposedPort);
+        Assert.Equal("api/Dockerfile", stored.DockerfilePath);
+        Assert.Null(stored.BuildContextDirectory);
+        Assert.Equal("", stored.RootDirectory ?? "");
+
+        Assert.Single(await harness.LogLinesAsync(), line =>
+            line == "Routing traffic to port 5000, the port your Dockerfile at api/Dockerfile EXPOSEs.");
+    }
+
+    [Fact]
+    public async Task AnotherDockerfilesExposeIsNotAppliedToTheOneTheScanChose()
+    {
+        // The repository root holds the user's own Dockerfile too -- the frontend's, on port 3000.
+        // That is the file the provisioner judges ownership by, so its answer is UserOwned with
+        // DeclaredPort 3000. Applied to the server, it re-routes a working API to its frontend's port
+        // and names api/Dockerfile as the reason. The scan's file has no EXPOSE; the port stays put.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, ScanChoseApiDockerfile);
+        harness.Dockerfiles
+            .Setup(p => p.EnsureDockerfileAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .ReturnsAsync(new ServerDockerfileResult(
+                "", "/Dockerfile", 3000, DockerfileProvisionOutcome.UserOwned,
+                Notice: "Using your Dockerfile at Dockerfile; DeployAt did not change it.",
+                DeclaredPort: 3000));
+        SetUpRepositoryFile(harness, "api/Dockerfile", "abc123", "FROM mcr.microsoft.com/dotnet/aspnet:8.0\n");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal("8080", LastBuildConfigBeforeDeploy(coolify).GetProperty("ports_exposes").GetString());
+        Assert.Equal("8080", (await harness.StoredConfigAsync()).ExposedPort);
+        Assert.DoesNotContain(
+            await harness.LogLinesAsync(),
+            line => line.StartsWith("Routing traffic to port", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AUsersOwnServerDockerfileWithNoExposeKeepsItsPort_AndTheDeployLogSaysSo()
+    {
+        // With no EXPOSE there is no port to read. Writing a guess over the port the target already
+        // has would trade a known answer for an invented one. The file is read at the commit the
+        // deployment is pinned to (abc123), which is what Coolify builds -- not at branch HEAD.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"server","rootDirectory":"","serviceDirectory":"api","framework":"docker","dockerfilePath":"api/Dockerfile","ExposedPort":"7000"}""");
+        SetUpRepositoryFile(harness, "api/Dockerfile", "abc123", "FROM node:20\nCMD [\"node\", \"server.js\"]\n");
+        SetUpRepositoryFile(harness, "api/Dockerfile", "main", "FROM node:20\nEXPOSE 9999\n");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("7000", sync.GetProperty("ports_exposes").GetString());
+
+        var stored = await harness.StoredConfigAsync();
+        Assert.Equal("7000", stored.ExposedPort);
+        Assert.Equal("api/Dockerfile", stored.DockerfilePath);
+        Assert.Null(stored.BuildContextDirectory);
+
+        var logLines = await harness.LogLinesAsync();
+        Assert.DoesNotContain(logLines, line => line.StartsWith("Routing traffic to port", StringComparison.Ordinal));
+        var notice = Assert.Single(logLines, line => line.Contains("no EXPOSE", StringComparison.Ordinal));
+        Assert.Contains("api/Dockerfile", notice);
+        Assert.Contains("7000", notice);
+    }
+
+    [Fact]
+    public async Task AScanChosenDockerfileThatCannotBeReadKeepsItsPort_AndTheDeployLogSaysDeployAtCouldNotLook()
+    {
+        // "Could not look" is not "has no EXPOSE": the deploy log must not tell the user to add a line
+        // their file may already have. Nor is it a failed Dockerfile step -- the deploy goes ahead.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, ScanChoseApiDockerfile);
+        harness.GitHub
+            .Setup(g => g.GetFileContentAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "api/Dockerfile",
+                It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("GitHub returned 502"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal("8080", LastBuildConfigBeforeDeploy(coolify).GetProperty("ports_exposes").GetString());
+        Assert.Equal("8080", (await harness.StoredConfigAsync()).ExposedPort);
+
+        var logLines = await harness.LogLinesAsync();
+        var line = Assert.Single(logLines, l => l.Contains("could not read your Dockerfile at api/Dockerfile", StringComparison.Ordinal));
+        Assert.Contains("8080", line);
+        Assert.DoesNotContain(logLines, l => l.Contains("no EXPOSE", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AWebsiteIsGeneratedFromTheCommitTheDeploymentIsPinnedTo()
+    {
+        // DD-1. The harness's deployment is pinned to abc123 and Coolify builds that commit; the
+        // package.json the website's Dockerfile is generated from was read at branch HEAD instead.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"website","framework":"next","rootDirectory":"web"}""");
+        harness.Dockerfiles
+            .Setup(d => d.EnsureSsrWebsiteDockerfileAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<string?>()))
+            .ReturnsAsync(new ServerDockerfileResult("web", "/Dockerfile", 3000, DockerfileProvisionOutcome.Unchanged));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Dockerfiles.Verify(d => d.EnsureSsrWebsiteDockerfileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "main",
+            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
+            It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
+            "abc123"), Times.Once);
     }
 
     // Doc 14 DD-9 through the real runner: the provisioner's answer about the image reaches the
@@ -227,7 +385,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             .Setup(d => d.EnsureSsrWebsiteDockerfileAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<string?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "web", "/Dockerfile", 3000, DockerfileProvisionOutcome.Created, HealthCheckPath: "/"));
 
@@ -250,7 +409,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             .Setup(d => d.EnsureSsrWebsiteDockerfileAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<string?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "web", "/Dockerfile", 4000, DockerfileProvisionOutcome.UserOwned,
                 Notice: "Using your Dockerfile at web/Dockerfile; DeployAt did not change it."));
@@ -326,6 +486,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         public DeploymentJobRunner Runner { get; private set; } = null!;
         public Guid DeploymentTargetId { get; private set; }
         public Mock<IServerDockerfileProvisioner> Dockerfiles { get; } = new();
+        public Mock<IGitHubService> GitHub { get; } = new();
 
         public static async Task<Harness> CreateAsync(FakeCoolify coolify, string targetConfigJson)
         {
@@ -452,7 +613,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 providers.Object,
                 encryption.Object,
                 tokens.Object,
-                new Mock<IGitHubService>().Object,
+                harness.GitHub.Object,
                 new Mock<IRailwayDatabaseProvisioningService>().Object,
                 new Mock<IFrontendEnvironmentWiringService>().Object,
                 ssr,

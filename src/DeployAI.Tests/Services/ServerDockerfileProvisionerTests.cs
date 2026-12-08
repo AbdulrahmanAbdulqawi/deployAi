@@ -243,6 +243,164 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
+    public async Task EnsureDockerfileAsync_AUsersOwnDockerfileDeclaresThePortItExposes()
+    {
+        // ExposedPort alone cannot say whether the port was read or guessed: with no EXPOSE it falls
+        // back to the generator's 8080. A caller that must not overwrite a port it already has with a
+        // guess needs to know which, so the port the file actually declares is carried on its own.
+        var github = SingleProject();
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(UserApiDockerfile("EXPOSE 5000"), "sha-user"));
+
+        var result = await Create(github).EnsureDockerfileAsync(
+            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal(5000, result.DeclaredPort);
+        Assert.Equal(5000, result.ExposedPort);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileAsync_AUsersOwnDockerfilesPortIsReadAtTheCommitTheDeployBuilds()
+    {
+        // DD-1. A user's Dockerfile is never written, so the deploy is not re-pinned and Coolify
+        // builds the commit it was pinned to. Branch HEAD's EXPOSE can be one that commit does not
+        // have: routing to it is a healthy container behind a 502. Whose file it is stays a question
+        // about the branch, where any write would land.
+        var github = SingleProject();
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(UserApiDockerfile("EXPOSE 5000"), "sha-head"));
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", "abc123", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(UserApiDockerfile("EXPOSE 4000"), "sha-pinned"));
+
+        var result = await Create(github).EnsureDockerfileAsync(
+            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None, deployedCommitSha: "abc123");
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal(4000, result.DeclaredPort);
+        Assert.Equal(4000, result.ExposedPort);
+    }
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_AUsersOwnDockerfilesPortIsReadAtTheReadRef()
+    {
+        var github = new Mock<IGitHubService>();
+        github.Setup(g => g.ListAllContentsAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web", "abc123", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([File("apps/web/package.json")]);
+        StubFileAt(github, "apps/web/package.json", "abc123",
+            """{ "name": "web", "dependencies": { "next": "15.0.0" }, "scripts": { "build": "next build" } }""");
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(UserNextDockerfile, "sha-head"));
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", "abc123", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(UserNextDockerfile.Replace("EXPOSE 4000", "EXPOSE 4100"), "sha-pinned"));
+
+        var result = await Create(github).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None,
+            readRef: "abc123");
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal(4100, result.DeclaredPort);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileAsync_AUsersOwnDockerfileWithNoExposeDeclaresNoPort()
+    {
+        var github = SingleProject();
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(UserApiDockerfile(string.Empty), "sha-user"));
+
+        var result = await Create(github).EnsureDockerfileAsync(
+            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Null(result.DeclaredPort);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileAsync_DeployAtsOwnDockerfileDeclaresNoUserPort()
+    {
+        var github = SingleProject();
+        CaptureUpsert(github, out _);
+
+        var result = await Create(github).EnsureDockerfileAsync(
+            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.Created, result.Outcome);
+        Assert.Null(result.DeclaredPort);
+    }
+
+    private static string UserApiDockerfile(string exposeLine) => $"""
+        FROM mcr.microsoft.com/dotnet/aspnet:8.0
+        WORKDIR /app
+        COPY publish/ .
+        {exposeLine}
+        ENTRYPOINT ["dotnet", "My.Api.dll"]
+        """;
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_ReadsTheAppAtTheReadRef_AndWritesToTheBranch()
+    {
+        // DD-1. The deploy builds the commit it was pinned to; branch HEAD can be ahead of it. The
+        // package.json and lockfile the Dockerfile is generated from are read there -- but the
+        // Dockerfile is committed to the branch, so whose file it is, and the write, stay on it.
+        var github = new Mock<IGitHubService>();
+        github.Setup(g => g.ListAllContentsAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web", "abc123", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([File("apps/web/package.json"), File("apps/web/package-lock.json")]);
+        StubFileAt(github, "apps/web/package.json", "abc123",
+            """{ "name": "web", "dependencies": { "next": "15.0.0" }, "scripts": { "build": "next build" } }""");
+        StubFileAt(github, "apps/web/package-lock.json", "abc123", "{}");
+        var written = CaptureUpsert(github, out var path);
+
+        var result = await Create(github).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None,
+            readRef: "abc123");
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.Created, result.Outcome);
+        Assert.Equal("apps/web/Dockerfile", path.Value);
+        Assert.NotNull(written.Value);
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), Owner, Repo, "apps/web/package.json", "abc123", It.IsAny<CancellationToken>()), Times.Once);
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), Owner, Repo, "apps/web/package-lock.json", "abc123", It.IsAny<CancellationToken>()), Times.Once);
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), Owner, Repo, It.IsAny<string>(), Branch, It.IsAny<CancellationToken>()), Times.Never);
+        github.Verify(g => g.GetFileMetadataAsync(
+            It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", Branch, It.IsAny<CancellationToken>()), Times.Once);
+        github.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", It.IsAny<string>(),
+            It.IsAny<string>(), Branch, It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_AUsersOwnDockerfileDeclaresThePortItExposes()
+    {
+        var github = NextApp();
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(UserNextDockerfile, "sha-user"));
+
+        var result = await Create(github).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(4000, result.DeclaredPort);
+    }
+
+    [Fact]
     public async Task EnsureDockerfileAsync_RegeneratesAFileThatCarriesTheMarker()
     {
         var github = SingleProject();
