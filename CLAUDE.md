@@ -443,8 +443,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   it never proves the writes the credential exists to perform. Cost one failed deploy on 2026-09-22.
 
 ### Hosting parity — [docs/14-hosting-platform-design.md](docs/14-hosting-platform-design.md) (plan), [docs/13-hosting-parity-plan.md](docs/13-hosting-parity-plan.md) (overview)
-- The server Dockerfile provisioner overwrites a user's own Dockerfile on every Coolify deploy of a
-  .NET server — it upserts whenever content differs and never checks who wrote the file.
+- ~~The server Dockerfile provisioner overwrites a user's own Dockerfile on every Coolify deploy~~ —
+  closed (plan 0.1); every generated Dockerfile starts with `GeneratedDockerfile.Marker`, and an
+  unmarked one that is not the old generators' output is kept, built from, and named in the deploy log.
 - Coolify always builds HEAD of the branch chosen at creation: deploys send no commit, `git_branch`
   is never patched, so "deploy this branch" and restore-to-a-previous-deploy do not do what they say.
 - "Change how this deploys" replaces a target's stored config wholesale, dropping compose, domain and

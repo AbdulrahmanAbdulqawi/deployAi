@@ -28,9 +28,12 @@ public sealed class ComposeGenerator : IDeploymentGenerator
             var dockerfile = node.Source.Dockerfile;
             if (dockerfile?.Content is not null)
             {
+                // Marked here rather than in each adapter, so no adapter can forget: whatever this
+                // writes into a repository is DeployAt's, and has to say so to be told apart from a
+                // Dockerfile the user wrote.
                 files.Add(new GeneratedArtifact(
                     CombinePath(node.Source.BuildContext!, "Dockerfile"),
-                    dockerfile.Content));
+                    GeneratedDockerfile.WithMarker(dockerfile.Content)));
             }
 
             if (node.Capabilities.HasCapability(ServiceCapability.ReverseProxy))

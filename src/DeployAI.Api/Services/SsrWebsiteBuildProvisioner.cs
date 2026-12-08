@@ -23,10 +23,16 @@ namespace DeployAI.Api.Services;
 /// This runs before the deploy so the switch applies to apps that already exist, keeping their
 /// domain, rather than requiring the app to be recreated.
 /// </para>
+/// <para>
+/// A Dockerfile the repository already has, and DeployAt did not write, is never replaced: the app
+/// is switched to build from it instead, and the returned result says so for the deploy log.
+/// </para>
 /// </summary>
 public interface ISsrWebsiteBuildProvisioner
 {
-    Task EnsureAsync(Project project, DeployTarget websiteTarget, string branch, CancellationToken cancellationToken);
+    /// <returns>The Dockerfile build the application was switched to, or null when it was left on
+    /// its current build pack.</returns>
+    Task<ServerDockerfileResult?> EnsureAsync(Project project, DeployTarget websiteTarget, string branch, CancellationToken cancellationToken);
 }
 
 public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
@@ -54,7 +60,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         _logger = logger;
     }
 
-    public async Task EnsureAsync(
+    public async Task<ServerDockerfileResult?> EnsureAsync(
         Project project,
         DeployTarget websiteTarget,
         string branch,
@@ -74,18 +80,18 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
                 "Website target {TargetId} deploys {ComposeFile}; leaving its build to the compose file.",
                 websiteTarget.Id,
                 config.ComposeFileLocation);
-            return;
+            return null;
         }
 
         if (!SsrFrontendFrameworks.Inlines(config.Framework))
         {
-            return;
+            return null;
         }
 
         var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2 || string.IsNullOrWhiteSpace(websiteTarget.ProviderProjectId))
         {
-            return;
+            return null;
         }
 
         var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
@@ -110,14 +116,16 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         {
             // The provisioner says why, and which directories it read — a bare "no package.json"
             // here restated the guess that was wrong in the first place.
-            return;
+            return null;
         }
 
         var token = await _tokens.GetTokenAsync(websiteTarget.Credential, cancellationToken);
 
-        // Belt as well as braces. Everything below aims to build from the generated Dockerfile,
-        // which pins its own Node — but if any of it fails, or Coolify falls back for a reason of
-        // its own, the build lands on Nixpacks' default of Node 18. That is older than Angular,
+        // Belt as well as braces. Everything below aims to build from a Dockerfile — DeployAt's,
+        // which pins its own Node, or the user's own when the repository has one (the switch is the
+        // same either way; provisioned.Outcome says which) — but if any of it fails, or Coolify
+        // falls back for a reason of its own, the build lands on Nixpacks' default of Node 18. That
+        // is older than Angular,
         // Next and Vite accept, so an app whose package.json declares no engines fails on a version
         // nobody chose. Coolify prints the fix in the build log and waits for a human to go and set
         // this variable; a platform that reads that log can set it itself.
@@ -134,7 +142,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
 
         if (!switched)
         {
-            return;
+            // Not switched, so whatever the result says about the Dockerfile is not what will build.
+            return null;
         }
 
         // Record it so the plan and the branch-mismatch warnings describe what actually builds.
@@ -162,6 +171,20 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         {
             tracked.ConfigJson = configJson;
         }
+
+        // The port is the one thing about the user's own Dockerfile DeployAt decided rather than
+        // read, so the user is told which: the proxy pointed at a port the image does not listen on
+        // is a healthy container behind a 502, with nothing in the build log to say why.
+        if (provisioned.Outcome == DockerfileProvisionOutcome.UserOwned)
+        {
+            return provisioned with
+            {
+                Notice = $"{provisioned.Notice} Traffic is routed to port {config.ExposedPort}; "
+                         + "if your image listens elsewhere, add an EXPOSE line with that port."
+            };
+        }
+
+        return provisioned;
     }
 
     /// <summary>

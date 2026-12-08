@@ -4,6 +4,7 @@ using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.GitHub;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -156,6 +157,58 @@ public class SsrWebsiteBuildProvisionerTests
     }
 
     [Fact]
+    public async Task EnsureAsync_BuildsFromTheUsersOwnDockerfile_AndNeverRewritesIt()
+    {
+        // End to end through the real generator: a Next.js site whose repository already has a
+        // hand-written Dockerfile. It used to be overwritten with DeployAt's on every deploy; now it
+        // is kept, and Coolify is still pointed at a Dockerfile build -- the user's, on the port the
+        // user's file EXPOSEs rather than the one DeployAt's image would have used.
+        var github = new Mock<IGitHubService>();
+        github.Setup(g => g.ListAllContentsAsync(
+                It.IsAny<string>(), "tester", "Mirqab", "apps/web", "master", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new GitHubContentItem("package.json", "apps/web/package.json", "file")]);
+        github.Setup(g => g.GetFileContentAsync(
+                It.IsAny<string>(), "tester", "Mirqab", "apps/web/package.json", "master", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""{ "name": "web", "dependencies": { "next": "15.0.0" }, "scripts": { "build": "next build" } }""");
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), "tester", "Mirqab", "apps/web/Dockerfile", "master", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(
+                "FROM node:20-alpine\nWORKDIR /srv\nCOPY . .\nRUN npm ci && npm run build\nEXPOSE 4000\nCMD [\"node\", \"server.js\"]\n",
+                "sha-user"));
+
+        var realDockerfiles = new ServerDockerfileProvisioner(
+            github.Object,
+            new RepositoryLayoutResolver(github.Object),
+            new FrontendBuildDetector(),
+            NullLogger<ServerDockerfileProvisioner>.Instance);
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
+            realDockerfiles);
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        // What the deploy log says: whose file builds, and the port DeployAt pointed the proxy at.
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Contains("Using your Dockerfile at apps/web/Dockerfile; DeployAt did not change it", result.Notice);
+        Assert.Contains("Traffic is routed to port 4000", result.Notice);
+
+        github.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+
+        Assert.Contains("\"build_pack\":\"dockerfile\"", harness.LastConfigSyncBody);
+        Assert.Contains("\"base_directory\":\"/apps/web\"", harness.LastConfigSyncBody);
+        Assert.Contains("\"dockerfile_location\":\"/Dockerfile\"", harness.LastConfigSyncBody);
+        Assert.Contains("\"ports_exposes\":\"4000\"", harness.LastConfigSyncBody);
+
+        var config = DeployTargetConfig.Parse(target.ConfigJson);
+        Assert.Equal("/Dockerfile", config.DockerfilePath);
+        Assert.Equal("4000", config.ExposedPort);
+    }
+
+    [Fact]
     public async Task EnsureAsync_LeavesAComposeTargetAlone()
     {
         // A single-origin compose deployment is one Coolify application running several services,
@@ -295,7 +348,8 @@ public class SsrWebsiteBuildProvisionerTests
     /// missing in-memory assignment beside one of those writes survived to production.
     /// </remarks>
     private static (SsrWebsiteBuildProvisionerHarness, Project, DeployTarget) CreateSwitchable(
-        string? configJson = null)
+        string? configJson = null,
+        IServerDockerfileProvisioner? realDockerfiles = null)
     {
         var connection = new Microsoft.Data.Sqlite.SqliteConnection("DataSource=:memory:");
         connection.Open();
@@ -366,7 +420,7 @@ public class SsrWebsiteBuildProvisionerTests
             .Callback(() => harness.Called = true)
             // NodeMajor is what the real generator resolves from package.json (engines, else its
             // default) -- Mirqab declares no engines, so 22.
-            .ReturnsAsync(new ServerDockerfileResult("client", "/Dockerfile", 3000, NodeMajor: 22));
+            .ReturnsAsync(new ServerDockerfileResult("client", "/Dockerfile", 3000, DockerfileProvisionOutcome.Updated, NodeMajor: 22));
 
         var coolify = new MockHttpMessageHandler();
         coolify.When(HttpMethod.Get, $"{CoolifyUrl}/api/v1/applications/app-uuid/envs")
@@ -401,7 +455,7 @@ public class SsrWebsiteBuildProvisionerTests
         harness.Provider = new DeployAI.Providers.Coolify.CoolifyProvider(coolify.ToHttpClient());
         harness.Provisioner = new SsrWebsiteBuildProvisioner(
             db,
-            dockerfiles.Object,
+            realDockerfiles ?? dockerfiles.Object,
             harness.Provider,
             tokens.Object,
             encryption.Object,

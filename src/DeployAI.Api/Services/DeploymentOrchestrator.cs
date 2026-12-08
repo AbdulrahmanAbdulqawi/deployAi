@@ -463,13 +463,14 @@ public sealed class DeploymentJobRunner
                 // this can't be arranged, deploy on the existing build pack rather than failing.
                 try
                 {
-                    await _ssrWebsiteBuildProvisioner.EnsureAsync(
+                    var websiteBuild = await _ssrWebsiteBuildProvisioner.EnsureAsync(
                         project,
                         deployTarget,
                         deployment.Branch,
                         cancellationToken);
                     DetachDeployTargetChanges();
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+                    await LogDockerfileNoticeAsync(target, deployment.Id, websiteBuild, cancellationToken);
                 }
                 catch (Exception buildEx) when (buildEx is not OperationCanceledException)
                 {
@@ -492,9 +493,11 @@ public sealed class DeploymentJobRunner
                 // when there is none, so a server that is not .NET is left alone.
                 try
                 {
-                    await EnsureServerDockerfileAsync(project, deployTarget, deployment.Branch, cancellationToken);
+                    var serverBuild = await EnsureServerDockerfileAsync(
+                        project, deployTarget, deployment.Branch, cancellationToken);
                     DetachDeployTargetChanges();
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+                    await LogDockerfileNoticeAsync(target, deployment.Id, serverBuild, cancellationToken);
                 }
                 catch (Exception buildEx) when (buildEx is not OperationCanceledException)
                 {
@@ -919,9 +922,10 @@ public sealed class DeploymentJobRunner
 
     /// <summary>
     /// Rewrites the generated Dockerfile for a .NET server so the current generator's output is
-    /// what actually gets built. Returns quietly for a server with no csproj.
+    /// what actually gets built — unless the Dockerfile there is the user's, which is kept and
+    /// built from. Returns null for a server with no csproj.
     /// </summary>
-    private async Task EnsureServerDockerfileAsync(
+    private async Task<ServerDockerfileResult?> EnsureServerDockerfileAsync(
         Data.Entities.Project project,
         DeployTarget serverTarget,
         string branch,
@@ -930,20 +934,48 @@ public sealed class DeploymentJobRunner
         var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length != 2)
         {
-            return;
+            return null;
         }
 
         var config = DeployTargetConfig.Parse(serverTarget.ConfigJson);
         var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
         var githubToken = _encryption.Decrypt(user.GitHubTokenEncrypted);
 
-        await _serverDockerfileProvisioner.EnsureDockerfileAsync(
+        return await _serverDockerfileProvisioner.EnsureDockerfileAsync(
             githubToken,
             parts[0],
             parts[1],
             branch,
             config.RootDirectory ?? string.Empty,
             config.ServiceDirectory,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Puts what the Dockerfile step has to tell the user — today, that their own Dockerfile was
+    /// kept and is what builds — into the deploy log they read.
+    /// </summary>
+    /// <remarks>
+    /// The server logger is not enough. A user whose Dockerfile was silently overwritten found out
+    /// from a commit in their history; one whose Dockerfile is now respected deserves to find out
+    /// from the deploy itself, especially as it changes which port the proxy routes to.
+    /// </remarks>
+    private async Task LogDockerfileNoticeAsync(
+        DeploymentTarget target,
+        Guid deploymentId,
+        ServerDockerfileResult? result,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(result?.Notice))
+        {
+            return;
+        }
+
+        await PersistAndBroadcastLogAsync(
+            target,
+            deploymentId,
+            await NextSequenceAsync(target.Id, cancellationToken),
+            result.Notice,
             cancellationToken);
     }
 
