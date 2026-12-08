@@ -34,18 +34,24 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
     private readonly IFrameworkAdapterFactory _adapters;
     private readonly TemplateDeploymentFileGenerator _templates;
     private readonly IGitHubService _gitHub;
+    private readonly IEnvVarDetector _envVarDetector;
+    private readonly IDatabaseRequirementDetector _databaseDetector;
     private readonly ComposeGenerator _compose = new();
 
     public GraphComposeFileGenerator(
         IComposeSignalsReader signalsReader,
         IFrameworkAdapterFactory adapters,
         TemplateDeploymentFileGenerator templates,
-        IGitHubService gitHub)
+        IGitHubService gitHub,
+        IEnvVarDetector envVarDetector,
+        IDatabaseRequirementDetector databaseDetector)
     {
         _signalsReader = signalsReader;
         _adapters = adapters;
         _templates = templates;
         _gitHub = gitHub;
+        _envVarDetector = envVarDetector;
+        _databaseDetector = databaseDetector;
     }
 
     public async Task<IReadOnlyList<GeneratedDeploymentFile>> GenerateMissingFilesAsync(
@@ -84,7 +90,7 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
                 + "so there is nothing to work out what to build there. Check the directories on the plan.");
         }
 
-        var programCs = await ReadServerProgramAsync(githubAccessToken, owner, repo, gitRef, server, cancellationToken);
+        var programCs = await ReadServerFileAsync(githubAccessToken, owner, repo, gitRef, server, "Program.cs", cancellationToken);
         var hubs = RealtimeEndpoints.Read(programCs);
         if (hubs.Count > 0)
         {
@@ -92,7 +98,16 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
                 $"The API serves real-time endpoints at {string.Join(", ", hubs)}; routing them through the proxy with WebSocket upgrade.");
         }
 
-        var graph = SingleOriginGraphBuilder.Build(website, server, signals.SignalsByDirectory, _adapters.All, hubs);
+        var appsettings = await ReadServerFileAsync(githubAccessToken, owner, repo, gitRef, server, "appsettings.json", cancellationToken);
+        var apiEnvironment = ApiEnvironment(appsettings);
+        if (apiEnvironment.Count > 0)
+        {
+            await ReportAsync(reportActivity,
+                $"Passing {apiEnvironment.Count} setting(s) through to the API container: {string.Join(", ", apiEnvironment.Select(v => v.Name))}.");
+        }
+
+        var graph = SingleOriginGraphBuilder.Build(
+            website, server, signals.SignalsByDirectory, _adapters.All, hubs, apiEnvironment);
 
         if (!SingleOriginTransform.CanApply(graph))
         {
@@ -153,12 +168,13 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
     /// rather than leaving those targets with an unrouted hub. Absent is not an error — an API with
     /// no hubs is the ordinary case, and the proxy it gets is the one it always got.
     /// </summary>
-    private async Task<string?> ReadServerProgramAsync(
+    private async Task<string?> ReadServerFileAsync(
         string token,
         string owner,
         string repo,
         string gitRef,
         DeploymentPlanPart server,
+        string fileName,
         CancellationToken cancellationToken)
     {
         var root = (server.RootDirectory ?? string.Empty).Trim().Trim('/');
@@ -166,9 +182,9 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
 
         var candidates = new[]
             {
-                Join(Join(root, service), "Program.cs"),
-                Join(service, "Program.cs"),
-                Join(root, "Program.cs")
+                Join(service, fileName),
+                Join(Join(root, service), fileName),
+                Join(root, fileName)
             }
             .Distinct(StringComparer.OrdinalIgnoreCase);
 
@@ -182,6 +198,48 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// The settings the API's container has to be handed, by the names .NET reads them from.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A compose container receives only the variables its compose file names. Settings entered in
+    /// Coolify become a .env file that compose uses for substitution and nothing more, so an api
+    /// service with no <c>environment:</c> block starts with none of its configuration — which is
+    /// what this generator wrote, and what the template it replaced wrote before it.
+    /// </para>
+    /// <para>
+    /// Two sources, both rules that already exist elsewhere. The env scan reports settings committed
+    /// empty — the ones the app declares and cannot run without. Connection strings are added by
+    /// key whatever their committed value, because database linking writes
+    /// <c>ConnectionStrings__{key}</c> for every key the app declares, and a key committed with a
+    /// local development value is exactly the one the deployment has to override: DeployAt's own
+    /// API commits <c>Host=localhost</c> and would otherwise have connected to nothing.
+    /// </para>
+    /// </remarks>
+    private IReadOnlyList<DetectedEnvVar> ApiEnvironment(string? appsettings)
+    {
+        if (string.IsNullOrWhiteSpace(appsettings))
+        {
+            return [];
+        }
+
+        var detected = _envVarDetector.Detect(new EnvScanInputs(AppsettingsContent: appsettings)).Variables;
+        var connections = _databaseDetector.Detect(null, appsettings).ConnectionStringKeys
+            .Select(key => new DetectedEnvVar(
+                $"ConnectionStrings__{key}",
+                IsSecret: true,
+                Category: EnvVarCategory.Database,
+                Sources: ["appsettings"]));
+
+        return detected
+            .Concat(connections)
+            .GroupBy(variable => variable.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
+            .OrderBy(variable => variable.Name, StringComparer.Ordinal)
+            .ToList();
     }
 
     private static string Join(string left, string right) =>

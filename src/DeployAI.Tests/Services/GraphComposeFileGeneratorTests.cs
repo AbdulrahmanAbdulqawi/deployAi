@@ -46,7 +46,9 @@ public class GraphComposeFileGeneratorTests
             new TemplateDeploymentFileGenerator(
                 new DeploymentFileScaffolder(resolver),
                 new DeploymentSetupFileFetcher(gitHub.Object)),
-            gitHub.Object);
+            gitHub.Object,
+            new EnvVarDetector(),
+            new DatabaseRequirementDetector());
     }
 
     private static Mock<IGitHubService> Repository(
@@ -252,6 +254,49 @@ public class GraphComposeFileGeneratorTests
         Assert.Contains("client/nginx.conf", paths);
         // The directory this project's own config declares, not Vite's default.
         Assert.Contains("/src/build /usr/share/nginx/html", files.Single(f => f.Path == "client/Dockerfile").Content);
+    }
+
+    /// <summary>
+    /// A compose container receives only the variables its compose file names. Settings entered in
+    /// Coolify land in a .env file that compose uses for substitution and nothing else, so an api
+    /// service with no `environment:` block starts with none of its configuration — the generated
+    /// file had none, and neither had the template before it. This is the shape of DeployAt's own
+    /// API: a JWT key committed empty, and a connection string committed with a local value that
+    /// the deployment has to override. Both have to be passed through, or the API signs with
+    /// nothing and connects to localhost.
+    /// </summary>
+    [Fact]
+    public async Task Generate_PassesTheApisSettingsIntoItsContainer()
+    {
+        var gitHub = Repository(
+            new Dictionary<string, string[]>
+            {
+                ["client"] = ["package.json", "angular.json"],
+                ["server"] = ["Breeze.Api.csproj", "appsettings.json", "Program.cs"]
+            },
+            new Dictionary<string, string>
+            {
+                ["client/package.json"] = """{ "dependencies": { "@angular/core": "19.0.0" } }""",
+                ["client/angular.json"] = """{ "projects": {} }""",
+                ["server/Breeze.Api.csproj"] =
+                    "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
+                ["server/Program.cs"] = "app.Run();",
+                ["server/appsettings.json"] = """
+                    {
+                      "ConnectionStrings": { "Default": "Host=localhost;Database=dev" },
+                      "Jwt": { "Key": "" }
+                    }
+                    """
+            });
+
+        var files = await GenerateAsync(gitHub);
+        var compose = files.Single(f => f.Path == "docker-compose.coolify.yml").Content.Replace("\r\n", "\n");
+
+        var api = compose[compose.IndexOf("  api:", StringComparison.Ordinal)..];
+        Assert.Contains("- Jwt__Key=${Jwt__Key}", api);
+        // Committed with a local value, so the scan does not call it missing — and it is exactly
+        // the setting the deployment must replace.
+        Assert.Contains("- ConnectionStrings__Default=${ConnectionStrings__Default}", api);
     }
 
     /// <summary>
