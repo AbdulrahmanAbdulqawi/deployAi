@@ -446,8 +446,12 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~The server Dockerfile provisioner overwrites a user's own Dockerfile on every Coolify deploy~~ —
   closed (plan 0.1); every generated Dockerfile starts with `GeneratedDockerfile.Marker`, and an
   unmarked one that is not the old generators' output is kept, built from, and named in the deploy log.
-- Coolify always builds HEAD of the branch chosen at creation: deploys send no commit, `git_branch`
-  is never patched, so "deploy this branch" and restore-to-a-previous-deploy do not do what they say.
+- ~~Coolify always built HEAD of the branch chosen at creation~~ — closed (plan 0.3); every Coolify
+  deploy PATCHes `git_branch` + `git_commit_sha` just before `/deploy` and resets the commit to `HEAD`
+  in a `finally`, and a restore pins the old deployment's SHA (`CommitPinReleaseJob` releases it).
+  Still open: two separate deployments of one app are not serialised, so they can race on its pin;
+  and restoring a deployment recorded before this change pins the commit the scan read, which may
+  predate the Dockerfile Coolify actually built then. Unverified against a live Coolify.
 - ~~"Change how this deploys" replaced a target's stored config wholesale, and a folder pick set the
   root of every target on the same provider~~ — closed; the save is merged through
   `DeployTargetConfig.MergeUpdate` (null or `""` clears a field, role never changes), the page sends

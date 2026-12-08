@@ -133,6 +133,7 @@ public class ServerDockerfileProvisionerTests
         Assert.NotNull(result);
         Assert.Equal("api", result.BaseDirectory);
         Assert.Equal(DockerfileProvisionOutcome.Unchanged, result.Outcome);
+        Assert.Null(result.CommitSha);
 
         second.Verify(g => g.UpsertFileAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
@@ -276,6 +277,21 @@ public class ServerDockerfileProvisionerTests
         Assert.Equal("api/Dockerfile", path.Value);
         Assert.StartsWith(GeneratedDockerfile.Marker + "\n", written.Value);
         Assert.StartsWith("Add Dockerfile", message.Value);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileAsync_ReturnsTheCommitThatWroteTheFile()
+    {
+        // A Coolify deploy is pinned to one commit. The Dockerfile is written after that commit was
+        // chosen, so the deploy has to learn which commit holds it, or it builds the one before.
+        var github = SingleProject();
+        CaptureUpsert(github, out _);
+
+        var result = await Create(github).EnsureDockerfileAsync(
+            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("sha", result.CommitSha);
     }
 
     [Fact]

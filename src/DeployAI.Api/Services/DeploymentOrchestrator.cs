@@ -471,6 +471,7 @@ public sealed class DeploymentJobRunner
                     DetachDeployTargetChanges();
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
                     await LogDockerfileNoticeAsync(target, deployment.Id, websiteBuild, cancellationToken);
+                    await RecordDeploymentCommitAsync(deployment, websiteBuild?.CommitSha, cancellationToken);
                 }
                 catch (Exception buildEx) when (buildEx is not OperationCanceledException)
                 {
@@ -498,6 +499,10 @@ public sealed class DeploymentJobRunner
                     DetachDeployTargetChanges();
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
                     await LogDockerfileNoticeAsync(target, deployment.Id, serverBuild, cancellationToken);
+
+                    // Written to the branch after this deployment's commit was chosen; the deploy
+                    // below is pinned to a commit, so it must be the one holding this Dockerfile.
+                    await RecordDeploymentCommitAsync(deployment, serverBuild?.CommitSha, cancellationToken);
                 }
                 catch (Exception buildEx) when (buildEx is not OperationCanceledException)
                 {
@@ -735,32 +740,70 @@ public sealed class DeploymentJobRunner
                     cancellationToken);
             }
 
-            var response = await provider.TriggerDeploymentAsync(
-                credentials,
-                deployTarget.ProviderProjectId,
-                deployment.Branch,
-                environment,
-                cancellationToken);
-
-            target.ProviderDeploymentId = response.DeploymentId;
-            target.DeployUrl = response.DeployUrl;
-            DetachDeployTargetChanges();
-            await _db.Database.ExecuteSqlInterpolatedAsync(
-                $"""
-                UPDATE deployment_targets
-                SET "ProviderDeploymentId" = {target.ProviderDeploymentId}, "DeployUrl" = {target.DeployUrl}
-                WHERE "Id" = {target.Id}
-                """,
-                cancellationToken);
-
+            // Coolify's /deploy cannot name a commit; it builds whatever the application is pinned
+            // to. Nothing pinned it, and its branch was written only at creation, so every Coolify
+            // deploy built HEAD of the creation branch: a deploy of another branch built the wrong
+            // one, and the commit recorded on this deployment was not necessarily what ran. So the
+            // commit is pinned here, immediately before the deploy is queued, and released in the
+            // finally below once the deploy has reached a terminal state -- whether it succeeded,
+            // failed, or watching it threw -- because the pin is app state that would otherwise
+            // freeze every deploy Coolify starts on its own.
+            //
+            // One deployment's targets run one after another (TriggerAsync chains them with
+            // ContinueJobWith), so two targets of this deployment never race on one app's pin. Two
+            // separate deployments of the same project started close together can still overlap;
+            // serialising those per app is a separate piece of work (doc 14, overlapping deploys).
+            var commitPinning = provider as IProviderCommitPinning;
+            var pinAttempted = false;
+            DeploymentStatus status;
             var sequence = 0;
-            await foreach (var line in provider.StreamLogsAsync(credentials, response.DeploymentId, cancellationToken))
+            try
             {
-                sequence++;
-                await PersistAndBroadcastLogAsync(target, deployment.Id, sequence, line, cancellationToken);
+                // Inside the try: a run cancelled while the pin PATCH is in flight may still have
+                // pinned the app, and only the finally below takes that pin off again.
+                if (commitPinning is not null && !string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId))
+                {
+                    var commitSha = await ResolveDeploymentCommitAsync(project, deployment, target, cancellationToken);
+                    pinAttempted = true;
+                    await PinCommitAsync(
+                        commitPinning, credentials, deployTarget.ProviderProjectId, deployment, target, commitSha, cancellationToken);
+                }
+
+                var response = await provider.TriggerDeploymentAsync(
+                    credentials,
+                    deployTarget.ProviderProjectId,
+                    deployment.Branch,
+                    environment,
+                    cancellationToken);
+
+                target.ProviderDeploymentId = response.DeploymentId;
+                target.DeployUrl = response.DeployUrl;
+                DetachDeployTargetChanges();
+                await _db.Database.ExecuteSqlInterpolatedAsync(
+                    $"""
+                    UPDATE deployment_targets
+                    SET "ProviderDeploymentId" = {target.ProviderDeploymentId}, "DeployUrl" = {target.DeployUrl}
+                    WHERE "Id" = {target.Id}
+                    """,
+                    cancellationToken);
+
+                await foreach (var line in provider.StreamLogsAsync(credentials, response.DeploymentId, cancellationToken))
+                {
+                    sequence++;
+                    await PersistAndBroadcastLogAsync(target, deployment.Id, sequence, line, cancellationToken);
+                }
+
+                status = await provider.GetStatusAsync(credentials, response.DeploymentId, cancellationToken);
+            }
+            finally
+            {
+                if (pinAttempted)
+                {
+                    await ReleaseCommitPinAsync(
+                        commitPinning!, credentials, deployTarget.ProviderProjectId, deployment, target);
+                }
             }
 
-            var status = await provider.GetStatusAsync(credentials, response.DeploymentId, cancellationToken);
             target.Status = MapStatus(status.Status);
             target.DeployUrl ??= status.DeployUrl;
             target.CompletedAt = DateTimeOffset.UtcNow;
@@ -1310,6 +1353,156 @@ public sealed class DeploymentJobRunner
         host = host.Trim('/');
         return host.Length == 0 ? null : $"http://{host}";
     }
+
+    /// <summary>
+    /// The commit this deployment builds: the one recorded when it was triggered (or adopted since,
+    /// when DeployAI committed a generated file), else the branch head now — which is then
+    /// recorded, so the deployment says what ran and a restore can find it again.
+    /// </summary>
+    /// <returns>Null only when the branch head could not be read; the deploy then builds the head
+    /// of the branch, as it did before commits were pinned, and the log says so.</returns>
+    private async Task<string?> ResolveDeploymentCommitAsync(
+        Project project,
+        Deployment deployment,
+        DeploymentTarget target,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(deployment.GitCommitSha))
+        {
+            return deployment.GitCommitSha;
+        }
+
+        string? commitSha;
+        try
+        {
+            commitSha = await ResolveGitHubCommitShaAsync(project, deployment.Branch, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not resolve the head of {Branch} for target {TargetId}.", deployment.Branch, target.Id);
+            commitSha = null;
+        }
+
+        if (string.IsNullOrWhiteSpace(commitSha))
+        {
+            await PersistAndBroadcastLogAsync(
+                target,
+                deployment.Id,
+                await NextSequenceAsync(target.Id, cancellationToken),
+                $"Could not read which commit {deployment.Branch} points at, so this deploy builds whatever "
+                + "the head of the branch is when the build starts, and which commit that was is not recorded.",
+                cancellationToken);
+            return null;
+        }
+
+        await RecordDeploymentCommitAsync(deployment, commitSha, cancellationToken);
+        return commitSha;
+    }
+
+    /// <summary>
+    /// Makes <paramref name="commitSha"/> the commit this deployment builds and reports.
+    /// </summary>
+    /// <remarks>
+    /// Used when DeployAI itself committed to the branch during the deploy (a regenerated
+    /// Dockerfile): the commit recorded at trigger time predates that write, and a deploy pinned to
+    /// it would build the old Dockerfile — the fix landing one deploy late, the shape the
+    /// regeneration on every deploy exists to end.
+    /// </remarks>
+    private async Task RecordDeploymentCommitAsync(
+        Deployment deployment,
+        string? commitSha,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(commitSha) ||
+            string.Equals(commitSha, deployment.GitCommitSha, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        deployment.GitCommitSha = commitSha;
+        await _db.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE deployments
+            SET "GitCommitSha" = {deployment.GitCommitSha}
+            WHERE "Id" = {deployment.Id}
+            """,
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Pins the application to this deployment's branch and commit before it is deployed.
+    /// </summary>
+    /// <remarks>
+    /// A pin that fails does not fail the deploy: the deploy goes ahead on whatever the app was
+    /// already set to build, which is what every deploy did before pinning existed — but the log
+    /// says so, because building something other than what was asked for must never be silent.
+    /// </remarks>
+    private async Task PinCommitAsync(
+        IProviderCommitPinning commitPinning,
+        ProviderCredentials credentials,
+        string providerProjectId,
+        Deployment deployment,
+        DeploymentTarget target,
+        string? commitSha,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await commitPinning.PinCommitAsync(
+                credentials, providerProjectId, deployment.Branch, commitSha, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not pin target {TargetId} to {Branch}@{Commit}.", target.Id, deployment.Branch, commitSha);
+            var what = string.IsNullOrWhiteSpace(commitSha) ? deployment.Branch : $"commit {ShortSha(commitSha)} on {deployment.Branch}";
+            await PersistAndBroadcastLogAsync(
+                target,
+                deployment.Id,
+                await NextSequenceAsync(target.Id, cancellationToken),
+                $"Could not point this app at {what} ({ex.Message}). It builds whatever it was already set "
+                + "to build, which may be a different branch or commit.",
+                cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Takes the pin off once the deploy is over. Never throws, and ignores cancellation: it runs
+    /// from a finally, and a pin left behind by a cancelled or crashed run is exactly the frozen
+    /// app this exists to prevent.
+    /// </summary>
+    private async Task ReleaseCommitPinAsync(
+        IProviderCommitPinning commitPinning,
+        ProviderCredentials credentials,
+        string providerProjectId,
+        Deployment deployment,
+        DeploymentTarget target)
+    {
+        try
+        {
+            await commitPinning.ReleaseCommitPinAsync(credentials, providerProjectId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not release the commit pin on target {TargetId}.", target.Id);
+            try
+            {
+                await PersistAndBroadcastLogAsync(
+                    target,
+                    deployment.Id,
+                    await NextSequenceAsync(target.Id, CancellationToken.None),
+                    $"This app is still pinned to the commit just deployed ({ex.Message}). Redeploys started "
+                    + "from the hosting dashboard will rebuild that commit until the next deploy from DeployAt.",
+                    CancellationToken.None);
+            }
+            catch (Exception logEx)
+            {
+                _logger.LogWarning(logEx, "Could not record the unreleased pin for target {TargetId}.", target.Id);
+            }
+        }
+    }
+
+    private static string ShortSha(string commitSha) =>
+        commitSha.Length > 7 ? commitSha[..7] : commitSha;
 
     private async Task<string?> ResolveGitHubCommitShaAsync(
         Project project,

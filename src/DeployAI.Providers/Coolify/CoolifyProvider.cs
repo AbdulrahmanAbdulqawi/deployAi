@@ -13,7 +13,9 @@ namespace DeployAI.Providers.Coolify;
 /// Coolify REST API client. Split into partial classes by concern: this file has the core
 /// <see cref="IDeploymentProvider"/> deploy/status/logs operations; <c>CoolifyProvider.Management</c>
 /// has project creation and env vars; <c>CoolifyProvider.Database</c> has Postgres/Redis
-/// provisioning and inspection; <c>CoolifyProvider.ServiceOperations</c> has status/redeploy/delete.
+/// provisioning and inspection; <c>CoolifyProvider.ServiceOperations</c> has status/redeploy/delete;
+/// <c>CoolifyProvider.CommitPinning</c> sets and releases the commit a deploy builds, because
+/// <see cref="TriggerDeploymentAsync"/> itself cannot name one.
 /// </summary>
 public sealed partial class CoolifyProvider : IDeploymentProvider, IProviderManagement
 {

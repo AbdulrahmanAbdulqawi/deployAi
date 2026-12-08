@@ -127,6 +127,7 @@ builder.Services.AddSingleton<IProviderHealthService, ProviderHealthService>();
 builder.Services.AddHttpClient();
 builder.Services.AddScoped<IDeploymentOrchestrator, DeploymentOrchestrator>();
 builder.Services.AddScoped<DeploymentJobRunner>();
+builder.Services.AddScoped<CommitPinReleaseJob>();
 // Domains advance on a schedule of their own rather than only during a deploy: DNS appears when
 // the user's provider gets round to it, and a certificate is issued a minute or two after that.
 builder.Services.AddScoped<IDomainService, DomainService>();

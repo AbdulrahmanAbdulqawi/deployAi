@@ -3,8 +3,13 @@ using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
+using DeployAI.Providers.Coolify;
+using Hangfire;
+using Hangfire.Common;
+using Hangfire.States;
 using Microsoft.EntityFrameworkCore;
 using Moq;
+using RichardSzalay.MockHttp;
 
 namespace DeployAI.Tests.Services;
 
@@ -167,6 +172,159 @@ public class DeploymentRestoreServiceTests
         Assert.Equal("https://api.example.com", updatedTarget.DeployUrl);
     }
 
+    private static readonly string CoolifyToken =
+        CoolifyCredentialStorage.Serialize("https://coolify.example.com", "coolify-token");
+
+    [Fact]
+    public async Task RestorePreviousAsync_OnCoolify_RedeploysThePreviousDeploymentsCommitNotItsBranchHead()
+    {
+        // Restore used to redeploy the previous deployment's *branch*, and Coolify builds HEAD of
+        // it: "restored" meant "rebuilt today's code" -- the very code that had just failed.
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var credentialId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, credentialId, deployTargetId, "coolify");
+        var failedDeploymentId = SeedFailedAfterSuccess(db, projectId, deployTargetId, "coolify", previousCommit: "old-sha");
+        await db.SaveChangesAsync();
+
+        var requests = new List<(HttpMethod Method, string Path, string? Body)>();
+        var handler = new MockHttpMessageHandler();
+        handler.Fallback.Respond(request =>
+        {
+            requests.Add((request.Method, request.RequestUri!.AbsolutePath, request.Content?.ReadAsStringAsync().Result));
+            var json = request.Method == HttpMethod.Post && request.RequestUri.AbsolutePath.EndsWith("/deploy")
+                ? """{"deployments":[{"deployment_uuid":"dep-restore"}]}"""
+                : "{}";
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            };
+        });
+
+        var providerFactory = new Mock<IProviderFactory>();
+        providerFactory.Setup(f => f.GetProvider("coolify")).Returns(new CoolifyProvider(handler.ToHttpClient()));
+        var jobs = new Mock<IBackgroundJobClient>();
+        jobs.Setup(j => j.Create(It.IsAny<Job>(), It.IsAny<IState>())).Returns("job-1");
+
+        var service = CreateService(db, providerFactory: providerFactory.Object, backgroundJobs: jobs.Object, token: CoolifyToken);
+        var result = await service.RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        Assert.Equal("redeployed", Assert.Single(result.Targets).Status);
+        var describe = string.Join(" | ", requests.Select(r => $"{r.Method} {r.Path} {r.Body}"));
+        var pin = requests.FindIndex(r => r.Method == HttpMethod.Patch && r.Body!.Contains("git_branch"));
+        var deploy = requests.FindIndex(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+        Assert.True(pin >= 0 && pin < deploy, "The old commit must be pinned before the deploy is queued: " + describe);
+        var pinBody = System.Text.Json.JsonDocument.Parse(requests[pin].Body!).RootElement;
+        Assert.Equal("old-sha", pinBody.GetProperty("git_commit_sha").GetString());
+        Assert.Equal("main", pinBody.GetProperty("git_branch").GetString());
+
+        // The pin is app state: something has to take it off once that deploy is over, and restore
+        // returns before it is, so the release goes to a job that waits for it.
+        jobs.Verify(j => j.Create(
+            It.Is<Job>(job => job.Type == typeof(CommitPinReleaseJob)
+                && (Guid)job.Args[0] == deployTargetId
+                && (string)job.Args[1] == "dep-restore"),
+            It.IsAny<IState>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RestorePreviousAsync_OnCoolify_ReleasesThePinAtOnceWhenTheDeployIsRefused()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var credentialId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, credentialId, deployTargetId, "coolify");
+        var failedDeploymentId = SeedFailedAfterSuccess(db, projectId, deployTargetId, "coolify", previousCommit: "old-sha");
+        await db.SaveChangesAsync();
+
+        var patches = new List<string>();
+        var handler = new MockHttpMessageHandler();
+        handler.Fallback.Respond(request =>
+        {
+            if (request.Method == HttpMethod.Patch)
+            {
+                patches.Add(request.Content!.ReadAsStringAsync().Result);
+            }
+
+            return request.Method == HttpMethod.Post
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.BadRequest) { Content = new StringContent("""{"message":"nope"}""") }
+                : new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{}") };
+        });
+
+        var providerFactory = new Mock<IProviderFactory>();
+        providerFactory.Setup(f => f.GetProvider("coolify")).Returns(new CoolifyProvider(handler.ToHttpClient()));
+        var jobs = new Mock<IBackgroundJobClient>();
+
+        var service = CreateService(db, providerFactory: providerFactory.Object, backgroundJobs: jobs.Object, token: CoolifyToken);
+        var result = await service.RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        Assert.Equal("failed", Assert.Single(result.Targets).Status);
+        Assert.Equal(2, patches.Count);
+        var release = System.Text.Json.JsonDocument.Parse(patches[1]).RootElement;
+        Assert.Equal("HEAD", release.GetProperty("git_commit_sha").GetString());
+        jobs.Verify(j => j.Create(It.IsAny<Job>(), It.IsAny<IState>()), Times.Never);
+    }
+
+    private static Guid SeedFailedAfterSuccess(
+        DeployAIDbContext db,
+        Guid projectId,
+        Guid deployTargetId,
+        string providerName,
+        string previousCommit)
+    {
+        var previousDeploymentId = Guid.NewGuid();
+        var failedDeploymentId = Guid.NewGuid();
+        db.Deployments.Add(new Deployment
+        {
+            Id = previousDeploymentId,
+            ProjectId = projectId,
+            Branch = "main",
+            GitCommitSha = previousCommit,
+            TriggeredBy = "user",
+            Status = DeploymentStatuses.Success,
+            CreatedAt = DateTimeOffset.UtcNow.AddHours(-1),
+            Targets =
+            [
+                new DeploymentTarget
+                {
+                    Id = Guid.NewGuid(),
+                    DeploymentId = previousDeploymentId,
+                    DeployTargetId = deployTargetId,
+                    ProviderName = providerName,
+                    ProviderDeploymentId = "dep_prev",
+                    Status = DeploymentStatuses.Success
+                }
+            ]
+        });
+        db.Deployments.Add(new Deployment
+        {
+            Id = failedDeploymentId,
+            ProjectId = projectId,
+            Branch = "main",
+            GitCommitSha = "new-sha",
+            TriggeredBy = "user",
+            Status = DeploymentStatuses.Failed,
+            CreatedAt = DateTimeOffset.UtcNow,
+            Targets =
+            [
+                new DeploymentTarget
+                {
+                    Id = Guid.NewGuid(),
+                    DeploymentId = failedDeploymentId,
+                    DeployTargetId = deployTargetId,
+                    ProviderName = providerName,
+                    ProviderDeploymentId = "dep_failed",
+                    Status = DeploymentStatuses.Failed
+                }
+            ]
+        });
+        return failedDeploymentId;
+    }
+
     private static DeployAIDbContext CreateDb()
     {
         var options = new DbContextOptionsBuilder<DeployAIDbContext>()
@@ -231,20 +389,23 @@ public class DeploymentRestoreServiceTests
 
     private static DeploymentRestoreService CreateService(
         DeployAIDbContext db,
-        IProviderServiceOperationsFactory? serviceOpsFactory = null)
+        IProviderServiceOperationsFactory? serviceOpsFactory = null,
+        IProviderFactory? providerFactory = null,
+        IBackgroundJobClient? backgroundJobs = null,
+        string token = "token")
     {
-        var providerFactory = new Mock<IProviderFactory>();
         var serviceOps = serviceOpsFactory ?? CreateDefaultServiceOpsFactory();
         var tokens = new Mock<IProviderCredentialTokenService>();
         tokens
             .Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync("token");
+            .ReturnsAsync(token);
 
         return new DeploymentRestoreService(
             db,
-            providerFactory.Object,
+            providerFactory ?? new Mock<IProviderFactory>().Object,
             serviceOps,
-            tokens.Object);
+            tokens.Object,
+            backgroundJobs ?? new Mock<IBackgroundJobClient>().Object);
     }
 
     private static IProviderServiceOperationsFactory CreateDefaultServiceOpsFactory()

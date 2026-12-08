@@ -20,7 +20,7 @@ Owner decisions assumed until told otherwise:
 |---|---|---|---|
 | 0.1 Never overwrite a user's Dockerfile | todo | | |
 | 0.2 Settings panel merges, folder pick per target | done | squash of `wip/p0-0.2` | Unmodelled keys (`coolifyGitBranch`, `coolifyBuildPack`) still dropped on any `ToJson` round-trip; Coolify targets have no folder picker yet |
-| 0.3 Pin and reset the commit on Coolify | todo | | |
+| 0.3 Pin and reset the commit on Coolify | blocked-live | squash of `wip/p0-0.3` | PATCH `{git_branch, git_commit_sha}` before `/deploy`, `{git_commit_sha: "HEAD"}` in a finally; restore pins the old SHA and `CommitPinReleaseJob` releases it. The deployment adopts the commit of a Dockerfile DeployAt writes mid-deploy (its `GitCommitMessage` still names the trigger commit; one SHA per deployment, not per target). Not done: serialising overlapping deployments per app. Live check: Coolify accepts `git_commit_sha` (incl. `HEAD`) for nixpacks/dockerfile/compose apps and builds the pinned SHA; releasing after a terminal status does not change the build |
 | 0.4 Health checks on for non-compose Coolify apps | todo | | |
 | 0.5 Env read honours `is_preview` | todo | | live confirmation of the duplicate cause needed |
 | 0.6 SSR base directory no longer reverted | todo | | |

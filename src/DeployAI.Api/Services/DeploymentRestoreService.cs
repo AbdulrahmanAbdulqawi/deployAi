@@ -4,6 +4,7 @@ using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
+using Hangfire;
 using Microsoft.EntityFrameworkCore;
 
 namespace DeployAI.Api.Services;
@@ -30,17 +31,20 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
     private readonly IProviderFactory _providerFactory;
     private readonly IProviderServiceOperationsFactory _serviceOperationsFactory;
     private readonly IProviderCredentialTokenService _tokens;
+    private readonly IBackgroundJobClient _backgroundJobs;
 
     public DeploymentRestoreService(
         DeployAIDbContext db,
         IProviderFactory providerFactory,
         IProviderServiceOperationsFactory serviceOperationsFactory,
-        IProviderCredentialTokenService tokens)
+        IProviderCredentialTokenService tokens,
+        IBackgroundJobClient backgroundJobs)
     {
         _db = db;
         _providerFactory = providerFactory;
         _serviceOperationsFactory = serviceOperationsFactory;
         _tokens = tokens;
+        _backgroundJobs = backgroundJobs;
     }
 
     public async Task<RestoreDeploymentResult> RestorePreviousAsync(
@@ -129,6 +133,13 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
                 }
 
                 var provider = _providerFactory.GetProvider(target.ProviderName);
+                if (provider is IProviderCommitPinning pinning)
+                {
+                    results.Add(await RedeployPinnedAsync(
+                        provider, pinning, credentials, deployTarget, previousSuccessful, cancellationToken));
+                    continue;
+                }
+
                 await provider.TriggerDeploymentAsync(
                     credentials,
                     deployTarget.ProviderProjectId,
@@ -152,5 +163,78 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
         await _db.SaveChangesAsync(cancellationToken);
 
         return new RestoreDeploymentResult(deployment.Id, deployment.Status, results);
+    }
+
+    /// <summary>
+    /// Redeploys the previous deployment's commit on a provider whose deploy call cannot name one.
+    /// </summary>
+    /// <remarks>
+    /// This used to redeploy the previous deployment's branch, and Coolify builds the head of it —
+    /// so "restore" rebuilt today's code, the code that had just failed, and reported the old
+    /// version restored. The pin this sets outlives the call, and restore does not wait for its
+    /// deploy to finish, so releasing it is handed to <see cref="CommitPinReleaseJob"/>, which
+    /// does. If the deploy is never queued, or the release cannot be handed off, it is released
+    /// here: a pin with nothing to release it freezes the app at this commit for good.
+    /// </remarks>
+    private async Task<RestoreTargetResult> RedeployPinnedAsync(
+        IDeploymentProvider provider,
+        IProviderCommitPinning pinning,
+        ProviderCredentials credentials,
+        DeployTarget deployTarget,
+        Deployment previousSuccessful,
+        CancellationToken cancellationToken)
+    {
+        var commitSha = previousSuccessful.GitCommitSha;
+        var releaseHandedOff = false;
+        await pinning.PinCommitAsync(
+            credentials, deployTarget.ProviderProjectId, previousSuccessful.Branch, commitSha, cancellationToken);
+
+        try
+        {
+            var response = await provider.TriggerDeploymentAsync(
+                credentials,
+                deployTarget.ProviderProjectId,
+                previousSuccessful.Branch,
+                new Dictionary<string, string>(),
+                cancellationToken);
+
+            var deployTargetId = deployTarget.Id;
+            var providerDeploymentId = response.DeploymentId;
+            _backgroundJobs.Enqueue<CommitPinReleaseJob>(
+                job => job.RunAsync(deployTargetId, providerDeploymentId, CancellationToken.None));
+            releaseHandedOff = true;
+        }
+        finally
+        {
+            if (!releaseHandedOff)
+            {
+                await TryReleaseAsync(pinning, credentials, deployTarget.ProviderProjectId);
+            }
+        }
+
+        // Older deployments recorded no commit. Restoring one can only rebuild its branch, and that
+        // is not the version that ran, so the result says so rather than reporting it restored.
+        return new RestoreTargetResult(
+            deployTarget.ProviderName,
+            "redeployed",
+            string.IsNullOrWhiteSpace(commitSha)
+                ? $"That version's commit was not recorded, so {previousSuccessful.Branch} was redeployed as it is now."
+                : null);
+    }
+
+    private static async Task TryReleaseAsync(
+        IProviderCommitPinning pinning,
+        ProviderCredentials credentials,
+        string providerProjectId)
+    {
+        try
+        {
+            await pinning.ReleaseCommitPinAsync(credentials, providerProjectId, CancellationToken.None);
+        }
+        catch
+        {
+            // The failure being reported is the restore's; a release that also fails leaves the
+            // pin to the next deploy from DeployAt, which sets its own.
+        }
     }
 }

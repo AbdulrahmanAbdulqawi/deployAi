@@ -1,0 +1,414 @@
+using System.Net;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using DeployAI.Api.Hubs;
+using DeployAI.Api.Services;
+using DeployAI.Core.Providers;
+using DeployAI.Core.Security;
+using DeployAI.Data;
+using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.GitHub;
+using DeployAI.Infrastructure.Options;
+using DeployAI.Providers.Coolify;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using RichardSzalay.MockHttp;
+
+namespace DeployAI.Tests.Services;
+
+/// <summary>
+/// A Coolify deploy builds the deployment's commit, not whatever HEAD of the creation branch is.
+/// </summary>
+/// <remarks>
+/// Coolify's <c>POST /deploy</c> takes no commit and builds the application's persistent
+/// <c>git_commit_sha</c>, which DeployAI never set — and <c>git_branch</c> was written once, at
+/// creation. So "deploy this branch" built the creation branch, a restore rebuilt today's HEAD, and
+/// the commit DeployAI recorded on the deployment was not necessarily the one that ran. These drive
+/// the real job runner against a real <see cref="CoolifyProvider"/> over a faked Coolify, and read
+/// the order of requests it sent: the pin must land before the deploy is queued, and the reset must
+/// follow the terminal status on every path — success, failure, and a status read that throws —
+/// because the pin is app state that outlives the deploy that set it.
+/// </remarks>
+public class DeploymentJobRunnerCommitPinTests
+{
+    private const string InstanceUrl = "https://coolify.example.com";
+    private const string AppUuid = "app-uuid-1";
+    private const string CoolifyDeploymentId = "dep-1";
+
+    [Fact]
+    public async Task ACoolifyDeployPinsTheDeploymentsBranchAndCommitBeforeDeployingAndReleasesAfterItFinishes()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, branch: "feature/login", commitSha: "abc123");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var pin = coolify.IndexOf(r => r.IsPatch && r.Body!.Contains("\"git_branch\""));
+        var deploy = coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+        var lastStatusRead = coolify.LastIndexOf(r => r.Method == HttpMethod.Get && r.Path.Contains("/deployments/"));
+        var release = coolify.LastIndexOf(r => r.IsPatch);
+
+        Assert.True(pin >= 0, "The application was never pinned. Requests: " + coolify.Describe());
+        Assert.True(pin < deploy, "The pin must land before the deploy is queued. Requests: " + coolify.Describe());
+        var pinBody = JsonDocument.Parse(coolify.Requests[pin].Body!).RootElement;
+        Assert.Equal("feature/login", pinBody.GetProperty("git_branch").GetString());
+        Assert.Equal("abc123", pinBody.GetProperty("git_commit_sha").GetString());
+
+        Assert.True(release > lastStatusRead, "The pin must be released after the terminal status. Requests: " + coolify.Describe());
+        AssertReleasesToHead(coolify.Requests[release]);
+        Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
+    }
+
+    [Fact]
+    public async Task ACoolifyDeployThatFailsStillReleasesThePin()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        await using var harness = await Harness.CreateAsync(coolify, commitSha: "abc123", quietLogs: true);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var deploy = coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+        var lastStatusRead = coolify.LastIndexOf(r => r.Method == HttpMethod.Get && r.Path.Contains("/deployments/"));
+        var release = coolify.LastIndexOf(r => r.IsPatch);
+
+        Assert.True(deploy >= 0, "Requests: " + coolify.Describe());
+        Assert.True(release > lastStatusRead, "A failed deploy must still release the pin. Requests: " + coolify.Describe());
+        AssertReleasesToHead(coolify.Requests[release]);
+        Assert.Equal(DeploymentStatuses.Failed, await harness.TargetStatusAsync());
+    }
+
+    [Fact]
+    public async Task ACoolifyDeployWhoseStatusCannotBeReadStillReleasesThePin()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: null);
+        await using var harness = await Harness.CreateAsync(coolify, commitSha: "abc123");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var statusRead = coolify.LastIndexOf(r => r.Method == HttpMethod.Get && r.Path.Contains("/deployments/"));
+        var release = coolify.LastIndexOf(r => r.IsPatch);
+
+        Assert.True(statusRead >= 0, "Requests: " + coolify.Describe());
+        Assert.True(release > statusRead, "A status read that throws must still release the pin. Requests: " + coolify.Describe());
+        AssertReleasesToHead(coolify.Requests[release]);
+        Assert.Equal(DeploymentStatuses.Failed, await harness.TargetStatusAsync());
+    }
+
+    [Fact]
+    public async Task ACoolifyDeployWithNoRecordedCommitResolvesTheBranchHeadPinsItAndRecordsIt()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, branch: "main", commitSha: null);
+        harness.GitHub
+            .Setup(g => g.GetBranchHeadShaAsync(It.IsAny<string>(), "tester", "demo", "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("head-sha");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var pin = coolify.IndexOf(r => r.IsPatch && r.Body!.Contains("\"git_branch\""));
+        Assert.True(pin >= 0, "Requests: " + coolify.Describe());
+        Assert.Equal("head-sha", JsonDocument.Parse(coolify.Requests[pin].Body!).RootElement.GetProperty("git_commit_sha").GetString());
+        Assert.Equal("head-sha", await harness.DeploymentCommitAsync());
+    }
+
+    [Fact]
+    public async Task ACoolifyDeployBuildsTheCommitThatWroteItsGeneratedDockerfile()
+    {
+        // The server's Dockerfile is regenerated on every deploy and committed to the branch. The
+        // commit recorded at trigger time predates that write, so pinning it would build the old
+        // Dockerfile -- exactly the "a fix lands on the next deploy, not this one" shape the
+        // regeneration exists to end.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, commitSha: "trigger-sha");
+        harness.Dockerfiles
+            .Setup(p => p.EnsureDockerfileAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ServerDockerfileResult(
+                "api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Updated, CommitSha: "dockerfile-sha"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var pin = coolify.IndexOf(r => r.IsPatch && r.Body!.Contains("\"git_branch\""));
+        Assert.True(pin >= 0, "Requests: " + coolify.Describe());
+        Assert.Equal("dockerfile-sha", JsonDocument.Parse(coolify.Requests[pin].Body!).RootElement.GetProperty("git_commit_sha").GetString());
+        Assert.Equal("dockerfile-sha", await harness.DeploymentCommitAsync());
+    }
+
+    private static void AssertReleasesToHead(RecordedRequest request)
+    {
+        var body = JsonDocument.Parse(request.Body!).RootElement;
+        Assert.Equal("HEAD", body.GetProperty("git_commit_sha").GetString());
+        Assert.False(body.TryGetProperty("git_branch", out _));
+    }
+
+    internal sealed record RecordedRequest(HttpMethod Method, string Path, string? Body)
+    {
+        public bool IsPatch => Method == HttpMethod.Patch && Path.EndsWith($"/applications/{AppUuid}");
+    }
+
+    /// <summary>A Coolify instance that records every request in the order it arrived.</summary>
+    internal sealed class FakeCoolify
+    {
+        public List<RecordedRequest> Requests { get; } = [];
+        public MockHttpMessageHandler Handler { get; } = new();
+
+        /// <param name="deploymentStatus">What <c>GET /deployments/{id}</c> reports; null makes it fail.</param>
+        public FakeCoolify(string? deploymentStatus)
+        {
+            Handler.Fallback.Respond(request =>
+            {
+                var body = request.Content?.ReadAsStringAsync().Result;
+                var path = request.RequestUri!.AbsolutePath;
+                Requests.Add(new RecordedRequest(request.Method, path, body));
+
+                if (request.Method == HttpMethod.Post && path.EndsWith("/deploy"))
+                {
+                    return Json($$"""{"deployments":[{"deployment_uuid":"{{CoolifyDeploymentId}}","message":"queued"}]}""");
+                }
+
+                if (request.Method == HttpMethod.Get && path.EndsWith($"/deployments/{CoolifyDeploymentId}"))
+                {
+                    return deploymentStatus is null
+                        ? new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("""{"message":"boom"}""") }
+                        : Json($$"""{"deployment_uuid":"{{CoolifyDeploymentId}}","status":"{{deploymentStatus}}","logs":"[{\"output\":\"building\"}]"}""");
+                }
+
+                if (request.Method == HttpMethod.Get && path.EndsWith($"/applications/{AppUuid}"))
+                {
+                    return Json($$"""{"uuid":"{{AppUuid}}","fqdn":"https://api.example.com"}""");
+                }
+
+                return Json("{}");
+            });
+        }
+
+        public int IndexOf(Func<RecordedRequest, bool> match) => Requests.FindIndex(r => match(r));
+
+        public int LastIndexOf(Func<RecordedRequest, bool> match) => Requests.FindLastIndex(r => match(r));
+
+        public string Describe() => string.Join(" | ", Requests.Select(r => $"{r.Method} {r.Path} {r.Body}"));
+
+        private static HttpResponseMessage Json(string json) =>
+            new(HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") };
+    }
+
+    /// <summary>
+    /// The real provider for every call except the log stream, which ends at once. Coolify's own
+    /// stream waits out several silent polls before it believes a "failed" flag; that wait is the
+    /// provider's concern and is covered there, and it is not what these tests are about.
+    /// </summary>
+    private sealed class QuietLogsCoolify(CoolifyProvider inner) : IDeploymentProvider, IProviderCommitPinning
+    {
+        public string ProviderName => inner.ProviderName;
+        public string DisplayName => inner.DisplayName;
+        public string ApiStyle => inner.ApiStyle;
+
+        public Task<DeploymentResponse> TriggerDeploymentAsync(ProviderCredentials credentials, string providerProjectId, string branch, IReadOnlyDictionary<string, string> environment, CancellationToken cancellationToken) =>
+            inner.TriggerDeploymentAsync(credentials, providerProjectId, branch, environment, cancellationToken);
+
+        public Task<DeploymentStatus> GetStatusAsync(ProviderCredentials credentials, string deploymentId, CancellationToken cancellationToken) =>
+            inner.GetStatusAsync(credentials, deploymentId, cancellationToken);
+
+        public async IAsyncEnumerable<string> StreamLogsAsync(ProviderCredentials credentials, string deploymentId, [EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
+
+        public Task<bool> ValidateCredentialsAsync(ProviderCredentials credentials, CancellationToken cancellationToken) =>
+            inner.ValidateCredentialsAsync(credentials, cancellationToken);
+
+        public Task<IReadOnlyList<ProviderProject>> ListProjectsAsync(ProviderCredentials credentials, CancellationToken cancellationToken) =>
+            inner.ListProjectsAsync(credentials, cancellationToken);
+
+        public Task PinCommitAsync(ProviderCredentials credentials, string providerProjectId, string branch, string? commitSha, CancellationToken cancellationToken) =>
+            inner.PinCommitAsync(credentials, providerProjectId, branch, commitSha, cancellationToken);
+
+        public Task ReleaseCommitPinAsync(ProviderCredentials credentials, string providerProjectId, CancellationToken cancellationToken) =>
+            inner.ReleaseCommitPinAsync(credentials, providerProjectId, cancellationToken);
+    }
+
+    /// <summary>
+    /// The real <see cref="DeploymentJobRunner"/> on SQLite (it writes through raw SQL the in-memory
+    /// provider cannot run), one Coolify server target, and every advisory step stubbed quiet.
+    /// </summary>
+    private sealed class Harness : IAsyncDisposable
+    {
+        private readonly SqliteConnection _connection;
+
+        private Harness(SqliteConnection connection, DeployAIDbContext db)
+        {
+            _connection = connection;
+            Db = db;
+        }
+
+        public DeployAIDbContext Db { get; }
+        public DeploymentJobRunner Runner { get; private set; } = null!;
+        public Guid DeploymentTargetId { get; private set; }
+        public Guid DeploymentId { get; private set; }
+        public Mock<IGitHubService> GitHub { get; } = new();
+        public Mock<IServerDockerfileProvisioner> Dockerfiles { get; } = new();
+
+        public static async Task<Harness> CreateAsync(
+            FakeCoolify coolify,
+            string branch = "main",
+            string? commitSha = "abc123",
+            bool quietLogs = false)
+        {
+            var connection = new SqliteConnection("DataSource=:memory:");
+            connection.Open();
+            var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
+                .UseSqlite(connection)
+                .Options);
+            await db.Database.EnsureCreatedAsync();
+            var harness = new Harness(connection, db);
+
+            var userId = Guid.NewGuid();
+            var credentialId = Guid.NewGuid();
+            var projectId = Guid.NewGuid();
+            var deployTargetId = Guid.NewGuid();
+            harness.DeploymentId = Guid.NewGuid();
+            harness.DeploymentTargetId = Guid.NewGuid();
+
+            db.Users.Add(new User
+            {
+                Id = userId,
+                GitHubId = 1,
+                GitHubLogin = "tester",
+                GitHubTokenEncrypted = [1],
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+            db.ProviderCredentials.Add(new ProviderCredential
+            {
+                Id = credentialId,
+                UserId = userId,
+                ProviderName = ProviderNameValues.Coolify,
+                TokenEncrypted = [1],
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+            db.Projects.Add(new Project
+            {
+                Id = projectId,
+                UserId = userId,
+                Name = "Demo",
+                GitHubRepoFullName = "tester/demo",
+                DefaultBranch = "main",
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                DeployTargets =
+                [
+                    new DeployTarget
+                    {
+                        Id = deployTargetId,
+                        ProjectId = projectId,
+                        ProviderName = ProviderNameValues.Coolify,
+                        CredentialId = credentialId,
+                        ProviderProjectId = AppUuid,
+                        ConfigJson = """{"role":"server","rootDirectory":"api","framework":"dotnet"}""",
+                        CreatedAt = DateTimeOffset.UtcNow
+                    }
+                ]
+            });
+            db.Deployments.Add(new Deployment
+            {
+                Id = harness.DeploymentId,
+                ProjectId = projectId,
+                Branch = branch,
+                GitCommitSha = commitSha,
+                CreatedAt = DateTimeOffset.UtcNow,
+                Targets =
+                [
+                    new DeploymentTarget
+                    {
+                        Id = harness.DeploymentTargetId,
+                        DeploymentId = harness.DeploymentId,
+                        DeployTargetId = deployTargetId,
+                        ProviderName = ProviderNameValues.Coolify
+                    }
+                ]
+            });
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+
+            var realProvider = new CoolifyProvider(coolify.Handler.ToHttpClient());
+            IDeploymentProvider provider = quietLogs ? new QuietLogsCoolify(realProvider) : realProvider;
+            var providers = new Mock<IProviderFactory>();
+            providers.Setup(f => f.GetProvider(ProviderNameValues.Coolify)).Returns(provider);
+
+            var encryption = new Mock<IEncryptionService>();
+            encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("gh-token");
+
+            var tokens = new Mock<IProviderCredentialTokenService>();
+            tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(CoolifyCredentialStorage.Serialize(InstanceUrl, "coolify-token"));
+
+            var requiredConfiguration = new Mock<IRequiredConfigurationCheck>();
+            requiredConfiguration
+                .Setup(c => c.CheckAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new RequiredConfigurationResult([], false, null));
+
+            var storage = new Mock<IObjectStorageAutoProvisioner>();
+            storage
+                .Setup(s => s.EnsureAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ObjectStorageAutoOutcome(false, null));
+
+            var runtime = new Mock<IRuntimeExceptionCheck>();
+            runtime
+                .Setup(r => r.ScanAsync(It.IsAny<DeployTarget>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new RuntimeExceptionScan([], true, "not read in this test"));
+
+            var configSync = new Mock<IProviderApplicationConfigSyncFactory>();
+            configSync.Setup(f => f.GetConfigSync(It.IsAny<string>())).Returns((IProviderApplicationConfigSync?)null);
+
+            var management = new Mock<IProviderManagementFactory>();
+            management.Setup(f => f.GetManagement(It.IsAny<string>())).Returns((IProviderManagement?)null);
+
+            var hub = new Mock<IHubContext<DeploymentHub>> { DefaultValue = DefaultValue.Mock };
+
+            harness.Runner = new DeploymentJobRunner(
+                db,
+                providers.Object,
+                encryption.Object,
+                tokens.Object,
+                harness.GitHub.Object,
+                new Mock<IRailwayDatabaseProvisioningService>().Object,
+                new Mock<IFrontendEnvironmentWiringService>().Object,
+                new Mock<ISsrWebsiteBuildProvisioner>().Object,
+                storage.Object,
+                requiredConfiguration.Object,
+                runtime.Object,
+                management.Object,
+                harness.Dockerfiles.Object,
+                configSync.Object,
+                new DeploymentFailureAnalyzer(),
+                hub.Object,
+                Microsoft.Extensions.Options.Options.Create(new AnthropicOptions()),
+                new Mock<IDeploymentNotificationService>().Object,
+                NullLogger<DeploymentJobRunner>.Instance);
+
+            return harness;
+        }
+
+        public async Task<string> TargetStatusAsync()
+        {
+            Db.ChangeTracker.Clear();
+            return (await Db.DeploymentTargets.SingleAsync(t => t.Id == DeploymentTargetId)).Status;
+        }
+
+        public async Task<string?> DeploymentCommitAsync()
+        {
+            Db.ChangeTracker.Clear();
+            return (await Db.Deployments.SingleAsync(d => d.Id == DeploymentId)).GitCommitSha;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Db.DisposeAsync();
+            await _connection.DisposeAsync();
+        }
+    }
+}
