@@ -716,6 +716,127 @@ public class CoolifyProviderManagementTests
         return (CreateProvider(handler), () => capturedBody ?? throw new Xunit.Sdk.XunitException("No config sync was sent."));
     }
 
+    // Doc 14 DD-9 at the boundary. Coolify's health check is off by default, and with it off a new
+    // container counts as healthy the moment it starts: one that crashes two seconds later has
+    // already replaced the one that worked. The config sync is the request that turns it on.
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_GatesTheReleaseOnTheGeneratedDotnetHealthEndpoint()
+    {
+        var (provider, body) = CaptureConfigSync("app-hc-1");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-hc-1",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "dotnet",
+                RootDirectory: "api",
+                DockerfilePath: "/Dockerfile",
+                ExposedPort: "8080",
+                BuildContextDirectory: "/api",
+                HealthCheck: new ApplicationHealthCheck("/api/v1/health", "8080")),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("health_check_enabled").GetBoolean());
+        Assert.Equal("/api/v1/health", root.GetProperty("health_check_path").GetString());
+        Assert.Equal("8080", root.GetProperty("health_check_port").GetString());
+        Assert.Equal("GET", root.GetProperty("health_check_method").GetString());
+        Assert.Equal("http", root.GetProperty("health_check_scheme").GetString());
+        // IPv4 loopback, not "localhost": busybox wget in an alpine image can resolve localhost to
+        // ::1, and nginx's `listen 3000;` is IPv4 only, so the check would fail a working site.
+        Assert.Equal("127.0.0.1", root.GetProperty("health_check_host").GetString());
+
+        // Long enough for .NET to start and run its EF migrations at container start before a
+        // failure counts, and a total window of minutes, not Coolify's 5 s x 10 default.
+        var startPeriod = root.GetProperty("health_check_start_period").GetInt32();
+        var interval = root.GetProperty("health_check_interval").GetInt32();
+        var retries = root.GetProperty("health_check_retries").GetInt32();
+        var timeout = root.GetProperty("health_check_timeout").GetInt32();
+        Assert.InRange(startPeriod, 30, 120);
+        Assert.InRange(startPeriod + interval * retries, 120, 600);
+        Assert.InRange(timeout, 1, interval);
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_GatesAStaticWebsiteDeployAtBuildsOnItsRoot()
+    {
+        var (provider, body) = CaptureConfigSync("app-hc-2");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-hc-2",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "angular",
+                RootDirectory: "client",
+                OutputDirectory: "dist/client/browser",
+                DockerfilePath: "/Dockerfile",
+                ExposedPort: "3000",
+                BuildContextDirectory: "/client",
+                HealthCheck: new ApplicationHealthCheck("/", "3000")),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("health_check_enabled").GetBoolean());
+        Assert.Equal("/", root.GetProperty("health_check_path").GetString());
+        Assert.Equal("3000", root.GetProperty("health_check_port").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_TurnsTheHealthCheckOffExplicitly_WhenNoPathIsKnown()
+    {
+        // A user's own Dockerfile: DeployAt cannot know which path it answers on, or whether the image
+        // has curl or wget at all -- and with neither, Coolify marks the container unhealthy and fails
+        // every deploy. Sent as false rather than omitted, so the application does not keep a check
+        // some earlier sync or a person set and nothing now vouches for.
+        var (provider, body) = CaptureConfigSync("app-hc-3");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-hc-3",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "next",
+                RootDirectory: "web",
+                DockerfilePath: "/Dockerfile",
+                ExposedPort: "4000",
+                BuildContextDirectory: "/web",
+                HealthCheck: null),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        var root = document.RootElement;
+        Assert.False(root.GetProperty("health_check_enabled").GetBoolean());
+        Assert.False(root.TryGetProperty("health_check_path", out _));
+        Assert.False(root.TryGetProperty("health_check_port", out _));
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_SendsNoHealthCheckFieldsForACompose()
+    {
+        // Coolify ignores its health check for the compose build pack (compose redeploys stop the old
+        // containers first), so nothing about one is written there, even when a caller supplies one.
+        var (provider, body) = CaptureConfigSync("app-hc-4");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-hc-4",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "angular",
+                RootDirectory: "client",
+                ComposeFileLocation: "docker-compose.coolify.yml",
+                HealthCheck: new ApplicationHealthCheck("/", "80")),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        var root = document.RootElement;
+        Assert.Equal("dockercompose", root.GetProperty("build_pack").GetString());
+        Assert.DoesNotContain(
+            root.EnumerateObject(),
+            property => property.Name.StartsWith("health_check", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task ListProjectEnvironmentsAsync_ReturnsEnvironments()
     {

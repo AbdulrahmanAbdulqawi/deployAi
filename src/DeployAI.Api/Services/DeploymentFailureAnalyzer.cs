@@ -50,6 +50,10 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
         "Application bundle generation failed"
     ];
 
+    /// <summary>What Coolify writes when a rolling update's new container fails its health check
+    /// (docs/research/coolify-api.md section 4).</summary>
+    private const string CoolifyHealthCheckRollbackMarker = "New container is not healthy";
+
     private static readonly string[] DockerBuildMarkers =
     [
         "dockerfile invalid",
@@ -140,6 +144,27 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
         }
 
         var joined = string.Join('\n', logLines);
+
+        // Checked first: Coolify reaches its health check only after the image built, so whatever
+        // the build log said on the way is not why this failed. Doc 14 DD-9 -- with the check on,
+        // a new container that never answers is removed and the old one keeps serving, and read as
+        // a generic failure that was reported to the user as their app going down.
+        if (joined.Contains(CoolifyHealthCheckRollbackMarker, StringComparison.OrdinalIgnoreCase))
+        {
+            var healthLines = logLines
+                .Where(line => line.Contains("health", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+            return new DeploymentFailureAnalysis(
+                DeploymentFailureCategory.Unknown,
+                "The new version never became healthy: it did not answer its health check in time, so "
+                + "it was removed. The previous version is still serving, so nothing went down. Check "
+                + "the app's runtime logs for why it did not start or answer.",
+                BuildExcerpt(healthLines.Count > 0 ? healthLines : logLines.TakeLast(maxExcerptLines).ToList(),
+                    maxExcerptLines, maxExcerptChars),
+                [],
+                false);
+        }
+
         var hardInfrastructureHit = HardInfrastructureMarkers.FirstOrDefault(marker =>
             joined.Contains(marker, StringComparison.OrdinalIgnoreCase));
         var codeHit = CodeBuildMarkers.FirstOrDefault(marker =>

@@ -126,7 +126,7 @@ public class DeploymentJobRunnerCommitPinTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Updated, CommitSha: "dockerfile-sha"));
 

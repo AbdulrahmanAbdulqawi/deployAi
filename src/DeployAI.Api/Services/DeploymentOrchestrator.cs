@@ -449,6 +449,14 @@ public sealed class DeploymentJobRunner
                 }
             }
 
+            // The image this deploy builds, as the Dockerfile step below left it: which file, whose,
+            // and what path it is known to answer on. The config sync reads it to decide whether the
+            // release is health-gated. Null when the step did not run, found nothing to do, or failed
+            // -- and the last is recorded separately, because "could not look" must not be told to
+            // the user as "DeployAt did not build this image".
+            ServerDockerfileResult? dockerfileBuild = null;
+            var dockerfileStepFailed = false;
+
             var coolifyConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
             if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(coolifyConfig.Role, "website", StringComparison.OrdinalIgnoreCase))
@@ -470,11 +478,13 @@ public sealed class DeploymentJobRunner
                         cancellationToken);
                     DetachDeployTargetChanges();
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+                    dockerfileBuild = websiteBuild;
                     await LogDockerfileNoticeAsync(target, deployment.Id, websiteBuild, cancellationToken);
                     await RecordDeploymentCommitAsync(deployment, websiteBuild?.CommitSha, cancellationToken);
                 }
                 catch (Exception buildEx) when (buildEx is not OperationCanceledException)
                 {
+                    dockerfileStepFailed = true;
                     _logger.LogWarning(
                         buildEx,
                         "Could not prepare a Dockerfile build for website target {TargetId}; continuing.",
@@ -495,9 +505,10 @@ public sealed class DeploymentJobRunner
                 try
                 {
                     var serverBuild = await EnsureServerDockerfileAsync(
-                        project, deployTarget, deployment.Branch, cancellationToken);
+                        project, deployTarget, deployment.Branch, deployment.GitCommitSha, cancellationToken);
                     DetachDeployTargetChanges();
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+                    dockerfileBuild = serverBuild;
                     await LogDockerfileNoticeAsync(target, deployment.Id, serverBuild, cancellationToken);
 
                     // Written to the branch after this deployment's commit was chosen; the deploy
@@ -512,6 +523,7 @@ public sealed class DeploymentJobRunner
                 }
                 catch (Exception buildEx) when (buildEx is not OperationCanceledException)
                 {
+                    dockerfileStepFailed = true;
                     _logger.LogWarning(
                         buildEx,
                         "Could not refresh the generated Dockerfile for server target {TargetId}; continuing.",
@@ -723,6 +735,17 @@ public sealed class DeploymentJobRunner
                 // it caches generated Traefik labels across redeploys unless they're cleared too, so
                 // push current config before every deploy rather than relying on whatever was set at
                 // creation time.
+                //
+                // The health check rides on the same request (doc 14, DD-9). Coolify's is off by
+                // default, so a container that crashed seconds after starting replaced the one that
+                // worked; on, the old version keeps serving until the new one answers. Decided here,
+                // every deploy, from what the Dockerfile step just learned -- a decision stored at
+                // creation would never reach an app whose image or endpoint changed since. A compose
+                // app is left out: Coolify stops its containers first and ignores the check.
+                var healthGate = targetConfig.IsComposeTarget
+                    ? null
+                    : ReleaseHealthGate.Decide(targetConfig, dockerfileBuild, dockerfileStepFailed);
+
                 await configSync.UpdateApplicationConfigAsync(
                     credentials,
                     deployTarget.ProviderProjectId,
@@ -746,8 +769,22 @@ public sealed class DeploymentJobRunner
                         // Where the provisioners above put the Dockerfile build, recorded on the
                         // target. Re-deriving it here from the configured root is what moved a
                         // Next.js app's build from apps/web back to apps in the same deploy.
-                        BuildContextDirectory: targetConfig.BuildContextDirectory),
+                        BuildContextDirectory: targetConfig.BuildContextDirectory,
+                        HealthCheck: healthGate?.HealthCheck),
                     cancellationToken);
+
+                // Said either way. An ungated release is the old behaviour, and the user should know
+                // their app can be replaced by one that crashes; a gated one that fails reads as "the
+                // new version never became healthy", which needs the path it was waiting on.
+                if (healthGate is not null)
+                {
+                    await PersistAndBroadcastLogAsync(
+                        target,
+                        deployment.Id,
+                        await NextSequenceAsync(target.Id, cancellationToken),
+                        healthGate.LogLine,
+                        cancellationToken);
+                }
             }
 
             // Coolify's /deploy cannot name a commit; it builds whatever the application is pinned
@@ -982,6 +1019,7 @@ public sealed class DeploymentJobRunner
         Data.Entities.Project project,
         DeployTarget serverTarget,
         string branch,
+        string? deployedCommitSha,
         CancellationToken cancellationToken)
     {
         var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -1001,7 +1039,8 @@ public sealed class DeploymentJobRunner
             branch,
             config.RootDirectory ?? string.Empty,
             config.ServiceDirectory,
-            cancellationToken);
+            cancellationToken,
+            deployedCommitSha);
     }
 
     /// <summary>

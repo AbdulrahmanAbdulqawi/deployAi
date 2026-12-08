@@ -20,6 +20,9 @@ namespace DeployAI.Api.Services;
 /// </summary>
 public interface IServerDockerfileProvisioner
 {
+    /// <param name="deployedCommitSha">The commit the deploy is pinned to, when there is one. What is
+    /// read to decide the release's health check is read there (or at the Dockerfile's own commit when
+    /// this call writes one), not at branch HEAD, which can be ahead of what Coolify builds.</param>
     Task<ServerDockerfileResult?> EnsureDockerfileAsync(
         string githubToken,
         string owner,
@@ -27,7 +30,8 @@ public interface IServerDockerfileProvisioner
         string branch,
         string rootDirectory,
         string? serviceDirectory,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        string? deployedCommitSha = null);
 
     /// <summary>
     /// Same idea for a server-rendered frontend, for a different reason: Coolify's Nixpacks build
@@ -65,6 +69,11 @@ public interface IServerDockerfileProvisioner
 /// need to know; null otherwise.</param>
 /// <param name="CommitSha">The commit that wrote the file, when this call wrote one; null when
 /// nothing was committed.</param>
+/// <param name="HealthCheckPath">A path the built app is known to answer on, inside an image DeployAt
+/// knows can run an HTTP check against it; null when DeployAt knows none.</param>
+/// <param name="HealthEndpoint">Why <paramref name="HealthCheckPath"/> is or is not set.</param>
+/// <param name="HealthEndpointDetail">For <see cref="HealthEndpointStatus.NotServedToTheCheck"/>, what
+/// would refuse the check, in words for the deploy log.</param>
 public sealed record ServerDockerfileResult(
     string BaseDirectory,
     string DockerfileLocation,
@@ -72,7 +81,34 @@ public sealed record ServerDockerfileResult(
     DockerfileProvisionOutcome Outcome,
     int? NodeMajor = null,
     string? Notice = null,
-    string? CommitSha = null);
+    string? CommitSha = null,
+    string? HealthCheckPath = null,
+    HealthEndpointStatus HealthEndpoint = HealthEndpointStatus.NotChecked,
+    string? HealthEndpointDetail = null);
+
+/// <summary>What DeployAt learned about a path the built app answers its health check on.</summary>
+/// <remarks>
+/// Four answers, not a nullable path, because "found nothing" and "could not look" are different
+/// things to tell a user: one says add the endpoint, the other says nothing about the app at all.
+/// </remarks>
+public enum HealthEndpointStatus
+{
+    /// <summary>Not looked for: the image is the user's, so no path would be used anyway.</summary>
+    NotChecked,
+
+    /// <summary>A path the app answers on, in an image that can run the check.</summary>
+    Found,
+
+    /// <summary>The repository, at the commit the deploy builds, has no generated endpoint.</summary>
+    Absent,
+
+    /// <summary>The endpoint is there, but the app would answer the check with neither 2xx nor 3xx;
+    /// <see cref="ServerDockerfileResult.HealthEndpointDetail"/> says why.</summary>
+    NotServedToTheCheck,
+
+    /// <summary>DeployAt could not read what it needed to decide.</summary>
+    Unreadable
+}
 
 /// <summary>What happened to the Dockerfile the deploy builds from.</summary>
 public enum DockerfileProvisionOutcome
@@ -116,7 +152,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         string branch,
         string rootDirectory,
         string? serviceDirectory,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? deployedCommitSha = null)
     {
         var buildRoot = Normalize(rootDirectory);
         var serviceDir = Normalize(serviceDirectory ?? rootDirectory);
@@ -159,7 +196,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         var csprojName = csprojPath[(csprojPath.LastIndexOf('/') + 1)..];
         var dockerfileContent = DotnetServerDockerfile.Build(buildRoot, serviceDir, csprojContent, csprojName);
 
-        return await WriteUnlessUserOwnedAsync(
+        var result = await WriteUnlessUserOwnedAsync(
             githubToken,
             owner,
             repo,
@@ -170,6 +207,121 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             nodeMajor: null,
             purpose: "for Coolify deployment",
             cancellationToken);
+
+        // Only DeployAt's image is known to carry curl for the check; a user's image may have none.
+        if (result.Outcome == DockerfileProvisionOutcome.UserOwned)
+        {
+            return result;
+        }
+
+        // Read at the commit the deploy builds: the Dockerfile's own when this call wrote one (the
+        // deploy adopts it), otherwise the one the deployment was pinned to at trigger time. Branch
+        // HEAD can be ahead of either, and an endpoint that exists only there is a 404 to the check.
+        var (status, detail) = await FindGeneratedHealthEndpointAsync(
+            githubToken, owner, repo, result.CommitSha ?? deployedCommitSha ?? branch, serviceDir, cancellationToken);
+
+        return result with
+        {
+            HealthCheckPath = status == HealthEndpointStatus.Found ? GeneratedHealthEndpoint.Path : null,
+            HealthEndpoint = status,
+            HealthEndpointDetail = detail
+        };
+    }
+
+    /// <summary>
+    /// Whether the generated health endpoint is in the entry project and would answer Coolify's
+    /// check, and if not, why -- including "could not look".
+    /// </summary>
+    /// <remarks>
+    /// Read, never assumed. The endpoint arrives through the setup PR, which a user may not have
+    /// merged, and a health check on a path the app does not serve fails every deploy.
+    /// <para>
+    /// Only the entry project's directory counts. This also looked at the build root, but a modular
+    /// monolith keeps only its .sln there, and an SDK-style csproj one level down does not compile a
+    /// controller sitting above it -- so finding one there gated every release on a 404.
+    /// </para>
+    /// <para>
+    /// A failed read is <see cref="HealthEndpointStatus.Unreadable"/>, never "absent": during a GitHub
+    /// 5xx or a rate limit, telling the user to add an endpoint they already have is a confident
+    /// wrong answer. It costs only the gate: the Dockerfile has already been committed by now, and
+    /// losing that result -- and the commit the deploy is pinned to -- would be the worse loss.
+    /// </para>
+    /// </remarks>
+    private async Task<(HealthEndpointStatus Status, string? Detail)> FindGeneratedHealthEndpointAsync(
+        string githubToken,
+        string owner,
+        string repo,
+        string gitRef,
+        string projectDirectory,
+        CancellationToken cancellationToken)
+    {
+        string InProject(string file) => string.IsNullOrEmpty(projectDirectory) ? file : $"{projectDirectory}/{file}";
+
+        var controllerPath = InProject(GeneratedHealthEndpoint.ControllerFile);
+        try
+        {
+            var controller = await _gitHubService.GetFileContentAsync(
+                githubToken, owner, repo, controllerPath, gitRef, cancellationToken);
+            if (controller is null)
+            {
+                return (HealthEndpointStatus.Absent, null);
+            }
+
+            var refused = GeneratedHealthEndpoint.WhyTheControllerRefuses(controllerPath, controller);
+            if (refused is not null)
+            {
+                return (HealthEndpointStatus.NotServedToTheCheck, refused);
+            }
+
+            // What the controller file cannot show: an app-wide sign-in requirement, and host
+            // filtering that refuses a request addressed to 127.0.0.1. Either one fails every release
+            // with the old version still serving -- a deploy that can never go live.
+            if (!GeneratedHealthEndpoint.AllowsAnonymous(controller))
+            {
+                var programPath = InProject("Program.cs");
+                var program = await _gitHubService.GetFileContentAsync(
+                    githubToken, owner, repo, programPath, gitRef, cancellationToken);
+                refused = GeneratedHealthEndpoint.WhyProgramRefuses(programPath, program);
+                if (refused is not null)
+                {
+                    return (HealthEndpointStatus.NotServedToTheCheck, refused);
+                }
+            }
+
+            // appsettings.Production.json wins where it sets the key: the generated image runs in the
+            // Production environment.
+            string? allowedHosts = null;
+            string? allowedHostsFile = null;
+            foreach (var file in new[] { "appsettings.json", "appsettings.Production.json" })
+            {
+                var path = InProject(file);
+                var hosts = GeneratedHealthEndpoint.AllowedHosts(await _gitHubService.GetFileContentAsync(
+                    githubToken, owner, repo, path, gitRef, cancellationToken));
+                if (hosts is not null)
+                {
+                    (allowedHosts, allowedHostsFile) = (hosts, path);
+                }
+            }
+
+            if (!GeneratedHealthEndpoint.AdmitsTheCheck(allowedHosts))
+            {
+                return (
+                    HealthEndpointStatus.NotServedToTheCheck,
+                    $"{allowedHostsFile} limits AllowedHosts to \"{allowedHosts}\", so the check's request to "
+                    + $"{GeneratedHealthEndpoint.CheckHost} is refused with 400");
+            }
+
+            return (HealthEndpointStatus.Found, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                ex,
+                "Could not read the health endpoint or the settings around it under {Directory} in {Owner}/{Repo}@{Ref}; "
+                + "this release will not be health-gated.",
+                projectDirectory, owner, repo, gitRef);
+            return (HealthEndpointStatus.Unreadable, null);
+        }
     }
 
     public async Task<ServerDockerfileResult?> EnsureSsrWebsiteDockerfileAsync(
@@ -264,7 +416,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             installCommand,
             outputDirectory);
 
-        return await WriteUnlessUserOwnedAsync(
+        var result = await WriteUnlessUserOwnedAsync(
             githubToken,
             owner,
             repo,
@@ -275,6 +427,13 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             SsrFrontendDockerfile.ResolveNodeMajorOrDefault(packageJson),
             purpose: "for the website build",
             cancellationToken);
+
+        // The site root: the static image serves index.html there and a server-rendered app renders
+        // or redirects it, and Coolify passes 2xx and 3xx. Both runtime stages are alpine, whose busybox
+        // wget runs the check. A user's own image is neither known to answer there nor to have wget.
+        return result.Outcome == DockerfileProvisionOutcome.UserOwned
+            ? result
+            : result with { HealthCheckPath = "/", HealthEndpoint = HealthEndpointStatus.Found };
     }
 
     /// <summary>
@@ -349,6 +508,15 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             _ => $"Update Dockerfile {purpose} (generated by DeployAt)"
         };
 
+        // The subject says which file; the body says what the build now does differently. A
+        // generator change reaches every existing app as one of these commits, and a bare "Update
+        // Dockerfile" in someone's history names nothing (the first was adding curl for Coolify's
+        // health check, to every .NET server at once).
+        if (existing is not null)
+        {
+            message += DescribeChangedInstructions(existing.Content, dockerfileContent);
+        }
+
         // The commit is returned because a Coolify deploy is pinned to one commit, chosen before
         // this write: without it the deploy would build the commit before the Dockerfile it was
         // regenerated for.
@@ -410,6 +578,41 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
     /// user's own history, all sharing one message. A caught exception that returns the unsafe
     /// answer is invisible exactly the way this codebase keeps being bitten by.
     /// </remarks>
+    private const int MaxDescribedLines = 12;
+
+    /// <summary>
+    /// A commit-message body listing the Dockerfile lines removed and added, comments left out.
+    /// Empty when only comments or whitespace changed.
+    /// </summary>
+    private static string DescribeChangedInstructions(string? previous, string current)
+    {
+        static List<string> Instructions(string? content) =>
+            (content ?? string.Empty)
+                .Replace("\r\n", "\n")
+                .Split('\n')
+                .Select(line => line.Trim())
+                .Where(line => line.Length > 0 && !line.StartsWith('#'))
+                .ToList();
+
+        var before = Instructions(previous);
+        var after = Instructions(current);
+        var removed = before.Except(after, StringComparer.Ordinal).Select(line => "- " + line);
+        var added = after.Except(before, StringComparer.Ordinal).Select(line => "+ " + line);
+        var changes = removed.Concat(added).ToList();
+        if (changes.Count == 0)
+        {
+            return string.Empty;
+        }
+
+        var shown = changes.Take(MaxDescribedLines).ToList();
+        if (changes.Count > shown.Count)
+        {
+            shown.Add($"... and {changes.Count - shown.Count} more changed lines");
+        }
+
+        return "\n\nChanged instructions:\n" + string.Join('\n', shown);
+    }
+
     private static bool ContentMatches(string? existingContent, string desired) =>
         !string.IsNullOrEmpty(existingContent) &&
         string.Equals(

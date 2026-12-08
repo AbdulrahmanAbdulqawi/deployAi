@@ -6,6 +6,29 @@ namespace DeployAI.Tests.Services;
 public class DeploymentFailureAnalyzerTests
 {
     [Fact]
+    public void Analyze_CoolifyHealthCheckRollback_SaysTheOldVersionIsStillServing()
+    {
+        // Doc 14 DD-9. With the health check on, a new container that never answers is removed and
+        // the old one keeps serving. Read as a generic failure, that is reported as an outage.
+        var analyzer = new DeploymentFailureAnalyzer();
+        var logs = new[]
+        {
+            "#12 exporting to image",
+            "Rolling update started.",
+            "Waiting for healthcheck to pass on the new container.",
+            "Healthcheck status: \"unhealthy\"",
+            "New container is not healthy, rolling back to the old container.",
+            "Deployment failed. Removing the new version of your application."
+        };
+
+        var result = analyzer.Analyze("coolify", logs);
+
+        Assert.Contains("never became healthy", result.Summary);
+        Assert.Contains("still serving", result.Summary);
+        Assert.False(result.CanRequestClaudeFix);
+    }
+
+    [Fact]
     public void Analyze_TypeScriptError_ClassifiesAsCodeBuild()
     {
         var analyzer = new DeploymentFailureAnalyzer();

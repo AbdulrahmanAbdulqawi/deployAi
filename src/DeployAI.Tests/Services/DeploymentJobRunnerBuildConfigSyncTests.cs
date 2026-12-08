@@ -98,7 +98,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
             .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -127,7 +127,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
             .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -137,6 +137,150 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         Assert.Equal("docker/api.Dockerfile", sync.GetProperty("dockerfile_location").GetString());
         Assert.Equal("/api", sync.GetProperty("base_directory").GetString());
         Assert.Null((await harness.StoredConfigAsync()).BuildContextDirectory);
+    }
+
+    // Doc 14 DD-9 through the real runner: the provisioner's answer about the image reaches the
+    // config sync as a health check, and a release that is not gated says so in the deploy log.
+
+    [Fact]
+    public async Task ADotnetServerWithTheGeneratedHealthEndpointIsHealthGatedOnIt()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"server","rootDirectory":"api","framework":"dotnet","serviceDirectory":"api"}""");
+        harness.Dockerfiles
+            .Setup(p => p.EnsureDockerfileAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .ReturnsAsync(new ServerDockerfileResult(
+                "api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged, HealthCheckPath: "/api/v1/health"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.True(sync.GetProperty("health_check_enabled").GetBoolean());
+        Assert.Equal("/api/v1/health", sync.GetProperty("health_check_path").GetString());
+        Assert.Equal("8080", sync.GetProperty("health_check_port").GetString());
+
+        // A gated release that fails reads as "the new version never became healthy"; the user needs
+        // the path and port it was waiting on to make sense of that.
+        var logLines = await harness.LogLinesAsync();
+        Assert.DoesNotContain(logLines, line => line.Contains("not health-gated"));
+        Assert.Single(logLines, line =>
+            line.Contains("Health-gated release") && line.Contains("/api/v1/health") && line.Contains("8080"));
+    }
+
+    [Fact]
+    public async Task TheHealthEndpointIsLookedForAtTheCommitThisDeploymentIsPinnedTo()
+    {
+        // The harness's deployment is pinned to abc123. Branch HEAD may have moved since the trigger.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"server","rootDirectory":"api","framework":"dotnet","serviceDirectory":"api"}""");
+        harness.Dockerfiles
+            .Setup(p => p.EnsureDockerfileAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Dockerfiles.Verify(p => p.EnsureDockerfileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "main",
+            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), "abc123"), Times.Once);
+    }
+
+    [Fact]
+    public async Task AServerWhoseDockerfileStepFailedIsNotToldDeployAtDidNotGenerateItsImage()
+    {
+        // Coolify still builds the DeployAt Dockerfile recorded on the target from an earlier deploy;
+        // only this deploy's step failed. Off is right -- the stated reason was not.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"server","rootDirectory":"api","framework":"dotnet","serviceDirectory":"api","dockerfilePath":"/Dockerfile","buildContextDirectory":"/api"}""");
+        harness.Dockerfiles
+            .Setup(p => p.EnsureDockerfileAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .ThrowsAsync(new HttpRequestException("GitHub returned 502"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.False(sync.GetProperty("health_check_enabled").GetBoolean());
+        var gateLine = Assert.Single(await harness.LogLinesAsync(), line => line.Contains("not health-gated"));
+        Assert.Contains("failed", gateLine);
+        Assert.DoesNotContain("did not generate", gateLine);
+    }
+
+    [Fact]
+    public async Task AWebsiteOnDeployAtsDockerfileIsHealthGatedOnItsRoot()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"website","framework":"next","rootDirectory":"web"}""");
+        harness.Dockerfiles
+            .Setup(d => d.EnsureSsrWebsiteDockerfileAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ServerDockerfileResult(
+                "web", "/Dockerfile", 3000, DockerfileProvisionOutcome.Created, HealthCheckPath: "/"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.True(sync.GetProperty("health_check_enabled").GetBoolean());
+        Assert.Equal("/", sync.GetProperty("health_check_path").GetString());
+        Assert.Equal("3000", sync.GetProperty("health_check_port").GetString());
+    }
+
+    [Fact]
+    public async Task AWebsiteBuiltFromTheUsersOwnDockerfileIsNotHealthGated_AndTheDeployLogSaysWhy()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"website","framework":"next","rootDirectory":"web"}""");
+        harness.Dockerfiles
+            .Setup(d => d.EnsureSsrWebsiteDockerfileAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ServerDockerfileResult(
+                "web", "/Dockerfile", 4000, DockerfileProvisionOutcome.UserOwned,
+                Notice: "Using your Dockerfile at web/Dockerfile; DeployAt did not change it."));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.False(sync.GetProperty("health_check_enabled").GetBoolean());
+        Assert.False(sync.TryGetProperty("health_check_path", out _));
+        Assert.Single(await harness.LogLinesAsync(), line => line.Contains("not health-gated"));
+    }
+
+    [Fact]
+    public async Task AComposeAppGetsNoHealthCheckFieldsAndNoHealthGateLine()
+    {
+        // Coolify stops a compose app's containers before starting the new ones and ignores its own
+        // health check for them; that downtime is a separate item (doc 14), not this one.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"website","framework":"angular","rootDirectory":"client","composeFileLocation":"docker-compose.coolify.yml"}""");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("dockercompose", sync.GetProperty("build_pack").GetString());
+        Assert.DoesNotContain(
+            sync.EnumerateObject(),
+            property => property.Name.StartsWith("health_check", StringComparison.Ordinal));
+        Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.Contains("health-gated"));
     }
 
     /// <summary>
@@ -332,6 +476,17 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             Db.ChangeTracker.Clear();
             var target = await Db.DeployTargets.SingleAsync(t => t.Id == _deployTargetId);
             return DeployTargetConfig.Parse(target.ConfigJson);
+        }
+
+        /// <summary>The deploy log the user reads for this target, in order.</summary>
+        public async Task<IReadOnlyList<string>> LogLinesAsync()
+        {
+            Db.ChangeTracker.Clear();
+            return await Db.DeploymentLogs
+                .Where(l => l.DeploymentTargetId == DeploymentTargetId)
+                .OrderBy(l => l.Sequence)
+                .Select(l => l.Line)
+                .ToListAsync();
         }
 
         public async ValueTask DisposeAsync()

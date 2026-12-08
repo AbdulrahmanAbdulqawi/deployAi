@@ -461,7 +461,10 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   re-derived at deploy time — `docs/research/deployat-current-detection.md` §3. The Coolify Dockerfile
   build context is now persisted (`buildContextDirectory`) and the config sync sends it, so the
   provisioners' choice is no longer undone (D9, D11); the other re-derivations remain.
-- Coolify health checks are never set, so a container that crashes after start replaces a working one.
+- Coolify health checks are now set every deploy for non-compose apps on a Dockerfile DeployAt
+  generated (.NET with the generated `/api/v1/health`, SSR/static sites on `/`); still off — and the
+  deploy log says why — for compose, a user's own Dockerfile, Nixpacks, Coolify's static build pack
+  and Node servers, where a crash after start still replaces a working container.
 - Coolify creates a preview twin of every env var. Reads now return production rows only and the
   duplicate repair groups by key and `is_preview`, so twins are no longer deleted (the old repair
   could delete the production row); confirming twins are the whole duplicate cause needs a live app.

@@ -122,4 +122,41 @@ public class DotnetServerDockerfileTests
         var installAt = dockerfile.IndexOf("libgssapi-krb5-2", StringComparison.Ordinal);
         Assert.True(installAt > runtimeStageAt, "the library must be installed into the runtime image");
     }
+
+    [Fact]
+    public void Build_PutsCurlInTheRuntimeImageForCoolifysHealthCheck()
+    {
+        // Coolify's HTTP health check runs curl or wget inside the container, and the ASP.NET runtime
+        // image ships neither. With the check on and no client, every new container is unhealthy and
+        // every deploy fails -- so turning health gating on for a .NET server depends on this line.
+        var dockerfile = DotnetServerDockerfile.Build(
+            buildRootDirectory: "api",
+            serviceDirectory: "api",
+            csprojContent: "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
+            csprojFileName: "My.Api.csproj");
+
+        var runtimeStageAt = dockerfile.IndexOf("FROM mcr.microsoft.com/dotnet/aspnet", StringComparison.Ordinal);
+        var runtimeStage = dockerfile[runtimeStageAt..];
+        Assert.Matches(@"apt-get install -y --no-install-recommends[^\n]*\bcurl\b", runtimeStage);
+    }
+
+    [Fact]
+    public void Build_IsStillDeterministicAndMarkedWithTheHealthCheckClientAdded()
+    {
+        // Generated files are idempotent: regenerating an unchanged app must produce the same bytes,
+        // or every deploy commits to the user's history. And the marker stays the first line, or the
+        // provisioner would take DeployAt's own file for the user's and stop maintaining it.
+        static string Generate() => DotnetServerDockerfile.Build(
+            buildRootDirectory: "backend/src",
+            serviceDirectory: "backend/src/YemenHub.Api",
+            csprojContent: "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
+            csprojFileName: "YemenHub.Api.csproj");
+
+        var first = Generate();
+        Assert.Equal(first, Generate());
+        Assert.StartsWith(
+            DeployAI.Core.Deployments.Generation.GeneratedDockerfile.Marker + "\n",
+            first.Replace("\r\n", "\n"));
+        Assert.Contains("curl", first);
+    }
 }

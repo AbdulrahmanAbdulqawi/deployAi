@@ -68,8 +68,11 @@ public static class DotnetServerDockerfile
             # ship it. Without this every Postgres query fails with "libgssapi_krb5.so.2: cannot open
             # shared object file" -- from an app that started cleanly and looks healthy, because the
             # failure is per-request rather than at boot.
+            # curl is for Coolify's health check, which runs inside this container and needs curl or
+            # wget; the runtime image ships neither, and with the check on and no client every new
+            # container is unhealthy, so every deploy would fail while the old version kept serving.
             RUN apt-get update \
-             && apt-get install -y --no-install-recommends libgssapi-krb5-2 \
+             && apt-get install -y --no-install-recommends libgssapi-krb5-2 curl \
              && rm -rf /var/lib/apt/lists/*
             WORKDIR /app
             COPY --from=build /app .

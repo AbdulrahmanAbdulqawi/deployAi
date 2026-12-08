@@ -206,4 +206,26 @@ public class SsrFrontendDockerfileTests
 
         Assert.DoesNotContain("nginx", dockerfile);
     }
+
+    [Theory]
+    // Coolify's HTTP health check runs curl or wget inside the running container, and DeployAt turns
+    // it on for every image this generator writes. Alpine images ship busybox wget, which Coolify
+    // falls back to when curl is absent; a slim Debian base ships neither, so moving off alpine must
+    // come with an install line or every deploy fails its health check.
+    [InlineData("""{ "dependencies": { "next": "16.0.0" } }""", null)]
+    [InlineData("""{ "dependencies": { "@angular/core": "20.0.0" } }""", "dist/web/browser")]
+    public void Build_RuntimeStageHasAnHttpClientForTheHealthCheck(string packageJson, string? outputDirectory)
+    {
+        var dockerfile = SsrFrontendDockerfile.Build(packageJson, hasLockfile: true, outputDirectory: outputDirectory);
+
+        var lines = dockerfile.Replace("\r\n", "\n").Split('\n');
+        var runtimeStageAt = Array.FindLastIndex(lines, line => line.StartsWith("FROM ", StringComparison.Ordinal));
+        var runtimeStage = string.Join('\n', lines[runtimeStageAt..]);
+
+        Assert.True(
+            lines[runtimeStageAt].Contains("-alpine", StringComparison.Ordinal) ||
+            lines[runtimeStageAt].Contains(":alpine", StringComparison.Ordinal) ||
+            runtimeStage.Contains("curl", StringComparison.Ordinal),
+            $"The runtime stage '{lines[runtimeStageAt]}' has no curl or wget for Coolify's health check.");
+    }
 }

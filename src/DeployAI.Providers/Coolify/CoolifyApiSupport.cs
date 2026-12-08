@@ -77,6 +77,78 @@ internal static class CoolifyApiSupport
         return isPrivate ? null : address.ToString();
     }
 
+    /// <summary>
+    /// Seconds before a failing check counts against the new container. Long enough for a .NET app
+    /// to start and apply its EF migrations in the entrypoint, which DeployAt's generated image does
+    /// before the app listens.
+    /// </summary>
+    internal const int HealthCheckStartPeriodSeconds = 60;
+
+    /// <summary>Seconds between checks.</summary>
+    internal const int HealthCheckIntervalSeconds = 10;
+
+    /// <summary>
+    /// Seconds one check may take. Render's figure (doc research/render.md 9.2): a readiness path
+    /// that needs longer than this is not one a proxy should route on.
+    /// </summary>
+    internal const int HealthCheckTimeoutSeconds = 5;
+
+    /// <summary>
+    /// Checks after the start period before the new container is declared unhealthy: with the
+    /// interval, three minutes on top of the start period, four in all. Coolify's own defaults
+    /// (5 s start, 5 s apart, 10 tries) give up on an app inside a minute, which a cold .NET start
+    /// with a migration can outlast, and a release that times out on a working app is a failed deploy.
+    /// </summary>
+    internal const int HealthCheckRetries = 18;
+
+    /// <summary>
+    /// Writes the application's health check into a config-sync body: on, on the given path and
+    /// port, when DeployAt knows one; explicitly off when it does not.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Coolify's check is off by default, and off means a new container counts as healthy the moment
+    /// it starts: one that crashes two seconds later has already replaced the version that worked
+    /// (docs/research/coolify-api.md section 4). On, Coolify's rolling update keeps the old container
+    /// serving until the new one passes, and removes the new one if it never does.
+    /// </para>
+    /// <para>
+    /// Off is sent rather than omitted. Omitting leaves whatever the application had, and a check left
+    /// on by an earlier sync or a person -- on a path nothing now vouches for, in an image that may have
+    /// no curl or wget to run it -- fails every deploy with the old version still serving and no line
+    /// in DeployAt's log to say why. Coolify runs the check inside the container with curl, falling
+    /// back to wget; with neither the container is unhealthy by definition.
+    /// </para>
+    /// <para>
+    /// The host is IPv4 loopback rather than Coolify's default <c>localhost</c>. In an alpine image
+    /// busybox wget can resolve localhost to <c>::1</c>, and the nginx stage DeployAt generates for a
+    /// static site listens on IPv4 only, so a working site would fail its check. 2xx and 3xx pass;
+    /// <c>health_check_return_code</c> and <c>health_check_type</c> (http is the default, and the field
+    /// is missing from Coolify's API spec) are left at Coolify's defaults.
+    /// </para>
+    /// </remarks>
+    internal static void ApplyHealthCheck(IDictionary<string, object?> body, ApplicationHealthCheck? healthCheck)
+    {
+        if (healthCheck is null ||
+            string.IsNullOrWhiteSpace(healthCheck.Path) ||
+            string.IsNullOrWhiteSpace(healthCheck.Port))
+        {
+            body["health_check_enabled"] = false;
+            return;
+        }
+
+        body["health_check_enabled"] = true;
+        body["health_check_path"] = "/" + healthCheck.Path.Trim().TrimStart('/');
+        body["health_check_port"] = healthCheck.Port.Trim();
+        body["health_check_host"] = "127.0.0.1";
+        body["health_check_method"] = "GET";
+        body["health_check_scheme"] = "http";
+        body["health_check_interval"] = HealthCheckIntervalSeconds;
+        body["health_check_timeout"] = HealthCheckTimeoutSeconds;
+        body["health_check_retries"] = HealthCheckRetries;
+        body["health_check_start_period"] = HealthCheckStartPeriodSeconds;
+    }
+
     internal static string? ParseErrorMessage(string? responseBody)
     {
         if (string.IsNullOrWhiteSpace(responseBody))

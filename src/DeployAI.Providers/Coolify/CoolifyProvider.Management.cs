@@ -131,6 +131,10 @@ public sealed partial class CoolifyProvider
             body["dockerfile_location"] = request.DockerfilePath;
         }
 
+        // After the compose return on purpose: a compose deploy stops the old containers before
+        // starting new ones and Coolify ignores this check for it, so writing one there gates nothing.
+        CoolifyApiSupport.ApplyHealthCheck(body, request.HealthCheck);
+
         using var patchRequest = CreateRequest(HttpMethod.Patch, session, $"applications/{providerProjectId}");
         patchRequest.Content = JsonContent.Create(body);
         var response = await _httpClient.SendAsync(patchRequest, cancellationToken);

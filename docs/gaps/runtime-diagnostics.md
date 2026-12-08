@@ -40,8 +40,12 @@ something starts it. For a *running* container it works well: it is what diagnos
 reads, so the lines are not lost. But `runtime-logs` and `RuntimeExceptionCheck` never fall back to
 it. After a health-check rollback they read whatever container is left, normally the *old*,
 healthy one, and can report a clean log for a release that never started. This case needs a Coolify health check or a Dockerfile
-`HEALTHCHECK`. Coolify's own check is off by default and DeployAI never sets it (a separate
-hosting-parity gap), so today it arises only for images that carry their own `HEALTHCHECK`.
+`HEALTHCHECK`. Coolify's own check is off by default; since plan item 0.4 DeployAI turns it on, every
+deploy, for non-compose apps built from a Dockerfile DeployAI generated (.NET servers whose repository
+has the generated `/api/v1/health`, and SSR/static sites on `/`). So this case is now live for those
+apps, not only for images that carry their own `HEALTHCHECK`. `DeploymentFailureAnalyzer` reads
+Coolify's "New container is not healthy" line and says the old version is still serving; the runtime
+readers above still do not fall back to the deployment log.
 
 ## A compose app's non-primary service is invisible to `runtime-logs`
 

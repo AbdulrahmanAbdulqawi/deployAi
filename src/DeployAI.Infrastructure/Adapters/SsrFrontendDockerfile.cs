@@ -104,6 +104,9 @@ public static class SsrFrontendDockerfile
             return builder.ToString();
         }
 
+        // Both runtime stages stay on alpine: DeployAt gates the release on Coolify's health check,
+        // which runs curl or wget inside this container, and alpine's busybox wget is what answers.
+        // A slim Debian base has neither, and would need one installed or every deploy fails.
         builder.AppendLine($"FROM node:{nodeMajor}-alpine");
         builder.AppendLine("WORKDIR /app");
         builder.AppendLine("ENV NODE_ENV=production");
