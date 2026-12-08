@@ -56,11 +56,17 @@ public static class SpecOverrideFields
     /// <summary><see cref="DeployableUnit.Role"/>.</summary>
     public const string Role = "role";
 
+    /// <summary>
+    /// Which .NET solution groups the projects, when two solutions overlap and neither contains the
+    /// other. The value is the solution's path.
+    /// </summary>
+    public const string Solution = "solution";
+
     /// <summary>Every field, for validating a stored override.</summary>
     public static IReadOnlyList<string> All { get; } =
     [
         Framework, BuildContext, WorkingDirectory, InstallCommand, BuildCommand, OutputDirectory,
-        DockerfilePath, StartCommand, Port, HealthPath, Role,
+        DockerfilePath, StartCommand, Port, HealthPath, Role, Solution,
     ];
 }
 

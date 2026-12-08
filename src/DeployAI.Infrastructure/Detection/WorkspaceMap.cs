@@ -1,12 +1,16 @@
 using System.Text.Json;
 using DeployAI.Core.Detection;
+using DeployAI.Infrastructure.Detection.Dotnet;
 
 namespace DeployAI.Infrastructure.Detection;
 
 /// <summary>What stage 1 of detection found: every workspace root and every unit, before frameworks.</summary>
 /// <param name="Workspaces">Workspace roots, ordinal by path.</param>
 /// <param name="Units">Every unit, ordinal by app root then manifest path.</param>
-/// <param name="Ambiguities">Questions this stage could not answer alone (none yet).</param>
+/// <param name="Ambiguities">
+/// Questions this stage could not answer alone: which of two overlapping .NET solutions groups the
+/// projects.
+/// </param>
 /// <param name="InconclusiveReasons">
 /// What the map could not see — a truncated or submodule region, a manifest it could not read — in
 /// words a user can read. Units are kept regardless; this is what says how far to trust the set.
@@ -52,11 +56,13 @@ public static class WorkspaceMap
     /// <summary>
     /// The mappers, in order. Ecosystem mappers that understand workspace manifests come first; the
     /// <see cref="ManifestFallback"/> is last and turns whatever is left into single-unit workspaces.
-    /// Plan item 1.9 inserts the .NET solution mapper before the fallback.
+    /// The .NET mapper claims every project file, so the fallback's own .NET branch only sees project
+    /// files when it runs without it.
     /// </summary>
     internal static IReadOnlyList<IWorkspaceMapper> DefaultMappers { get; } =
     [
         new NodeWorkspaceMapper(),
+        new DotnetWorkspaceMapper(),
         new ManifestFallback(),
     ];
 

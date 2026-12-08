@@ -11,8 +11,9 @@ namespace DeployAI.Infrastructure.Detection;
 /// <list type="bullet">
 /// <item><c>package.json</c> → Node, with the package manager read from its own directory, so an
 /// isolated <c>client/</c> and <c>server/</c> each get their own (fixture 23).</item>
-/// <item><c>*.csproj</c> / <c>*.fsproj</c> → .NET, one unit per project file; references are plan
-/// item 1.9's.</item>
+/// <item><c>*.csproj</c> / <c>*.fsproj</c> → .NET, one unclassified unit per project file. In the
+/// default mapper list <see cref="Dotnet.DotnetWorkspaceMapper"/> claims every project file first, with
+/// kinds and edges; this branch only runs without it.</item>
 /// <item><c>pyproject.toml</c>, <c>requirements.txt</c>, <c>Pipfile</c> in one directory → one Python
 /// unit.</item>
 /// <item><c>go.mod</c> → Go, <c>Cargo.toml</c> → Rust, <c>composer.json</c> → PHP, <c>Gemfile</c> →

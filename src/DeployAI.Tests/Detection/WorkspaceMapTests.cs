@@ -506,7 +506,7 @@ public class WorkspaceMapTests
     }
 
     [Fact]
-    public void DotNetProjects_AreOneUnitPerProjectFile_WithNoEdgesYet()
+    public void DotNetProjects_AreOneUnitPerProjectFile_WithTheirReferencesAsEdges()
     {
         var snapshot = SnapshotFixture.Repo("o/r")
             .File("src/Api/Api.csproj", """
@@ -523,7 +523,9 @@ public class WorkspaceMapTests
 
         Assert.Equal(["src/Api", "src/Domain", "src/Fs"], result.Units.Select(u => u.AppRoot));
         Assert.All(result.Units, u => Assert.Equal(Ecosystem.DotNet, u.Ecosystem));
-        Assert.All(result.Units, u => Assert.Empty(u.DependsOn));
+        // Plan item 1.9: the .NET mapper turns ProjectReference into an edge, as package names are for Node.
+        Assert.Equal(["src/Domain"], UnitAt(result, "src/Api").DependsOn);
+        Assert.Empty(UnitAt(result, "src/Domain").DependsOn);
         Assert.Equal("src/Api/Api.csproj", UnitAt(result, "src/Api").ManifestPath);
         Assert.Equal("Api", UnitAt(result, "src/Api").Name);
         Assert.Equal("src/Fs/Lib.fsproj", UnitAt(result, "src/Fs").ManifestPath);
