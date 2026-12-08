@@ -188,9 +188,18 @@ public sealed class ComposeGenerator : IDeploymentGenerator
             var port = target?.Source.Dockerfile?.ExposedPort ?? target?.ListenPorts.FirstOrDefault(80) ?? 80;
             var prefix = "/" + route.PathPrefix.Trim('/');
 
-            builder.AppendLine($"  # This route is what makes the deployment single-origin: the app calls");
-            builder.AppendLine($"  # relative {prefix} paths and nginx forwards them over the compose network.");
-            builder.AppendLine($"  location {prefix}/ {{");
+            if (route.MatchesBarePrefix)
+            {
+                builder.AppendLine($"  # A real-time endpoint the app maps itself. Matched without a trailing slash:");
+                builder.AppendLine($"  # the WebSocket opens at {prefix}?id=… and would otherwise reach the SPA.");
+                builder.AppendLine($"  location {prefix} {{");
+            }
+            else
+            {
+                builder.AppendLine($"  # This route is what makes the deployment single-origin: the app calls");
+                builder.AppendLine($"  # relative {prefix} paths and nginx forwards them over the compose network.");
+                builder.AppendLine($"  location {prefix}/ {{");
+            }
             builder.AppendLine($"    proxy_pass http://{route.ToServiceId}:{port};");
             builder.AppendLine("    proxy_set_header Host $host;");
             builder.AppendLine("    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;");

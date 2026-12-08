@@ -35,24 +35,61 @@ public static class SingleOriginGraphBuilder
     /// </summary>
     public const string DefaultMaxBodySize = "25m";
 
+    /// <param name="realtimePaths">Hub paths the API maps for itself (see <see cref="RealtimeEndpoints"/>).
+    /// The proxy routed <c>/api</c> and nothing else, so a hub anywhere else fell through to the
+    /// SPA's index.html — a 200 with HTML, which no client reports as an error.</param>
+    /// <param name="apiEnvironment">Settings the API reads from its environment. A compose container
+    /// receives only the variables its compose file names; without these the api service starts
+    /// with none of its configuration.</param>
     public static DeploymentGraph Build(
         DeploymentPlanPart websitePart,
         DeploymentPlanPart serverPart,
         IReadOnlyDictionary<string, RepositorySignals> signalsByDirectory,
-        IReadOnlyList<IFrameworkAdapter> adapters)
+        IReadOnlyList<IFrameworkAdapter> adapters,
+        IReadOnlyCollection<string>? realtimePaths = null,
+        IReadOnlyList<DetectedEnvVar>? apiEnvironment = null)
     {
+        var api = ComposeGraphBuilder.BuildNodeForDirectory(
+            ApiServiceId, serverPart.RootDirectory, signalsByDirectory, adapters);
+        if (apiEnvironment is { Count: > 0 })
+        {
+            api = api with { EnvRequirements = apiEnvironment };
+        }
+
         var graph = DeploymentGraph.Empty
             .WithService(ComposeGraphBuilder.BuildNodeForDirectory(
                 WebServiceId, websitePart.RootDirectory, signalsByDirectory, adapters))
-            .WithService(ComposeGraphBuilder.BuildNodeForDirectory(
-                ApiServiceId, serverPart.RootDirectory, signalsByDirectory, adapters));
+            .WithService(api);
+
+        var apiPrefix = SingleOriginTransform.DefaultPathPrefix;
+        var hubs = realtimePaths ?? [];
+
+        // A hub under /api is already reached by the /api route; that route only needs the upgrade.
+        var hubUnderApi = hubs.Any(path => path.StartsWith(apiPrefix + "/", StringComparison.OrdinalIgnoreCase));
 
         // A no-op when the pair is ambiguous — which is why the caller must check rather than
         // assume. An un-transformed graph has no ingress and no proxy route: it would render a
         // compose file that deploys green and answers nothing.
-        return SingleOriginTransform.Apply(
+        graph = SingleOriginTransform.Apply(
             graph,
-            new SingleOriginTransform.Options(MaxBodySize: DefaultMaxBodySize));
+            new SingleOriginTransform.Options(MaxBodySize: DefaultMaxBodySize, WebSockets: hubUnderApi));
+
+        if (!SingleOriginTransform.CanApply(graph))
+        {
+            return graph;
+        }
+
+        foreach (var hub in hubs.Where(path => !path.StartsWith(apiPrefix + "/", StringComparison.OrdinalIgnoreCase)))
+        {
+            graph = graph.WithEdge(new ProxyRouteEdge(
+                WebServiceId,
+                ApiServiceId,
+                hub,
+                WebSockets: true,
+                MatchesBarePrefix: true));
+        }
+
+        return graph;
     }
 
     /// <summary>

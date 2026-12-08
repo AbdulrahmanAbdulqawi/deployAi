@@ -33,16 +33,25 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
     private readonly IComposeSignalsReader _signalsReader;
     private readonly IFrameworkAdapterFactory _adapters;
     private readonly TemplateDeploymentFileGenerator _templates;
+    private readonly IGitHubService _gitHub;
+    private readonly IEnvVarDetector _envVarDetector;
+    private readonly IDatabaseRequirementDetector _databaseDetector;
     private readonly ComposeGenerator _compose = new();
 
     public GraphComposeFileGenerator(
         IComposeSignalsReader signalsReader,
         IFrameworkAdapterFactory adapters,
-        TemplateDeploymentFileGenerator templates)
+        TemplateDeploymentFileGenerator templates,
+        IGitHubService gitHub,
+        IEnvVarDetector envVarDetector,
+        IDatabaseRequirementDetector databaseDetector)
     {
         _signalsReader = signalsReader;
         _adapters = adapters;
         _templates = templates;
+        _gitHub = gitHub;
+        _envVarDetector = envVarDetector;
+        _databaseDetector = databaseDetector;
     }
 
     public async Task<IReadOnlyList<GeneratedDeploymentFile>> GenerateMissingFilesAsync(
@@ -81,7 +90,24 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
                 + "so there is nothing to work out what to build there. Check the directories on the plan.");
         }
 
-        var graph = SingleOriginGraphBuilder.Build(website, server, signals.SignalsByDirectory, _adapters.All);
+        var programCs = await ReadServerFileAsync(githubAccessToken, owner, repo, gitRef, server, "Program.cs", cancellationToken);
+        var hubs = RealtimeEndpoints.Read(programCs);
+        if (hubs.Count > 0)
+        {
+            await ReportAsync(reportActivity,
+                $"The API serves real-time endpoints at {string.Join(", ", hubs)}; routing them through the proxy with WebSocket upgrade.");
+        }
+
+        var appsettings = await ReadServerFileAsync(githubAccessToken, owner, repo, gitRef, server, "appsettings.json", cancellationToken);
+        var apiEnvironment = ApiEnvironment(appsettings);
+        if (apiEnvironment.Count > 0)
+        {
+            await ReportAsync(reportActivity,
+                $"Passing {apiEnvironment.Count} setting(s) through to the API container: {string.Join(", ", apiEnvironment.Select(v => v.Name))}.");
+        }
+
+        var graph = SingleOriginGraphBuilder.Build(
+            website, server, signals.SignalsByDirectory, _adapters.All, hubs, apiEnvironment);
 
         if (!SingleOriginTransform.CanApply(graph))
         {
@@ -134,6 +160,90 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
                + $"what the repository shows: {string.Join("; ", found)}. Point the plan at the directories "
                + "that hold the site and the API, or add a Dockerfile to each.";
     }
+
+    /// <summary>
+    /// The API's Program.cs, where it maps its own hubs. ServiceDirectory is a repository path, but
+    /// targets created before that was fixed may still carry it relative to the build root
+    /// (DeployAt's own plan said <c>DeployAI.Api</c> beneath <c>src</c>), so both readings are tried
+    /// rather than leaving those targets with an unrouted hub. Absent is not an error — an API with
+    /// no hubs is the ordinary case, and the proxy it gets is the one it always got.
+    /// </summary>
+    private async Task<string?> ReadServerFileAsync(
+        string token,
+        string owner,
+        string repo,
+        string gitRef,
+        DeploymentPlanPart server,
+        string fileName,
+        CancellationToken cancellationToken)
+    {
+        var root = (server.RootDirectory ?? string.Empty).Trim().Trim('/');
+        var service = (server.ServiceDirectory ?? string.Empty).Trim().Trim('/');
+
+        var candidates = new[]
+            {
+                Join(service, fileName),
+                Join(Join(root, service), fileName),
+                Join(root, fileName)
+            }
+            .Distinct(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var path in candidates)
+        {
+            var content = await _gitHub.GetFileContentAsync(token, owner, repo, path, gitRef, cancellationToken);
+            if (!string.IsNullOrWhiteSpace(content))
+            {
+                return content;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// The settings the API's container has to be handed, by the names .NET reads them from.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A compose container receives only the variables its compose file names. Settings entered in
+    /// Coolify become a .env file that compose uses for substitution and nothing more, so an api
+    /// service with no <c>environment:</c> block starts with none of its configuration — which is
+    /// what this generator wrote, and what the template it replaced wrote before it.
+    /// </para>
+    /// <para>
+    /// Two sources, both rules that already exist elsewhere. The env scan reports settings committed
+    /// empty — the ones the app declares and cannot run without. Connection strings are added by
+    /// key whatever their committed value, because database linking writes
+    /// <c>ConnectionStrings__{key}</c> for every key the app declares, and a key committed with a
+    /// local development value is exactly the one the deployment has to override: DeployAt's own
+    /// API commits <c>Host=localhost</c> and would otherwise have connected to nothing.
+    /// </para>
+    /// </remarks>
+    private IReadOnlyList<DetectedEnvVar> ApiEnvironment(string? appsettings)
+    {
+        if (string.IsNullOrWhiteSpace(appsettings))
+        {
+            return [];
+        }
+
+        var detected = _envVarDetector.Detect(new EnvScanInputs(AppsettingsContent: appsettings)).Variables;
+        var connections = _databaseDetector.Detect(null, appsettings).ConnectionStringKeys
+            .Select(key => new DetectedEnvVar(
+                $"ConnectionStrings__{key}",
+                IsSecret: true,
+                Category: EnvVarCategory.Database,
+                Sources: ["appsettings"]));
+
+        return detected
+            .Concat(connections)
+            .GroupBy(variable => variable.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
+            .OrderBy(variable => variable.Name, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private static string Join(string left, string right) =>
+        string.IsNullOrEmpty(left) ? right : string.IsNullOrEmpty(right) ? left : $"{left}/{right}";
 
     private static string Describe(string directory) =>
         string.IsNullOrEmpty(directory) ? "the repository root" : $"`{directory}`";
