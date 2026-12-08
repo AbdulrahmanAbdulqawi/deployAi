@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using DeployAI.Api.Hubs;
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -251,6 +252,21 @@ public class DeploymentJobRunnerCommitPinTests
         public Guid DeploymentTargetId { get; private set; }
         public Guid DeploymentId { get; private set; }
         public Mock<IGitHubService> GitHub { get; } = new();
+
+        /// <summary>
+        /// Detection that could not read the repository unless a test says otherwise, so the server
+        /// Dockerfile step takes the configured folders, as it did before detection was consulted.
+        /// </summary>
+        public Mock<IDetectionService> Detection { get; } = NoDetection();
+
+        private static Mock<IDetectionService> NoDetection()
+        {
+            var detection = new Mock<IDetectionService>();
+            detection
+                .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new TargetDetection(null, null, null, "the repository was not read in this test", false));
+            return detection;
+        }
         public Mock<IServerDockerfileProvisioner> Dockerfiles { get; } = new();
 
         public static async Task<Harness> CreateAsync(
@@ -383,6 +399,7 @@ public class DeploymentJobRunnerCommitPinTests
                 runtime.Object,
                 management.Object,
                 harness.Dockerfiles.Object,
+                harness.Detection.Object,
                 configSync.Object,
                 new DeploymentFailureAnalyzer(),
                 hub.Object,

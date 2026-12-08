@@ -1,6 +1,7 @@
 using System.Text.Json;
 using DeployAI.Api.Hubs;
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
@@ -448,7 +449,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
     /// was queued. The SSR provisioner's own switch also carries one, earlier; the sync is what
     /// Coolify holds when it builds.
     /// </summary>
-    private static JsonElement LastBuildConfigBeforeDeploy(FakeCoolify coolify)
+    internal static JsonElement LastBuildConfigBeforeDeploy(FakeCoolify coolify)
     {
         var deploy = coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
         Assert.True(deploy >= 0, "The deploy was never queued. Requests: " + coolify.Describe());
@@ -471,7 +472,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
     /// <see cref="SsrWebsiteBuildProvisioner"/> and the real provider as the config sync; every other
     /// advisory step is stubbed quiet.
     /// </summary>
-    private sealed class Harness : IAsyncDisposable
+    internal sealed class Harness : IAsyncDisposable
     {
         private readonly SqliteConnection _connection;
         private Guid _deployTargetId;
@@ -487,6 +488,21 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         public Guid DeploymentTargetId { get; private set; }
         public Mock<IServerDockerfileProvisioner> Dockerfiles { get; } = new();
         public Mock<IGitHubService> GitHub { get; } = new();
+
+        /// <summary>
+        /// Detection that could not read the repository unless a test says otherwise, so the server
+        /// Dockerfile step takes the configured folders, as it did before detection was consulted.
+        /// </summary>
+        public Mock<IDetectionService> Detection { get; } = NoDetection();
+
+        private static Mock<IDetectionService> NoDetection()
+        {
+            var detection = new Mock<IDetectionService>();
+            detection
+                .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new TargetDetection(null, null, null, "the repository was not read in this test", false));
+            return detection;
+        }
 
         public static async Task<Harness> CreateAsync(FakeCoolify coolify, string targetConfigJson)
         {
@@ -622,6 +638,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 runtime.Object,
                 management.Object,
                 harness.Dockerfiles.Object,
+                harness.Detection.Object,
                 configSync.Object,
                 new DeploymentFailureAnalyzer(),
                 hub.Object,

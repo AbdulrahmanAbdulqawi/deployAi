@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using DeployAI.Core.Deployments.Generation;
+using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Adapters;
 using DeployAI.Infrastructure.GitHub;
 
@@ -32,6 +33,39 @@ public interface IServerDockerfileProvisioner
         string? serviceDirectory,
         CancellationToken cancellationToken,
         string? deployedCommitSha = null);
+
+    /// <summary>
+    /// <see cref="EnsureDockerfileAsync"/> for a server detection has already bound (plan item 1.16):
+    /// where the project is, which project file it publishes and what the build sees are the unit's
+    /// answers at <paramref name="snapshot"/>'s commit, so nothing about the layout is asked of GitHub.
+    /// </summary>
+    /// <remarks>
+    /// The legacy method builds the configured folder. An API referencing <c>../../shared/Lib</c>
+    /// (D7) got a build context that could not see <c>shared/</c> and failed restore, and a test
+    /// project beside the app could be published instead of it (D6). The unit's build context is the
+    /// lowest directory holding the app and everything it references (DD-3), and its manifest path
+    /// names the exact project.
+    /// <para>
+    /// For a user's own Dockerfile nothing is read or written: detection already read it at the
+    /// pinned commit. Returns null for a unit that is not .NET, and for one DeployAt cannot build
+    /// without guessing; <paramref name="declined"/> is then told why, in words for the deploy log.
+    /// </para>
+    /// <para>
+    /// A widened context can hold another app's Dockerfile -- a root Next.js site's, beside an API
+    /// that references <c>../../shared/Lib</c>. Detection gave that file to the other unit, so it is
+    /// never adopted as this server's: DeployAt's Dockerfile goes beside the project instead, and the
+    /// build still sees the whole context.
+    /// </para>
+    /// </remarks>
+    Task<ServerDockerfileResult?> EnsureDockerfileForUnitAsync(
+        string githubToken,
+        string owner,
+        string repo,
+        string branch,
+        DeployableUnit unit,
+        RepositorySnapshot snapshot,
+        CancellationToken cancellationToken,
+        Action<string>? declined = null);
 
     /// <summary>
     /// Same idea for a server-rendered frontend, for a different reason: Coolify's Nixpacks build
@@ -241,6 +275,197 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             HealthEndpointDetail = detail
         };
     }
+
+    public async Task<ServerDockerfileResult?> EnsureDockerfileForUnitAsync(
+        string githubToken,
+        string owner,
+        string repo,
+        string branch,
+        DeployableUnit unit,
+        RepositorySnapshot snapshot,
+        CancellationToken cancellationToken,
+        Action<string>? declined = null)
+    {
+        ArgumentNullException.ThrowIfNull(unit);
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        ServerDockerfileResult? Decline(string reason)
+        {
+            _logger.LogWarning(
+                "{Owner}/{Repo}@{Sha}: not building {Manifest} from its detected unit: {Reason}",
+                owner, repo, snapshot.CommitSha, unit.ManifestPath, reason);
+            declined?.Invoke(reason);
+            return null;
+        }
+
+        var manifestPath = RepositoryPath.Normalize(unit.ManifestPath);
+        if (manifestPath is null || !IsDotnetProject(manifestPath))
+        {
+            return null;
+        }
+
+        var buildRoot = RepositoryPath.Normalize(unit.Build.BuildContext.Value) ?? string.Empty;
+
+        if (unit.Build.Builder.Value == Builder.UserDockerfile)
+        {
+            return UsersOwnDockerfile(owner, repo, unit, buildRoot, Decline);
+        }
+
+        var projectDir = RepositoryPath.Parent(manifestPath) ?? string.Empty;
+        if (!snapshot.Files.TryGetValue(manifestPath, out var csproj))
+        {
+            // Never a GitHub read to make up for it: the reason says the snapshot, not the
+            // repository, was short.
+            return Decline(
+                $"the snapshot of commit {ShortSha(snapshot.CommitSha)} holds no text for {manifestPath} ({snapshot.Lookup(manifestPath)})");
+        }
+
+        var location = ChooseGeneratedDockerfileLocation(buildRoot, projectDir, snapshot, out var displacedBy);
+        if (location is null)
+        {
+            return Decline(
+                $"{displacedBy} already hold Dockerfiles DeployAt did not write and detection did not give to this server, "
+                + "so there is nowhere to put DeployAt's without replacing one");
+        }
+
+        var fileName = manifestPath[(manifestPath.LastIndexOf('/') + 1)..];
+        var dockerfileContent = DotnetServerDockerfile.Build(buildRoot, projectDir, csproj.Text, fileName);
+
+        var result = await WriteUnlessUserOwnedAsync(
+            githubToken,
+            owner,
+            repo,
+            branch,
+            buildRoot,
+            dockerfileContent,
+            DotnetServerDockerfile.ContainerPort,
+            nodeMajor: null,
+            purpose: "for Coolify deployment",
+            cancellationToken,
+            builtRef: snapshot.CommitSha,
+            dockerfileLocation: location);
+
+        if (result.Outcome == DockerfileProvisionOutcome.UserOwned)
+        {
+            // Detection read this commit and found no Dockerfile of this server's; one the branch holds
+            // there now is not what the pinned build sees, and may be another app's. Adopting it is how
+            // an API came to be built from its frontend's image -- so the bound path never does.
+            var path = RepositoryPath.Combine(buildRoot, location) ?? location;
+            return Decline(
+                $"{path} on {branch} is a Dockerfile DeployAt did not write, and detection did not give it to this server");
+        }
+
+        if (displacedBy is not null)
+        {
+            result = result with
+            {
+                Notice = $"{displacedBy} is not this server's Dockerfile, so DeployAt's is at "
+                         + $"{RepositoryPath.Combine(buildRoot, location)} and builds from {DisplayDirectory(buildRoot)}."
+            };
+        }
+
+        var (status, detail) = await FindGeneratedHealthEndpointAsync(
+            githubToken, owner, repo, result.CommitSha ?? snapshot.CommitSha, projectDir, cancellationToken);
+
+        return result with
+        {
+            HealthCheckPath = status == HealthEndpointStatus.Found ? GeneratedHealthEndpoint.Path : null,
+            HealthEndpoint = status,
+            HealthEndpointDetail = detail
+        };
+    }
+
+    /// <summary>
+    /// Where DeployAt's Dockerfile goes for a bound unit, relative to <paramref name="buildRoot"/>:
+    /// <c>Dockerfile</c> at the root of the context unless something other than DeployAt's file is
+    /// there, then <c>Dockerfile</c> beside the project. Null when both are taken.
+    /// </summary>
+    /// <remarks>
+    /// Decided from the snapshot detection read, at the pinned commit. A file the snapshot listed but
+    /// did not read counts as taken: "could not look" is not "nothing there", and the cost of guessing
+    /// wrong is overwriting someone's Dockerfile or building from it.
+    /// </remarks>
+    /// <param name="displacedBy">The paths passed over, joined for the deploy log; null when the root
+    /// of the context was free.</param>
+    private static string? ChooseGeneratedDockerfileLocation(
+        string buildRoot, string projectDir, RepositorySnapshot snapshot, out string? displacedBy)
+    {
+        var candidates = new List<string> { "Dockerfile" };
+        if (!string.Equals(projectDir, buildRoot, StringComparison.Ordinal))
+        {
+            candidates.Add(buildRoot.Length == 0 ? $"{projectDir}/Dockerfile" : $"{projectDir[(buildRoot.Length + 1)..]}/Dockerfile");
+        }
+
+        var taken = new List<string>();
+        foreach (var candidate in candidates)
+        {
+            var path = RepositoryPath.Combine(buildRoot, candidate) ?? candidate;
+            var free = snapshot.Lookup(path) switch
+            {
+                PathState.Absent => true,
+                PathState.FileRead => snapshot.TryReadText(path, out var text) &&
+                                      GeneratedDockerfile.Classify(text) != DockerfileOwnership.User,
+                _ => false
+            };
+            if (free)
+            {
+                displacedBy = taken.Count == 0 ? null : string.Join(" and ", taken);
+                return candidate;
+            }
+
+            taken.Add(path);
+        }
+
+        displacedBy = string.Join(" and ", taken);
+        return null;
+    }
+
+    private static string DisplayDirectory(string directory) =>
+        directory.Length == 0 ? "the repository root" : directory;
+
+    private static string ShortSha(string sha) => sha.Length > 7 ? sha[..7] : sha;
+
+    /// <summary>
+    /// The user's own Dockerfile, as detection read it at the pinned commit. Coolify reads
+    /// <c>dockerfile_location</c> relative to the base directory, so the path is made relative to the
+    /// unit's build context.
+    /// </summary>
+    private ServerDockerfileResult? UsersOwnDockerfile(
+        string owner, string repo, DeployableUnit unit, string buildRoot, Func<string, ServerDockerfileResult?> decline)
+    {
+        var dockerfilePath = RepositoryPath.Normalize(unit.Build.DockerfilePath.Value);
+        if (string.IsNullOrEmpty(dockerfilePath) ||
+            (buildRoot.Length > 0 && !dockerfilePath.StartsWith(buildRoot + "/", StringComparison.Ordinal)))
+        {
+            // Detection keeps a user's Dockerfile inside the context it builds; one that is not cannot
+            // be named to Coolify relative to it, and a guessed location builds nothing.
+            return decline(
+                $"your Dockerfile '{unit.Build.DockerfilePath.Value}' is not inside the folder it would be built from "
+                + $"({DisplayDirectory(buildRoot)}), so Coolify cannot be pointed at it");
+        }
+
+        var relative = buildRoot.Length == 0 ? dockerfilePath : dockerfilePath[(buildRoot.Length + 1)..];
+        // A port the user chose wins over the generator's guess, as one the Dockerfile EXPOSEs does.
+        int? declaredPort = unit.Run.Port.Status is DetectionStatus.Detected or DetectionStatus.UserSet
+            ? unit.Run.Port.Value
+            : null;
+        var port = declaredPort ?? DotnetServerDockerfile.ContainerPort;
+        var notice =
+            $"Using your Dockerfile at {dockerfilePath}; DeployAt did not change it. "
+            + "To have DeployAt generate and maintain it instead, delete the file.";
+
+        _logger.LogInformation(
+            "{Path} in {Owner}/{Repo} is the user's; building {Unit} from it unchanged on port {Port}.",
+            dockerfilePath, owner, repo, unit.AppRoot, port);
+
+        return new ServerDockerfileResult(
+            buildRoot, "/" + relative, port, DockerfileProvisionOutcome.UserOwned, Notice: notice,
+            DeclaredPort: declaredPort);
+    }
+
+    private static bool IsDotnetProject(string manifestPath) =>
+        manifestPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
+        manifestPath.EndsWith(".fsproj", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether the generated health endpoint is in the entry project and would answer Coolify's
@@ -501,6 +726,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
     /// </para>
     /// </remarks>
     /// <param name="builtRef">The commit the deploy builds when it is pinned; null when it is not.</param>
+    /// <param name="dockerfileLocation">The Dockerfile's path relative to <paramref name="buildDirectory"/>,
+    /// which is also what Coolify's <c>dockerfile_location</c> names.</param>
     private async Task<ServerDockerfileResult> WriteUnlessUserOwnedAsync(
         string githubToken,
         string owner,
@@ -512,9 +739,11 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         int? nodeMajor,
         string purpose,
         CancellationToken cancellationToken,
-        string? builtRef = null)
+        string? builtRef = null,
+        string dockerfileLocation = "Dockerfile")
     {
-        var dockerfilePath = string.IsNullOrEmpty(buildDirectory) ? "Dockerfile" : $"{buildDirectory}/Dockerfile";
+        var dockerfilePath = string.IsNullOrEmpty(buildDirectory) ? dockerfileLocation : $"{buildDirectory}/{dockerfileLocation}";
+        var coolifyLocation = "/" + dockerfileLocation;
         var existing = await _gitHubService.GetFileMetadataAsync(
             githubToken, owner, repo, dockerfilePath, branch, cancellationToken);
         var ownership = GeneratedDockerfile.Classify(existing?.Content);
@@ -540,7 +769,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
                 dockerfilePath, owner, repo, branch, port);
 
             return new ServerDockerfileResult(
-                buildDirectory, "/Dockerfile", port, DockerfileProvisionOutcome.UserOwned, nodeMajor, notice,
+                buildDirectory, coolifyLocation, port, DockerfileProvisionOutcome.UserOwned, nodeMajor, notice,
                 DeclaredPort: declaredPort);
         }
 
@@ -553,7 +782,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         if (existing is not null && ContentMatches(existing.Content, dockerfileContent))
         {
             return new ServerDockerfileResult(
-                buildDirectory, "/Dockerfile", generatedPort, DockerfileProvisionOutcome.Unchanged, nodeMajor);
+                buildDirectory, coolifyLocation, generatedPort, DockerfileProvisionOutcome.Unchanged, nodeMajor);
         }
 
         // The message names what changed. A legacy file is also gaining the marker -- the line a
@@ -591,7 +820,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
 
         return new ServerDockerfileResult(
             buildDirectory,
-            "/Dockerfile",
+            coolifyLocation,
             generatedPort,
             existing is null ? DockerfileProvisionOutcome.Created : DockerfileProvisionOutcome.Updated,
             nodeMajor,

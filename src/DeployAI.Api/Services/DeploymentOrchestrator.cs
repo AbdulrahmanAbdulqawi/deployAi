@@ -1,6 +1,8 @@
 using DeployAI.Api.Hubs;
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
@@ -331,6 +333,7 @@ public sealed class DeploymentJobRunner
     private readonly IRuntimeExceptionCheck _runtimeExceptions;
     private readonly IProviderManagementFactory _providerManagementFactory;
     private readonly IServerDockerfileProvisioner _serverDockerfileProvisioner;
+    private readonly IDetectionService _detection;
     private readonly IProviderApplicationConfigSyncFactory _applicationConfigSyncFactory;
     private readonly IDeploymentFailureAnalyzer _failureAnalyzer;
     private readonly IHubContext<DeploymentHub> _hub;
@@ -352,6 +355,7 @@ public sealed class DeploymentJobRunner
         IRuntimeExceptionCheck runtimeExceptions,
         IProviderManagementFactory providerManagementFactory,
         IServerDockerfileProvisioner serverDockerfileProvisioner,
+        IDetectionService detection,
         IProviderApplicationConfigSyncFactory applicationConfigSyncFactory,
         IDeploymentFailureAnalyzer failureAnalyzer,
         IHubContext<DeploymentHub> hub,
@@ -372,6 +376,7 @@ public sealed class DeploymentJobRunner
         _runtimeExceptions = runtimeExceptions;
         _providerManagementFactory = providerManagementFactory;
         _serverDockerfileProvisioner = serverDockerfileProvisioner;
+        _detection = detection;
         _applicationConfigSyncFactory = applicationConfigSyncFactory;
         _failureAnalyzer = failureAnalyzer;
         _hub = hub;
@@ -510,7 +515,7 @@ public sealed class DeploymentJobRunner
                 try
                 {
                     var serverBuild = await EnsureServerDockerfileAsync(
-                        project, deployTarget, deployment.Branch, deployment.GitCommitSha, cancellationToken);
+                        project, deployTarget, target, deployment, cancellationToken);
                     DetachDeployTargetChanges();
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
                     dockerfileBuild = serverBuild;
@@ -1038,11 +1043,18 @@ public sealed class DeploymentJobRunner
     /// what actually gets built — unless the Dockerfile there is the user's, which is kept and
     /// built from. Returns null for a server with no csproj.
     /// </summary>
+    /// <remarks>
+    /// Built from the unit detection bound to this target at the deployment's pinned commit (plan
+    /// item 1.16). The configured folders used to decide it: an API referencing
+    /// <c>../../shared/Lib</c> was built from its own folder, which cannot see <c>shared/</c>, and
+    /// failed restore on every deploy (D7). They remain the fallback for when detection could not
+    /// decide -- said in the deploy log, because "could not look" must not pass for an answer.
+    /// </remarks>
     private async Task<ServerDockerfileResult?> EnsureServerDockerfileAsync(
         Data.Entities.Project project,
         DeployTarget serverTarget,
-        string branch,
-        string? deployedCommitSha,
+        DeploymentTarget target,
+        Deployment deployment,
         CancellationToken cancellationToken)
     {
         var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -1051,20 +1063,173 @@ public sealed class DeploymentJobRunner
             return null;
         }
 
+        // Read before detection runs: detection may store a new unit binding on the target.
         var config = DeployTargetConfig.Parse(serverTarget.ConfigJson);
         var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
         var githubToken = _encryption.Decrypt(user.GitHubTokenEncrypted);
 
-        return await _serverDockerfileProvisioner.EnsureDockerfileAsync(
-            githubToken,
-            parts[0],
-            parts[1],
-            branch,
-            config.RootDirectory ?? string.Empty,
-            config.ServiceDirectory,
-            cancellationToken,
-            deployedCommitSha);
+        var (detection, undecided) = await DetectServerUnitAsync(project, serverTarget, deployment, cancellationToken);
+
+        ServerDockerfileResult? result = null;
+        var bound = false;
+        if (detection is { Unit: { } unit, Snapshot: { } snapshot })
+        {
+            await LogAsync(target, deployment.Id, DescribeBoundBuild(unit), cancellationToken);
+            string? declined = null;
+            result = await _serverDockerfileProvisioner.EnsureDockerfileForUnitAsync(
+                githubToken, parts[0], parts[1], deployment.Branch, unit, snapshot, cancellationToken,
+                reason => declined = reason);
+            bound = result is not null;
+
+            // A bound path that declines must not leave the user's log at "Building X from Y" with
+            // nothing after it, and must not leave the build where it was either: the configured
+            // folders are what every deploy used before detection, so they are the fallback here too.
+            if (!bound)
+            {
+                await LogAsync(
+                    target,
+                    deployment.Id,
+                    $"DeployAt could not build {unit.ManifestPath} from the detected project ({declined ?? "no reason was given"}); "
+                    + "using the configured folders.",
+                    cancellationToken);
+            }
+        }
+
+        if (!bound)
+        {
+            if (undecided is not null)
+            {
+                await LogAsync(
+                    target,
+                    deployment.Id,
+                    $"Detection could not decide this server's project ({undecided}); using the configured folders.",
+                    cancellationToken);
+            }
+
+            result = await _serverDockerfileProvisioner.EnsureDockerfileAsync(
+                githubToken,
+                parts[0],
+                parts[1],
+                deployment.Branch,
+                config.RootDirectory ?? string.Empty,
+                config.ServiceDirectory,
+                cancellationToken,
+                deployment.GitCommitSha);
+        }
+
+        // A context that moved leaves DeployAt's Dockerfile at the old one in the repository: nothing
+        // builds it any more, and nothing deletes it yet. Said once, on the deploy that moved it, so
+        // a user who finds two generated Dockerfiles can tell which one Coolify builds.
+        if (result is not null &&
+            config.BuildContextDirectory is not null &&
+            RepositoryPath.Normalize(config.BuildContextDirectory) is { } previous &&
+            RepositoryPath.Normalize(result.BaseDirectory) is { } chosen &&
+            !string.Equals(previous, chosen, StringComparison.Ordinal))
+        {
+            await LogAsync(
+                target,
+                deployment.Id,
+                $"The build context moved from {DisplayDirectory(previous)} to {DisplayDirectory(chosen)}. "
+                + $"Any Dockerfile DeployAt generated at {InDirectory(previous, "Dockerfile")} is left in place and no longer built; "
+                + $"Coolify now builds {InDirectory(chosen, result.DockerfileLocation.TrimStart('/'))}.",
+                cancellationToken);
+        }
+
+        return result;
     }
+
+    /// <summary>
+    /// The unit detection bound to this server at the deployment's pinned commit, when it is .NET and
+    /// its build context is settled; otherwise why not, or null when there is nothing to say (a
+    /// server that is not .NET keeps the legacy path, which leaves it alone, without a warning).
+    /// </summary>
+    private async Task<(TargetDetection? Detection, string? Undecided)> DetectServerUnitAsync(
+        Data.Entities.Project project,
+        DeployTarget serverTarget,
+        Deployment deployment,
+        CancellationToken cancellationToken)
+    {
+        TargetDetection detection;
+        try
+        {
+            detection = await _detection.DetectForTargetAsync(
+                project, serverTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Advisory like the rest of this step: a detection that fails costs the bound path, not
+            // the deploy.
+            _logger.LogWarning(ex, "Detection failed for server target {TargetId}; using the configured folders.", serverTarget.Id);
+            return (null, $"detection failed: {ex.Message}");
+        }
+
+        if (detection.Unit is not { } unit)
+        {
+            return (null, detection.Reason ?? "no deployable unit was bound to this server");
+        }
+
+        if (detection.Snapshot is null)
+        {
+            return (null, detection.Reason ?? $"the repository could not be read at the commit {unit.AppRoot} was bound at");
+        }
+
+        if (!IsDotnetManifest(unit.ManifestPath))
+        {
+            return (null, null);
+        }
+
+        var context = unit.Build.BuildContext;
+        if (context.Status is not (DetectionStatus.Detected or DetectionStatus.UserSet))
+        {
+            return (null, context.Reason ?? $"the build context of {unit.AppRoot} is {context.Status}");
+        }
+
+        return (detection, null);
+    }
+
+    private static bool IsDotnetManifest(string? manifestPath) =>
+        manifestPath is not null &&
+        (manifestPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
+         manifestPath.EndsWith(".fsproj", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// The confidence <c>BuildContextResolver</c> gives a .NET build context it read completely; below
+    /// it, something that decides the context could not be read.
+    /// </summary>
+    private const double FullyReadBuildContextConfidence = 0.9;
+
+    /// <summary>The deploy-log line naming the project, its build context and the facts that chose it.</summary>
+    private static string DescribeBoundBuild(DeployableUnit unit)
+    {
+        var context = unit.Build.BuildContext;
+        var facts = (context.Evidence ?? [])
+            .Select(e => e.Fact)
+            .Where(f => !string.IsNullOrWhiteSpace(f))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var because = context.Status == DetectionStatus.UserSet
+            ? "you chose it"
+            : facts.Count > 0 ? string.Join("; ", facts) : "it holds the project";
+        var line = $"Building {unit.ManifestPath} from {DisplayDirectory(RepositoryPath.Normalize(context.Value) ?? string.Empty)} because {because}.";
+
+        // The resolver still answers when it could not read everything that decides the context (a
+        // reference it could not follow, a directory the listing could not see), at lower confidence.
+        // The context is then the widest one it can vouch for, which may still be too narrow; a restore
+        // failure that follows should not be a mystery.
+        return context.Status == DetectionStatus.Detected && context.Confidence < FullyReadBuildContextConfidence
+            ? line + " Detection could not read everything that decides this, so the build may not see every project it needs."
+            : line;
+    }
+
+    private static string DisplayDirectory(string directory) =>
+        directory.Length == 0 ? "the repository root" : directory;
+
+    private static string InDirectory(string directory, string file) =>
+        directory.Length == 0 ? file : $"{directory}/{file}";
+
+    private async Task LogAsync(DeploymentTarget target, Guid deploymentId, string line, CancellationToken cancellationToken) =>
+        await PersistAndBroadcastLogAsync(
+            target, deploymentId, await NextSequenceAsync(target.Id, cancellationToken), line, cancellationToken);
 
     /// <summary>
     /// Records the server's Dockerfile build on its target, so the config sync before this deploy

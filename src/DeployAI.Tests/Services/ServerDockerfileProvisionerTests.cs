@@ -1,8 +1,13 @@
 using System.Runtime.CompilerServices;
 using DeployAI.Api.Services;
 using DeployAI.Core.Deployments.Generation;
+using DeployAI.Core.Detection;
+using DeployAI.Infrastructure.Adapters;
+using DeployAI.Infrastructure.Detection;
+using DeployAI.Tests.Detection;
 using DeployAI.Tests.Adapters;
 using DeployAI.Infrastructure.GitHub;
+using static DeployAI.Tests.Detection.DotnetWorkspaceMapperTests;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 
@@ -1006,6 +1011,375 @@ public class ServerDockerfileProvisionerTests
 
         Assert.Null(result);
         Assert.Equal(1, logger.Warnings);
+    }
+
+    // Plan item 1.16: the .NET server's Dockerfile is generated from the deployable unit detection
+    // bound to the target, at the commit the deploy is pinned to. Where the app lives and what its
+    // build context is are detection's answers (DD-2, DD-3); the provisioner no longer asks the
+    // repository layout resolver, and reads nothing from GitHub to answer them.
+
+    private const string PinnedSha = "feedface00000000000000000000000000000000";
+
+    /// <summary>
+    /// D7 under <c>src/</c>: the API references <c>../../shared/Lib</c>. Under the configured folder
+    /// (<c>src/Api</c>) the build context cannot see <c>shared/</c>, and restore fails.
+    /// </summary>
+    private static RepositorySnapshot SharedLibraryTwoLevelsUp() => SnapshotFixture.Repo($"{Owner}/{Repo}")
+        .At(PinnedSha)
+        .File("src/Api/Api.csproj", Web(@"..\..\shared\Lib\Lib.csproj"))
+        .File("shared/Lib/Lib.csproj", Lib())
+        .Build();
+
+    private static (DeployableUnit Unit, RepositorySnapshot Snapshot) Detected(RepositorySnapshot snapshot, string appRoot)
+    {
+        var result = new DetectionPipeline().Detect(snapshot, []);
+        return (Assert.Single(result.Deployables, d => d.AppRoot == appRoot), snapshot);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_D7_WritesAtTheCommonRoot_AndPublishesTheApiByItsPathFromThere()
+    {
+        var github = new Mock<IGitHubService>();
+        var written = CaptureUpsert(github, out var path);
+        var (unit, snapshot) = Detected(SharedLibraryTwoLevelsUp(), "src/Api");
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("", result.BaseDirectory);
+        Assert.Equal("/Dockerfile", result.DockerfileLocation);
+        Assert.Equal(DockerfileProvisionOutcome.Created, result.Outcome);
+        Assert.Equal("Dockerfile", path.Value);
+        Assert.Contains("RUN dotnet publish src/Api/Api.csproj ", written.Value);
+        Assert.Contains("exec dotnet Api.dll", written.Value);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileAsync_D7_TheLegacyPathBuildsTheConfiguredFolder_WhichCannotSeeShared()
+    {
+        // Why 1.16 exists, pinned: the same repository through the configured folders writes the
+        // Dockerfile inside src/Api, so `COPY . .` never brings shared/Lib into the build.
+        var github = new Mock<IGitHubService>();
+        var written = CaptureUpsert(github, out var path);
+        StubDirectory(github, "src/Api", File("src/Api/Api.csproj"));
+        StubFile(github, "src/Api/Api.csproj", Web(@"..\..\shared\Lib\Lib.csproj"));
+
+        var result = await Create(github).EnsureDockerfileAsync(
+            "token", Owner, Repo, Branch, "src/Api", "src/Api", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("src/Api", result.BaseDirectory);
+        Assert.Equal("src/Api/Dockerfile", path.Value);
+        Assert.Contains("RUN dotnet publish Api.csproj ", written.Value);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_D6_PublishesTheAppProject_NotTheTestProjectBesideIt()
+    {
+        var github = new Mock<IGitHubService>();
+        var written = CaptureUpsert(github, out var path);
+        var (unit, snapshot) = Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("App/App.Tests.csproj", Test("App.csproj"))
+            .File("App/App.csproj", Web())
+            .Build(), "App");
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("App", result.BaseDirectory);
+        Assert.Equal("App/Dockerfile", path.Value);
+        Assert.Contains("RUN dotnet publish App.csproj ", written.Value);
+        Assert.DoesNotContain("App.Tests", written.Value);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_Fixture11_BuildsFromBackendSrc()
+    {
+        var github = new Mock<IGitHubService>();
+        var written = CaptureUpsert(github, out var path);
+        var (unit, snapshot) = Detected(Fixture11(), "backend/src/YemenHub.Api");
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("backend/src", result.BaseDirectory);
+        Assert.Equal("backend/src/Dockerfile", path.Value);
+        Assert.Contains("RUN dotnet publish YemenHub.Api/YemenHub.Api.csproj ", written.Value);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_ReadsTheProjectFileFromTheSnapshot_NotFromGitHub()
+    {
+        var github = new Mock<IGitHubService>();
+        CaptureUpsert(github, out _);
+        var (unit, snapshot) = Detected(Fixture11(), "backend/src/YemenHub.Api");
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.Is<string>(p => p.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        github.Verify(g => g.ListAllContentsAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_LooksForTheHealthEndpointAtThePinnedCommit_WhenNothingWasCommitted()
+    {
+        var github = new Mock<IGitHubService>();
+        var (unit, snapshot) = Detected(Fixture11(), "backend/src/YemenHub.Api");
+        var current = DotnetServerDockerfile.Build(
+            "backend/src", "backend/src/YemenHub.Api",
+            snapshot.Files["backend/src/YemenHub.Api/YemenHub.Api.csproj"].Text, "YemenHub.Api.csproj");
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "backend/src/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(GeneratedDockerfile.WithMarker(current), "blob"));
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.Unchanged, result.Outcome);
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), Owner, Repo,
+            $"backend/src/YemenHub.Api/{GeneratedHealthEndpoint.ControllerFile}", snapshot.CommitSha, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AUsersOwnDockerfile_IsUsedAsItIs_OnTheUnitsPort()
+    {
+        // Mirqab's shape: a root Dockerfile the user wrote, building the API under src/. Detection
+        // already read it at the pinned commit; nothing is looked up, nothing is written.
+        var github = new Mock<IGitHubService>();
+        var (unit, snapshot) = Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("Dockerfile", """
+                FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+                WORKDIR /src
+                COPY . .
+                RUN dotnet publish src/Mirqab.Api/Mirqab.Api.csproj -c Release -o /app
+
+                FROM mcr.microsoft.com/dotnet/aspnet:8.0
+                WORKDIR /app
+                COPY --from=build /app .
+                EXPOSE 5000
+                ENTRYPOINT ["dotnet", "Mirqab.Api.dll"]
+                """)
+            .File("src/Mirqab.Api/Mirqab.Api.csproj", Web(@"..\Mirqab.Domain\Mirqab.Domain.csproj"))
+            .File("src/Mirqab.Domain/Mirqab.Domain.csproj", Lib())
+            .Build(), "src/Mirqab.Api");
+        Assert.Equal(Builder.UserDockerfile, unit.Build.Builder.Value);
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal("", result.BaseDirectory);
+        Assert.Equal("/Dockerfile", result.DockerfileLocation);
+        Assert.Equal(5000, result.ExposedPort);
+        Assert.Equal(5000, result.DeclaredPort);
+        Assert.Null(result.CommitSha);
+        Assert.StartsWith("Using your Dockerfile at Dockerfile", result.Notice);
+        github.Verify(g => g.GetFileMetadataAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        github.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AUsersDockerfileWithNoExpose_FallsBackToTheGeneratorsPort_WithNoDeclaredPort()
+    {
+        var github = new Mock<IGitHubService>();
+        var (unit, snapshot) = Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("api/Dockerfile", "FROM mcr.microsoft.com/dotnet/aspnet:8.0\nWORKDIR /app\nCOPY . .\nENTRYPOINT [\"dotnet\", \"Api.dll\"]\n")
+            .File("api/Api.csproj", Web())
+            .Build(), "api");
+        Assert.Equal(Builder.UserDockerfile, unit.Build.Builder.Value);
+        Assert.NotEqual(DetectionStatus.Detected, unit.Run.Port.Status);
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal("api", result.BaseDirectory);
+        Assert.Equal("/Dockerfile", result.DockerfileLocation);
+        Assert.Equal(DotnetServerDockerfile.ContainerPort, result.ExposedPort);
+        Assert.Null(result.DeclaredPort);
+        github.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_ReturnsNull_ForAUnitThatIsNotDotnet()
+    {
+        var github = new Mock<IGitHubService>();
+        var (unit, snapshot) = Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("api/package-lock.json")
+            .Path("api/index.js")
+            .Build(), "api");
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.Null(result);
+        github.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_ReturnsNullAndSaysSo_WhenTheSnapshotHoldsNoProjectFileText()
+    {
+        var github = new Mock<IGitHubService>();
+        var (unit, _) = Detected(SharedLibraryTwoLevelsUp(), "src/Api");
+        var withoutText = SnapshotFixture.Repo($"{Owner}/{Repo}").At(PinnedSha)
+            .Path("src/Api/Api.csproj")
+            .Build();
+        var logger = new CountingLogger<ServerDockerfileProvisioner>();
+        var provisioner = new ServerDockerfileProvisioner(
+            github.Object, new RepositoryLayoutResolver(github.Object), new FrontendBuildDetector(), logger);
+
+        string? declined = null;
+        var result = await provisioner.EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, withoutText, CancellationToken.None, reason => declined = reason);
+
+        Assert.Null(result);
+        Assert.Equal(1, logger.Warnings);
+        Assert.Contains("holds no text for src/Api/Api.csproj", declined);
+        github.VerifyNoOtherCalls();
+    }
+
+    /// <summary>
+    /// A root Next.js site with its own Dockerfile, beside an API that references
+    /// <c>../../shared/Lib</c>. The API's build context widens to the root, where the site's
+    /// Dockerfile already is: detection gives that file to the website, never to the server.
+    /// </summary>
+    private static RepositorySnapshot WebsiteDockerfileAtTheWidenedRoot() =>
+        WebsiteDockerfileAt(SnapshotFixture.Repo($"{Owner}/{Repo}").At(PinnedSha)).Build();
+
+    private static SnapshotFixture WebsiteDockerfileAt(SnapshotFixture fixture) => fixture
+        .File("package.json", """{"name":"site","scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"14.2.0","react":"18.2.0"}}""")
+        .Path("package-lock.json")
+        .File("Dockerfile", """
+            FROM node:20-alpine
+            WORKDIR /app
+            COPY . .
+            RUN npm ci && npm run build
+            EXPOSE 3000
+            CMD ["npm", "start"]
+            """)
+        .File("src/Api/Api.csproj", Web(@"..\..\shared\Lib\Lib.csproj"))
+        .File("shared/Lib/Lib.csproj", Lib());
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AnotherAppsDockerfileAtTheWidenedRoot_IsNeverAdoptedForTheServer()
+    {
+        // Review finding on 1.16: the marker check alone saw the site's Dockerfile at the server's
+        // new context root as "the user's", and the API was built from the frontend's image on port
+        // 3000 -- with a notice telling the user to delete their site's Dockerfile. DeployAt's goes
+        // beside the project instead; the build still sees the whole repository.
+        var github = new Mock<IGitHubService>();
+        var written = CaptureUpsert(github, out var path);
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "Dockerfile", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(WebsiteDockerfileAtTheWidenedRoot().Files["Dockerfile"].Text, "site-blob"));
+        var (unit, snapshot) = Detected(WebsiteDockerfileAtTheWidenedRoot(), "src/Api");
+        Assert.Equal(Builder.OwnedDockerfile, unit.Build.Builder.Value);
+        Assert.Equal("", unit.Build.BuildContext.Value);
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.NotEqual(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal("", result.BaseDirectory);
+        Assert.Equal("/src/Api/Dockerfile", result.DockerfileLocation);
+        Assert.Equal(DotnetServerDockerfile.ContainerPort, result.ExposedPort);
+        Assert.Null(result.DeclaredPort);
+        Assert.Equal("src/Api/Dockerfile", path.Value);
+        Assert.Contains("RUN dotnet publish src/Api/Api.csproj ", written.Value);
+        Assert.DoesNotContain("delete the file", result.Notice ?? string.Empty);
+        Assert.Contains("Dockerfile is not this server's Dockerfile", result.Notice);
+        github.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "Dockerfile",
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_DeclinesAndSaysWhy_WhenEveryPlaceForItsDockerfileIsTaken()
+    {
+        var github = new Mock<IGitHubService>();
+        // The unit as detection bound it, judged against a commit where the project's own folder
+        // also holds a Dockerfile that is not DeployAt's.
+        var (unit, _) = Detected(WebsiteDockerfileAtTheWidenedRoot(), "src/Api");
+        var snapshot = WebsiteDockerfileAt(SnapshotFixture.Repo($"{Owner}/{Repo}").At(PinnedSha))
+            .File("src/Api/Dockerfile", "FROM scratch\n")
+            .Build();
+        string? declined = null;
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None, reason => declined = reason);
+
+        Assert.Null(result);
+        Assert.NotNull(declined);
+        Assert.Contains("Dockerfile and src/Api/Dockerfile", declined);
+        github.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_ABranchDockerfileThePinnedCommitDoesNotHave_IsNotAdoptedEither()
+    {
+        // Detection read the pinned commit and found nothing at the context root; a Dockerfile that
+        // appeared on the branch since is not what Coolify builds, and may be another app's.
+        var github = new Mock<IGitHubService>();
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata("FROM node:20-alpine\nEXPOSE 3000\n", "blob"));
+        var (unit, snapshot) = Detected(SharedLibraryTwoLevelsUp(), "src/Api");
+        string? declined = null;
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None, reason => declined = reason);
+
+        Assert.Null(result);
+        Assert.StartsWith("Dockerfile on main is a Dockerfile DeployAt did not write", declined);
+        github.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AUsersDockerfile_RunsOnThePortTheUserChose()
+    {
+        var github = new Mock<IGitHubService>();
+        var (detected, snapshot) = Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("api/Dockerfile", "FROM mcr.microsoft.com/dotnet/aspnet:8.0\nWORKDIR /app\nCOPY . .\nENTRYPOINT [\"dotnet\", \"Api.dll\"]\n")
+            .File("api/Api.csproj", Web())
+            .Build(), "api");
+        var unit = detected with { Run = detected.Run with { Port = DetectedValue<int>.UserSet(5005, [], false) } };
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(5005, result.ExposedPort);
+        Assert.Equal(5005, result.DeclaredPort);
     }
 
     /// <summary>Captures the content and path of the single file the provisioner writes.</summary>
