@@ -1,6 +1,6 @@
 # Provisioning and environment variables
 
-**Status:** partially closed, two open items below.
+**Status:** partially closed; the preview-twin misread is fixed in code and awaits live confirmation.
 
 ## Duplicate repair only ran on the database-linking path — closed
 
@@ -54,6 +54,47 @@ like a defect report.
 **The reflected fix is one write path, not a better repair:** find the second writer, batch both
 callers through `UpsertEnvVarsAsync`, and treat a non-zero reconcile count on a
 *newly created* application as an error rather than a statistic.
+
+**Probable cause found since: Coolify's preview twins, which DeployAI read as duplicates.** See
+the next section. If that is the whole explanation, there was no second writer — the reconciler
+was deleting rows that were never duplicates. Until a live app confirms it, the second-writer
+theory above stays open.
+
+## Coolify's preview twins were read as duplicates — fixed in code, live confirmation pending
+
+Coolify creates an `is_preview=true` copy of every production variable on an application, with
+the same key and value (`EnvironmentVariable::created`, `app/Models/EnvironmentVariable.php:152`;
+`docs/research/coolify-api.md` §2.4 and §7.7). `GET /applications/{uuid}/envs` returns both rows.
+DeployAI wrote `is_preview` correctly but read it nowhere, so on the read side:
+
+- `ReconcileDuplicateEnvVarsAsync` grouped by key alone, counted every twin as a duplicate and
+  deleted it — on every deploy, since the reconciler runs on every deploy. When the twin came back
+  ahead of its production row it kept the twin and **deleted the production variable**. Which
+  order Coolify returns is not something DeployAI controls, so which of the two it destroyed was
+  never decided by DeployAI either.
+- `ListEnvVarsAsync` returned both rows, so every key appeared twice; a caller picking the first
+  match by name (the environment screen's delete, the build-time promotion in
+  `FrontendEnvironmentWiringService`) could read or delete the preview row and leave the production
+  one in place. A key present only as a preview row also counted as "set" for the
+  required-configuration check.
+- `UpsertEnvVarAsync` returned the uuid of the first row in Coolify's response with that key,
+  which could be the twin.
+
+Now: `ListEnvVarsAsync` returns production rows only (the `IProviderManagement` contract says so);
+reconciliation groups by `(key, is_preview)`, so a twin is never deleted for existing and a real
+duplicate is still removed within its own scope, matching Coolify's bulk upsert, which scopes its
+lookup to `is_preview`; the upsert returns the row in the scope it wrote. Covered against
+recorded-shape payloads in `CoolifyEnvPreviewTwinTests` and, through the environment endpoint,
+`EnvironmentDeleteKeepsPreviewTwinTests` — all seven seen failing on the old read path first.
+
+**Still unconfirmed against a live app.** The 2026-09-22 log line reported 14 records removed. Under
+the old key-only grouping that means 14 rows beyond one per key — 14 keys with twins, if twins are
+the only cause, not 7 as first guessed. To confirm: list a real application's envs and count, per
+key, production rows and `is_preview` rows. One of each everywhere confirms the twins and closes
+the "born with duplicates" entry above; more than one production row for a key means a second
+writer also exists. Also still unchecked live: whether deleting a production row through the API
+removes its twin, and whether the old reconciler already destroyed production rows on any app
+(look for a key that exists only as a preview row).
 
 ## The managed environment store was project-wide — closed
 

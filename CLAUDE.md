@@ -357,8 +357,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   (`DeploymentOrchestrator` reconciles every target on every deploy); this line outlived the fix by
   seven weeks, the same way the env-scan bullet did.
 - Env-var upserts still loop one key at a time in two callers instead of batching.
-- A brand-new app is born with duplicate variables — 14 on one created 2026-09-22 — so a second
-  writer exists, and the every-deploy repair is what keeps it invisible.
+- A brand-new app is born with duplicate variables — 14 on one created 2026-09-22. Probably
+  Coolify's `is_preview` twins (14 keys, each with its twin), which env reads and the every-deploy
+  repair now honour instead of deleting; a second writer is ruled out only once a live app is checked.
 - ~~The managed environment store was project-wide~~ — closed; a secret on a website-only project still has nowhere else to go.
 - CORS wiring is a guessed key-name list with nothing checking whether the guess was right.
 - Secrets DeployAI generates exist only in DeployAI's own database, with no export path.
@@ -459,8 +460,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - Where an app lives and what its build context is still have two or three independent answers each,
   re-derived at deploy time and never persisted — `docs/research/deployat-current-detection.md` §3.
 - Coolify health checks are never set, so a container that crashes after start replaces a working one.
-- Coolify creates a preview twin of every env var; suspected cause of the duplicate-variable gap,
-  unconfirmed until checked against a live app.
+- Coolify creates a preview twin of every env var. Reads now return production rows only and the
+  duplicate repair groups by key and `is_preview`, so twins are no longer deleted (the old repair
+  could delete the production row); confirming twins are the whole duplicate cause needs a live app.
 - ~~The split-origin template writes `railway.toml`, which Railway stops reading on 2027-01-01~~ —
   closed; the Dockerfile path and restart policy go on the service instance through
   `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.

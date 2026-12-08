@@ -686,7 +686,12 @@ public sealed partial class CoolifyProvider
         var session = CoolifyApiSupport.ParseSession(credentials);
         var envs = await ListRawEnvVarsAsync(session, providerProjectId, cancellationToken);
         return envs
-            .Where(env => !string.IsNullOrWhiteSpace(env.Key))
+            // Production rows only. Coolify gives every production variable an is_preview twin with
+            // the same key, and GET /envs returns both: read together, every key appeared twice, a
+            // caller looking a key up by name could get the preview value, and delete-by-key could
+            // delete the twin while the production container kept the value. Every caller of this
+            // list asks about what the deployed app runs with, which is the production row.
+            .Where(env => !string.IsNullOrWhiteSpace(env.Key) && env.IsPreview != true)
             .Select(env => new ProviderEnvVar(
                 env.Uuid ?? env.Key!,
                 env.Key!,
@@ -701,9 +706,9 @@ public sealed partial class CoolifyProvider
 
     /// <summary>
     /// Fetches the application's variables exactly as Coolify returns them: one entry per record,
-    /// in Coolify's own order, duplicates included. <see cref="ListEnvVarsAsync"/> reshapes and
-    /// re-sorts for callers; reconciliation needs the raw order, because which record Coolify's
-    /// bulk upsert writes to depends on it.
+    /// in Coolify's own order, duplicates and preview twins included. <see cref="ListEnvVarsAsync"/>
+    /// keeps production rows and re-sorts for callers; reconciliation needs the raw order, because
+    /// which record Coolify's bulk upsert writes to depends on it.
     /// </summary>
     private async Task<IReadOnlyList<CoolifyEnvironmentVariable>> ListRawEnvVarsAsync(
         CoolifyApiSupport.CoolifySession session,
@@ -727,7 +732,7 @@ public sealed partial class CoolifyProvider
 
     /// <summary>
     /// Removes duplicate variable records from an application, keeping the first record for each
-    /// key, and returns how many were deleted.
+    /// key within its preview scope, and returns how many were deleted.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -744,6 +749,14 @@ public sealed partial class CoolifyProvider
     /// with where subsequent writes land. One live application was found holding 32 records for 16
     /// keys, and every stale Postgres copy pointed at a database that no longer existed on the
     /// instance at all.
+    /// </para>
+    /// <para>
+    /// A duplicate is a second row with the same key <em>and</em> the same <c>is_preview</c>. Coolify
+    /// creates an <c>is_preview=true</c> twin of every production variable, and its bulk upsert
+    /// scopes the lookup to <c>is_preview</c>, so a production row and its twin are two records each
+    /// write resolves separately. Grouping by key alone made this method delete whichever of the
+    /// pair came back second — on every deploy, and when the twin was listed first, that was the
+    /// production variable.
     /// </para>
     /// </remarks>
     public async Task<int> ReconcileDuplicateEnvVarsAsync(
@@ -765,9 +778,11 @@ public sealed partial class CoolifyProvider
         // Ordinal grouping: Coolify stores variables in Postgres, where `where('key', $key)` is
         // case-sensitive, so KEY and Key are two distinct records and neither shadows the other.
         // Grouping case-insensitively here would delete a record Coolify still resolves.
+        //
+        // Grouped per (key, is_preview): a preview twin is not a duplicate of its production row.
         var stale = envs
             .Where(env => !string.IsNullOrWhiteSpace(env.Key) && !string.IsNullOrWhiteSpace(env.Uuid))
-            .GroupBy(env => env.Key!, StringComparer.Ordinal)
+            .GroupBy(env => (Key: env.Key!, IsPreview: env.IsPreview == true))
             .SelectMany(group => group.Skip(1))
             .ToList();
 
@@ -803,8 +818,12 @@ public sealed partial class CoolifyProvider
             [request],
             cancellationToken);
 
+        // Matched within the scope that was written: the returned id is what a caller later deletes
+        // by, and a response listing the preview twin first would otherwise aim that at the twin.
+        var wrotePreview = IsPreviewWrite(request);
         var match = applied.FirstOrDefault(env =>
-            string.Equals(env.Key, request.Key, StringComparison.OrdinalIgnoreCase));
+            string.Equals(env.Key, request.Key, StringComparison.OrdinalIgnoreCase) &&
+            (env.IsPreview == true) == wrotePreview);
 
         return new ProviderEnvVar(
             match?.Uuid ?? request.Key,
@@ -906,13 +925,16 @@ public sealed partial class CoolifyProvider
             payload["is_buildtime"] = true;
         }
 
-        if (request.Targets.Any(target => string.Equals(target, "preview", StringComparison.OrdinalIgnoreCase)))
+        if (IsPreviewWrite(request))
         {
             payload["is_preview"] = true;
         }
 
         return payload;
     }
+
+    private static bool IsPreviewWrite(UpsertProviderEnvVarRequest request) =>
+        request.Targets.Any(target => string.Equals(target, "preview", StringComparison.OrdinalIgnoreCase));
 
     public async Task DeleteEnvVarAsync(
         ProviderCredentials credentials,
@@ -1334,6 +1356,14 @@ public sealed partial class CoolifyProvider
 
         [JsonPropertyName("is_buildtime")]
         public bool? IsBuildtime { get; set; }
+
+        /// <summary>
+        /// True on the row a preview deployment receives. Coolify creates one of these for every
+        /// production variable, with the same key and value, so a reader that ignores this flag
+        /// sees every key twice.
+        /// </summary>
+        [JsonPropertyName("is_preview")]
+        public bool? IsPreview { get; set; }
     }
 
     internal sealed class CoolifyNamedResource

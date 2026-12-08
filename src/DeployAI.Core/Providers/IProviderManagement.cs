@@ -18,6 +18,13 @@ public interface IProviderManagement
         CancellationToken cancellationToken);
 
     /// <summary>Lists environment variables set on a provider project.</summary>
+    /// <remarks>
+    /// One entry per record. A provider that keeps a separate preview copy of each variable
+    /// (Coolify creates an <c>is_preview</c> twin of every one) leaves those copies out, so a key is
+    /// never reported twice because of its twin and an id returned here never names a preview row.
+    /// A provider whose records carry their own scopes reports those in
+    /// <see cref="ProviderEnvVar.Targets"/> instead.
+    /// </remarks>
     /// <param name="credentials">The connection to authenticate with.</param>
     /// <param name="providerProjectId">The provider-side project/service id.</param>
     Task<IReadOnlyList<ProviderEnvVar>> ListEnvVarsAsync(
