@@ -442,11 +442,20 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - A read-only provider token validates green and says CONNECTED — validation only authenticates,
   it never proves the writes the credential exists to perform. Cost one failed deploy on 2026-09-22.
 
-### Hosting parity — [docs/13-hosting-parity-plan.md](docs/13-hosting-parity-plan.md)
+### Hosting parity — [docs/14-hosting-platform-design.md](docs/14-hosting-platform-design.md) (plan), [docs/13-hosting-parity-plan.md](docs/13-hosting-parity-plan.md) (overview)
 - The server Dockerfile provisioner overwrites a user's own Dockerfile on every Coolify deploy of a
   .NET server — it upserts whenever content differs and never checks who wrote the file.
 - Coolify always builds HEAD of the branch chosen at creation: deploys send no commit, `git_branch`
   is never patched, so "deploy this branch" and restore-to-a-previous-deploy do not do what they say.
+- "Change how this deploys" replaces a target's stored config wholesale, dropping compose, domain and
+  port fields, and a folder pick sets the root of every target on the same provider (verified;
+  `project-config-panel.component.ts:167-177, 371-404`, `ProjectsController.cs:466-470`).
+- Where an app lives and what its build context is still have two or three independent answers each,
+  re-derived at deploy time and never persisted — `docs/research/deployat-current-detection.md` §3.
+- Coolify health checks are never set, so a container that crashes after start replaces a working one.
+- Coolify creates a preview twin of every env var; suspected cause of the duplicate-variable gap,
+  unconfirmed until checked against a live app.
+- The split-origin template writes `railway.toml`, which Railway stops reading on 2027-01-01.
 - No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
   non-.NET stacks; PHP/Ruby/Java/Elixir are not detected at all. The plan's §3.2 matrix tracks each.
 

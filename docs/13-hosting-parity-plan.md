@@ -2,6 +2,11 @@
 
 **Status:** plan, 2026-12-08. Nothing here is implemented yet unless a line says so.
 
+> **Superseded in part.** Part 4 (the plan) is replaced by
+> [`14-hosting-platform-design.md`](14-hosting-platform-design.md), built on the deeper studies in
+> [`research/`](research/). Parts 1–3 remain the short overview; the statements below marked
+> *Corrected* were wrong in the first version.
+
 **Goal:** a user connects GitHub, points at *any* repository — static site, SPA, SSR app, API in
 any mainstream language, workers, cron jobs, a monorepo of several apps, with or without a
 database — and DeployAt publishes it on **our own Coolify running on Hetzner**, with the
@@ -152,7 +157,7 @@ its API. Our gaps are mostly *things we don't call*, not things that don't exist
 | 1.5 Previews | Native PR preview deployments, per application, via the GitHub App source ([docs](https://coolify.io/docs/applications/deployments/preview-deployments)) | flags on application | **No** |
 | 1.5 Environments | Project → environments | `projects/{uuid}/environments` | Created, but one per app; not persisted on `DeployTarget` |
 | 1.6 Health-gated rollout | Health-check fields; rolling update when a health check exists and the app isn't compose ([docs](https://coolify.io/docs/applications/deployments/rolling-updates)) | PATCH application | **No.** No health-check field is ever sent |
-| 1.6 Release command | Pre/post-deployment command on an application | PATCH application | **No** |
+| 1.6 Release command | *Corrected:* none suitable. `pre_deployment_command` runs in the **old** container before the build; `post_deployment_command` runs after the swap and its failure is only logged | PATCH application | **No** — migrations belong in the new image's entrypoint |
 | 1.7 Domains + TLS | Traefik with HTTP-01 Let's Encrypt; `fqdn` / `docker_compose_domains` | PATCH | **Yes** — DNS-gated `https://` assignment, managed DNS, purchase |
 | 1.8 Runtime logs | `applications/{uuid}/logs` | GET | Yes, one container only |
 | 1.8 Volumes | Persistent and file storages, with backup schedules | `applications/{uuid}/storages` | **No** (compose named volumes only) |
@@ -381,7 +386,9 @@ The aim is matrix rows 10–18: the App Spec (4.0 A) replaces "one website + one
   - Resolved by DeployAt at every deploy, so moving or recreating a service re-wires its consumers.
   - This generalises today's hard-coded database keys and the guessed CORS key list.
 - **Release command = migrations for every stack.**
-  - Use Coolify's pre-deployment command, which runs in the new container before it takes traffic.
+  - *Corrected:* Coolify's pre-deployment command runs in the old container, so it cannot be this step.
+    Run migrations in the new image's entrypoint, under a lock, before the health check passes
+    (doc 14, DD-10).
   - Detected per ecosystem:
     - `prisma migrate deploy`
     - `python manage.py migrate`
