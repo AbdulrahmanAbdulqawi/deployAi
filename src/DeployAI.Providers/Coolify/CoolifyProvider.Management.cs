@@ -71,6 +71,17 @@ public sealed partial class CoolifyProvider
         {
             body["base_directory"] = "/";
         }
+        else if (!string.IsNullOrWhiteSpace(request.BuildContextDirectory) &&
+                 string.Equals(buildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase))
+        {
+            // The directory a provisioner chose for DeployAt's Dockerfile build, ahead of the
+            // configured root. A Next.js app at apps/web under a target configured at apps had its
+            // base directory moved to /apps/web by the SSR provisioner and moved back to /apps here,
+            // seconds later in the same deploy -- and /apps/Dockerfile does not exist. Only for a
+            // Dockerfile build: the context belongs to that build, and an app put back on another
+            // build pack builds from its root.
+            body["base_directory"] = CoolifyApiSupport.NormalizeDirectoryPath(request.BuildContextDirectory);
+        }
         else if (!string.IsNullOrWhiteSpace(request.RootDirectory))
         {
             body["base_directory"] = CoolifyApiSupport.NormalizeDirectoryPath(request.RootDirectory);

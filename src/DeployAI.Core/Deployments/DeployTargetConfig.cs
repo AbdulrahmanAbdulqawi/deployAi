@@ -47,6 +47,22 @@ public sealed class DeployTargetConfig
     public string? ServiceDirectory { get; set; }
 
     /// <summary>
+    /// Where DeployAt's Dockerfile build runs — Coolify's base directory — when a provisioner chose
+    /// it, rooted with a leading slash (<c>/</c> is the repository root). Null when nothing was
+    /// decided, in which case the build runs from <see cref="RootDirectory"/>.
+    /// </summary>
+    /// <remarks>
+    /// Its own field rather than a rewrite of <see cref="RootDirectory"/> (doc 14, DD-3): the root is
+    /// what the user chose and what env wiring, scans and the settings page read, while this is what
+    /// one build needs. Without it the decision lived only on Coolify. The SSR provisioner found a
+    /// Next.js app at <c>apps/web</c> under a target configured at <c>apps</c> and set the base
+    /// directory to <c>/apps/web</c>; the config sync a few lines later in the same deploy re-derived
+    /// it from the stored root and sent <c>/apps</c>, where there is no Dockerfile.
+    /// </remarks>
+    [JsonPropertyName("buildContextDirectory")]
+    public string? BuildContextDirectory { get; set; }
+
+    /// <summary>
     /// The compose file this target deploys, set only when the whole app is one Docker Compose
     /// resource rather than one application per role.
     /// </summary>
@@ -171,6 +187,20 @@ public sealed class DeployTargetConfig
         }
     }
 
+    /// <summary>
+    /// Records a Dockerfile build a provisioner arranged — where it runs, which Dockerfile, and the
+    /// port the image listens on — so the config sync before the deploy sends exactly that.
+    /// </summary>
+    /// <param name="baseDirectory">The build directory, relative to the repository root; empty for the root.</param>
+    /// <param name="dockerfileLocation">The Dockerfile, relative to <paramref name="baseDirectory"/>.</param>
+    /// <param name="exposedPort">The port the image listens on.</param>
+    public void RecordDockerfileBuild(string baseDirectory, string dockerfileLocation, int exposedPort)
+    {
+        BuildContextDirectory = "/" + baseDirectory.Trim().Replace('\\', '/').Trim('/');
+        DockerfilePath = dockerfileLocation;
+        ExposedPort = exposedPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+    }
+
     /// <summary>Serializes this config back to the JSON stored in <c>DeployTarget.ConfigJson</c>.</summary>
     public string ToJson() => JsonSerializer.Serialize(this);
 
@@ -233,7 +263,34 @@ public sealed class DeployTargetConfig
             stored[canonical] = value.DeepClone();
         }
 
+        // The build context was chosen for the app where it was. A user who moves the target has
+        // made a newer decision, and a kept build context would outrank it on the next config sync;
+        // the provisioner chooses again from the new place on the next deploy. The same holds when
+        // the user names a different Dockerfile: a build context is what marks the Dockerfile record
+        // as DeployAt's, and kept, the next deploy would write "/Dockerfile" back over their path.
+        if (!update.Any(kvp => string.Equals(kvp.Key, "buildContextDirectory", StringComparison.OrdinalIgnoreCase)) &&
+            (MovedBy(update, "rootDirectory", RootDirectory) ||
+             MovedBy(update, "serviceDirectory", ServiceDirectory) ||
+             MovedBy(update, "dockerfilePath", DockerfilePath)))
+        {
+            stored.Remove("buildContextDirectory");
+        }
+
         return Deserialize(stored);
+    }
+
+    private static bool MovedBy(JsonObject update, string key, string? current)
+    {
+        var sent = update.FirstOrDefault(kvp => string.Equals(kvp.Key, key, StringComparison.OrdinalIgnoreCase));
+        if (sent.Key is null)
+        {
+            return false;
+        }
+
+        var value = sent.Value?.GetValueKind() == JsonValueKind.String ? sent.Value.GetValue<string>() : null;
+        return !string.Equals(Normalize(value), Normalize(current), StringComparison.OrdinalIgnoreCase);
+
+        static string Normalize(string? path) => (path ?? string.Empty).Trim().Replace('\\', '/').Trim('/');
     }
 
     private static DeployTargetConfig Deserialize(JsonObject node)

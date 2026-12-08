@@ -22,7 +22,14 @@ public sealed record UpdateProviderApplicationConfigRequest(
     /// when the application was created, so the deploy builds the client directory on its own and
     /// the API and database in the compose file are never built at all.
     /// </summary>
-    string? ComposeFileLocation = null);
+    string? ComposeFileLocation = null,
+    /// <summary>
+    /// Where a Dockerfile build DeployAt arranged runs, when a provisioner chose it; it wins over
+    /// <see cref="RootDirectory"/> for that build. A provisioner that found the app one level below
+    /// the configured root moved the build there, and this request, re-deriving the directory from
+    /// the root alone, moved it straight back in the same deploy.
+    /// </summary>
+    string? BuildContextDirectory = null);
 
 /// <summary>
 /// Optional capability for providers (currently only Coolify) whose application settings must be

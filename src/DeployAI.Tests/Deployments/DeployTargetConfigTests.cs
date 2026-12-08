@@ -159,4 +159,81 @@ public class DeployTargetConfigTests
 
         Assert.Equal("invalid_target_config", ex.ErrorCode);
     }
+
+    [Fact]
+    public void MergeUpdate_MovingTheAppDropsTheBuildContextDeployAtChoseForItsOldPlace()
+    {
+        // The build context is where DeployAt's Dockerfile build runs for the app *where it was*.
+        // Kept after the user points the target somewhere else, it would outrank their choice on the
+        // next config sync and keep building the old directory.
+        var stored = DeployTargetConfig.Parse(
+            """{"role":"website","framework":"next","rootDirectory":"apps","dockerfilePath":"/Dockerfile","buildContextDirectory":"/apps/web"}""");
+
+        var merged = stored.MergeUpdate("""{"rootDirectory":"web"}""");
+
+        Assert.Equal("web", merged.RootDirectory);
+        Assert.Null(merged.BuildContextDirectory);
+    }
+
+    [Fact]
+    public void MergeUpdate_PointingAtTheUsersOwnDockerfileDropsTheBuildContext_SoTheDockerfileStaysTheirs()
+    {
+        // A build context is what marks the Dockerfile record as DeployAt's. Kept after the user
+        // names their own Dockerfile, the next deploy would read the record as DeployAt's and put
+        // "/Dockerfile" back over the user's path — silently ignoring their Dockerfile every deploy.
+        var stored = DeployTargetConfig.Parse(
+            """{"role":"server","framework":"dotnet","rootDirectory":"api","dockerfilePath":"/Dockerfile","buildContextDirectory":"/api"}""");
+
+        var merged = stored.MergeUpdate("""{"rootDirectory":"api","dockerfilePath":"docker/api.Dockerfile"}""");
+
+        Assert.Equal("docker/api.Dockerfile", merged.DockerfilePath);
+        Assert.Null(merged.BuildContextDirectory);
+    }
+
+    [Fact]
+    public void MergeUpdate_ResendingTheSameDockerfileKeepsTheBuildContext()
+    {
+        var stored = DeployTargetConfig.Parse(
+            """{"role":"server","framework":"dotnet","rootDirectory":"api","dockerfilePath":"/Dockerfile","buildContextDirectory":"/api"}""");
+
+        var merged = stored.MergeUpdate("""{"rootDirectory":"api","dockerfilePath":"/Dockerfile"}""");
+
+        Assert.Equal("/api", merged.BuildContextDirectory);
+    }
+
+    [Fact]
+    public void MergeUpdate_KeepsTheBuildContextWhenTheAppHasNotMoved()
+    {
+        var stored = DeployTargetConfig.Parse(
+            """{"role":"website","framework":"next","rootDirectory":"apps","dockerfilePath":"/Dockerfile","buildContextDirectory":"/apps/web"}""");
+
+        var merged = stored.MergeUpdate("""{"rootDirectory":"apps","buildCommand":"npm run build"}""");
+
+        Assert.Equal("/apps/web", merged.BuildContextDirectory);
+    }
+
+    [Fact]
+    public void RecordDockerfileBuild_StoresWhereTheBuildRunsWithoutMovingTheConfiguredRoot()
+    {
+        // DD-3: the build context is its own field. The configured root is still what the user
+        // chose and what env wiring, scans and the settings page read.
+        var config = DeployTargetConfig.Parse("""{"role":"website","framework":"next","rootDirectory":"apps"}""");
+
+        config.RecordDockerfileBuild("apps/web", "/Dockerfile", 3000);
+
+        Assert.Equal("apps", config.RootDirectory);
+        Assert.Equal("/apps/web", config.BuildContextDirectory);
+        Assert.Equal("/Dockerfile", config.DockerfilePath);
+        Assert.Equal("3000", config.ExposedPort);
+    }
+
+    [Fact]
+    public void RecordDockerfileBuild_RecordsTheRepositoryRootAsSlash_SoItIsNotReadAsAbsent()
+    {
+        var config = DeployTargetConfig.Parse("""{"role":"website","framework":"next","rootDirectory":"frontend"}""");
+
+        config.RecordDockerfileBuild(string.Empty, "/Dockerfile", 3000);
+
+        Assert.Equal("/", config.BuildContextDirectory);
+    }
 }

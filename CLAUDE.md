@@ -458,7 +458,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   `DeployTargetConfig.MergeUpdate` (null or `""` clears a field, role never changes), the page sends
   only changed fields with the target's id, and a folder pick moves one target.
 - Where an app lives and what its build context is still have two or three independent answers each,
-  re-derived at deploy time and never persisted — `docs/research/deployat-current-detection.md` §3.
+  re-derived at deploy time — `docs/research/deployat-current-detection.md` §3. The Coolify Dockerfile
+  build context is now persisted (`buildContextDirectory`) and the config sync sends it, so the
+  provisioners' choice is no longer undone (D9, D11); the other re-derivations remain.
 - Coolify health checks are never set, so a container that crashes after start replaces a working one.
 - Coolify creates a preview twin of every env var. Reads now return production rows only and the
   duplicate repair groups by key and `is_preview`, so twins are no longer deleted (the old repair

@@ -503,6 +503,12 @@ public sealed class DeploymentJobRunner
                     // Written to the branch after this deployment's commit was chosen; the deploy
                     // below is pinned to a commit, so it must be the one holding this Dockerfile.
                     await RecordDeploymentCommitAsync(deployment, serverBuild?.CommitSha, cancellationToken);
+
+                    if (await RecordServerDockerfileBuildAsync(project, deployTarget, serverBuild, cancellationToken))
+                    {
+                        DetachDeployTargetChanges();
+                        targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+                    }
                 }
                 catch (Exception buildEx) when (buildEx is not OperationCanceledException)
                 {
@@ -736,7 +742,11 @@ public sealed class DeploymentJobRunner
                         // and the compose selection made at creation was overwritten seconds before
                         // the build — so the deploy ran `npm run build` at the repo root instead of
                         // the compose file, and failed.
-                        ComposeFileLocation: targetConfig.ComposeFileLocation),
+                        ComposeFileLocation: targetConfig.ComposeFileLocation,
+                        // Where the provisioners above put the Dockerfile build, recorded on the
+                        // target. Re-deriving it here from the configured root is what moved a
+                        // Next.js app's build from apps/web back to apps in the same deploy.
+                        BuildContextDirectory: targetConfig.BuildContextDirectory),
                     cancellationToken);
             }
 
@@ -995,6 +1005,51 @@ public sealed class DeploymentJobRunner
     }
 
     /// <summary>
+    /// Records the server's Dockerfile build on its target, so the config sync before this deploy
+    /// sends the Dockerfile build pack instead of re-deriving Nixpacks. Returns whether it wrote.
+    /// </summary>
+    /// <remarks>
+    /// A .NET server with no Dockerfile of its own is created on a generated one, with the Dockerfile
+    /// build pack — but the target is stored with no Dockerfile path, because the plan the wizard
+    /// saved was the scan's, and the scan found none. The config sync reads the target, sees a
+    /// "dotnet" framework and no Dockerfile, and resolves Nixpacks: the build the app was created
+    /// with, which Nixpacks cannot do for a modular monolith or a newer SDK, was reversed before
+    /// every deploy while the regenerated Dockerfile sat in the repository unused.
+    /// <para>
+    /// Recorded only where the Dockerfile record is DeployAt's: none yet, or one this method wrote
+    /// (it carries a build context). A Dockerfile path the scan found is the user's choice and is not
+    /// replaced by the location of a file the provisioner wrote elsewhere.
+    /// </para>
+    /// </remarks>
+    private async Task<bool> RecordServerDockerfileBuildAsync(
+        Data.Entities.Project project,
+        DeployTarget serverTarget,
+        ServerDockerfileResult? result,
+        CancellationToken cancellationToken)
+    {
+        if (result is null)
+        {
+            return false;
+        }
+
+        var config = DeployTargetConfig.Parse(serverTarget.ConfigJson);
+        if (!string.IsNullOrWhiteSpace(config.DockerfilePath) && config.BuildContextDirectory is null)
+        {
+            return false;
+        }
+
+        var before = config.ToJson();
+        config.RecordDockerfileBuild(result.BaseDirectory, result.DockerfileLocation, result.ExposedPort);
+        if (string.Equals(before, config.ToJson(), StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        await DeployTargetConfigStore.SaveAsync(_db, project, serverTarget, config, cancellationToken);
+        return true;
+    }
+
+    /// <summary>
     /// Puts what the Dockerfile step has to tell the user — today, that their own Dockerfile was
     /// kept and is what builds — into the deploy log they read.
     /// </summary>
@@ -1022,10 +1077,28 @@ public sealed class DeploymentJobRunner
             cancellationToken);
     }
 
+    /// <summary>
+    /// Stops the job's own saves from writing deploy targets that a service already wrote through
+    /// raw SQL, while keeping what that service wrote on the instances this deploy goes on to read.
+    /// </summary>
+    /// <remarks>
+    /// Setting a modified entry to Unchanged on its own does more than that: EF Core puts the
+    /// original values back. Every caller re-parses the target's config straight after this, to read
+    /// what the step before it decided, and was reading the config as loaded at the start of the job
+    /// instead. That is how the SSR provisioner's switch to a Dockerfile build never survived to the
+    /// config sync, even after the provisioner was made to set it on the instance as well as the row:
+    /// the sync sent Nixpacks and the configured root on every deploy. Accepting the current values
+    /// as the originals first keeps them, and still leaves nothing for SaveChanges to write.
+    /// </remarks>
     private void DetachDeployTargetChanges()
     {
         foreach (var entry in _db.ChangeTracker.Entries<DeployTarget>())
         {
+            if (entry.State == EntityState.Modified)
+            {
+                entry.OriginalValues.SetValues(entry.CurrentValues);
+            }
+
             entry.State = EntityState.Unchanged;
         }
     }

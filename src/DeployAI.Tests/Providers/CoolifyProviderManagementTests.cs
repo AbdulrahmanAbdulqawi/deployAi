@@ -630,6 +630,93 @@ public class CoolifyProviderManagementTests
     }
 
     [Fact]
+    public async Task UpdateApplicationConfigAsync_SendsTheBuildContextDeployAtChose_NotTheConfiguredRoot()
+    {
+        // D11 at the boundary. The website target is configured at "apps"; the Next.js app, and the
+        // Dockerfile DeployAt generated for it, are in "apps/web". Sending the configured root made
+        // Coolify look for /apps/Dockerfile, which does not exist.
+        var (provider, body) = CaptureConfigSync("app-3");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-3",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "next",
+                RootDirectory: "apps",
+                DockerfilePath: "/Dockerfile",
+                ExposedPort: "3000",
+                BuildContextDirectory: "/apps/web"),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        var root = document.RootElement;
+        Assert.Equal("dockerfile", root.GetProperty("build_pack").GetString());
+        Assert.Equal("/apps/web", root.GetProperty("base_directory").GetString());
+        Assert.Equal("/Dockerfile", root.GetProperty("dockerfile_location").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_SendsTheRepositoryRootAsTheBuildContext_WhenThatIsWhereTheAppIs()
+    {
+        // "/" is a real answer -- an app at the repository root -- not an absent one, so it must
+        // still outrank a configured root that names some other directory.
+        var (provider, body) = CaptureConfigSync("app-4");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-4",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "next",
+                RootDirectory: "frontend",
+                DockerfilePath: "/Dockerfile",
+                BuildContextDirectory: "/"),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        Assert.Equal("/", document.RootElement.GetProperty("base_directory").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_IgnoresABuildContextForABuildThatIsNotADockerfile()
+    {
+        // The build context belongs to DeployAt's Dockerfile build. A target explicitly put back on
+        // Nixpacks builds from its configured root.
+        var (provider, body) = CaptureConfigSync("app-5");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-5",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "next",
+                RootDirectory: "apps",
+                DockerfilePath: "/Dockerfile",
+                CoolifyBuildPack: "nixpacks",
+                BuildContextDirectory: "/apps/web"),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        Assert.Equal("nixpacks", document.RootElement.GetProperty("build_pack").GetString());
+        Assert.Equal("/apps", document.RootElement.GetProperty("base_directory").GetString());
+    }
+
+    private static (CoolifyProvider Provider, Func<string> Body) CaptureConfigSync(string appUuid)
+    {
+        var handler = new MockHttpMessageHandler();
+        string? capturedBody = null;
+        handler.When(HttpMethod.Patch, $"{InstanceUrl}/api/v1/applications/{appUuid}")
+            .Respond(request =>
+            {
+                capturedBody = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent($$"""{ "uuid": "{{appUuid}}" }""", System.Text.Encoding.UTF8, "application/json")
+                };
+            });
+
+        return (CreateProvider(handler), () => capturedBody ?? throw new Xunit.Sdk.XunitException("No config sync was sent."));
+    }
+
+    [Fact]
     public async Task ListProjectEnvironmentsAsync_ReturnsEnvironments()
     {
         var handler = new MockHttpMessageHandler();

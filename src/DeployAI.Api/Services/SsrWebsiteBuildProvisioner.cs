@@ -146,31 +146,18 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             return null;
         }
 
-        // Record it so the plan and the branch-mismatch warnings describe what actually builds.
-        config.DockerfilePath = provisioned.DockerfileLocation;
-        // And the port the image listens on, so the config sync re-sends it instead of inferring
-        // one from the framework name. A static Angular build serves on 3000 while that inference
-        // answers 8080 for any Dockerfile build, which pointed the proxy at a closed port.
-        config.ExposedPort = provisioned.ExposedPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
-        var configJson = config.ToJson();
-        await _db.Database.ExecuteSqlInterpolatedAsync(
-            $"""UPDATE deploy_targets SET "ConfigJson" = {configJson} WHERE "Id" = {websiteTarget.Id}""",
-            cancellationToken);
-
-        // And onto the instance the rest of this deploy reads, which the row above is not.
-        //
-        // Without this the switch above was undone seconds later, every time. The caller re-parses
-        // this entity to build the configuration it pushes to Coolify before triggering the build;
-        // with DockerfilePath still missing from it, that push resolved the build pack to Nixpacks
-        // and overwrote the Dockerfile that had just been generated, committed and selected. The
-        // deploy then built an Angular 20 app on Nixpacks' default Node 18 and failed on the
-        // version check — three correct steps erased by one that was written only to the database.
-        websiteTarget.ConfigJson = configJson;
-        var tracked = project.DeployTargets.FirstOrDefault(t => t.Id == websiteTarget.Id);
-        if (tracked is not null)
-        {
-            tracked.ConfigJson = configJson;
-        }
+        // Record the whole switch — where the build runs, which Dockerfile, which port — because the
+        // config sync before the deploy is the last thing to reach Coolify, and it sends what the
+        // target says. Each piece left out was undone by it:
+        // - the Dockerfile path: the sync resolved Nixpacks and an Angular 20 app built on Nixpacks'
+        //   default Node 18 and failed the version check;
+        // - the port: the sync re-guessed 8080 for a static Angular image serving on 3000, and the
+        //   proxy pointed at a closed port;
+        // - the build context: a Next.js app found at apps/web under a target configured at apps was
+        //   switched to /apps/web, and the sync sent /apps back, where there is no Dockerfile.
+        // The configured root is left alone; it is still what the user chose.
+        config.RecordDockerfileBuild(provisioned.BaseDirectory, provisioned.DockerfileLocation, provisioned.ExposedPort);
+        await DeployTargetConfigStore.SaveAsync(_db, project, websiteTarget, config, cancellationToken);
 
         // The port is the one thing about the user's own Dockerfile DeployAt decided rather than
         // read, so the user is told which: the proxy pointed at a port the image does not listen on
