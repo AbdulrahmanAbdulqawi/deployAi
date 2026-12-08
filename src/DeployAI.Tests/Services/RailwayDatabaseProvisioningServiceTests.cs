@@ -1,4 +1,6 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -32,6 +34,100 @@ public class RailwayDatabaseProvisioningServiceTests
         Assert.True(profile.RequiresPostgres);
         Assert.Contains("Postgres", profile.ConnectionStringKeys);
         Assert.False(profile.IsInconclusive);
+    }
+
+    /// <summary>TicketHub's appsettings: the right thing to commit, and no database named anywhere in it.</summary>
+    private const string EmptyConnectionString = """{ "ConnectionStrings": { "DefaultConnection": "" } }""";
+
+    private const string NpgsqlCsproj = """
+        <Project Sdk="Microsoft.NET.Sdk.Web">
+          <ItemGroup>
+            <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8.0.4" />
+          </ItemGroup>
+        </Project>
+        """;
+
+    [Fact]
+    public async Task DetectRequirements_ReadsTheUnitsCsproj_WhenTheConnectionStringIsEmpty()
+    {
+        // D16. TicketHub commits "DefaultConnection": "" and runs migrations at startup; its only
+        // declaration of Postgres is the Npgsql package reference. The wizard's classifier already
+        // read the csproj and offered a database, but this deploy-time scan did not, so the deploy
+        // provisioned nothing and the API crash-looped against an empty connection string.
+        var github = new Mock<IGitHubService>();
+        StubDir(github, "backend/src", Dir("backend/src/TicketHub.Api"));
+        StubDir(github, "backend/src/TicketHub.Api",
+            File("backend/src/TicketHub.Api/TicketHub.Api.csproj"),
+            File("backend/src/TicketHub.Api/appsettings.json"));
+        StubFile(github, "backend/src/TicketHub.Api/TicketHub.Api.csproj", NpgsqlCsproj);
+        StubFile(github, "backend/src/TicketHub.Api/appsettings.json", EmptyConnectionString);
+
+        var profile = await Detect(github, serviceDirectory: "backend/src");
+
+        Assert.False(profile.IsInconclusive);
+        Assert.True(profile.RequiresPostgres);
+    }
+
+    [Fact]
+    public async Task DetectRequirements_ReadsTheBoundUnitsCsproj_AtItsManifestPath()
+    {
+        // The same TicketHub shape, through a unit detection bound: the target is configured as
+        // "backend", which the resolver's one-level descent cannot see past. The csproj is read at the
+        // path detection named, not rediscovered.
+        const string api = "backend/src/TicketHub.Api";
+        var github = new Mock<IGitHubService>();
+        StubFile(github, api + "/TicketHub.Api.csproj", NpgsqlCsproj);
+        StubFile(github, api + "/appsettings.json", EmptyConnectionString);
+
+        var (service, project, target) = Build(github, serviceDirectory: "backend",
+            bind: _ => BoundUnit(api, api + "/TicketHub.Api.csproj"));
+        var profile = await service.DetectRequirementsAsync(project, target, Branch, CancellationToken.None);
+
+        Assert.False(profile.IsInconclusive);
+        Assert.True(profile.RequiresPostgres);
+    }
+
+    [Fact]
+    public async Task DetectRequirements_ForAComposeTarget_ReadsTheBoundServerUnit_NotTheWebsite()
+    {
+        // Picking the server half of a compose target is the source's job now (BoundUnitLayoutSource).
+        // The service asks for the target as stored and reads whatever unit comes back -- the API, not
+        // the website's client/ folder.
+        var github = new Mock<IGitHubService>();
+        StubFile(github, "src/Mirqab.Api/Mirqab.Api.csproj", NpgsqlCsproj);
+        StubFile(github, "src/Mirqab.Api/appsettings.json",
+            """{ "ConnectionStrings": { "Postgres": "Host=localhost;Database=mirqab" } }""");
+
+        DeployTarget? asked = null;
+        var (service, project, target) = BuildCompose(github, websiteRoot: "client", composeServerDirectory: "src/Mirqab.Api",
+            bind: t =>
+            {
+                asked = t;
+                return BoundUnit("src/Mirqab.Api", "src/Mirqab.Api/Mirqab.Api.csproj");
+            });
+
+        var profile = await service.DetectRequirementsAsync(project, target, Branch, CancellationToken.None);
+
+        Assert.Same(target, asked);
+        Assert.True(profile.RequiresPostgres);
+        Assert.Contains("Postgres", profile.ConnectionStringKeys);
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), Owner, Repo, It.Is<string>(path => path.StartsWith("client/")), Branch, It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task DetectRequirements_WhenTheSourceFallsBackToTheResolver_StillReadsAlongItsLayout()
+    {
+        // No unit (detection could not read the repository, or could not tell which app this is): the
+        // resolver's layout is what there is, and the scan reads along its search path as before.
+        var github = Monorepo("""{ "ConnectionStrings": { "Redis": "localhost:6379" } }""");
+        var (service, project, target) = Build(github, serviceDirectory: "backend/src", bind: _ => null);
+
+        var profile = await service.DetectRequirementsAsync(project, target, Branch, CancellationToken.None);
+
+        Assert.False(profile.IsInconclusive);
+        Assert.True(profile.RequiresRedis);
     }
 
     [Fact]
@@ -265,16 +361,14 @@ public class RailwayDatabaseProvisioningServiceTests
         provisioningFactory.Setup(f => f.GetProvisioning(It.IsAny<string>())).Returns(provisioning.Object);
         var tokens = new Mock<IProviderCredentialTokenService>();
         tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>())).ReturnsAsync("token");
-        var resolver = new RepositoryLayoutResolver(Mock.Of<IGitHubService>());
-
         var service = new RailwayDatabaseProvisioningService(
             db,
             provisioningFactory.Object,
             Mock.Of<IProviderManagementFactory>(),
             Mock.Of<IProviderServiceOperationsFactory>(),
             tokens.Object,
-            resolver,
-            resolver,
+            Mock.Of<IBoundUnitLayoutSource>(),
+            new RepositoryLayoutResolver(Mock.Of<IGitHubService>()),
             Mock.Of<IEncryptionService>(),
             new DatabaseRequirementDetector(),
             NullLogger<RailwayDatabaseProvisioningService>.Instance);
@@ -324,7 +418,8 @@ public class RailwayDatabaseProvisioningServiceTests
 
     private static (RailwayDatabaseProvisioningService Service, Project Project, DeployTarget Target) Build(
         Mock<IGitHubService> github,
-        string serviceDirectory = "backend/src")
+        string serviceDirectory = "backend/src",
+        Func<DeployTarget, BoundUnitLayout?>? bind = null)
     {
         var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -373,13 +468,22 @@ public class RailwayDatabaseProvisioningServiceTests
 
         var resolver = new RepositoryLayoutResolver(github.Object);
 
+        // The source as the deploy sees it. Unless a test binds a unit, it is the resolver fallback
+        // over the directory the source would hand it -- the layout these tests always read through.
+        var source = new Mock<IBoundUnitLayoutSource>();
+        source.Setup(s => s.ResolveAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), Branch, "gh-token", It.IsAny<CancellationToken>()))
+            .Returns(async (Project _, DeployTarget t, string gitRef, string token, CancellationToken ct) =>
+                bind?.Invoke(t) ?? new BoundUnitLayout(
+                    await resolver.ResolveAsync(token, Owner, Repo, gitRef, FallbackDirectory(t), ct),
+                    BoundLayoutSource.Resolver, null, "no unit in this test"));
+
         var service = new RailwayDatabaseProvisioningService(
             db,
             provisioningFactory.Object,
             Mock.Of<IProviderManagementFactory>(),
             Mock.Of<IProviderServiceOperationsFactory>(),
             Mock.Of<IProviderCredentialTokenService>(),
-            resolver,
+            source.Object,
             resolver,
             encryption.Object,
             new DatabaseRequirementDetector(),
@@ -396,9 +500,10 @@ public class RailwayDatabaseProvisioningServiceTests
     private static (RailwayDatabaseProvisioningService Service, Project Project, DeployTarget Target) BuildCompose(
         Mock<IGitHubService> github,
         string websiteRoot,
-        string composeServerDirectory)
+        string composeServerDirectory,
+        Func<DeployTarget, BoundUnitLayout?>? bind = null)
     {
-        var (service, project, target) = Build(github, serviceDirectory: websiteRoot);
+        var (service, project, target) = Build(github, serviceDirectory: websiteRoot, bind: bind);
         target.ConfigJson = $$"""
             {"role":"website","rootDirectory":"{{websiteRoot}}",
              "composeFileLocation":"docker-compose.coolify.yml",
@@ -406,6 +511,20 @@ public class RailwayDatabaseProvisioningServiceTests
             """;
         return (service, project, target);
     }
+
+    /// <summary>The directory <see cref="BoundUnitLayoutSource"/> hands its resolver fallback.</summary>
+    private static string? FallbackDirectory(DeployTarget target)
+    {
+        var config = DeployAI.Core.Deployments.DeployTargetConfig.Parse(target.ConfigJson);
+        return config.IsComposeTarget ? config.ComposeServerDirectory : config.ServiceDirectory ?? config.RootDirectory;
+    }
+
+    /// <summary>A layout detection would produce for a server unit at <paramref name="appRoot"/>.</summary>
+    private static BoundUnitLayout BoundUnit(string appRoot, string manifest) => new(
+        new RepositoryLayout(appRoot, appRoot, manifest, [appRoot, ""], [appRoot]),
+        BoundLayoutSource.Detection,
+        DetectionUnitBindingTests.Deployable(appRoot, UnitRole.Server) with { ManifestPath = manifest },
+        null);
 
     private static GitHubContentItem Dir(string path) => new(Path.GetFileName(path), path, "dir");
 

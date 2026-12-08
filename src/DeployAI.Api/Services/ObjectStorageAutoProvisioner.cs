@@ -1,3 +1,4 @@
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -19,7 +20,7 @@ public interface IObjectStorageAutoProvisioner
     Task<ObjectStorageAutoOutcome> EnsureAsync(
         Project project,
         DeployTarget serverTarget,
-        string branch,
+        string gitRef,
         CancellationToken cancellationToken);
 }
 
@@ -41,7 +42,7 @@ public interface IObjectStorageAutoProvisioner
 public sealed class ObjectStorageAutoProvisioner : IObjectStorageAutoProvisioner
 {
     private readonly DeployAIDbContext _db;
-    private readonly IRepositoryLayoutResolver _layoutResolver;
+    private readonly IBoundUnitLayoutSource _boundLayout;
     private readonly IRepositoryReader _reader;
     private readonly IEncryptionService _encryption;
     private readonly IObjectStorageNeedDetector _detector;
@@ -50,7 +51,7 @@ public sealed class ObjectStorageAutoProvisioner : IObjectStorageAutoProvisioner
 
     public ObjectStorageAutoProvisioner(
         DeployAIDbContext db,
-        IRepositoryLayoutResolver layoutResolver,
+        IBoundUnitLayoutSource boundLayout,
         IRepositoryReader reader,
         IEncryptionService encryption,
         IObjectStorageNeedDetector detector,
@@ -58,7 +59,7 @@ public sealed class ObjectStorageAutoProvisioner : IObjectStorageAutoProvisioner
         ILogger<ObjectStorageAutoProvisioner> logger)
     {
         _db = db;
-        _layoutResolver = layoutResolver;
+        _boundLayout = boundLayout;
         _reader = reader;
         _encryption = encryption;
         _detector = detector;
@@ -69,7 +70,7 @@ public sealed class ObjectStorageAutoProvisioner : IObjectStorageAutoProvisioner
     public async Task<ObjectStorageAutoOutcome> EnsureAsync(
         Project project,
         DeployTarget serverTarget,
-        string branch,
+        string gitRef,
         CancellationToken cancellationToken)
     {
         var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -106,39 +107,38 @@ public sealed class ObjectStorageAutoProvisioner : IObjectStorageAutoProvisioner
 
         var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
         var token = _encryption.Decrypt(user.GitHubTokenEncrypted);
-        var config = DeployTargetConfig.Parse(serverTarget.ConfigJson);
-        var serviceDir = Normalize(config.ServiceDirectory ?? config.RootDirectory);
 
-        // One shared resolver rather than this caller's own idea of where to look. It descends a
-        // level when the service directory holds only project directories, which is what makes a
-        // monorepo visible -- without it the scan came back empty for exactly the app this was
-        // written for, and empty reads as "stores no files".
-        var layout = await _layoutResolver.ResolveAsync(
-            token, parts[0], parts[1], branch, serviceDir, cancellationToken);
+        // The unit detection bound this target to, at the pinned ref (plan item 1.25), rather than
+        // this caller's own idea of where to look. A scan that does not reach the app's directory
+        // comes back empty, and empty reads as "stores no files" -- which is how a monorepo API's
+        // uploads went into its container. The resolver is only the source's fallback now.
+        var bound = await _boundLayout.ResolveAsync(project, serverTarget, gitRef, token, cancellationToken);
+        var layout = bound.Layout;
+        var serviceDir = layout.ProjectDirectory;
 
         // A scan that could list nothing is not a scan that found nothing. Saying so beats reporting
         // "this app stores no files" about a repository nobody could see.
         if (layout.IsInconclusive)
         {
             _logger.LogWarning(
-                "Could not read {Repo}@{Branch} under '{Directory}', so whether it stores files is unknown.",
-                project.GitHubRepoFullName, branch, serviceDir);
+                "Could not read {Repo}@{Ref} under '{Directory}' ({Source}), so whether it stores files is unknown.",
+                project.GitHubRepoFullName, gitRef, serviceDir, bound.Source);
             return new ObjectStorageAutoOutcome(false,
                 $"Could not read this app's files under '{serviceDir}', so DeployAt cannot tell whether it needs storage.");
         }
 
         var appsettings = await _reader.FindAsync(
-            token, parts[0], parts[1], branch, layout, "appsettings.json", cancellationToken);
+            token, parts[0], parts[1], gitRef, layout, "appsettings.json", cancellationToken);
         var dotEnv = await _reader.FindAsync(
-            token, parts[0], parts[1], branch, layout, ".env.example", cancellationToken);
+            token, parts[0], parts[1], gitRef, layout, ".env.example", cancellationToken);
         var compose = await _reader.FindAsync(
-            token, parts[0], parts[1], branch, layout, "docker-compose.yml", cancellationToken);
+            token, parts[0], parts[1], gitRef, layout, "docker-compose.yml", cancellationToken);
 
         var need = _detector.Detect(new ObjectStorageScanInputs(
             AppsettingsContent: appsettings?.Content,
             ComposeContent: compose?.Content,
             DotEnvExampleContent: dotEnv?.Content,
-            ManifestContents: await ReadManifestsAsync(token, parts[0], parts[1], branch, layout, cancellationToken)));
+            ManifestContents: await ReadManifestsAsync(token, parts[0], parts[1], gitRef, bound, cancellationToken)));
 
         if (!need.Needed)
         {
@@ -205,31 +205,49 @@ public sealed class ObjectStorageAutoProvisioner : IObjectStorageAutoProvisioner
             : "Object storage could not be checked this deploy, so whether uploads work is unknown.";
 
     /// <summary>
-    /// Every dependency manifest along the layout's search path. A .csproj name is not knowable up
-    /// front, so those are listed by suffix rather than guessed at.
+    /// The bound unit's own manifest first, then every dependency manifest along the layout's search
+    /// path. A .csproj name is not knowable up front for the rest, so those are listed by suffix.
     /// </summary>
+    /// <remarks>
+    /// The unit's manifest is read at the path detection named rather than rediscovered by listing,
+    /// because listing is the step that fails -- a rate limit or a truncated tree -- and a swallowed
+    /// listing failure left the S3 package unseen: an app that stores files, reported as one that
+    /// does not, whose uploads then live in a container that the next deploy replaces.
+    /// </remarks>
     private async Task<IReadOnlyList<string>> ReadManifestsAsync(
-        string token, string owner, string repo, string branch,
-        RepositoryLayout layout, CancellationToken cancellationToken)
+        string token, string owner, string repo, string gitRef,
+        BoundUnitLayout bound, CancellationToken cancellationToken)
     {
+        var layout = bound.Layout;
         var contents = new List<string>();
+        var readPaths = new HashSet<string>(StringComparer.Ordinal);
+
+        // The unit's own manifest, normalised, when a unit is bound; the resolver's entry project in
+        // the fallback -- the same path the database scan reads first.
+        if (layout.EntryProjectPath is { } manifest)
+        {
+            // A root-only search path makes the reader fetch exactly this file.
+            var exact = layout with { SearchPath = [string.Empty] };
+            var own = await _reader.FindAsync(token, owner, repo, gitRef, exact, manifest, cancellationToken);
+            if (own is not null && readPaths.Add(own.Path))
+            {
+                contents.Add(own.Content);
+            }
+        }
 
         foreach (var name in (string[])["package.json", "requirements.txt"])
         {
-            var found = await _reader.FindAsync(token, owner, repo, branch, layout, name, cancellationToken);
-            if (found is not null)
+            var found = await _reader.FindAsync(token, owner, repo, gitRef, layout, name, cancellationToken);
+            if (found is not null && readPaths.Add(found.Path))
             {
                 contents.Add(found.Content);
             }
         }
 
         var csprojs = await _reader.FindAllBySuffixAsync(
-            token, owner, repo, branch, layout, ".csproj", cancellationToken);
-        contents.AddRange(csprojs.Select(c => c.Content));
+            token, owner, repo, gitRef, layout, ".csproj", cancellationToken);
+        contents.AddRange(csprojs.Where(c => readPaths.Add(c.Path)).Select(c => c.Content));
 
         return contents;
     }
-
-    private static string Normalize(string? path) =>
-        path?.Trim().Replace('\\', '/').Trim('/') ?? string.Empty;
 }

@@ -574,7 +574,7 @@ public sealed class DeploymentJobRunner
                 try
                 {
                     // Read at the commit this deploy builds (DD-1); GitHub's contents API takes a SHA
-                    // as a ref. The parameter is still called branch until 1.25 renames it.
+                    // as a ref.
                     var configuration = await _requiredConfiguration.CheckAsync(
                         project, deployTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
 

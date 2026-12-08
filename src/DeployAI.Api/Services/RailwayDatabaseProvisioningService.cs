@@ -1,3 +1,4 @@
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
@@ -24,7 +25,7 @@ public interface IRailwayDatabaseProvisioningService
     Task<DatabaseRequirementProfile> DetectRequirementsAsync(
         Project project,
         DeployTarget serverTarget,
-        string branch,
+        string gitRef,
         CancellationToken cancellationToken);
 
     /// <summary>Provisions exactly the requested database engines and links their connection strings to the server target.</summary>
@@ -39,7 +40,7 @@ public interface IRailwayDatabaseProvisioningService
     Task<string?> EnsureFromRepoAsync(
         Project project,
         DeployTarget serverTarget,
-        string branch,
+        string gitRef,
         CancellationToken cancellationToken);
 
     /// <summary>Tears down a database on its provider and removes its DeployAI record.</summary>
@@ -62,7 +63,7 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
     private readonly IProviderManagementFactory _managementFactory;
     private readonly IProviderServiceOperationsFactory _serviceOperationsFactory;
     private readonly IProviderCredentialTokenService _tokens;
-    private readonly IRepositoryLayoutResolver _layoutResolver;
+    private readonly IBoundUnitLayoutSource _boundLayout;
     private readonly IRepositoryReader _reader;
     private readonly IEncryptionService _encryption;
     private readonly IDatabaseRequirementDetector _databaseRequirementDetector;
@@ -74,7 +75,7 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
         IProviderManagementFactory managementFactory,
         IProviderServiceOperationsFactory serviceOperationsFactory,
         IProviderCredentialTokenService tokens,
-        IRepositoryLayoutResolver layoutResolver,
+        IBoundUnitLayoutSource boundLayout,
         IRepositoryReader reader,
         IEncryptionService encryption,
         IDatabaseRequirementDetector databaseRequirementDetector,
@@ -85,7 +86,7 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
         _managementFactory = managementFactory;
         _serviceOperationsFactory = serviceOperationsFactory;
         _tokens = tokens;
-        _layoutResolver = layoutResolver;
+        _boundLayout = boundLayout;
         _reader = reader;
         _encryption = encryption;
         _databaseRequirementDetector = databaseRequirementDetector;
@@ -95,14 +96,14 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
     public Task<DatabaseRequirementProfile> DetectRequirementsAsync(
         Project project,
         DeployTarget serverTarget,
-        string branch,
+        string gitRef,
         CancellationToken cancellationToken) =>
-        DetectRequirementsInternalAsync(project, serverTarget, branch, cancellationToken);
+        DetectRequirementsInternalAsync(project, serverTarget, gitRef, cancellationToken);
 
     public async Task<string?> EnsureFromRepoAsync(
         Project project,
         DeployTarget serverTarget,
-        string branch,
+        string gitRef,
         CancellationToken cancellationToken)
     {
         if (_provisioningFactory.GetProvisioning(serverTarget.ProviderName) is null)
@@ -111,10 +112,10 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
             return null;
         }
 
-        var profile = await DetectRequirementsInternalAsync(project, serverTarget, branch, cancellationToken);
+        var profile = await DetectRequirementsInternalAsync(project, serverTarget, gitRef, cancellationToken);
         _logger.LogInformation(
-            "DB-PROVISION: detection for target {TargetId} on branch {Branch}: postgres={Pg} redis={Redis} keys=[{Keys}] pgName={PgName} inconclusive={Inconclusive}",
-            serverTarget.Id, branch, profile.RequiresPostgres, profile.RequiresRedis,
+            "DB-PROVISION: detection for target {TargetId} at {Ref}: postgres={Pg} redis={Redis} keys=[{Keys}] pgName={PgName} inconclusive={Inconclusive}",
+            serverTarget.Id, gitRef, profile.RequiresPostgres, profile.RequiresRedis,
             string.Join(",", profile.ConnectionStringKeys ?? []), profile.PostgresDatabaseName,
             profile.IsInconclusive);
 
@@ -148,7 +149,7 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
     private async Task<DatabaseRequirementProfile> DetectRequirementsInternalAsync(
         Project project,
         DeployTarget serverTarget,
-        string branch,
+        string gitRef,
         CancellationToken cancellationToken)
     {
         var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -159,48 +160,66 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
 
         var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
         var gitHubToken = _encryption.Decrypt(user.GitHubTokenEncrypted);
-        var serverConfig = DeployTargetConfig.Parse(serverTarget.ConfigJson);
-        // A compose target's own RootDirectory/ServiceDirectory is the website's — the folder that
-        // faces the browser, e.g. "client" — because that is the half the persisted role describes.
-        // The server code compose deploys alongside it lives at ComposeServerDirectory, recorded
-        // separately for exactly this reason. Reading the website's directory here sent detection
-        // looking for appsettings.json under client/, found nothing, and reported no database
-        // requirement for an app that fails on line one of Program.cs without one.
-        var serverPath = (serverConfig.IsComposeTarget
-                ? serverConfig.ComposeServerDirectory ?? string.Empty
-                : serverConfig.ServiceDirectory ?? serverConfig.RootDirectory ?? string.Empty)
-            .Trim()
-            .Trim('/');
 
-        // The shared resolver, not this service's own descent. It used to walk two levels looking
-        // for an appsettings.json next to a .csproj — correct, and the third independent copy of
-        // the same idea. Everything it read now comes through the layout's search path instead, so
-        // a repository shape this service has never seen is one resolver's problem, not four.
-        var layout = await _layoutResolver.ResolveAsync(
-            gitHubToken, parts[0], parts[1], branch, serverPath, cancellationToken);
+        // The unit detection bound this target to, at the pinned ref (plan item 1.25). Which half of
+        // a compose target holds the server code -- the incident where this scan read the website's
+        // client/ folder and reported no database for an app that needed one -- is decided there, in
+        // BoundUnitLayoutSource, not re-derived here.
+        var bound = await _boundLayout.ResolveAsync(project, serverTarget, gitRef, gitHubToken, cancellationToken);
+        var layout = bound.Layout;
 
         if (layout.IsInconclusive)
         {
             _logger.LogWarning(
-                "DB-PROVISION: could not read {Repo}@{Branch} under '{Path}'; database requirements are unknown.",
-                project.GitHubRepoFullName, branch, serverPath);
+                "DB-PROVISION: could not read {Repo}@{Ref} under '{Path}' ({Source}); database requirements are unknown.",
+                project.GitHubRepoFullName, gitRef, layout.ProjectDirectory, bound.Source);
             return new DatabaseRequirementProfile(false, false, [], IsInconclusive: true);
         }
 
         var dockerCompose =
-            await _reader.FindAsync(gitHubToken, parts[0], parts[1], branch, layout, "docker-compose.yml", cancellationToken)
-            ?? await _reader.FindAsync(gitHubToken, parts[0], parts[1], branch, layout, "docker-compose.yaml", cancellationToken);
+            await _reader.FindAsync(gitHubToken, parts[0], parts[1], gitRef, layout, "docker-compose.yml", cancellationToken)
+            ?? await _reader.FindAsync(gitHubToken, parts[0], parts[1], gitRef, layout, "docker-compose.yaml", cancellationToken);
         var appsettings = await _reader.FindAsync(
-            gitHubToken, parts[0], parts[1], branch, layout, "appsettings.json", cancellationToken);
+            gitHubToken, parts[0], parts[1], gitRef, layout, "appsettings.json", cancellationToken);
 
         // Read here for the first time: classification already looked at a Prisma schema, but the
         // deploy path did not, so a Node app whose only evidence is prisma/schema.prisma was told at
         // the wizard that it needs Postgres and then deployed without one.
         var prismaSchema = await _reader.FindAsync(
-            gitHubToken, parts[0], parts[1], branch, layout, "prisma/schema.prisma", cancellationToken);
+            gitHubToken, parts[0], parts[1], gitRef, layout, "prisma/schema.prisma", cancellationToken);
+
+        // D16: the driver package, which is where a .NET app names its database when the connection
+        // string it commits is empty -- the only kind worth committing. TicketHub ships
+        // "DefaultConnection": "" and runs migrations at startup; the wizard's classifier read its
+        // csproj and offered Postgres, this scan did not, and the deploy provisioned nothing.
+        var projectFile = await ReadProjectFileAsync(gitHubToken, parts[0], parts[1], gitRef, bound, cancellationToken);
 
         return _databaseRequirementDetector.Detect(
-            dockerCompose?.Content, appsettings?.Content, prismaSchema?.Content);
+            dockerCompose?.Content,
+            appsettings?.Content,
+            prismaSchema?.Content,
+            projectFile is null ? null : [projectFile]);
+    }
+
+    /// <summary>
+    /// The bound unit's own .csproj, read at the exact path detection named; the resolver's entry
+    /// project when there is no unit. Null for a unit whose manifest is not a .csproj.
+    /// </summary>
+    private async Task<string?> ReadProjectFileAsync(
+        string token, string owner, string repo, string gitRef, BoundUnitLayout bound, CancellationToken cancellationToken)
+    {
+        // The layout's entry project is the unit's manifest, normalised, when a unit is bound, and the
+        // resolver's own answer when not -- one path for both sources, shared with the storage scan.
+        var manifest = bound.Layout.EntryProjectPath;
+        if (manifest is null || !manifest.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        // A root-only search path makes the reader fetch exactly this file, not the nearest file of
+        // that name along the unit's directories.
+        var exact = bound.Layout with { SearchPath = [string.Empty] };
+        return (await _reader.FindAsync(token, owner, repo, gitRef, exact, manifest, cancellationToken))?.Content;
     }
 
     public async Task ProvisionAsync(
