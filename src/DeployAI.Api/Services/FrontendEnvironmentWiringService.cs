@@ -1430,7 +1430,7 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                 repoParts[1],
                 candidatePath,
                 updatedContent,
-                "DeployAI: use SPA-only vercel.json for split-origin Railway API",
+                "DeployAt: use SPA-only vercel.json for split-origin Railway API",
                 branch,
                 metadata.Sha,
                 cancellationToken);
@@ -1448,7 +1448,7 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             repoParts[1],
             createPath,
             createdContent,
-            "DeployAI: create SPA-only vercel.json for split-origin Railway API",
+            "DeployAt: create SPA-only vercel.json for split-origin Railway API",
             branch,
             existingSha: null,
             cancellationToken);
@@ -1570,7 +1570,7 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                 repoParts[1],
                 candidatePath,
                 updatedContent,
-                "DeployAI: add API proxy rewrites for Railway backend",
+                "DeployAt: add API proxy rewrites for Railway backend",
                 branch,
                 metadata.Sha,
                 cancellationToken);
@@ -1593,7 +1593,7 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             repoParts[1],
             createPath,
             createdContent,
-            "DeployAI: create vercel.json with API proxy rewrites for Railway backend",
+            "DeployAt: create vercel.json with API proxy rewrites for Railway backend",
             branch,
             existingSha: null,
             cancellationToken);

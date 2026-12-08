@@ -162,9 +162,9 @@ export class ProjectWizardComponent implements OnInit {
   introSubtitle(): string {
     switch (this.step()) {
       case 1:
-        return 'Choose the GitHub repository you want DeployAI to analyze and deploy.';
+        return 'Choose the GitHub repository you want DeployAt to analyze and deploy.';
       case 2:
-        return 'Pick the branch DeployAI will use for deployment.';
+        return 'Pick the branch DeployAt will use for deployment.';
       case 3:
         return this.showManualOverride()
           ? 'Tell us what parts of your repository should be deployed.'
@@ -314,12 +314,12 @@ export class ProjectWizardComponent implements OnInit {
    */
   coolifyFullStackHint(): string {
     if (this.deploymentPlan()?.planKind === DeploymentPlanKind.CoolifyCompose) {
-      return 'DeployAI will create one Docker Compose deployment on your server — the site is ' +
+      return 'DeployAt will create one Docker Compose deployment on your server — the site is ' +
         'served from your domain and forwards /api to the API service internally, so there is no ' +
         'second URL and no CORS to configure.';
     }
 
-    return 'DeployAI will create two Coolify applications (website and API), wire environment ' +
+    return 'DeployAt will create two Coolify applications (website and API), wire environment ' +
       'variables between them, and provision PostgreSQL when needed.';
   }
 
@@ -1164,7 +1164,7 @@ export class ProjectWizardComponent implements OnInit {
     }
 
     const host = this.isCoolifyFullStack() || this.publishCoolify ? 'Coolify' : 'Railway';
-    return `DeployAI will create ${parts.join(' and ')} on ${host} automatically.`;
+    return `DeployAt will create ${parts.join(' and ')} on ${host} automatically.`;
   }
 
   loadVercelProjects(): void {

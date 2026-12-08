@@ -36,7 +36,7 @@ public sealed partial class VercelProvider : IProviderApplicationExistence
         {
             return new ProviderApplicationExistence(
                 ProviderApplicationPresence.Unknown, null, null,
-                $"DeployAI could not reach Vercel to check this app ({ex.GetType().Name}).");
+                $"DeployAt could not reach Vercel to check this app ({ex.GetType().Name}).");
         }
 
         if (response.StatusCode == HttpStatusCode.NotFound)
@@ -50,7 +50,7 @@ public sealed partial class VercelProvider : IProviderApplicationExistence
         {
             return new ProviderApplicationExistence(
                 ProviderApplicationPresence.Unknown, null, null,
-                "This Vercel connection is no longer authorised, so DeployAI could not check this app.");
+                "This Vercel connection is no longer authorised, so DeployAt could not check this app.");
         }
 
         if (!response.IsSuccessStatusCode)

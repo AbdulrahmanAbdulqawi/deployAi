@@ -68,7 +68,7 @@ public sealed class ProjectTeardownService : IProjectTeardownService
                 "teardown_incomplete",
                 "These still exist on your server and were not removed: " +
                 string.Join("; ", _failures) +
-                ". Nothing was deleted from DeployAI, so you can try again once that is sorted.");
+                ". Nothing was deleted from DeployAt, so you can try again once that is sorted.");
         }
 
         _db.Projects.Remove(project);

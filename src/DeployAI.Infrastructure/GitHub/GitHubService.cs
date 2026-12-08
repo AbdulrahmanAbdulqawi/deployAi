@@ -766,7 +766,7 @@ public sealed class GitHubService : IGitHubService
         {
             throw new DeployAIException(
                 "github_access_denied",
-                "DeployAI can't access this repository. Check that your GitHub account still has access.");
+                "DeployAt can't access this repository. Check that your GitHub account still has access.");
         }
     }
 

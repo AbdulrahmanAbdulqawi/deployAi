@@ -556,7 +556,7 @@ public sealed class DomainService : IDomainService
         if (assignment is null || string.IsNullOrWhiteSpace(target.ProviderProjectId))
         {
             return Terminal(domain, DomainStatus.DnsUnverifiable,
-                $"{target.ProviderName} cannot be given a domain through DeployAI yet.");
+                $"{target.ProviderName} cannot be given a domain through DeployAt yet.");
         }
 
         var config = DeployTargetConfig.Parse(target.ConfigJson);

@@ -42,7 +42,7 @@ public sealed class PorkbunAuthorizationFlow : IDnsAuthorizationFlow
             "apikey/request",
             new Dictionary<string, object?>
             {
-                ["name"] = "DeployAI",
+                ["name"] = "DeployAt",
                 ["codeChallenge"] = Challenge(verifier),
                 ["codeChallengeMethod"] = "S256"
             },

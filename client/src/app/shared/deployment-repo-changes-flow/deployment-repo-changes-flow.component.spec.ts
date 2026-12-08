@@ -50,7 +50,7 @@ describe('DeploymentRepoChangesFlowComponent', () => {
     expect(text).toContain('deployai/setup-20260922-123537');
     expect(text).toContain('Merge into master');
     // Said plainly, because this one was recovered rather than produced in front of the user.
-    expect(text).toContain('DeployAI already prepared these changes');
+    expect(text).toContain('DeployAt already prepared these changes');
   });
 
   it('shows nothing extra when the repository has no setup waiting', () => {

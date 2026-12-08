@@ -301,8 +301,8 @@ public class DeploymentSetupServiceTests
             null,
             CancellationToken.None);
 
-        Assert.Equal("DeployAI: add Coolify full-stack deployment files", capturedCommitMessage);
-        Assert.Equal("DeployAI: Coolify full-stack deployment setup", capturedPrTitle);
+        Assert.Equal("DeployAt: add Coolify full-stack deployment files", capturedCommitMessage);
+        Assert.Equal("DeployAt: Coolify full-stack deployment setup", capturedPrTitle);
         Assert.Contains("FRONTEND_URL", capturedPrBody);
         Assert.DoesNotContain("vercel.json", capturedPrBody, StringComparison.OrdinalIgnoreCase);
     }

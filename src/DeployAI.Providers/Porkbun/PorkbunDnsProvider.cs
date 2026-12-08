@@ -193,7 +193,7 @@ public sealed class PorkbunDnsProvider : IDnsZoneProvider
         {
             return new DnsZone(
                 name, name, CanWrite: true, DnsZoneUsability.Ready,
-                $"Ready — DeployAI can point names in {name} at your server.");
+                $"Ready — DeployAt can point names in {name} at your server.");
         }
 
         return new DnsZone(
@@ -383,7 +383,7 @@ public sealed class PorkbunDnsProvider : IDnsZoneProvider
             // caller's fault, and must not escape as an unhandled parse failure.
             throw new PorkbunApiException(
                 DnsCredentialVerdict.Unreachable,
-                "Porkbun answered in a form DeployAI could not read, so nothing was changed.");
+                "Porkbun answered in a form DeployAt could not read, so nothing was changed.");
         }
     }
 

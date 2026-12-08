@@ -124,7 +124,7 @@ public sealed class ObjectStorageAutoProvisioner : IObjectStorageAutoProvisioner
                 "Could not read {Repo}@{Branch} under '{Directory}', so whether it stores files is unknown.",
                 project.GitHubRepoFullName, branch, serviceDir);
             return new ObjectStorageAutoOutcome(false,
-                $"Could not read this app's files under '{serviceDir}', so DeployAI cannot tell whether it needs storage.");
+                $"Could not read this app's files under '{serviceDir}', so DeployAt cannot tell whether it needs storage.");
         }
 
         var appsettings = await _reader.FindAsync(

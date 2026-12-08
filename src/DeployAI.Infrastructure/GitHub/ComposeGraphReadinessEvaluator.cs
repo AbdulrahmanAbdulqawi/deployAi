@@ -66,7 +66,7 @@ public static class ComposeGraphReadinessEvaluator
                 findings.Add(new MissingDeploymentFile(
                     composePath,
                     $"`{service.Id}` builds from `{Describe(service.Source.BuildContext)}`, which has no Dockerfile yet. "
-                    + "DeployAI can write one — set up the deployment files and it will be included.",
+                    + "DeployAt can write one — set up the deployment files and it will be included.",
                     DeploymentFileSeverity.Blocking));
                 continue;
             }
@@ -87,7 +87,7 @@ public static class ComposeGraphReadinessEvaluator
             findings.Add(new MissingDeploymentFile(
                 composePath,
                 $"`{service.Id}` builds from `{service.Source.BuildContext}`, but there is no Dockerfile there and "
-                + "DeployAI did not recognise the framework, so it cannot write one. Add a Dockerfile to that "
+                + "DeployAt did not recognise the framework, so it cannot write one. Add a Dockerfile to that "
                 + "directory, or point the service at one that exists.",
                 DeploymentFileSeverity.Blocking));
         }

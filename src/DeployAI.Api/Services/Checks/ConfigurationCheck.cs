@@ -83,7 +83,7 @@ public sealed class ConfigurationCheck : IProjectCheckContributor
             return
             [
                 Check(requiredId, requiredLabel, VerificationCheckStatus.Skipped, target,
-                    "DeployAI has not recorded what this app's code needs yet. It will after the next publish.")
+                    "DeployAt has not recorded what this app's code needs yet. It will after the next publish.")
             ];
         }
 
@@ -95,7 +95,7 @@ public sealed class ConfigurationCheck : IProjectCheckContributor
             return
             [
                 Check(requiredId, requiredLabel, VerificationCheckStatus.Inconclusive, target,
-                    $"DeployAI could not work out what this app's code needs ({manifest.InconclusiveReason ?? "no reason recorded"}).")
+                    $"DeployAt could not work out what this app's code needs ({manifest.InconclusiveReason ?? "no reason recorded"}).")
             ];
         }
 
@@ -123,7 +123,7 @@ public sealed class ConfigurationCheck : IProjectCheckContributor
             return
             [
                 Check(requiredId, requiredLabel, VerificationCheckStatus.Inconclusive, target,
-                    $"DeployAI could not read this app's settings from {target.ProviderName} ({ex.GetType().Name}).")
+                    $"DeployAt could not read this app's settings from {target.ProviderName} ({ex.GetType().Name}).")
             ];
         }
 

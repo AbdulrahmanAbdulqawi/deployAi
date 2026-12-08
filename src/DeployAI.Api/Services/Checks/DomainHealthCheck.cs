@@ -85,7 +85,7 @@ public sealed class DomainHealthCheck : IProjectCheckContributor
             // The host did not complete a handshake. That is not the same as a bad certificate, and
             // saying so keeps a transient outage from reading as "your HTTPS is broken".
             return Check(checkId, label, VerificationCheckStatus.Inconclusive, domain,
-                $"DeployAI could not reach {domain.DisplayHostname} over HTTPS to check its certificate.", url);
+                $"DeployAt could not reach {domain.DisplayHostname} over HTTPS to check its certificate.", url);
         }
 
         if (!inspection.IsIssued)

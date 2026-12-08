@@ -33,7 +33,7 @@ public class EnvironmentExportTests
         var content = await ExportAsync(controller, projectId);
 
         Assert.Contains("Jwt__SigningKey=s3cret-signing-key", content);
-        Assert.Contains("only in DeployAI", content);
+        Assert.Contains("only in DeployAt", content);
     }
 
     [Fact]

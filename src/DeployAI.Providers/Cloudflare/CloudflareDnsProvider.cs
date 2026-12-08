@@ -82,7 +82,7 @@ public sealed class CloudflareDnsProvider : IDnsZoneProvider
             return Refuse(
                 DnsCredentialVerdict.Malformed,
                 "That looks like a Global API Key, which gives access to your whole Cloudflare account. " +
-                "Create an API token instead, scoped to just the domains you want DeployAI to manage.");
+                "Create an API token instead, scoped to just the domains you want DeployAt to manage.");
         }
 
         if (token.StartsWith("v1.0-", StringComparison.Ordinal))
@@ -145,7 +145,7 @@ public sealed class CloudflareDnsProvider : IDnsZoneProvider
         var account = await TryReadAccountNameAsync(credentials, cancellationToken);
 
         return
-            "This token works, but DeployAI cannot see any domains through it" +
+            "This token works, but DeployAt cannot see any domains through it" +
             (account is null ? "." : $" on the \"{account}\" Cloudflare account.") +
             " Three things cause that, and it is worth checking them in this order. " +
             "First: does your Cloudflare dashboard list any domains at all? If the Websites list is " +
@@ -312,7 +312,7 @@ public sealed class CloudflareDnsProvider : IDnsZoneProvider
         {
             "active" => new DnsZone(
                 zone.Id!, name, CanWrite: null, DnsZoneUsability.Ready,
-                $"Ready — DeployAI can point names in {name} at your server.", account),
+                $"Ready — DeployAt can point names in {name} at your server.", account),
 
             "pending" or "initializing" => new DnsZone(
                 zone.Id!, name, CanWrite: null, DnsZoneUsability.NotDelegated,
@@ -350,7 +350,7 @@ public sealed class CloudflareDnsProvider : IDnsZoneProvider
                 proxied = false,
                 // Marks the record as ours, so a human looking at the zone knows what wrote it and
                 // teardown has something to recognise beyond an id held only in DeployAI's database.
-                comment = "Managed by DeployAI"
+                comment = "Managed by DeployAt"
             };
 
             if (existing is null)
@@ -537,7 +537,7 @@ public sealed class CloudflareDnsProvider : IDnsZoneProvider
                 cannotList ? DnsCredentialVerdict.CannotListZones : DnsCredentialVerdict.Rejected,
                 cannotList
                     ? "This token can change DNS records but cannot see which domains you own, so " +
-                      "DeployAI cannot tell where to put them. In Cloudflare, edit the token so it has " +
+                      "DeployAt cannot tell where to put them. In Cloudflare, edit the token so it has " +
                       "both Zone → Zone → Read and Zone → DNS → Edit, and includes the domains you want to use."
                     : "Cloudflare refused that request. The token may not cover the domain you are using — " +
                       "check its Zone Resources in Cloudflare.");

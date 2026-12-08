@@ -51,8 +51,8 @@ export class DeploymentSetupPanelComponent {
 
   summary(): string {
     return this.readiness()?.usesSingleOriginCompose
-      ? 'DeployAI prepares the compose file, each service\'s Dockerfile, and the proxy config that serves your site and its API from one address.'
-      : 'DeployAI prepares the files and configuration needed for a reliable split-origin deployment.';
+      ? 'DeployAt prepares the compose file, each service\'s Dockerfile, and the proxy config that serves your site and its API from one address.'
+      : 'DeployAt prepares the files and configuration needed for a reliable split-origin deployment.';
   }
 
   /**

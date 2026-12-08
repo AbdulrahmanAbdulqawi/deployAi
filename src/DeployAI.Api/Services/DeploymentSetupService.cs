@@ -231,14 +231,14 @@ public sealed class DeploymentSetupService : IDeploymentSetupService
         if (SplitOriginDetection.IsCoolifyFullStack(website?.ProviderName, server?.ProviderName))
         {
             return new SetupPullRequestMessaging(
-                "DeployAI: add Coolify full-stack deployment files",
-                "DeployAI: Coolify full-stack deployment setup",
+                "DeployAt: add Coolify full-stack deployment files",
+                "DeployAt: Coolify full-stack deployment setup",
                 "Adds write-api-env.mjs, api-base interceptor, CORS (FRONTEND_URL / AllowedOrigins), health endpoint, and deployment docs for Coolify website + API apps.");
         }
 
         return new SetupPullRequestMessaging(
-            "DeployAI: add split-origin deployment files for Vercel + Railway",
-            "DeployAI: split-origin deployment setup",
+            "DeployAt: add split-origin deployment files for Vercel + Railway",
+            "DeployAt: split-origin deployment setup",
             "Adds SPA-only vercel.json, write-api-env.mjs, api-base interceptor, railway.toml, CORS, and health endpoint for Vercel + Railway split-origin deployment.");
     }
 
@@ -261,7 +261,7 @@ public sealed class DeploymentSetupService : IDeploymentSetupService
             owner,
             repo,
             pullRequestNumber,
-            "DeployAI: merge split-origin deployment setup",
+            "DeployAt: merge split-origin deployment setup",
             cancellationToken);
 
         if (!merged)

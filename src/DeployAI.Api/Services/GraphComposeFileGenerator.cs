@@ -127,7 +127,7 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
     {
         var found = graph.Services
             .Select(node => $"`{node.Source.BuildContext ?? node.Id}` looks like "
-                            + (node.Framework is null ? "nothing DeployAI recognises" : node.Framework))
+                            + (node.Framework is null ? "nothing DeployAt recognises" : node.Framework))
             .ToArray();
 
         return "This deployment needs exactly one static site fronting exactly one API, and that is not "

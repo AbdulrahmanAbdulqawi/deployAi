@@ -218,7 +218,7 @@ public sealed class ProjectSweepRunner : IProjectSweepRunner
             errored = true;
             checks = [SweepCheck(
                 VerificationCheckStatus.Inconclusive,
-                "Checking this app took too long, so DeployAI stopped waiting. Nothing here says the app is broken.")];
+                "Checking this app took too long, so DeployAt stopped waiting. Nothing here says the app is broken.")];
         }
         catch (Exception ex)
         {
@@ -228,7 +228,7 @@ public sealed class ProjectSweepRunner : IProjectSweepRunner
             errored = true;
             checks = [SweepCheck(
                 VerificationCheckStatus.Inconclusive,
-                $"DeployAI could not check this app this time ({ex.GetType().Name}).")];
+                $"DeployAt could not check this app this time ({ex.GetType().Name}).")];
         }
 
         // Recorded with the sweep's token rather than the budget's: a project whose checks timed out

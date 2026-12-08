@@ -114,7 +114,7 @@ public sealed class FleetHealthNotificationService : IFleetHealthNotificationSer
             ? $"{projectName}: {Describe(startedFailing.Count, "check")} started failing"
             : recovered.Count > 0
                 ? $"{projectName}: back to normal"
-                : $"{projectName}: DeployAI can't check {Describe(blind.Count, "thing")}";
+                : $"{projectName}: DeployAt can't check {Describe(blind.Count, "thing")}";
 
         var body = new StringBuilder();
         body.AppendLine($"{projectName}");
@@ -128,7 +128,7 @@ public sealed class FleetHealthNotificationService : IFleetHealthNotificationSer
             // Deliberately its own section with its own wording. Telling someone their app is broken
             // when the truth is that DeployAI cannot see it would send them looking for a fault that
             // is on our side, not theirs.
-            body.AppendLine("DeployAI has not been able to run these checks, so they say nothing");
+            body.AppendLine("DeployAt has not been able to run these checks, so they say nothing");
             body.AppendLine("about whether your app is working:");
             foreach (var transition in blind)
             {

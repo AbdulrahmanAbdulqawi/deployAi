@@ -61,7 +61,7 @@ public sealed partial class RailwayProvider
             {
                 throw new DeployAIException(
                     "railway_postgres_database_mismatch",
-                    $"PostgreSQL was already initialized with database \"{currentDbName}\". Remove the Postgres service from DeployAI and add it again to use \"{databaseName}\".");
+                    $"PostgreSQL was already initialized with database \"{currentDbName}\". Remove the Postgres service from DeployAt and add it again to use \"{databaseName}\".");
             }
 
             configChanged |= await EnsurePostgresDataDirectoryAsync(

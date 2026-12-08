@@ -242,12 +242,12 @@ public sealed class ProjectEnvironmentController : ControllerBase
         var (variables, unreadable) = await ReadEnvironmentAsync(project, cancellationToken);
 
         var file = new StringBuilder();
-        file.AppendLine($"# {project.Name} — settings exported from DeployAI");
+        file.AppendLine($"# {project.Name} — settings exported from DeployAt");
         file.AppendLine($"# {DateTimeOffset.UtcNow:u}");
         file.AppendLine("#");
-        file.AppendLine("# Keep this somewhere safe. Values marked below exist only in DeployAI:");
+        file.AppendLine("# Keep this somewhere safe. Values marked below exist only in DeployAt:");
         file.AppendLine("# the provider stores them write-only and will not return them, so if");
-        file.AppendLine("# DeployAI's database is lost this file is the only copy.");
+        file.AppendLine("# DeployAt's database is lost this file is the only copy.");
 
         if (unreadable.Count > 0)
         {
@@ -295,7 +295,7 @@ public sealed class ProjectEnvironmentController : ControllerBase
 
                 if (variable is { IsSecret: true, Managed: true })
                 {
-                    file.AppendLine("# only in DeployAI:");
+                    file.AppendLine("# only in DeployAt:");
                 }
 
                 file.AppendLine($"{variable.Key}={Quote(variable.Value)}");

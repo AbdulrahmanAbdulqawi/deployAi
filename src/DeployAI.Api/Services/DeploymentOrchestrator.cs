@@ -163,7 +163,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         var targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
         if (!targetConfig.IsDeployableTarget)
         {
-            throw new DeployAIException("invalid_target", "That service cannot be redeployed from DeployAI.");
+            throw new DeployAIException("invalid_target", "That service cannot be redeployed from DeployAt.");
         }
 
         var readiness = await _readinessService.ScanProjectAsync(projectId, branch, cancellationToken);

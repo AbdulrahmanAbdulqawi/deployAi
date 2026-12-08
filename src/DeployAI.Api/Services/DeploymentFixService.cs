@@ -268,8 +268,8 @@ public sealed class DeploymentFixService : IDeploymentFixService
         }
 
         var commitMessage = verificationContext is null
-            ? "DeployAI: fix build errors from failed deployment"
-            : $"DeployAI: fix health check {verificationContext.CheckId}";
+            ? "DeployAt: fix build errors from failed deployment"
+            : $"DeployAt: fix health check {verificationContext.CheckId}";
 
         var commitSha = await _gitHubService.CommitFilesAsync(
             token,
@@ -286,8 +286,8 @@ public sealed class DeploymentFixService : IDeploymentFixService
         }
 
         var pullRequestTitle = verificationContext is null
-            ? "DeployAI: fix build errors"
-            : $"DeployAI: fix {verificationContext.Label}";
+            ? "DeployAt: fix build errors"
+            : $"DeployAt: fix {verificationContext.Label}";
 
         var pullRequestBody = verificationContext is null
             ? $"Fixes a {target.ProviderName} build failure detected during deployment {deployment.Id}."
@@ -329,7 +329,7 @@ public sealed class DeploymentFixService : IDeploymentFixService
             owner,
             repo,
             pullRequestNumber,
-            "DeployAI: merge build fix",
+            "DeployAt: merge build fix",
             cancellationToken);
 
         if (!merged)

@@ -262,7 +262,7 @@ public sealed class PorkbunRegistrar : IDomainRegistrar
         catch (JsonException)
         {
             throw new PorkbunRegistrarException(
-                "Porkbun answered in a form DeployAI could not read.", "porkbun_api_error");
+                "Porkbun answered in a form DeployAt could not read.", "porkbun_api_error");
         }
     }
 

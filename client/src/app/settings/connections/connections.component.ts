@@ -210,7 +210,7 @@ export class ConnectionsComponent implements OnInit {
 
     const confirmed = await this.confirm.ask({
       title: `Remove ${connection.label}?`,
-      message: impact || 'DeployAI will stop managing DNS for this account.',
+      message: impact || 'DeployAt will stop managing DNS for this account.',
       confirmLabel: 'Remove',
       destructive: true
     });
@@ -522,7 +522,7 @@ export class ConnectionsComponent implements OnInit {
   async askRemove(id: string): Promise<void> {
     const confirmed = await this.confirm.ask({
       title: 'Remove connection?',
-      message: 'DeployAI will stop using this connection.',
+      message: 'DeployAt will stop using this connection.',
       confirmLabel: 'Remove',
       destructive: true
     });

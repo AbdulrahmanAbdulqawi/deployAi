@@ -122,7 +122,7 @@ describe('DeployPlanComponent', () => {
     fixture.detectChanges();
 
     const text = fixture.nativeElement.textContent;
-    expect(text).toContain('DeployAI can write these for you');
+    expect(text).toContain('DeployAt can write these for you');
     expect(text).not.toContain('to set up these files, then come back');
   });
 

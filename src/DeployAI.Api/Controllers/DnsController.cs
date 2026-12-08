@@ -112,7 +112,7 @@ public sealed class DnsController : ControllerBase
 
         var provider = _zoneProviders.GetZoneProvider(providerName)
             ?? throw new DeployAIException(
-                "dns_provider_unknown", $"'{providerName}' is not a DNS provider DeployAI supports.");
+                "dns_provider_unknown", $"'{providerName}' is not a DNS provider DeployAt supports.");
 
         // Rate-limiting and an unreachable provider say nothing about the credentials, so they
         // get their own codes (429/503 at the edge) and nothing is persisted either way.
@@ -140,7 +140,7 @@ public sealed class DnsController : ControllerBase
     {
         var provider = _zoneProviders.GetZoneProvider(providerName)
             ?? throw new DeployAIException(
-                "dns_provider_unknown", $"'{providerName}' is not a DNS provider DeployAI supports.");
+                "dns_provider_unknown", $"'{providerName}' is not a DNS provider DeployAt supports.");
 
         var check = await provider.ValidateCredentialsAsync(credentials, cancellationToken);
 
@@ -435,7 +435,7 @@ public sealed class DnsController : ControllerBase
         {
             parts.Add(
                 $"{Join(released)} {(released.Count == 1 ? "is" : "are")} still being set up, so the " +
-                $"record{(released.Count == 1 ? "" : "s")} DeployAI added will be tidied up.");
+                $"record{(released.Count == 1 ? "" : "s")} DeployAt added will be tidied up.");
         }
 
         return string.Join(" ", parts);
@@ -480,7 +480,7 @@ public sealed class DnsController : ControllerBase
         var provider = _zoneProviders.GetZoneProvider(credential.ProviderName)
             ?? throw new DeployAIException(
                 "dns_provider_unknown",
-                $"'{credential.ProviderName}' is no longer a DNS provider DeployAI supports.");
+                $"'{credential.ProviderName}' is no longer a DNS provider DeployAt supports.");
 
         return (credential, provider);
     }
