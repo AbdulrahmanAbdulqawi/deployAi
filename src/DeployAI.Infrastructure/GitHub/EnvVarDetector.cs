@@ -172,10 +172,17 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
     }
 
     /// <summary>
-    /// Leaf keys with *empty* string values, as Section__Key. An empty appsettings value is the
-    /// .NET convention for "provided by the environment at runtime"; populated values are real
-    /// config, and listing them all would bury the ones that matter.
+    /// Leaf keys whose committed value the deployment cannot keep, as Section__Key. An empty value
+    /// is the .NET convention for "provided by the environment at runtime"; populated values are
+    /// real config, and listing them all would bury the ones that matter.
     /// </summary>
+    /// <remarks>
+    /// Empty is not the only such value. A placeholder ("your-github-client-id",
+    /// "change-this-…-for-development") is the same declaration written as an instruction, and a
+    /// localhost address cannot be right inside a deployed container. DeployAt's own API commits
+    /// all three and nothing empty, so a scan of empty values alone found two of its settings and
+    /// would have run it in production on the JWT secret in its public repository.
+    /// </remarks>
     internal static IEnumerable<(string, string?, string)> ScanAppsettings(string? content)
     {
         if (string.IsNullOrWhiteSpace(content))
@@ -227,7 +234,7 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
                 }
             }
             else if (property.Value.ValueKind == JsonValueKind.String &&
-                     string.IsNullOrEmpty(property.Value.GetString()))
+                     IsNotADeployableValue(property.Value.GetString()))
             {
                 yield return name;
             }
@@ -281,6 +288,11 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
 
     public static bool LooksSecret(string name) => SecretNameRegex().IsMatch(name);
 
+    private static bool IsNotADeployableValue(string? value) =>
+        string.IsNullOrEmpty(value) ||
+        PlaceholderRegex().IsMatch(value.Trim()) ||
+        LocalhostRegex().IsMatch(value);
+
     /// <summary>
     /// Order matters: Storage and Database are checked before Domain, because DATABASE_URL and
     /// STORAGE_ENDPOINT would otherwise be misfiled by their URL-ish suffixes.
@@ -311,9 +323,16 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
         return EnvVarCategory.Generic;
     }
 
+    /// <remarks>
+    /// A prefix followed by a second underscore is a .NET configuration section, not a platform
+    /// variable: <c>GitHub__ClientId</c> is the app's own OAuth setting, and matching it against
+    /// <c>GITHUB_</c> (meant for Actions' GITHUB_SHA and friends) hid every app's GitHub settings.
+    /// </remarks>
     private static bool IsExcluded(string name) =>
         ExcludedNames.Contains(name, StringComparer.OrdinalIgnoreCase) ||
-        ExcludedPrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase));
+        ExcludedPrefixes.Any(prefix =>
+            name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
+            !(name.Length > prefix.Length && name[prefix.Length] == '_'));
 
     [GeneratedRegex(@"\$\{(?<name>[A-Za-z_][A-Za-z0-9_]*)(?::-(?<def>[^}]*))?(?::\?[^}]*)?\}")]
     private static partial Regex ComposeVarRegex();
@@ -339,6 +358,13 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
     [GeneratedRegex(@"(ORIGIN|_URL$|BASE_URL|FQDN|DOMAIN)", RegexOptions.IgnoreCase)]
     private static partial Regex DomainNameRegex();
 
-    [GeneratedRegex(@"^(changeme|change-me|your[-_].*|<.*>|xxx+|\.\.\.|todo)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(change[-_]?me.*|change[-_]this.*|replace[-_]?me.*|your[-_].*|<.*>|xxx+|\.\.\.|todo)$", RegexOptions.IgnoreCase)]
     private static partial Regex PlaceholderRegex();
+
+    /// <summary>
+    /// localhost or loopback as a host — in a URL, a connection string's Host=, or host:port — but
+    /// not as a mail domain: deployai@localhost is an address, not somewhere to connect.
+    /// </summary>
+    [GeneratedRegex(@"(?<![@\w.-])(localhost|127\.0\.0\.1)(?![\w.-])", RegexOptions.IgnoreCase)]
+    private static partial Regex LocalhostRegex();
 }
