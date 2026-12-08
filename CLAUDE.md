@@ -18,7 +18,7 @@ before proposing one.
 | `src/DeployAI.Providers` | Provider implementations: Coolify, Railway, Vercel, and Hetzner object storage |
 | `src/DeployAI.Providers.Railway.GraphQL` | Strawberry Shake typed Railway client, generated at build time from committed `Operations/**/*.graphql` + `schema.graphql` |
 | `src/DeployAI.Data` | EF Core entities, `DeployAIDbContext`, migrations |
-| `src/DeployAI.Tests` | xUnit — about 150 test files, 1488 executed tests (2026-12-08) |
+| `src/DeployAI.Tests` | xUnit — about 170 test files, 1951 executed tests (2026-12-08) |
 | `client/` | Angular 18 SPA |
 | `docs/` | Planning docs (`00-README.md` is the index), `gaps/` narratives, the Coolify smoke test, the split-origin playbook |
 | `.claude/skills/` | `diagnose-coolify-deploy`, `verify-deploy`, `curate-project-knowledge` — invoke these rather than re-deriving what they encode |
@@ -123,8 +123,9 @@ migration with:
 dotnet ef migrations add <Name> --project src/DeployAI.Data --startup-project src/DeployAI.Api
 ```
 
-Migrations are few and long-lived (14 as of writing). Before adding one, check the standing rule
-on validating the chain — a migration that duplicates a table or lands out of order applies to
+Migrations are few and long-lived (15 as of writing). `MigrationChainTests` fails CI on a
+duplicated table, an out-of-order id, or a model change no migration captures. Before adding one,
+check the standing rule on validating the chain — a migration that duplicates a table or lands out of order applies to
 no database at all.
 
 ### Frontend
@@ -387,7 +388,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   had been reporting as deployed.
 - No divergence warning, and no migration-chain validation, before a deploy. The migration case is
   no longer hypothetical: a developer database here already collides with the committed chain, and
-  `Program.cs` calls `Migrate()` with no pre-check, so it fails partway through.
+  `Program.cs` calls `Migrate()` with no pre-check, so it fails partway through. DeployAI's own
+  committed chain is now guarded in CI (`MigrationChainTests`); deployed apps' chains and a database
+  from another lineage are not.
 - An app whose every deploy has failed for weeks still reports healthy — it is serving a container
   built before the repo stopped compiling (`yemeni-breeze`, observed 2026-09-22). "Is it serving"
   and "can what is in the repo still be deployed" are different questions; only the first is asked.

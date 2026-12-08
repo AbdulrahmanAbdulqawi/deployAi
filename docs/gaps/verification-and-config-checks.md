@@ -89,6 +89,14 @@ line and changed nothing.
 
 Not repaired: it holds real local data, and reconciling it is a schema decision, not a cleanup.
 
+**Partly closed for DeployAI's own chain** (plan item 1.3, `2857259`). `src/DeployAI.Tests/Data/MigrationChainTests.cs`
+fails CI when migration ids are malformed, duplicated or out of order, when a `Migration` class is
+not discovered, when two migrations create the same table, when the committed snapshot differs from
+the model, or when the newest migration's target model is not the snapshot. It reads the committed
+chain only: it does not look at a database, so the diverged developer database above still fails at
+`Migrate()`, and no app DeployAI deploys has its chain checked before a deploy. Known limit: the
+duplicate-table check ignores drops and renames.
+
 ## Verification is shallow for everything except storage
 
 A deployment probing `/health` successfully can still have a fully broken API surface. See
