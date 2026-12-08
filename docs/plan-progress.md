@@ -1,0 +1,54 @@
+# Plan progress — docs/14-hosting-platform-design.md
+
+The implementation loop reads this file to choose its next step, and updates it after every
+phase workflow. One line per work item. Status values: `todo` · `in-progress` · `done` ·
+`blocked-live` (code and boundary tests landed; needs a real Coolify/Hetzner check) ·
+`blocked-decision` (needs the owner) · `skipped` (with reason).
+
+Baselines at start (2026-12-08, `61cc43a`): backend 1366 tests green, frontend 140 green.
+
+Owner decisions assumed until told otherwise:
+- Repo-provided `render.yaml` / `railway.json` / `deployat.json` / `Procfile` are read as explicit
+  evidence, never written (doc 14, open question 5).
+- Phase 6 builds both tenancy tiers as mechanism; which users get which tier is left configurable
+  (open question 6).
+- Phase 7 (own the build) is not started by the loop; it is a decision after Phase 4.
+
+## Phase 0 — Stop the bleeding
+
+| Item | Status | Commit | Notes |
+|---|---|---|---|
+| 0.1 Never overwrite a user's Dockerfile | todo | | |
+| 0.2 Settings panel merges, folder pick per target | todo | | |
+| 0.3 Pin and reset the commit on Coolify | todo | | |
+| 0.4 Health checks on for non-compose Coolify apps | todo | | |
+| 0.5 Env read honours `is_preview` | todo | | live confirmation of the duplicate cause needed |
+| 0.6 SSR base directory no longer reverted | todo | | |
+| 0.7 `railway.toml` settings moved to Railway's API | todo | | |
+| 0.8 Stale docs and comments corrected | todo | | |
+
+## Phase 1 — One snapshot, one detection result
+todo — decomposed by the loop when Phase 0 is done.
+
+## Phase 2 — Build ladder and safe cutover
+todo
+
+## Phase 3 — AppSpec, service kinds, references
+todo
+
+## Phase 4 — Releases and rollback
+todo
+
+## Phase 5 — Environments and previews
+todo
+
+## Phase 6 — Platform mode on the Hetzner fleet
+todo
+
+## Phase 7 — Own the build
+not started by the loop (owner decision after Phase 4)
+
+## Live verification backlog
+Items whose code is in but which need a real Coolify / Hetzner run to confirm.
+
+## Log
