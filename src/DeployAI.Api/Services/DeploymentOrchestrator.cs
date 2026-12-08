@@ -573,8 +573,10 @@ public sealed class DeploymentJobRunner
                 // was never in the code, it was between the code and the target.
                 try
                 {
+                    // Read at the commit this deploy builds (DD-1); GitHub's contents API takes a SHA
+                    // as a ref. The parameter is still called branch until 1.25 renames it.
                     var configuration = await _requiredConfiguration.CheckAsync(
-                        project, deployTarget, deployment.Branch, cancellationToken);
+                        project, deployTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
 
                     if (!string.IsNullOrWhiteSpace(configuration.Message))
                     {
@@ -597,7 +599,7 @@ public sealed class DeploymentJobRunner
                 try
                 {
                     var storage = await _objectStorageAutoProvisioner.EnsureAsync(
-                        project, deployTarget, deployment.Branch, cancellationToken);
+                        project, deployTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
 
                     if (!string.IsNullOrWhiteSpace(storage.Message))
                     {
@@ -676,7 +678,7 @@ public sealed class DeploymentJobRunner
                 var databaseNote = await _railwayDatabaseProvisioning.EnsureFromRepoAsync(
                     project,
                     deployTarget,
-                    deployment.Branch,
+                    deployment.GitCommitSha ?? deployment.Branch,
                     cancellationToken);
                 await ReportDatabaseScanAsync(target, deployment, databaseNote, cancellationToken);
                 DetachDeployTargetChanges();
@@ -694,7 +696,7 @@ public sealed class DeploymentJobRunner
                 var databaseNote = await _railwayDatabaseProvisioning.EnsureFromRepoAsync(
                     project,
                     deployTarget,
-                    deployment.Branch,
+                    deployment.GitCommitSha ?? deployment.Branch,
                     cancellationToken);
                 await ReportDatabaseScanAsync(target, deployment, databaseNote, cancellationToken);
                 DetachDeployTargetChanges();
@@ -774,31 +776,73 @@ public sealed class DeploymentJobRunner
                     ? null
                     : ReleaseHealthGate.Decide(targetConfig, dockerfileBuild, dockerfileStepFailed);
 
+                // How detection says the unit bound to this target builds, at the commit Coolify is
+                // about to build (plan item 1.22). The stored target alone sent a user's
+                // apps/api/Dockerfile, whose COPY lines need packages/shared, with base_directory set
+                // to the configured apps/api -- a context without packages/ -- so the build failed on
+                // a path it could not see (D8/D12). Per deploy and never written to ConfigJson (DD-7).
+                var unitBuild = targetConfig.IsComposeTarget
+                    ? null
+                    : await DescribeUnitBuildAsync(project, deployTarget, deployment, targetConfig, cancellationToken);
+
+                var syncRequest = new UpdateProviderApplicationConfigRequest(
+                    targetConfig.Framework,
+                    targetConfig.RootDirectory,
+                    targetConfig.OutputDirectory,
+                    targetConfig.BuildCommand,
+                    targetConfig.InstallCommand,
+                    targetConfig.StartCommand,
+                    targetConfig.DockerfilePath,
+                    // The stored coolifyBuildPack is retired here and only here; the create path still
+                    // uses it (1.27). It is the wizard's answer from before any provisioner ran, and a
+                    // wizard-time "static" sent now would copy the repository into nginx unbuilt after
+                    // the user added a build command. With no unit build, the pack is resolved from the
+                    // target's current fields, as before.
+                    CoolifyBuildPack: null,
+                    ExposedPort: targetConfig.ExposedPort,
+                    // The target records that it is a compose deployment; this request is what
+                    // tells Coolify so before every deploy. Omitting it described the app by its
+                    // framework and build command alone, the build pack resolved to Nixpacks,
+                    // and the compose selection made at creation was overwritten seconds before
+                    // the build — so the deploy ran `npm run build` at the repo root instead of
+                    // the compose file, and failed.
+                    ComposeFileLocation: targetConfig.ComposeFileLocation,
+                    // Where the provisioners above put the Dockerfile build, recorded on the
+                    // target. Re-deriving it here from the configured root is what moved a
+                    // Next.js app's build from apps/web back to apps in the same deploy.
+                    BuildContextDirectory: targetConfig.BuildContextDirectory,
+                    HealthCheck: healthGate?.HealthCheck);
+
+                if (unitBuild is not null)
+                {
+                    var isDockerfile = string.Equals(unitBuild.BuildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase);
+                    syncRequest = syncRequest with
+                    {
+                        CoolifyBuildPack = unitBuild.BuildPack,
+                        RootDirectory = unitBuild.BaseDirectory,
+                        // Both halves, so the provider's recorded-Dockerfile rule picks this build
+                        // and sends this base directory rather than the configured root.
+                        BuildContextDirectory = isDockerfile ? unitBuild.BaseDirectory : null,
+                        DockerfilePath = isDockerfile ? unitBuild.DockerfileLocation : targetConfig.DockerfilePath,
+                        OutputDirectory = unitBuild.PublishDirectory ?? targetConfig.OutputDirectory,
+                        InstallCommand = unitBuild.InstallCommand ?? targetConfig.InstallCommand,
+                        BuildCommand = unitBuild.BuildCommand ?? targetConfig.BuildCommand,
+                        StartCommand = unitBuild.StartCommand ?? targetConfig.StartCommand,
+                        ExposedPort = unitBuild.ExposedPort ?? targetConfig.ExposedPort,
+                    };
+
+                    await PersistAndBroadcastLogAsync(
+                        target,
+                        deployment.Id,
+                        await NextSequenceAsync(target.Id, cancellationToken),
+                        unitBuild.LogLine,
+                        cancellationToken);
+                }
+
                 await configSync.UpdateApplicationConfigAsync(
                     credentials,
                     deployTarget.ProviderProjectId,
-                    new UpdateProviderApplicationConfigRequest(
-                        targetConfig.Framework,
-                        targetConfig.RootDirectory,
-                        targetConfig.OutputDirectory,
-                        targetConfig.BuildCommand,
-                        targetConfig.InstallCommand,
-                        targetConfig.StartCommand,
-                        targetConfig.DockerfilePath,
-                        CoolifyBuildPack: null,
-                        ExposedPort: targetConfig.ExposedPort,
-                        // The target records that it is a compose deployment; this request is what
-                        // tells Coolify so before every deploy. Omitting it described the app by its
-                        // framework and build command alone, the build pack resolved to Nixpacks,
-                        // and the compose selection made at creation was overwritten seconds before
-                        // the build — so the deploy ran `npm run build` at the repo root instead of
-                        // the compose file, and failed.
-                        ComposeFileLocation: targetConfig.ComposeFileLocation,
-                        // Where the provisioners above put the Dockerfile build, recorded on the
-                        // target. Re-deriving it here from the configured root is what moved a
-                        // Next.js app's build from apps/web back to apps in the same deploy.
-                        BuildContextDirectory: targetConfig.BuildContextDirectory,
-                        HealthCheck: healthGate?.HealthCheck),
+                    syncRequest,
                     cancellationToken);
 
                 // Said either way. An ungated release is the old behaviour, and the user should know
@@ -1136,6 +1180,52 @@ public sealed class DeploymentJobRunner
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// The Coolify build the config sync should send for the unit bound to <paramref name="deployTarget"/>
+    /// at the deployment's pinned commit, or <c>null</c> to send what the target records. Advisory: a
+    /// detection that fails leaves the sync exactly as it was before detection was consulted. Memoised
+    /// per (project, ref), so the server Dockerfile step's detection is reused rather than repeated.
+    /// </summary>
+    private async Task<CoolifyUnitBuild?> DescribeUnitBuildAsync(
+        Data.Entities.Project project,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        DeployTargetConfig targetConfig,
+        CancellationToken cancellationToken)
+    {
+        TargetDetection detection;
+        try
+        {
+            detection = await _detection.DetectForTargetAsync(
+                project, deployTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Detection failed before the config sync for target {TargetId}; syncing the stored config.", deployTarget.Id);
+            return null;
+        }
+        finally
+        {
+            // Detection may store a new unit binding on the target; the sync must not carry it along
+            // as a pending change for a later SaveChanges.
+            DetachDeployTargetChanges();
+        }
+
+        if (detection.Unit is not { } unit)
+        {
+            return null;
+        }
+
+        var build = CoolifyUnitBuild.From(
+            unit, targetConfig, out var why, detection.Result?.CommitSha ?? deployment.GitCommitSha);
+        if (build is null)
+        {
+            _logger.LogDebug("No unit build for target {TargetId}: {Why}", deployTarget.Id, why);
+        }
+
+        return build;
     }
 
     /// <summary>

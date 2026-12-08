@@ -632,9 +632,13 @@ public class DeploymentOrchestratorTests
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
+        // Asked by the Dockerfile step and again by the config sync (1.22); the real service memoises
+        // per (project, ref), so the repository is read once. What matters is the ref.
         harness.Detection.Verify(d => d.DetectForTargetAsync(
             It.Is<Project>(p => p.GitHubRepoFullName == "tester/demo"),
-            It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>()), Times.Once);
+            It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+        harness.Detection.Verify(d => d.DetectForTargetAsync(
+            It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.Is<string>(r => r != "abc123"), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

@@ -1086,4 +1086,73 @@ public class CoolifyProviderManagementTests
 
         Assert.Equal("coolify_project_ambiguous", error.ErrorCode);
     }
+
+    // coolify-api.md §7.16: while is_static is on, Coolify wraps whatever image it built in nginx on
+    // port 80, whatever the build pack, and nothing clears it. An app created static (DeployAt sets
+    // it at creation for the static pack) and later moved onto a Dockerfile would serve nginx instead
+    // of the app. A Dockerfile build therefore says so on every sync.
+
+    private static async Task<JsonElement> SyncBodyAsync(UpdateProviderApplicationConfigRequest request)
+    {
+        var handler = new MockHttpMessageHandler();
+        string? capturedBody = null;
+        handler.When(HttpMethod.Patch, $"{InstanceUrl}/api/v1/applications/app-static")
+            .Respond(message =>
+            {
+                capturedBody = message.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{ "uuid": "app-static" }""", System.Text.Encoding.UTF8, "application/json")
+                };
+            });
+
+        await CreateProvider(handler).UpdateApplicationConfigAsync(Credentials, "app-static", request, CancellationToken.None);
+
+        Assert.NotNull(capturedBody);
+        return JsonDocument.Parse(capturedBody!).RootElement.Clone();
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_ADockerfileBuildTurnsIsStaticOff()
+    {
+        var body = await SyncBodyAsync(new UpdateProviderApplicationConfigRequest(
+            Framework: "node",
+            RootDirectory: "/",
+            DockerfilePath: "/apps/api/Dockerfile",
+            CoolifyBuildPack: "dockerfile",
+            BuildContextDirectory: "/"));
+
+        Assert.Equal("dockerfile", body.GetProperty("build_pack").GetString());
+        Assert.False(body.GetProperty("is_static").GetBoolean());
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_ANixpacksBuildDoesNotSendIsStatic()
+    {
+        var body = await SyncBodyAsync(new UpdateProviderApplicationConfigRequest(
+            Framework: "angular", RootDirectory: "client", OutputDirectory: "dist", BuildCommand: "npm run build"));
+
+        Assert.Equal("nixpacks", body.GetProperty("build_pack").GetString());
+        Assert.False(body.TryGetProperty("is_static", out _));
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_AnExplicitStaticPackWithoutABuildCommandStaysStatic_AndDoesNotSendIsStatic()
+    {
+        var body = await SyncBodyAsync(new UpdateProviderApplicationConfigRequest(
+            Framework: "html", RootDirectory: "site", OutputDirectory: "/", CoolifyBuildPack: "static"));
+
+        Assert.Equal("static", body.GetProperty("build_pack").GetString());
+        Assert.False(body.TryGetProperty("is_static", out _));
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_AComposeBuildDoesNotSendIsStatic()
+    {
+        var body = await SyncBodyAsync(new UpdateProviderApplicationConfigRequest(
+            Framework: "angular", RootDirectory: "client", ComposeFileLocation: "docker-compose.coolify.yml"));
+
+        Assert.Equal("dockercompose", body.GetProperty("build_pack").GetString());
+        Assert.False(body.TryGetProperty("is_static", out _));
+    }
 }

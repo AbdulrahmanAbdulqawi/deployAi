@@ -3,6 +3,7 @@ using DeployAI.Api.Hubs;
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -444,6 +445,161 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.Contains("health-gated"));
     }
 
+    // Plan item 1.22: the sync is built from the unit detection bound to the target, not from the
+    // stored target alone. D12: a user's Dockerfile at apps/api/Dockerfile whose COPY lines need
+    // packages/shared was built from the configured apps/api, where packages/ is not in the context.
+
+    private const string NodeServerAtAppsApi = """{"role":"server","rootDirectory":"apps/api","framework":"node"}""";
+
+    private static readonly Evidence CopyNeedsShared =
+        new("apps/api/Dockerfile", "its COPY lines need packages/shared", "test", EvidenceTiers.OwnManifest);
+
+    private static DeployableUnit UserDockerfileUnit(string context = "", string dockerfile = "apps/api/Dockerfile")
+    {
+        DetectedValue<string> Str(string value) => DetectedValue<string>.Detected(value, 0.95, CopyNeedsShared);
+        DetectedValue<string> NotHere() => DetectedValue<string>.NotApplicable("a Dockerfile build");
+        return new DeployableUnit(
+            "apps/api",
+            UnitRole.Server,
+            Str("node"),
+            DetectedValue<string>.Defaulted("20", "current LTS"),
+            new DetectedBuild(
+                DetectedValue<Builder>.Detected(Builder.UserDockerfile, 0.95, CopyNeedsShared),
+                Str(context),
+                Str("apps/api"),
+                NotHere(),
+                NotHere(),
+                NotHere(),
+                Str(dockerfile)),
+            new DetectedRun(NotHere(), DetectedValue<int>.NotApplicable("no EXPOSE"), DetectedValue<string>.Defaulted("/", "root")),
+            0.95,
+            "apps/api/package.json");
+    }
+
+    private static void BindUnit(Harness harness, DeployableUnit unit) =>
+        harness.Detection
+            .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TargetDetection(null, null, unit, null, false));
+
+    [Fact]
+    public async Task AUsersDockerfileThatNeedsTheRepositoryRootIsBuiltFromTheRoot_NotTheConfiguredFolder()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtAppsApi);
+        BindUnit(harness, UserDockerfileUnit());
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("dockerfile", sync.GetProperty("build_pack").GetString());
+        Assert.Equal("/", sync.GetProperty("base_directory").GetString());
+        Assert.Equal("/apps/api/Dockerfile", sync.GetProperty("dockerfile_location").GetString());
+        Assert.False(sync.GetProperty("is_static").GetBoolean());
+
+        Assert.Single(await harness.LogLinesAsync(), line =>
+            line.StartsWith("Coolify builds apps/api/Dockerfile from the repository root", StringComparison.Ordinal) &&
+            line.Contains("packages/shared", StringComparison.Ordinal));
+
+        // Per deploy (DD-7): the next deploy decides again from the commit it builds.
+        var stored = await harness.StoredConfigAsync();
+        Assert.Equal("apps/api", stored.RootDirectory);
+        Assert.Null(stored.BuildContextDirectory);
+        Assert.Null(stored.DockerfilePath);
+    }
+
+    [Fact]
+    public async Task AWebsitesSyncAsksDetectionAboutThePinnedCommit()
+    {
+        // The website path had no detection call of its own at the sync; the bound unit is read at
+        // the commit Coolify builds (abc123), never at branch HEAD.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"website","framework":"html","rootDirectory":"site"}""");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Detection.Verify(
+            d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>()),
+            Times.AtLeastOnce);
+        harness.Detection.Verify(
+            d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "main", It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task DetectionThatThrowsAtTheSyncSendsTheSameRequestAsBefore()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtAppsApi);
+        harness.Detection
+            .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("GitHub returned 502"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("nixpacks", sync.GetProperty("build_pack").GetString());
+        Assert.Equal("/apps/api", sync.GetProperty("base_directory").GetString());
+        Assert.False(sync.TryGetProperty("dockerfile_location", out _));
+        Assert.False(sync.TryGetProperty("is_static", out _));
+    }
+
+    [Fact]
+    public async Task ABuildTheProvisionerRecordedThisDeployIsNotOverriddenByTheUnit()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"server","rootDirectory":"api","framework":"dotnet","serviceDirectory":"api"}""");
+        harness.Dockerfiles
+            .Setup(p => p.EnsureDockerfileAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+            .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
+        BindUnit(harness, UserDockerfileUnit());
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("dockerfile", sync.GetProperty("build_pack").GetString());
+        Assert.Equal("/api", sync.GetProperty("base_directory").GetString());
+        Assert.Equal("/Dockerfile", sync.GetProperty("dockerfile_location").GetString());
+        Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.StartsWith("Coolify builds", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AStoredWizardStaticPackDoesNotSendABuildTheUserAddedACommandToTheStaticPack()
+    {
+        // The wizard's coolifyBuildPack was decided at creation. A site created static that later got
+        // a build command would be copied unbuilt into nginx if that answer were sent at the sync.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"server","framework":"node","rootDirectory":"web","outputDirectory":"dist","buildCommand":"npm run build","coolifyBuildPack":"static"}""");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal("nixpacks", LastBuildConfigBeforeDeploy(coolify).GetProperty("build_pack").GetString());
+    }
+
+    [Fact]
+    public async Task TheServersRepositoryChecksReadThePinnedCommit_NotBranchHead()
+    {
+        // DD-1. The harness's deployment is pinned to abc123; main may have moved since the trigger.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtAppsApi);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.RequiredConfiguration.Verify(
+            c => c.CheckAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>()), Times.Once);
+        harness.Storage.Verify(
+            s => s.EnsureAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>()), Times.Once);
+        harness.Databases.Verify(
+            d => d.EnsureFromRepoAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     /// <summary>
     /// The config sync's body: the last application PATCH carrying a build pack before the deploy
     /// was queued. The SSR provisioner's own switch also carries one, earlier; the sync is what
@@ -488,6 +644,9 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         public Guid DeploymentTargetId { get; private set; }
         public Mock<IServerDockerfileProvisioner> Dockerfiles { get; } = new();
         public Mock<IGitHubService> GitHub { get; } = new();
+        public Mock<IRequiredConfigurationCheck> RequiredConfiguration { get; } = new();
+        public Mock<IObjectStorageAutoProvisioner> Storage { get; } = new();
+        public Mock<IRailwayDatabaseProvisioningService> Databases { get; } = new();
 
         /// <summary>
         /// Detection that could not read the repository unless a test says otherwise, so the server
@@ -592,12 +751,12 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(CoolifyCredentialStorage.Serialize(InstanceUrl, "coolify-token"));
 
-            var requiredConfiguration = new Mock<IRequiredConfigurationCheck>();
+            var requiredConfiguration = harness.RequiredConfiguration;
             requiredConfiguration
                 .Setup(c => c.CheckAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new RequiredConfigurationResult([], false, null));
 
-            var storage = new Mock<IObjectStorageAutoProvisioner>();
+            var storage = harness.Storage;
             storage
                 .Setup(s => s.EnsureAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new ObjectStorageAutoOutcome(false, null));
@@ -633,7 +792,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 encryption.Object,
                 tokens.Object,
                 harness.GitHub.Object,
-                new Mock<IRailwayDatabaseProvisioningService>().Object,
+                harness.Databases.Object,
                 new Mock<IFrontendEnvironmentWiringService>().Object,
                 ssr,
                 storage.Object,

@@ -454,9 +454,13 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   deploy, and the port reader ignored an `EXPOSE` inherited from an earlier stage~~ — closed (plan
   1.12, 1.15); every Coolify server deploy reads the scan's Dockerfile at the pinned commit and routes
   to its `EXPOSE`, inherited through `FROM <stage>`. Unverified against a live Coolify.
-- An app created on Coolify's static build pack keeps `is_static=true` after moving to a Dockerfile,
-  so Coolify wraps the image in nginx over `publish_directory` on port 80; the sync never sends
-  `is_static: false` (`docs/research/coolify-api.md` §7.16, found from source, not live).
+- ~~An app created on Coolify's static build pack keeps `is_static=true` after moving to a Dockerfile,
+  so Coolify wraps the image in nginx over `publish_directory` on port 80~~ — closed (plan 1.22); the
+  sync sends `is_static: false` whenever it resolves the dockerfile build pack. Unverified against a
+  live Coolify, including whether its PATCH accepts the field (`docs/research/coolify-api.md` §7.16).
+- A user Dockerfile built from the unit (plan 1.22) keeps a port the target already stored over the
+  Dockerfile's `EXPOSE`, so a wizard-default port can route a server that listens elsewhere to a 502;
+  and a declined unit build (context not settled) is logged only to the server log, not the deploy log.
 - ~~Coolify always built HEAD of the branch chosen at creation~~ — closed (plan 0.3); every Coolify
   deploy PATCHes `git_branch` + `git_commit_sha` just before `/deploy` and resets the commit to `HEAD`
   in a `finally`, and a restore pins the old deployment's SHA (`CommitPinReleaseJob` releases it).

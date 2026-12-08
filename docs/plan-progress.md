@@ -54,8 +54,9 @@ Remaining for a later run: Phase 1 work left after 1.10–1.18, roughly in this 
 - Fold `MergeUpdate`'s `buildContextDirectory`/`detectionUnitPath` clearing into per-field overrides.
 
 **Coolify config sync:**
-- Build the sync request from the bound unit's `Builder` / `BuildContext` / `DockerfilePath` directly.
-- Wire `coolifyBuildPack` (stored or detected) into the sync, now that 1.18 makes the precedence safe, or retire it in favour of `Builder`.
+- ~~Build the sync request from the bound unit's `Builder` / `BuildContext` / `DockerfilePath` directly~~ — 1.22.
+- ~~Wire `coolifyBuildPack` into the sync or retire it in favour of `Builder`~~ — 1.22 retired it at the sync.
+- Follow-ups to 1.22: a Nixpacks unit build moves base_directory to the unit's WorkingDirectory but keeps the target's own commands (make it all-or-nothing); a stored port beats a user Dockerfile's `EXPOSE`; a declined unit build reaches only the server log, not the deploy log; `FullyReadBuildContextConfidence` (0.9) is defined twice, in `CoolifyUnitBuild` and `DeploymentOrchestrator` — define it once beside `BuildContextResolver`.
 - `CoolifyManagementController` creation from the unit.
 
 **Remaining consumers to move:**
@@ -155,6 +156,7 @@ Items whose code is in but which need a real Coolify / Hetzner run (or, from Pha
 | 1.16 | A repo with a root frontend Dockerfile and a .NET API referencing `../../shared/Lib`: Coolify gets `base_directory` `/` and `dockerfile_location` `/src/Api/Dockerfile`, the generated file is committed at `src/Api/Dockerfile`, the root Dockerfile is untouched and the log explains the placement; Coolify builds a `dockerfile_location` below base_directory. A Mirqab-shaped app gets no commit and keeps building |
 | 1.17 | Monorepo Next.js at `apps/web` under a website target at `apps`: `base_directory` `/apps/web`, `dockerfile_location` `/Dockerfile`, the pinned SHA builds, the bundle carries the real `NEXT_PUBLIC_API_URL`, and ConfigJson keeps `detectionUnitPath` `apps/web` and `buildContextDirectory` `/apps/web` |
 | 1.18 | An app that held Nixpacks commands builds from its Dockerfile unaffected after one sync; an app created on the static build pack and moved to a Dockerfile — confirm the `is_static` nginx wrap on port 80 (§7.16) and that sending `is_static: false` clears it |
+| 1.22 | A Coolify app whose user Dockerfile at `apps/api/Dockerfile` COPYs `packages/shared` builds after one sync with `base_directory` `/` and `dockerfile_location` `/apps/api/Dockerfile`, and the deploy log says "Coolify builds apps/api/Dockerfile from the repository root, because …"; an app created static and moved to a Dockerfile serves on its EXPOSE port after the sync sends `is_static: false` |
 
 ## Log
 - 2026-12-08 (`f5e5ff6`): Phase 0 complete — 0.2 and 0.8 done; 0.1, 0.3–0.7 blocked-live with boundary tests in. Final run on the integrated branch: backend 1488/1488 (baseline 1366), Railway GraphQL build 0 errors, frontend 147/147 (baseline 140). Docs: D10 and doc 13 §3.3 #1 marked fixed; CLAUDE.md test count corrected; two newly open gaps recorded (user Dockerfile `EXPOSE` port not pushed on deploy; Railway's detach still restores job-start values).

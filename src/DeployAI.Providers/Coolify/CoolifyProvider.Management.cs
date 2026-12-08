@@ -118,7 +118,18 @@ public sealed partial class CoolifyProvider
         var isDockerfileBuild = string.Equals(
             buildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase);
 
-        if (!isDockerfileBuild)
+        if (isDockerfileBuild)
+        {
+            // While is_static is on, Coolify wraps whatever image it built in nginx on port 80,
+            // whatever the build pack, and nothing clears it -- not a build-pack change, not this
+            // PATCH (docs/research/coolify-api.md §7.16). DeployAt sets it at creation for the static
+            // pack, so an app created static and later moved onto a Dockerfile served nginx instead
+            // of the app's own EXPOSE port. Sent on every Dockerfile sync, so an app already stuck
+            // that way is repaired by its next deploy. Not sent for the other packs, whose own
+            // is_static answer belongs to the create path.
+            body["is_static"] = false;
+        }
+        else
         {
             if (!string.IsNullOrWhiteSpace(request.OutputDirectory))
             {
