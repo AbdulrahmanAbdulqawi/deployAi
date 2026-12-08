@@ -366,6 +366,19 @@ public class DetectionOverridesTests
     }
 
     [Fact]
+    public void ThePlanShape_IsChosenAgain_OverTheDeployablesTheAnswersLeave()
+    {
+        // A cached raw result with the user's answers applied must plan like a fresh detection with them:
+        // turning off the server of a full-stack plan leaves one app, not a full-stack plan with no server.
+        var raw = Raw() with { Ambiguities = [], PlanShape = DeploymentPlanKind.CoolifyFullStack };
+
+        var applied = DetectionOverrides.Apply(raw, [Ov("api", SpecOverrideFields.Deploy, "false")]);
+
+        Assert.Equal(DeploymentPlanKind.CoolifySingle, applied.PlanShape);
+        Assert.Null(applied.ComposePath);
+    }
+
+    [Fact]
     public void TheInput_IsNeverChanged()
     {
         var raw = Raw();

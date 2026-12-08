@@ -46,6 +46,9 @@ public static class DetectionOverrides
     /// <item>An override for a unit that is gone, or no longer deploys, is not applied; it becomes a
     /// question. The one exception is <c>deploy=false</c> on a unit that is present and not deployable:
     /// the result already says what the user chose, so there is nothing to ask.</item>
+    /// <item>The plan shape is chosen again (<see cref="DetectionPlan.Choose"/>) over the deployables the
+    /// overrides leave, with every unit given <c>deploy=true</c> taken as the answer for its role. The
+    /// plan questions detection raised are replaced by the ones this choice raises.</item>
     /// <item><see cref="SpecOverrideFields.Solution"/> is not applied yet: choosing a solution means
     /// re-mapping the .NET projects into units, which lands in a later change. It is recorded as a
     /// question that says so.</item>
@@ -65,17 +68,57 @@ public static class DetectionOverrides
         if (overrides.Count == 0)
             return raw;
 
-        var state = new State(raw);
+        // The plan is a function of the deployables, so it is chosen again over what the answers leave.
+        // Its own questions from detection come off first: an answered one must not outlive its answer,
+        // and one still unanswered is asked again below by the same choice.
+        var covering = ComposeCoveringOf(raw);
+        var rawPlan = DetectionPlan.Choose(raw.Deployables, raw.Units, raw.Ambiguities, NoChoices, covering);
+
+        var state = new State(raw, raw.Ambiguities.Where(a => !rawPlan.Ambiguities.Any(p => SameQuestion(a, p))));
         foreach (var ov in Order(overrides))
             state.Apply(ov);
+
+        var open = state.Ambiguities.Concat(state.Added).ToList();
+        var chosenByUser = state.Applied
+            .Where(o => o.Field == SpecOverrideFields.Deploy
+                        && string.Equals(o.Value?.Trim(), SpecOverrideFields.DeployTrue, StringComparison.OrdinalIgnoreCase))
+            .Select(o => PathKey(o.UnitPath))
+            .ToHashSet(StringComparer.Ordinal);
+        var plan = DetectionPlan.Choose(state.Deployables, raw.Units, open, chosenByUser, covering);
 
         return raw with
         {
             Deployables = state.Deployables.ToArray(),
-            Ambiguities = state.Ambiguities.Concat(state.Added).ToArray(),
+            Ambiguities = open.Concat(plan.Ambiguities).ToArray(),
             OverridesApplied = state.Applied.ToArray(),
+            PlanShape = plan.Shape,
+            ComposePath = plan.ComposePath,
         };
     }
+
+    private static readonly IReadOnlySet<string> NoChoices = new HashSet<string>(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether the compose file detection chose still covers a plan. The result keeps only the file's
+    /// path, not its services, but detection chose it because it built every one of the plan's members
+    /// as its own service, and any subset of those it still builds. A member detection did not cover
+    /// (one the user brought in) is not known to be in it, so that plan is not a compose plan.
+    /// </summary>
+    private static Func<IReadOnlyList<DeployableUnit>, string?> ComposeCoveringOf(DetectionResult raw)
+    {
+        if (raw.PlanShape != DeploymentPlanKind.CoolifyCompose || raw.ComposePath is not { } path)
+            return _ => null;
+        var covered = DetectionPlan.Members(raw.Deployables, raw.Units, NoChoices)
+            .Select(d => d.AppRoot)
+            .ToHashSet(StringComparer.Ordinal);
+        return members => members.All(m => covered.Contains(m.AppRoot)) ? path : null;
+    }
+
+    private static bool SameQuestion(Ambiguity a, Ambiguity b) =>
+        a.Field == b.Field
+        && a.UnitPath == b.UnitPath
+        && a.Reason == b.Reason
+        && (a.Candidates ?? []).SequenceEqual(b.Candidates ?? [], StringComparer.Ordinal);
 
     /// <summary>
     /// One override per unit and field, the most recently set winning, in an order that does not
@@ -166,7 +209,7 @@ public static class DetectionOverrides
     // ---- application --------------------------------------------------------------------------
 
     /// <summary>The working copy one <see cref="Apply"/> call builds; the input's lists are only read.</summary>
-    private sealed class State(DetectionResult raw)
+    private sealed class State(DetectionResult raw, IEnumerable<Ambiguity> ambiguities)
     {
         private readonly HashSet<string> _units = raw.Units
             .Select(u => RepositoryPath.Normalize(u.AppRoot))
@@ -177,7 +220,7 @@ public static class DetectionOverrides
 
         public List<DeployableUnit> Deployables { get; } = raw.Deployables.ToList();
 
-        public List<Ambiguity> Ambiguities { get; } = raw.Ambiguities.ToList();
+        public List<Ambiguity> Ambiguities { get; } = ambiguities.ToList();
 
         public List<Ambiguity> Added { get; } = [];
 

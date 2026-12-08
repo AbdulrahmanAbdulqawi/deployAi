@@ -1,3 +1,5 @@
+using DeployAI.Core.Deployments;
+
 namespace DeployAI.Core.Detection;
 
 /// <summary>
@@ -17,6 +19,14 @@ namespace DeployAI.Core.Detection;
 /// <param name="OverridesApplied">The user's overrides that shaped this result.</param>
 /// <param name="IsInconclusive">Detection could not see enough of the repository to trust its answer.</param>
 /// <param name="InconclusiveReasons">Why, in words a user can read.</param>
+/// <param name="PlanShape">
+/// How the deployables are deployed together: one app, a website and a server on two origins, or one
+/// compose resource. <see cref="DeploymentPlanKind.Default"/> when detection could not choose alone
+/// (an <see cref="Ambiguity"/> says why); <c>null</c> when nothing deploys. Chosen by
+/// <see cref="DetectionPlan.Choose"/>, and chosen again by <see cref="DetectionOverrides.Apply"/> over the
+/// deployables the user's answers leave.
+/// </param>
+/// <param name="ComposePath">The compose file the plan deploys, when <paramref name="PlanShape"/> is <see cref="DeploymentPlanKind.CoolifyCompose"/>.</param>
 public sealed record DetectionResult(
     string CommitSha,
     int PipelineVersion,
@@ -26,7 +36,9 @@ public sealed record DetectionResult(
     IReadOnlyList<Ambiguity> Ambiguities,
     IReadOnlyList<SpecOverride> OverridesApplied,
     bool IsInconclusive,
-    IReadOnlyList<string> InconclusiveReasons);
+    IReadOnlyList<string> InconclusiveReasons,
+    DeploymentPlanKind? PlanShape = null,
+    string? ComposePath = null);
 
 /// <summary>A package-manager workspace root: where install runs for its members.</summary>
 /// <param name="Path">The workspace root directory.</param>
@@ -104,6 +116,11 @@ public sealed record DetectedRun(
 /// <param name="Build">How it is built.</param>
 /// <param name="Run">How it runs.</param>
 /// <param name="Confidence">0 to 1; how sure detection is that this is a deployable of this role.</param>
+/// <param name="ManifestPath">
+/// The exact project or package file the unit is built from. Two units can share an app root (D6: a
+/// test project beside the app), so the directory alone does not say which project to publish. Null
+/// only for a deployable that exists because of a user's Dockerfile whose entry project could not be read.
+/// </param>
 public sealed record DeployableUnit(
     string AppRoot,
     UnitRole Role,
@@ -111,7 +128,8 @@ public sealed record DeployableUnit(
     DetectedValue<string> RuntimeVersion,
     DetectedBuild Build,
     DetectedRun Run,
-    double Confidence);
+    double Confidence,
+    string? ManifestPath = null);
 
 /// <summary>A field detection could not decide alone, offered to the user as a choice.</summary>
 /// <param name="Field">Which field; one of <see cref="SpecOverrideFields"/>.</param>

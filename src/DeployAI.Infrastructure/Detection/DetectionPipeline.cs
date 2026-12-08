@@ -1,0 +1,626 @@
+using System.Text.Json;
+using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
+using DeployAI.Core.Detection;
+using DeployAI.Infrastructure.Detection.Dotnet;
+using DeployAI.Infrastructure.Detection.Explicit;
+using DeployAI.Infrastructure.Detection.Frameworks;
+
+namespace DeployAI.Infrastructure.Detection;
+
+/// <summary>
+/// The detection pipeline (DD-2; research §6.1 steps 5–11): the workspace map, the per-ecosystem
+/// detectors, the explicit-config tier and the build-context resolver composed into the one
+/// <see cref="DetectionResult"/> every consumer reads. Pure: it reads only the snapshot it is handed,
+/// so it holds no GitHub client and does no I/O.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Before this, "where is the app", "what builds it" and "is it a website or a server" each had two or
+/// three independent answers (D1–D20 in <c>docs/research/deployat-current-detection.md</c>), re-derived
+/// at deploy time by whichever component asked. D1 is the shape of all of them: a root
+/// <c>package.json</c> that only installs husky made the repository root a Node server, and the .NET
+/// API under <c>src/</c> was never looked for, because the first answer found stopped the search.
+/// Here every unit is mapped first, every candidate is detected, and only then is a plan chosen.
+/// </para>
+/// <para>
+/// <c>Detect(snapshot, overrides)</c> is <c>DetectionOverrides.Apply(Detect(snapshot, []), overrides)</c>:
+/// detection proper never reads overrides, so the override-free result is the same for every project
+/// on the repository and is what the snapshot store caches. The plan shape is part of what
+/// <see cref="DetectionOverrides.Apply"/> recomputes (<see cref="DetectionPlan"/>), so a cached result
+/// with the user's answers applied plans the same as a fresh detection with them.
+/// </para>
+/// </remarks>
+public sealed class DetectionPipeline : IDetectionPipeline
+{
+    /// <summary>The detector name on every <see cref="Evidence"/> the pipeline writes itself.</summary>
+    public const string DetectorName = "detection-pipeline";
+
+    /// <summary>The highest confidence a unit under an examples/templates/fixtures-style directory keeps.</summary>
+    internal const double ExampleDirectoryConfidence = 0.3;
+
+    /// <summary>
+    /// The confidence of a deployable that exists only because the user wrote a Dockerfile for it: the
+    /// file says how it builds, not what it is.
+    /// </summary>
+    internal const double DockerfileOnlyConfidence = 0.5;
+
+    /// <summary>A static site is the weakest signal there is: one <c>index.html</c> with no manifest.</summary>
+    internal const double StaticSiteConfidence = 0.6;
+
+    /// <inheritdoc />
+    /// <remarks>1: the first pipeline (plan item 1.13).</remarks>
+    public int Version => 1;
+
+    /// <inheritdoc />
+    public DetectionResult Detect(RepositorySnapshot snapshot, IReadOnlyList<SpecOverride> overrides)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(overrides);
+        return DetectionOverrides.Apply(DetectRaw(snapshot), overrides);
+    }
+
+    /// <summary>Detection proper: the override-free result.</summary>
+    private DetectionResult DetectRaw(RepositorySnapshot snapshot)
+    {
+        var map = WorkspaceMap.Build(snapshot);
+        var explicitConfig = ExplicitConfig.Read(snapshot);
+        var run = new Run(snapshot, map);
+        run.Ambiguities.AddRange(map.Ambiguities);
+        run.Reasons.AddRange(map.InconclusiveReasons);
+
+        // A Dockerfile under a hidden directory is tooling's, never the app's build: .devcontainer's is
+        // the editor's container. Read as a user Dockerfile, it became a server beside the real app and,
+        // with no EXPOSE, made the whole result inconclusive.
+        var dockerfiles = explicitConfig.Dockerfiles.Where(d => !InHiddenDirectory(d.Path)).ToList();
+        var ignored = explicitConfig.Dockerfiles.Where(d => InHiddenDirectory(d.Path)).Select(d => d.Path + ": ").ToList();
+        run.Reasons.AddRange(explicitConfig.InconclusiveReasons
+            .Where(r => !ignored.Any(prefix => r.StartsWith(prefix, StringComparison.Ordinal))));
+
+        foreach (var unit in map.Units)
+            DetectUnit(run, unit);
+
+        ApplyDockerfiles(run, dockerfiles);
+
+        var deployables = run.Deployables
+            .OrderBy(d => d.AppRoot, StringComparer.Ordinal)
+            .ThenBy(d => d.ManifestPath ?? string.Empty, StringComparer.Ordinal)
+            .ToList();
+
+        AskWhereInconclusiveContextsBuild(run, deployables);
+        var plan = DetectionPlan.Choose(
+            deployables,
+            map.Units,
+            run.Ambiguities,
+            new HashSet<string>(StringComparer.Ordinal),
+            members => ComposeCovering(members, explicitConfig.ComposeFiles)?.Path);
+        run.Ambiguities.AddRange(plan.Ambiguities);
+
+        if (deployables.Count == 0)
+        {
+            run.Reasons.AddRange(run.Undetectable.Select(u =>
+                $"found a {EcosystemName(u.Ecosystem)} app at {Label(u.AppRoot)}; DeployAt cannot detect {EcosystemName(u.Ecosystem)} yet"));
+            // Fixture 32: a listing that could not see everything must never read as "no app found".
+            if (snapshot.Unreadable.Count > 0)
+                run.Reasons.Add(
+                    "DeployAt found nothing to deploy, but parts of the repository could not be read, so something to deploy may be in them.");
+        }
+
+        var reasons = run.Reasons.Distinct(StringComparer.Ordinal).ToList();
+        return new DetectionResult(
+            snapshot.CommitSha,
+            Version,
+            map.Workspaces,
+            map.Units,
+            deployables,
+            run.Ambiguities,
+            [],
+            reasons.Count > 0,
+            reasons,
+            plan.Shape,
+            plan.ComposePath);
+    }
+
+    // ---- Per unit -------------------------------------------------------------------------------
+
+    private static void DetectUnit(Run run, Unit unit)
+    {
+        // Libraries and tests shape a build context; they never deploy on their own. Tooling is a
+        // workspace root's own manifest — D4: a Turborepo root's `turbo start` was deployed as a server.
+        if (unit.Kind is not (UnitKind.Application or UnitKind.Unknown))
+            return;
+
+        var context = BuildContextResolver.Resolve(unit, run.Map, run.Snapshot);
+        var deployable = unit.Ecosystem switch
+        {
+            Ecosystem.Node => DetectNode(run, unit, context),
+            Ecosystem.DotNet => DetectDotnet(run, unit, context),
+            Ecosystem.Static => DetectStatic(unit),
+            _ => null,
+        };
+
+        if (unit.Ecosystem is not (Ecosystem.Node or Ecosystem.DotNet or Ecosystem.Static))
+            run.Undetectable.Add(unit);
+
+        if (deployable is null)
+            return;
+
+        // Fixture 30: twenty examples/*/package.json beside one real app are not a twenty-way question.
+        if (unit.InExampleDirectory)
+            deployable = deployable with { Confidence = Math.Min(deployable.Confidence, ExampleDirectoryConfidence) };
+        run.Deployables.Add(deployable);
+    }
+
+    private static DeployableUnit? DetectNode(Run run, Unit unit, ResolvedBuildContext context)
+    {
+        var workspace = run.Map.Workspaces.FirstOrDefault(w =>
+            w.Ecosystem == Ecosystem.Node && unit.WorkspaceRootPath is not null && w.Path == unit.WorkspaceRootPath);
+        if (workspace is null)
+            return null;
+
+        var detection = NodeFrameworkDetector.Detect(unit, workspace, run.Snapshot);
+        run.Ambiguities.AddRange(detection.Ambiguities);
+
+        UnitRole role;
+        double confidence;
+        if (detection.Role is { } detected)
+        {
+            role = detected;
+            confidence = detection.Framework.Confidence;
+        }
+        else if (FirstCandidateRole(detection.Ambiguities) is { } candidate)
+        {
+            // D5's neighbour: the matches disagree on the role. The unit still deploys — a question
+            // with no deployable behind it could never be answered — as the first candidate, at
+            // confidence 0 so nothing mistakes the placeholder for an answer. A role override settles it.
+            role = candidate;
+            confidence = 0;
+        }
+        else
+        {
+            return null;
+        }
+
+        var slug = detection.Framework.Value;
+        var builder = NodeBuilder(role, slug, detection);
+        return new DeployableUnit(
+            unit.AppRoot,
+            role,
+            detection.Framework,
+            NodeRuntime(run.Snapshot, unit, workspace),
+            new DetectedBuild(
+                builder,
+                context.BuildContext,
+                context.WorkingDirectory,
+                detection.InstallCommand,
+                detection.BuildCommand,
+                detection.OutputDirectory,
+                DockerfilePathFor(builder)),
+            new DetectedRun(
+                detection.StartCommand,
+                detection.Port,
+                DetectedValue<string>.NotApplicable("DeployAt knows no health endpoint for this Node app")),
+            confidence,
+            unit.ManifestPath);
+    }
+
+    private static UnitRole? FirstCandidateRole(IReadOnlyList<Ambiguity> ambiguities)
+    {
+        var question = ambiguities.FirstOrDefault(a => a.Field == SpecOverrideFields.Role && a.Candidates.Count > 0);
+        return question is null ? null : ParseRole(question.Candidates[0]);
+    }
+
+    private static UnitRole? ParseRole(string text)
+    {
+        if (DeploymentPartRoles.Is(text, DeploymentPartRoles.Website))
+            return UnitRole.Website;
+        if (DeploymentPartRoles.Is(text, DeploymentPartRoles.Server))
+            return UnitRole.Server;
+        foreach (var role in Enum.GetValues<UnitRole>())
+        {
+            if (string.Equals(role.ToString(), text, StringComparison.OrdinalIgnoreCase))
+                return role;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// A website whose framework compiles its public variables into the bundle builds on DeployAt's
+    /// own Dockerfile: Nixpacks builds see none of the app's environment, so the bundle ships without
+    /// them and nothing fails until a browser asks for one.
+    /// </summary>
+    private static DetectedValue<Builder> NodeBuilder(UnitRole role, string? slug, NodeUnitDetection detection)
+    {
+        var evidence = detection.Framework.Evidence.ToArray();
+        if (role == UnitRole.Website && SsrFrontendFrameworks.Inlines(slug))
+        {
+            var what = detection.PublicEnvPrefix is { } prefix ? $"{prefix}*" : "its environment";
+            return DetectedValue<Builder>.Defaulted(Builder.OwnedDockerfile,
+                $"{slug} inlines {what} at build time; Nixpacks builds see none of the app's environment", evidence);
+        }
+
+        if (slug == "static" && detection.BuildCommand.Status is not (DetectionStatus.Detected or DetectionStatus.Defaulted))
+            return evidence.Length > 0
+                ? DetectedValue<Builder>.Detected(Builder.Static, detection.Framework.Confidence, evidence)
+                : DetectedValue<Builder>.Defaulted(Builder.Static, "a static site is served as it is");
+
+        return DetectedValue<Builder>.Defaulted(Builder.Nixpacks,
+            "no Dockerfile, and nothing the app needs at build time that Nixpacks cannot give it", evidence);
+    }
+
+    /// <summary>The Node version the repository pins, nearest first.</summary>
+    private static DetectedValue<string> NodeRuntime(RepositorySnapshot snapshot, Unit unit, WorkspaceRoot workspace)
+    {
+        foreach (var file in new[] { ".nvmrc", ".node-version" })
+        {
+            if (PinnedVersion(snapshot, RepositoryPath.Combine(unit.AppRoot, file)!) is { } pinned)
+                return pinned;
+        }
+
+        if (snapshot.TryReadText(unit.ManifestPath, out var text)
+            && SnapshotManifests.ParseJsonObject(text) is { } package
+            && package.TryGetProperty("engines", out var engines) && engines.ValueKind == JsonValueKind.Object
+            && SnapshotManifests.StringProperty(engines, "node") is { Length: > 0 } range)
+            return DetectedValue<string>.Detected(range, 0.8,
+                new Evidence(unit.ManifestPath, $"engines.node is {range}", DetectorName, EvidenceTiers.OwnManifest));
+
+        if (workspace.Path != unit.AppRoot)
+        {
+            foreach (var file in new[] { ".nvmrc", ".node-version" })
+            {
+                if (PinnedVersion(snapshot, RepositoryPath.Combine(workspace.Path, file)!) is { } pinned)
+                    return pinned;
+            }
+        }
+
+        return DetectedValue<string>.NotApplicable(
+            "nothing pins a Node version (.nvmrc, .node-version or engines.node), so the builder chooses one");
+    }
+
+    private static DetectedValue<string>? PinnedVersion(RepositorySnapshot snapshot, string path)
+    {
+        if (!snapshot.TryReadText(path, out var text) || text.Trim() is not { Length: > 0 } version)
+            return null;
+        return DetectedValue<string>.Detected(version, 0.9,
+            new Evidence(path, $"{RepositoryPath.FileName(path)} pins Node {version}", DetectorName, EvidenceTiers.ExplicitConfig));
+    }
+
+    private static DeployableUnit? DetectDotnet(Run run, Unit unit, ResolvedBuildContext context)
+    {
+        var detection = DotnetUnitDetector.Detect(unit, context.WorkingDirectory.Value ?? unit.AppRoot, run.Snapshot);
+        if (detection.Role is not { } role)
+            return null;
+
+        return new DeployableUnit(
+            unit.AppRoot,
+            role,
+            detection.Framework,
+            detection.RuntimeVersion,
+            new DetectedBuild(
+                detection.Builder,
+                context.BuildContext,
+                context.WorkingDirectory,
+                DetectedValue<string>.NotApplicable("dotnet publish restores the project's packages itself"),
+                detection.BuildCommand,
+                detection.OutputDirectory,
+                DockerfilePathFor(detection.Builder)),
+            new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath),
+            detection.Framework.Confidence,
+            unit.ManifestPath);
+    }
+
+    /// <summary>Fixture 22: an <c>index.html</c> with no manifest at or above it, served from its own directory.</summary>
+    private static DeployableUnit DetectStatic(Unit unit)
+    {
+        var evidence = new Evidence(unit.ManifestPath,
+            $"{unit.ManifestPath} with no package manifest in or above its directory is a static site",
+            DetectorName, EvidenceTiers.ConfigFileOnly);
+        var notApplicable = "a static site has nothing to install, build or start";
+        return new DeployableUnit(
+            unit.AppRoot,
+            UnitRole.Website,
+            DetectedValue<string>.Detected("static", StaticSiteConfidence, evidence),
+            DetectedValue<string>.NotApplicable("a static site has no runtime"),
+            new DetectedBuild(
+                DetectedValue<Builder>.Detected(Builder.Static, StaticSiteConfidence, evidence),
+                DetectedValue<string>.Detected(unit.AppRoot, StaticSiteConfidence, evidence),
+                DetectedValue<string>.Detected(unit.AppRoot, StaticSiteConfidence, evidence),
+                DetectedValue<string>.NotApplicable(notApplicable),
+                DetectedValue<string>.NotApplicable(notApplicable),
+                DetectedValue<string>.Detected(unit.AppRoot, StaticSiteConfidence, evidence),
+                DetectedValue<string>.NotApplicable("a static site is served as it is, with no Dockerfile")),
+            new DetectedRun(
+                DetectedValue<string>.NotApplicable(notApplicable),
+                DetectedValue<int>.NotApplicable("a static site is served by the platform's web server"),
+                DetectedValue<string>.NotApplicable("a static site has no health endpoint")),
+            StaticSiteConfidence,
+            unit.ManifestPath);
+    }
+
+    private static DetectedValue<string> DockerfilePathFor(DetectedValue<Builder> builder) =>
+        DetectedValue<string>.NotApplicable(builder.Value == Builder.OwnedDockerfile
+            ? "DeployAt writes its own Dockerfile when it deploys"
+            : "this unit is not built from a Dockerfile");
+
+    // ---- Explicit configuration ------------------------------------------------------------------
+
+    /// <summary>
+    /// The explicit tier (doc 14 §2.3): a Dockerfile in the repository says how its app builds, and that
+    /// beats anything detection would infer. Contrast Vercel's <c>fallback: true</c>, which builds a Next
+    /// app its own way beside the user's Dockerfile (fixture 21).
+    /// </summary>
+    private static void ApplyDockerfiles(Run run, IReadOnlyList<ExplicitDockerfile> dockerfiles)
+    {
+        // The user's own file first, and among those the one in the app's own directory: the others
+        // that resolve to the same app are evidence, not a second build.
+        var ordered = dockerfiles
+            .Where(d => d.Owner != DockerfileOwnership.Absent)
+            .OrderBy(d => d.Owner == DockerfileOwnership.User ? 0 : 1)
+            .ThenBy(d => RepositoryPath.Parent(d.Path) == AppRootOf(d) ? 0 : 1)
+            .ThenBy(d => d.Path, StringComparer.Ordinal);
+
+        var claimed = new HashSet<int>();
+        foreach (var dockerfile in ordered)
+        {
+            var appRoot = AppRootOf(dockerfile);
+            var index = FindDeployable(run.Deployables, appRoot, dockerfile.EntryManifest.Value);
+            if (index >= 0)
+            {
+                if (!claimed.Add(index))
+                    continue;
+                run.Deployables[index] = dockerfile.Owner == DockerfileOwnership.User
+                    ? BuiltByUserDockerfile(run, run.Deployables[index], dockerfile)
+                    : BuiltByOwnedDockerfile(run.Deployables[index], dockerfile);
+                continue;
+            }
+
+            if (dockerfile.Owner != DockerfileOwnership.User)
+                continue;
+
+            // A unit lives there that is not an application — a workspace root's own manifest, a
+            // library — so the Dockerfile is evidence only. D4 again otherwise: a Turborepo root's
+            // Dockerfile would make the root a server beside the real app.
+            var unitsThere = run.Map.Units.Where(u => u.AppRoot == appRoot).ToList();
+            if (unitsThere.Count > 0 && unitsThere.All(u => u.Kind is not (UnitKind.Application or UnitKind.Unknown)))
+                continue;
+
+            var manifest = dockerfile.EntryManifest.Value
+                           ?? unitsThere.FirstOrDefault(u => u.Kind is UnitKind.Application or UnitKind.Unknown)?.ManifestPath;
+            run.Deployables.Add(DockerfileOnly(run, dockerfile, appRoot, manifest));
+            claimed.Add(run.Deployables.Count - 1);
+        }
+    }
+
+    /// <summary>The app the Dockerfile runs, or its own directory when the reader could not tell.</summary>
+    private static string AppRootOf(ExplicitDockerfile dockerfile) =>
+        dockerfile.AppRoot.Value ?? RepositoryPath.Parent(dockerfile.Path) ?? RepositoryPath.Root;
+
+    /// <summary>
+    /// The deployable at <paramref name="appRoot"/>; when two share it (D6), the one built from the
+    /// Dockerfile's entry manifest.
+    /// </summary>
+    private static int FindDeployable(List<DeployableUnit> deployables, string appRoot, string? entryManifest)
+    {
+        var matches = deployables.Select((d, i) => (d, i)).Where(x => x.d.AppRoot == appRoot).ToList();
+        if (matches.Count == 0)
+            return -1;
+        var exact = matches.FirstOrDefault(x => entryManifest is not null && x.d.ManifestPath == entryManifest);
+        return exact.d is not null ? exact.i : matches[0].i;
+    }
+
+    private static DeployableUnit BuiltByUserDockerfile(Run run, DeployableUnit deployable, ExplicitDockerfile dockerfile)
+    {
+        var evidence = ExplicitConfig.Evidence(dockerfile.Path, $"{dockerfile.Path} is a Dockerfile the user wrote, so it builds the app");
+        var notApplicable = $"{dockerfile.Path} builds the image, so DeployAt runs no command of its own";
+        AskWhenContextInconclusive(run, deployable.AppRoot, dockerfile);
+
+        return deployable with
+        {
+            Build = deployable.Build with
+            {
+                Builder = DetectedValue<Builder>.Detected(Builder.UserDockerfile, 1, evidence),
+                BuildContext = dockerfile.BuildContext,
+                WorkingDirectory = dockerfile.BuildContext,
+                InstallCommand = DetectedValue<string>.NotApplicable(notApplicable),
+                BuildCommand = DetectedValue<string>.NotApplicable(notApplicable),
+                OutputDirectory = DetectedValue<string>.NotApplicable($"{dockerfile.Path} decides what the image holds"),
+                DockerfilePath = DetectedValue<string>.Detected(dockerfile.Path, 1, evidence),
+            },
+            Run = deployable.Run with
+            {
+                StartCommand = DetectedValue<string>.NotApplicable($"{dockerfile.Path} says how the container starts"),
+                Port = dockerfile.Port.Status == DetectionStatus.Detected ? dockerfile.Port : deployable.Run.Port,
+            },
+        };
+    }
+
+    private static DeployableUnit BuiltByOwnedDockerfile(DeployableUnit deployable, ExplicitDockerfile dockerfile)
+    {
+        var evidence = ExplicitConfig.Evidence(dockerfile.Path, $"{dockerfile.Path} is DeployAt's own generated Dockerfile");
+        return deployable with
+        {
+            Build = deployable.Build with
+            {
+                Builder = DetectedValue<Builder>.Detected(Builder.OwnedDockerfile, 1, evidence),
+                DockerfilePath = DetectedValue<string>.Detected(dockerfile.Path, 1, evidence),
+            },
+        };
+    }
+
+    /// <summary>A user Dockerfile no detected app accounts for: it deploys as what it most likely is, a server.</summary>
+    private static DeployableUnit DockerfileOnly(Run run, ExplicitDockerfile dockerfile, string appRoot, string? manifest)
+    {
+        var evidence = ExplicitConfig.Evidence(dockerfile.Path,
+            $"{dockerfile.Path} is a Dockerfile the user wrote, and no app DeployAt detects accounts for it");
+        var notApplicable = $"{dockerfile.Path} builds the image, so DeployAt runs no command of its own";
+        AskWhenContextInconclusive(run, appRoot, dockerfile);
+
+        return new DeployableUnit(
+            appRoot,
+            UnitRole.Server,
+            DetectedValue<string>.Detected("docker", DockerfileOnlyConfidence, evidence),
+            DetectedValue<string>.NotApplicable($"{dockerfile.Path} chooses its own base image"),
+            new DetectedBuild(
+                DetectedValue<Builder>.Detected(Builder.UserDockerfile, 1, evidence),
+                dockerfile.BuildContext,
+                dockerfile.BuildContext,
+                DetectedValue<string>.NotApplicable(notApplicable),
+                DetectedValue<string>.NotApplicable(notApplicable),
+                DetectedValue<string>.NotApplicable($"{dockerfile.Path} decides what the image holds"),
+                DetectedValue<string>.Detected(dockerfile.Path, 1, evidence)),
+            new DetectedRun(
+                DetectedValue<string>.NotApplicable($"{dockerfile.Path} says how the container starts"),
+                dockerfile.Port,
+                DetectedValue<string>.NotApplicable("DeployAt knows no health endpoint for this image")),
+            DockerfileOnlyConfidence,
+            manifest);
+    }
+
+    private static void AskWhenContextInconclusive(Run run, string appRoot, ExplicitDockerfile dockerfile)
+    {
+        if (dockerfile.BuildContext.Status != DetectionStatus.Inconclusive)
+            return;
+        var directory = RepositoryPath.Parent(dockerfile.Path) ?? RepositoryPath.Root;
+        Ask(run, SpecOverrideFields.BuildContext, appRoot,
+            new[] { directory, RepositoryPath.Root }.Distinct(StringComparer.Ordinal).ToArray(),
+            dockerfile.BuildContext.Reason ?? $"where {dockerfile.Path} is built from could not be told");
+    }
+
+    /// <summary>
+    /// Research §6.1 step 11(b): a build context the plan needs and detection could not decide is a
+    /// question, and a result built on it is not one to trust silently.
+    /// </summary>
+    private static void AskWhereInconclusiveContextsBuild(Run run, IReadOnlyList<DeployableUnit> deployables)
+    {
+        foreach (var deployable in deployables.Where(d => d.Build.BuildContext.Status == DetectionStatus.Inconclusive))
+        {
+            var reason = deployable.Build.BuildContext.Reason ?? "where it is built from could not be told";
+            run.Reasons.Add($"{Label(deployable.AppRoot)}: {reason}");
+            Ask(run, SpecOverrideFields.BuildContext, deployable.AppRoot,
+                new[] { deployable.AppRoot, RepositoryPath.Root }.Distinct(StringComparer.Ordinal).ToArray(), reason);
+        }
+    }
+
+    private static void Ask(Run run, string field, string unitPath, IReadOnlyList<string> candidates, string reason)
+    {
+        if (run.Ambiguities.Any(a => a.Field == field && a.UnitPath == unitPath))
+            return;
+        run.Ambiguities.Add(new Ambiguity(field, unitPath, candidates, reason));
+    }
+
+    // ---- Plan shape -------------------------------------------------------------------------------
+
+    /// <summary>
+    /// The compose file the plan deploys: DeployAt's own, or one at or above every member that could be
+    /// read, that builds each member as a service of its own. A compose file that only pulls images (a
+    /// dev database beside the apps) is evidence, never the plan (fixture 20); nor is one whose single
+    /// <c>build: .</c> sits above both apps, since neither app is a service in it.
+    /// </summary>
+    private static ExplicitCompose? ComposeCovering(IReadOnlyList<DeployableUnit> members, IReadOnlyList<ExplicitCompose> composeFiles)
+    {
+        foreach (var compose in composeFiles
+                     .OrderBy(c => c.GeneratedByDeployAt ? 0 : 1)
+                     .ThenBy(c => c.Path, StringComparer.Ordinal))
+        {
+            var directory = RepositoryPath.Parent(compose.Path) ?? RepositoryPath.Root;
+            var eligible = compose.GeneratedByDeployAt
+                           || (!compose.IsInconclusive && members.All(d => RepositoryPath.IsUnder(d.AppRoot, directory)));
+            if (!eligible)
+                continue;
+
+            var built = compose.Services
+                .Where(s => s.BuildContext is { Status: DetectionStatus.Detected, Value: not null })
+                .ToList();
+            if (EachHasItsOwnService(members, built))
+                return compose;
+        }
+
+        return null;
+    }
+
+    /// <summary>Whether every member can be paired with a different built service that builds it.</summary>
+    private static bool EachHasItsOwnService(IReadOnlyList<DeployableUnit> members, IReadOnlyList<ExplicitComposeService> built)
+    {
+        if (built.Count < members.Count)
+            return false;
+
+        // A small bipartite matching (Kuhn's): members and services are a handful each.
+        var owner = new int[built.Count];
+        Array.Fill(owner, -1);
+        for (var m = 0; m < members.Count; m++)
+        {
+            if (!Assign(m, new bool[built.Count]))
+                return false;
+        }
+
+        return true;
+
+        bool Assign(int m, bool[] seen)
+        {
+            for (var s = 0; s < built.Count; s++)
+            {
+                if (seen[s] || !Builds(built[s], members[m]))
+                    continue;
+                seen[s] = true;
+                if (owner[s] < 0 || Assign(owner[s], seen))
+                {
+                    owner[s] = m;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="service"/> builds <paramref name="deployable"/>: its context is the app's
+    /// own directory, or its Dockerfile is the app's (a monorepo builds several apps from one root context).
+    /// </summary>
+    private static bool Builds(ExplicitComposeService service, DeployableUnit deployable)
+    {
+        if (service.BuildContext.Value == deployable.AppRoot)
+            return true;
+        if (service.DockerfilePath is not { } dockerfile)
+            return false;
+        return RepositoryPath.Parent(dockerfile) == deployable.AppRoot
+               || (deployable.Build.DockerfilePath.Status == DetectionStatus.Detected
+                   && deployable.Build.DockerfilePath.Value == dockerfile);
+    }
+
+    // ---- Helpers ----------------------------------------------------------------------------------
+
+    private static bool InHiddenDirectory(string path)
+    {
+        var segments = path.Split('/');
+        return segments.Take(segments.Length - 1).Any(segment => segment.StartsWith('.'));
+    }
+
+    private static string Label(string directory) => directory.Length == 0 ? "the repository root" : directory;
+
+    private static string EcosystemName(Ecosystem ecosystem) => ecosystem switch
+    {
+        Ecosystem.Php => "PHP",
+        Ecosystem.DotNet => ".NET",
+        Ecosystem.Unknown => "unrecognised",
+        _ => ecosystem.ToString(),
+    };
+
+    /// <summary>What one detection run accumulates.</summary>
+    private sealed class Run(RepositorySnapshot snapshot, WorkspaceMapResult map)
+    {
+        public RepositorySnapshot Snapshot { get; } = snapshot;
+
+        public WorkspaceMapResult Map { get; } = map;
+
+        public List<DeployableUnit> Deployables { get; } = [];
+
+        public List<Ambiguity> Ambiguities { get; } = [];
+
+        public List<string> Reasons { get; } = [];
+
+        /// <summary>Candidate units of an ecosystem no detector covers yet.</summary>
+        public List<Unit> Undetectable { get; } = [];
+    }
+}

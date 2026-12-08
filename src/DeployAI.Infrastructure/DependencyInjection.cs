@@ -41,6 +41,8 @@ public static class DependencyInjection
         // front while still reaching this class underneath.
         services.AddScoped<RepositorySnapshotService>();
         services.AddScoped<IRepositorySnapshotSource>(sp => sp.GetRequiredService<RepositorySnapshotService>());
+        // Pure and stateless: it reads only the snapshot it is handed, so one instance serves everyone.
+        services.AddSingleton<IDetectionPipeline, DetectionPipeline>();
         services.AddHttpClient<IVercelOAuthService, VercelOAuthService>();
         services.AddHttpClient<IRailwayOAuthService, RailwayOAuthService>();
         services.AddSingleton<IFrontendBuildDetector, FrontendBuildDetector>();
