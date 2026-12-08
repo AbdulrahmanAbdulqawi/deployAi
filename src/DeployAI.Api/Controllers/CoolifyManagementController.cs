@@ -1,4 +1,8 @@
+using System.Globalization;
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
@@ -8,6 +12,7 @@ using DeployAI.Providers.Coolify;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace DeployAI.Api.Controllers;
 
@@ -26,14 +31,20 @@ public sealed class CoolifyManagementController : ControllerBase
     private readonly CoolifyProvider _coolifyProvider;
     private readonly IEncryptionService _encryption;
     private readonly IServerDockerfileProvisioner _serverDockerfileProvisioner;
+    private readonly IDetectionService _detection;
+    private readonly ILogger<CoolifyManagementController> _logger;
 
     public CoolifyManagementController(
         DeployAIDbContext db,
         ICurrentUserService currentUser,
         CoolifyProvider coolifyProvider,
         IEncryptionService encryption,
-        IServerDockerfileProvisioner serverDockerfileProvisioner)
+        IServerDockerfileProvisioner serverDockerfileProvisioner,
+        IDetectionService detection,
+        ILogger<CoolifyManagementController> logger)
     {
+        _detection = detection;
+        _logger = logger;
         _db = db;
         _currentUser = currentUser;
         _coolifyProvider = coolifyProvider;
@@ -115,15 +126,53 @@ public sealed class CoolifyManagementController : ControllerBase
         var credential = await GetCoolifyCredentialAsync(request.CredentialId, cancellationToken);
         var token = _encryption.Decrypt(credential.TokenEncrypted);
 
-        var dockerfilePath = request.DockerfilePath;
-        var rootDirectory = request.RootDirectory;
-        var buildPack = request.BuildPack;
-        string? exposedPort = null;
+        var build = new CreationBuild(
+            request.RootDirectory,
+            request.DockerfilePath,
+            request.BuildPack,
+            ExposedPort: null,
+            request.OutputDirectory,
+            request.InstallCommand,
+            request.BuildCommand,
+            request.StartCommand);
+        CreationDetection detection;
+
+        // Creation decides the build pack, base directory, Dockerfile and port once more, apart from the
+        // config sync every deploy runs (D9) -- and it used to decide them from the wizard's request
+        // alone. A repository whose own Dockerfile at apps/api/Dockerfile COPYs packages/shared was
+        // created on the Nixpacks pack at /apps/api, which the wizard derived for want of a Dockerfile
+        // path, so its first build failed before the sync could ever correct it. The detected unit is
+        // what every deploy builds from, so creation builds from it too, and the request is the
+        // fallback whenever detection cannot answer. A named Dockerfile or compose file is the user's
+        // own choice and is left alone.
+        if (!string.IsNullOrWhiteSpace(request.ComposeFileLocation))
+        {
+            detection = Skipped("a compose application builds from its compose file");
+        }
+        else if (!string.IsNullOrWhiteSpace(request.DockerfilePath))
+        {
+            detection = Skipped($"the Dockerfile {request.DockerfilePath} was chosen");
+        }
+        else
+        {
+            (var detected, detection) = await BuildFromDetectionAsync(request, build, cancellationToken);
+            build = detected ?? build;
+            if (detection.UnitPath is null)
+            {
+                // The wizard does not show this reason yet; the log is where "could not look" stays
+                // distinguishable from "looked and found nothing".
+                _logger.LogInformation(
+                    "Creating Coolify app for {Repository}@{Branch} from the wizard's request, not detection: {Reason}",
+                    request.GitHubRepoFullName, request.GitBranch, detection.Reason);
+            }
+        }
 
         // Nixpacks can't build a .NET modular monolith (it runs `dotnet restore` where there is
         // no project, and ships an SDK older than net10.0). For a .NET server with no Dockerfile
         // yet, generate one and commit it, then create the app with the Dockerfile build pack.
-        if (string.Equals(request.Framework, "dotnet", StringComparison.OrdinalIgnoreCase) &&
+        // The fallback when the detected unit was not used: the configured folders, as before detection.
+        if (detection.UnitPath is null &&
+            string.Equals(request.Framework, "dotnet", StringComparison.OrdinalIgnoreCase) &&
             string.IsNullOrWhiteSpace(request.DockerfilePath) &&
             string.IsNullOrWhiteSpace(request.ComposeFileLocation))
         {
@@ -141,13 +190,16 @@ public sealed class CoolifyManagementController : ControllerBase
                     cancellationToken);
                 if (provisioned is not null)
                 {
-                    dockerfilePath = provisioned.DockerfileLocation;
-                    rootDirectory = provisioned.BaseDirectory;
-                    // Let ResolveBuildPack pick Dockerfile from the path; don't force nixpacks.
-                    buildPack = null;
-                    // Route Coolify's proxy at the port the generated Dockerfile EXPOSEs, or the
-                    // app 502s (framework is "docker" here, so port guessing can't help).
-                    exposedPort = provisioned.ExposedPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    build = build with
+                    {
+                        DockerfilePath = provisioned.DockerfileLocation,
+                        RootDirectory = provisioned.BaseDirectory,
+                        // Let ResolveBuildPack pick Dockerfile from the path; don't force nixpacks.
+                        BuildPack = null,
+                        // Route Coolify's proxy at the port the generated Dockerfile EXPOSEs, or the
+                        // app 502s (framework is "docker" here, so port guessing can't help).
+                        ExposedPort = provisioned.ExposedPort.ToString(CultureInfo.InvariantCulture),
+                    };
                 }
             }
         }
@@ -158,13 +210,13 @@ public sealed class CoolifyManagementController : ControllerBase
                 request.Name,
                 request.GitHubRepoFullName,
                 request.Framework,
-                rootDirectory,
-                request.OutputDirectory,
-                request.BuildCommand,
-                request.InstallCommand,
-                dockerfilePath,
+                build.RootDirectory,
+                build.OutputDirectory,
+                build.BuildCommand,
+                build.InstallCommand,
+                build.DockerfilePath,
                 request.ServiceDirectory,
-                request.StartCommand,
+                build.StartCommand,
                 request.GitBranch,
                 request.IsPrivateRepository,
                 CoolifyProjectUuid: request.CoolifyProjectUuid,
@@ -172,15 +224,17 @@ public sealed class CoolifyManagementController : ControllerBase
                 CoolifyServerUuid: request.CoolifyServerUuid,
                 CoolifyEnvironmentName: request.CoolifyEnvironmentName,
                 CoolifyGithubAppUuid: request.CoolifyGithubAppUuid,
-                CoolifyBuildPack: buildPack,
+                CoolifyBuildPack: build.BuildPack,
                 ComposeFileLocation: request.ComposeFileLocation,
                 CustomDomain: request.CustomDomain,
                 DomainServiceName: request.DomainServiceName,
-                ExposedPort: exposedPort,
+                ExposedPort: build.ExposedPort,
                 AutoDeployEnabled: request.AutoDeployEnabled),
             cancellationToken);
 
-        return Ok(new { project });
+        // `detection` lets the wizard store the unit the app was created from (detectionUnitPath);
+        // `project` keeps the shape the current client reads.
+        return Ok(new { project, detection });
     }
 
     /// <summary>
@@ -242,6 +296,145 @@ public sealed class CoolifyManagementController : ControllerBase
         return Ok(new { deleted = applicationUuid });
     }
 
+    /// <summary>
+    /// The build the detected unit asks for, or <c>null</c> with the reason the request is used as it
+    /// came. Every answer here is one a deploy's config sync would also give (1.16 for a .NET unit, 1.22
+    /// otherwise), so the app is created the way its first deploy will build it. Never throws for a
+    /// repository it could not read.
+    /// </summary>
+    private async Task<(CreationBuild? Build, CreationDetection Detection)> BuildFromDetectionAsync(
+        CreateCoolifyProjectRequest request,
+        CreationBuild requested,
+        CancellationToken cancellationToken)
+    {
+        var githubToken = await ResolveGitHubTokenAsync(cancellationToken);
+        if (githubToken is null)
+        {
+            return (null, Skipped("DeployAt has no GitHub access to read the repository with"));
+        }
+
+        var repoParts = request.GitHubRepoFullName.Split(
+            '/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (repoParts.Length != 2)
+        {
+            return (null, Skipped($"'{request.GitHubRepoFullName}' is not an owner/name pair"));
+        }
+
+        var (owner, repo) = (repoParts[0], repoParts[1]);
+        ProjectDetection detected;
+        try
+        {
+            detected = await _detection.DetectRepositoryAsync(githubToken, owner, repo, request.GitBranch, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Advisory, like every other consumer: a detection that fails costs the detected build,
+            // never the creation. The exception's own text stays in the server log -- it can name
+            // internal hosts and paths, and the response goes to the browser.
+            _logger.LogWarning(ex, "Detection failed creating a Coolify app for {Owner}/{Repo}@{Branch}; using the wizard's request.",
+                owner, repo, request.GitBranch);
+            return (null, Skipped("detection failed while reading the repository"));
+        }
+
+        if (detected.Result is not { } result)
+        {
+            return (null, Skipped(detected.FailureReason ?? "the repository could not be read"));
+        }
+
+        var config = new DeployTargetConfig
+        {
+            Role = string.IsNullOrWhiteSpace(request.Role) ? InferRole(request) : request.Role.Trim(),
+            RootDirectory = request.RootDirectory,
+            ServiceDirectory = request.ServiceDirectory,
+            OutputDirectory = requested.OutputDirectory,
+            InstallCommand = requested.InstallCommand,
+            BuildCommand = requested.BuildCommand,
+            StartCommand = requested.StartCommand,
+        };
+        var (unit, unbound) = DetectionUnitBinding.Bind(config, result);
+        if (unit is null)
+        {
+            return (null, Skipped(unbound ?? "detection found no app to create"));
+        }
+
+        if (DotnetUnitBuild.BuildsFromUnit(unit) && detected.Snapshot is { } snapshot)
+        {
+            string? declined = null;
+            var provisioned = await _serverDockerfileProvisioner.EnsureDockerfileForUnitAsync(
+                githubToken, owner, repo, request.GitBranch, unit, snapshot, cancellationToken,
+                reason => declined = reason);
+            if (provisioned is null)
+            {
+                return (null, Skipped(
+                    $"DeployAt could not build {unit.ManifestPath} from the detected project ({declined ?? "no reason was given"})"));
+            }
+
+            return (requested with
+            {
+                RootDirectory = provisioned.BaseDirectory,
+                DockerfilePath = provisioned.DockerfileLocation,
+                BuildPack = null,
+                ExposedPort = provisioned.ExposedPort.ToString(CultureInfo.InvariantCulture),
+            }, Used(unit));
+        }
+
+        var unitBuild = CoolifyUnitBuild.From(unit, config, out var why, result.CommitSha);
+        if (unitBuild is null)
+        {
+            return (null, Skipped(why ?? "detection could not decide how the app is built"));
+        }
+
+        if (string.Equals(unitBuild.BuildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.Ordinal))
+        {
+            // The wizard derived its pack for want of a Dockerfile path -- Nixpacks or static -- so it
+            // is not a choice against the user's Dockerfile, which only detection found. The path
+            // selects the Dockerfile pack, as for the generated .NET Dockerfile.
+            return (requested with
+            {
+                RootDirectory = unitBuild.BaseDirectory,
+                DockerfilePath = unitBuild.DockerfileLocation,
+                BuildPack = null,
+                ExposedPort = unitBuild.ExposedPort,
+            }, Used(unit));
+        }
+
+        // Static or Nixpacks. The wizard's explicit pack still wins at creation, as the create form of
+        // ResolveBuildPack documents; the folder, the static output and any command the wizard left
+        // blank come from the unit.
+        return (requested with
+        {
+            BuildPack = string.IsNullOrWhiteSpace(requested.BuildPack) ? unitBuild.BuildPack : requested.BuildPack,
+            RootDirectory = unitBuild.BaseDirectory,
+            OutputDirectory = unitBuild.PublishDirectory ?? requested.OutputDirectory,
+            InstallCommand = unitBuild.InstallCommand ?? requested.InstallCommand,
+            BuildCommand = unitBuild.BuildCommand ?? requested.BuildCommand,
+            StartCommand = unitBuild.StartCommand ?? requested.StartCommand,
+        }, Used(unit));
+    }
+
+    /// <summary>
+    /// The role a request that names none creates. The wizard sends <c>serviceDirectory</c> and
+    /// <c>startCommand</c> for a server only, so either one present -- including a service directory of
+    /// <c>""</c>, the repository root -- is a server, as is a .NET app.
+    /// </summary>
+    /// <remarks>
+    /// The first version tested <c>IsNullOrWhiteSpace(ServiceDirectory)</c>, which read a server at the
+    /// repository root as "no service folder". Bound as a website with root <c>""</c>, a Node server
+    /// next to a <c>client/</c> website was created at <c>/client</c>, and its detection.unitPath named
+    /// the website.
+    /// </remarks>
+    private static string InferRole(CreateCoolifyProjectRequest request) =>
+        string.Equals(request.Framework, "dotnet", StringComparison.OrdinalIgnoreCase) ||
+        request.ServiceDirectory is not null ||
+        !string.IsNullOrWhiteSpace(request.StartCommand)
+            ? DeploymentPartRoles.Server
+            : DeploymentPartRoles.Website;
+
+    private static CreationDetection Used(DeployableUnit unit) =>
+        new(RepositoryPath.Normalize(unit.AppRoot) ?? unit.AppRoot, unit.Build.Builder.Value, null);
+
+    private static CreationDetection Skipped(string reason) => new(null, null, reason);
+
     private async Task<string?> ResolveGitHubTokenAsync(CancellationToken cancellationToken)
     {
         var userId = _currentUser.UserId
@@ -298,7 +491,27 @@ public sealed class CoolifyManagementController : ControllerBase
         string? CoolifyProjectName = null,
         string? CustomDomain = null,
         string? DomainServiceName = null,
-        bool AutoDeployEnabled = false);
+        bool AutoDeployEnabled = false,
+        // website or server (DeploymentPartRoles), for binding the detected unit only. The wizard sends
+        // it; when an older client does not, it is inferred (InferRole).
+        string? Role = null);
+
+    /// <summary>
+    /// What detection contributed to a creation: the unit it built from and its builder, or <c>null</c>
+    /// for both with the reason the wizard's request was used instead.
+    /// </summary>
+    public sealed record CreationDetection(string? UnitPath, Builder? Builder, string? Reason);
+
+    /// <summary>What the create request sends Coolify about the build, before and after detection.</summary>
+    private sealed record CreationBuild(
+        string? RootDirectory,
+        string? DockerfilePath,
+        string? BuildPack,
+        string? ExposedPort,
+        string? OutputDirectory,
+        string? InstallCommand,
+        string? BuildCommand,
+        string? StartCommand);
 
     public sealed record AssignComposeDomainRequest(
         Guid CredentialId,

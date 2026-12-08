@@ -1325,30 +1325,19 @@ public sealed class DeploymentJobRunner
             return (null, detection.Reason ?? $"the repository could not be read at the commit {unit.AppRoot} was bound at");
         }
 
-        if (!IsDotnetManifest(unit.ManifestPath))
+        if (!DotnetUnitBuild.IsDotnetManifest(unit.ManifestPath))
         {
             return (null, null);
         }
 
         var context = unit.Build.BuildContext;
-        if (context.Status is not (DetectionStatus.Detected or DetectionStatus.UserSet))
+        if (!DotnetUnitBuild.HasBuildContext(unit))
         {
             return (null, context.Reason ?? $"the build context of {unit.AppRoot} is {context.Status}");
         }
 
         return (detection, null);
     }
-
-    private static bool IsDotnetManifest(string? manifestPath) =>
-        manifestPath is not null &&
-        (manifestPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
-         manifestPath.EndsWith(".fsproj", StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>
-    /// The confidence <c>BuildContextResolver</c> gives a .NET build context it read completely; below
-    /// it, something that decides the context could not be read.
-    /// </summary>
-    private const double FullyReadBuildContextConfidence = 0.9;
 
     /// <summary>The deploy-log line naming the project, its build context and the facts that chose it.</summary>
     private static string DescribeBoundBuild(DeployableUnit unit)
@@ -1368,7 +1357,7 @@ public sealed class DeploymentJobRunner
         // reference it could not follow, a directory the listing could not see), at lower confidence.
         // The context is then the widest one it can vouch for, which may still be too narrow; a restore
         // failure that follows should not be a mystery.
-        return context.Status == DetectionStatus.Detected && context.Confidence < FullyReadBuildContextConfidence
+        return context.Status == DetectionStatus.Detected && context.Confidence < DotnetUnitBuild.FullyReadBuildContextConfidence
             ? line + " Detection could not read everything that decides this, so the build may not see every project it needs."
             : line;
     }

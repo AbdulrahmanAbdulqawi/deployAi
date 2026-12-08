@@ -50,6 +50,15 @@ public interface IDetectionService
     /// binding on the target when it changed.
     /// </summary>
     Task<TargetDetection> DetectForTargetAsync(Project project, DeployTarget target, string gitRef, CancellationToken ct);
+
+    /// <summary>
+    /// Detects a repository no project exists for yet -- the wizard creating its first application
+    /// (plan item 1.27) -- at <paramref name="gitRef"/>, read with <paramref name="githubToken"/>. There
+    /// is no project, so there are no overrides: <see cref="ProjectDetection.Result"/> and
+    /// <see cref="ProjectDetection.RawResult"/> are the same override-free result, served from and saved
+    /// to the same cache deploys use. Never throws for a repository it could not read.
+    /// </summary>
+    Task<ProjectDetection> DetectRepositoryAsync(string githubToken, string owner, string repo, string gitRef, CancellationToken ct);
 }
 
 /// <inheritdoc cref="IDetectionService"/>
@@ -137,6 +146,22 @@ public sealed class DetectionService : IDetectionService
         return new TargetDetection(detection.Snapshot, detection.Result, unit, null, BindingChanged: true);
     }
 
+    public async Task<ProjectDetection> DetectRepositoryAsync(
+        string githubToken, string owner, string repo, string gitRef, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(githubToken);
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repo);
+        ArgumentException.ThrowIfNullOrWhiteSpace(gitRef);
+
+        var (snapshot, failure) = await ReadSnapshotAsync(_ => Task.FromResult(githubToken), owner, repo, gitRef, ct);
+        if (snapshot is null)
+            return new ProjectDetection(null, null, failure);
+
+        var raw = await RawResultAsync(owner, repo, snapshot, ct);
+        return new ProjectDetection(snapshot, raw, null, raw);
+    }
+
     private async Task<ProjectDetection> DetectUncachedAsync(Project project, string gitRef, CancellationToken ct)
     {
         var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -145,22 +170,10 @@ public sealed class DetectionService : IDetectionService
                 $"Could not read the repository at {gitRef}: the project's repository '{project.GitHubRepoFullName}' is not an owner/name pair.");
         var (owner, repo) = (parts[0], parts[1]);
 
-        RepositorySnapshot snapshot;
-        try
-        {
-            var token = _encryption.Decrypt(await OwnerTokenAsync(project, ct));
-            snapshot = await _snapshots.GetAsync(new RepositorySnapshotRequest(token, owner, repo, gitRef), ct);
-        }
-        catch (DeployAIException ex)
-        {
-            _logger.LogWarning("Detection could not read {Owner}/{Repo}@{Ref}: {Code} {Message}", owner, repo, gitRef, ex.ErrorCode, ex.Message);
-            return new ProjectDetection(null, null, $"Could not read the repository at {gitRef}: {ex.Message}");
-        }
-        catch (HttpRequestException ex)
-        {
-            _logger.LogWarning(ex, "Detection could not reach GitHub for {Owner}/{Repo}@{Ref}", owner, repo, gitRef);
-            return new ProjectDetection(null, null, $"Could not read the repository at {gitRef}: {ex.Message}");
-        }
+        var (snapshot, failure) = await ReadSnapshotAsync(
+            async token => _encryption.Decrypt(await OwnerTokenAsync(project, token)), owner, repo, gitRef, ct);
+        if (snapshot is null)
+            return new ProjectDetection(null, null, failure);
 
         var overrides = await _db.SpecOverrides.AsNoTracking()
             .Where(o => o.ProjectId == project.Id)
@@ -169,6 +182,30 @@ public sealed class DetectionService : IDetectionService
 
         var raw = await RawResultAsync(owner, repo, snapshot, ct);
         return new ProjectDetection(snapshot, DetectionOverrides.Apply(raw, overrides), null, raw);
+    }
+
+    /// <summary>
+    /// The repository at <paramref name="gitRef"/>, or <c>null</c> with a reason a user can read. The
+    /// token is resolved inside the same guard, so an owner who cannot be found is a reason too.
+    /// </summary>
+    private async Task<(RepositorySnapshot? Snapshot, string? FailureReason)> ReadSnapshotAsync(
+        Func<CancellationToken, Task<string>> token, string owner, string repo, string gitRef, CancellationToken ct)
+    {
+        try
+        {
+            var accessToken = await token(ct);
+            return (await _snapshots.GetAsync(new RepositorySnapshotRequest(accessToken, owner, repo, gitRef), ct), null);
+        }
+        catch (DeployAIException ex)
+        {
+            _logger.LogWarning("Detection could not read {Owner}/{Repo}@{Ref}: {Code} {Message}", owner, repo, gitRef, ex.ErrorCode, ex.Message);
+            return (null, $"Could not read the repository at {gitRef}: {ex.Message}");
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "Detection could not reach GitHub for {Owner}/{Repo}@{Ref}", owner, repo, gitRef);
+            return (null, $"Could not read the repository at {gitRef}: {ex.Message}");
+        }
     }
 
     /// <summary>The override-free result for the snapshot's commit, from the cache or detected and cached.</summary>

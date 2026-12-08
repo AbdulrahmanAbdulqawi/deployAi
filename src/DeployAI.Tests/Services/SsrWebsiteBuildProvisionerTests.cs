@@ -593,6 +593,9 @@ public class SsrWebsiteBuildProvisionerTests
         public Task<ProjectDetection> DetectAsync(Project project, string gitRef, CancellationToken ct) =>
             throw new NotSupportedException("The website build asks for its target's unit.");
 
+        public Task<ProjectDetection> DetectRepositoryAsync(string githubToken, string owner, string repo, string gitRef, CancellationToken ct) =>
+            throw new NotSupportedException("The website build runs for a project that exists.");
+
         public Task<TargetDetection> DetectForTargetAsync(Project project, DeployTarget target, string gitRef, CancellationToken ct)
         {
             Refs.Add(gitRef);

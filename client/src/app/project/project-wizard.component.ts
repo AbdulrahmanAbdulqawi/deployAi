@@ -1662,7 +1662,10 @@ export class ProjectWizardComponent implements OnInit {
       startCommand: serverProfile?.startCommand,
       framework: profile?.framework,
       dockerfilePath,
-      serviceDirectory: serverProfile?.serviceDirectory
+      serviceDirectory: serverProfile?.serviceDirectory,
+      // Without it the API infers the role, and a server with no service folder of its own was bound
+      // to the repository's website unit.
+      role
     };
   }
 

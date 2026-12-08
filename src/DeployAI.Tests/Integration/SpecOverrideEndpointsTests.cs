@@ -218,5 +218,8 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
 
         public Task<TargetDetection> DetectForTargetAsync(Project project, DeployTarget target, string gitRef, CancellationToken ct) =>
             throw new NotSupportedException("The spec-override endpoints detect per project, not per target.");
+
+        public Task<ProjectDetection> DetectRepositoryAsync(string githubToken, string owner, string repo, string gitRef, CancellationToken ct) =>
+            throw new NotSupportedException("The spec-override endpoints detect for a project that exists.");
     }
 }

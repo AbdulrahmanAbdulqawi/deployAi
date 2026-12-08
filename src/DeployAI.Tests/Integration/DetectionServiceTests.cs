@@ -6,6 +6,8 @@ using DeployAI.Core.Exceptions;
 using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.Detection;
+using DeployAI.Infrastructure.GitHub;
 using DeployAI.Tests.Detection;
 using DeployAI.Tests.Services;
 using Microsoft.AspNetCore.TestHost;
@@ -16,6 +18,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using RichardSzalay.MockHttp;
 
 namespace DeployAI.Tests.Integration;
 
@@ -259,6 +262,64 @@ public class DetectionServiceTests : IAsyncLifetime
         Assert.Equal("old/web", await StoredUnitPathAsync(project.DeployTargets.First().Id));
     }
 
+    // ---- a repository no project exists for yet (plan item 1.27) --------------------------------
+
+    [Fact]
+    public async Task DetectRepository_ReadsGitHubWithTheGivenToken_AndCachesTheRawResult()
+    {
+        var github = new MockHttpMessageHandler();
+        var commits = github.When(HttpMethod.Get, "https://api.github.com/repos/acme/fresh/commits/main")
+            .WithHeaders("Authorization", "Bearer wizard-token")
+            .Respond("application/vnd.github.sha", Sha);
+        var tree = github.When(HttpMethod.Get, $"https://api.github.com/repos/acme/fresh/git/trees/{Sha}")
+            .WithExactQueryString("recursive=1")
+            .Respond("application/json", $$"""
+                {"sha":"{{Sha}}","truncated":false,"tree":[{"path":"README.md","mode":"100644","type":"blob","sha":"b1","size":12}]}
+                """);
+        var anythingElse = github.When("*").Respond(System.Net.HttpStatusCode.InternalServerError);
+        // As the application wires it: the snapshot cache in front of the GitHub reader.
+        var reader = new GitHubTreeReader(github.ToHttpClient());
+        var source = new CachingRepositorySnapshotSource(
+            new RepositorySnapshotService(reader), reader, Store(), NullLogger<CachingRepositorySnapshotSource>.Instance);
+
+        var first = await NewService(source).DetectRepositoryAsync("wizard-token", "acme", "fresh", "main", CancellationToken.None);
+        var second = await NewService(source).DetectRepositoryAsync("wizard-token", "acme", "fresh", "main", CancellationToken.None);
+
+        Assert.Null(first.FailureReason);
+        Assert.NotNull(first.Snapshot);
+        Assert.NotNull(first.Result);
+        Assert.Equal(Sha, first.Result!.CommitSha);
+        // No project, so no overrides: what is returned is what the repository says on its own.
+        Assert.Same(first.Result, first.RawResult);
+        Assert.Empty(first.Result.OverridesApplied);
+        Assert.Equal(0, github.GetMatchCount(anythingElse));
+        // The ref is resolved each time (a branch moves); the tree at its commit is read once.
+        Assert.Equal(2, github.GetMatchCount(commits));
+        Assert.Equal(1, github.GetMatchCount(tree));
+
+        // The second wizard run is served from the store deploys use; detection proper ran once.
+        Assert.Equal(1, _pipeline.Calls);
+        Assert.NotNull(await Store().FindDetectionAsync("acme", "fresh", Sha, _pipeline.Version, CancellationToken.None));
+        Assert.Equal(first.Result.Deployables.Select(d => d.AppRoot), second.Result!.Deployables.Select(d => d.AppRoot));
+    }
+
+    [Fact]
+    public async Task DetectRepository_ARepositoryGitHubAnswers404For_IsAFailureReason_NotAThrow()
+    {
+        var github = new MockHttpMessageHandler();
+        github.When(HttpMethod.Get, "https://api.github.com/repos/acme/gone/commits/main")
+            .Respond(System.Net.HttpStatusCode.NotFound, "application/json", """{"message":"Not Found"}""");
+        var source = new RepositorySnapshotService(new GitHubTreeReader(github.ToHttpClient()));
+
+        var detection = await NewService(source).DetectRepositoryAsync("wizard-token", "acme", "gone", "main", CancellationToken.None);
+
+        Assert.Null(detection.Snapshot);
+        Assert.Null(detection.Result);
+        Assert.NotNull(detection.FailureReason);
+        Assert.Contains("main", detection.FailureReason);
+        Assert.Equal(0, _pipeline.Calls);
+    }
+
     // ---- plumbing -------------------------------------------------------------------------------
 
     private DbContextOptions<DeployAIDbContext> Options(params IInterceptor[] interceptors) =>
@@ -269,14 +330,16 @@ public class DetectionServiceTests : IAsyncLifetime
     private EfRepositorySnapshotStore Store() => new(Options(), NullLogger<EfRepositorySnapshotStore>.Instance);
 
     /// <summary>A service as one Hangfire job's scope would build it.</summary>
-    private DetectionService NewService()
+    private DetectionService NewService() => NewService(_source);
+
+    private DetectionService NewService(IRepositorySnapshotSource source)
     {
         var encryption = new Mock<IEncryptionService>();
         encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns(Token);
         return new DetectionService(
             new DeployAIDbContext(Options(_updates)),
             encryption.Object,
-            _source,
+            source,
             Store(),
             _pipeline,
             NullLogger<DetectionService>.Instance);

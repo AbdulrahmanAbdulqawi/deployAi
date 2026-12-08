@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using DeployAI.Core.Deployments.Generation;
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Adapters;
 using DeployAI.Infrastructure.GitHub;
@@ -299,7 +300,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         }
 
         var manifestPath = RepositoryPath.Normalize(unit.ManifestPath);
-        if (manifestPath is null || !IsDotnetProject(manifestPath))
+        if (!DotnetUnitBuild.IsDotnetManifest(manifestPath))
         {
             return null;
         }
@@ -462,10 +463,6 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             buildRoot, "/" + relative, port, DockerfileProvisionOutcome.UserOwned, Notice: notice,
             DeclaredPort: declaredPort);
     }
-
-    private static bool IsDotnetProject(string manifestPath) =>
-        manifestPath.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
-        manifestPath.EndsWith(".fsproj", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether the generated health endpoint is in the entry project and would answer Coolify's

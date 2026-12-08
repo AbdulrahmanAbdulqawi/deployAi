@@ -830,6 +830,8 @@ export class ApiService {
       framework?: string;
       dockerfilePath?: string;
       serviceDirectory?: string;
+      /** Which part this app is; the server binds detection to the server, not the only website. */
+      role?: 'website' | 'server';
       /** Path to the compose file; its presence is what selects the compose build pack. */
       composeFileLocation?: string;
       customDomain?: string;
@@ -857,6 +859,7 @@ export class ApiService {
       framework: options?.framework,
       dockerfilePath: options?.dockerfilePath,
       serviceDirectory: options?.serviceDirectory,
+      role: options?.role,
       composeFileLocation: options?.composeFileLocation,
       customDomain: options?.customDomain,
       domainServiceName: options?.domainServiceName
