@@ -25,6 +25,8 @@ public class DeployAIDbContext : DbContext
     public DbSet<ProjectVerificationCheckResult> ProjectVerificationCheckResults => Set<ProjectVerificationCheckResult>();
     public DbSet<ProjectCheckState> ProjectCheckStates => Set<ProjectCheckState>();
     public DbSet<TargetConfigManifest> TargetConfigManifests => Set<TargetConfigManifest>();
+    public DbSet<RepositorySnapshotRecord> RepositorySnapshots => Set<RepositorySnapshotRecord>();
+    public DbSet<ProjectSpecOverride> SpecOverrides => Set<ProjectSpecOverride>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -210,6 +212,44 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.ValueFingerprintsJson).IsRequired();
             entity.Property(e => e.InconclusiveReason).HasMaxLength(512);
             entity.HasOne(e => e.DeployTarget).WithOne().HasForeignKey<TargetConfigManifest>(e => e.DeployTargetId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RepositorySnapshotRecord>(entity =>
+        {
+            entity.ToTable("repository_snapshots");
+            entity.HasKey(e => e.Id);
+            // A commit's tree never changes: one row per (repo, sha), or the cache holds two answers
+            // to one question and serves whichever it finds first.
+            entity.HasIndex(e => new { e.RepoFullName, e.CommitSha }).IsUnique();
+            // For the retention sweep, which ages rows out by last use rather than by creation.
+            entity.HasIndex(e => e.LastUsedAt);
+            // Lowercased on the way in, here rather than by every caller: GitHub resolves
+            // Owner/Repo and owner/repo to one repository, and a cache keyed on the name as typed
+            // would read the same commit twice. The converter also lowercases query parameters, so
+            // a lookup by the name as typed still finds the row.
+            entity.Property(e => e.RepoFullName).IsRequired().HasMaxLength(255)
+                .HasConversion(v => v.ToLowerInvariant(), v => v);
+            entity.Property(e => e.CommitSha).IsRequired().HasMaxLength(40);
+            entity.Property(e => e.RequestedRef).IsRequired().HasMaxLength(255);
+            entity.Property(e => e.SnapshotJson).IsRequired();
+            entity.Property(e => e.DetectionPipelineVersion).HasMaxLength(32);
+        });
+
+        modelBuilder.Entity<ProjectSpecOverride>(entity =>
+        {
+            entity.ToTable("spec_overrides");
+            entity.HasKey(e => e.Id);
+            // DD-5: one override per (app, unit path, field), written field by field — never a
+            // wholesale replace of the target's config, which is what used to drop compose, domain
+            // and port fields alongside the one the user changed.
+            entity.HasIndex(e => new { e.ProjectId, e.UnitPath, e.Field }).IsUnique();
+            entity.Property(e => e.UnitPath).IsRequired().HasMaxLength(512);
+            entity.Property(e => e.Field).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.Value).IsRequired();
+            entity.Property(e => e.EvidenceFingerprint).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.SetBy).IsRequired().HasMaxLength(64);
+            entity.HasOne(e => e.Project).WithMany().HasForeignKey(e => e.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
     }
