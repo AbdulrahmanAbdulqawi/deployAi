@@ -230,7 +230,7 @@ public sealed class CoolifyManagementController : ControllerBase
         {
             throw new DeployAIException(
                 "target_in_use",
-                "That application belongs to one of your apps. Remove the app in DeployAI instead of deleting it here.");
+                "That application belongs to one of your apps. Remove the app in DeployAt instead of deleting it here.");
         }
 
         var token = _encryption.Decrypt(credential.TokenEncrypted);

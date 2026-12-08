@@ -632,7 +632,7 @@ export class ProjectServicesPanelComponent implements OnInit {
       title: `Remove ${item.key}?`,
       message: item.targetRole
         ? `This removes ${item.key} from the ${item.targetRole}. Redeploy to apply.`
-        : 'This removes the variable from the live app and from DeployAI. Redeploy to apply.',
+        : 'This removes the variable from the live app and from DeployAt. Redeploy to apply.',
       confirmLabel: 'Remove',
       destructive: true
     });

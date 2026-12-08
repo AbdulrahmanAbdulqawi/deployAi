@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using DeployAI.Core.Deployments;
+using DeployAI.Infrastructure.GitHub;
 
 namespace DeployAI.Api.Services;
 
@@ -95,10 +96,16 @@ internal static class SingleOriginComposeReadinessEvaluator
             .ToArray();
     }
 
+    /// <param name="structure">What the repository's compose file actually describes, when it could
+    /// be read. The file checks below answer "is the file there and does it say the right things";
+    /// this answers "does the deployment it describes work" — a service nothing can build, a proxy
+    /// pointed at something that listens on nothing. Null when no graph scan ran, in which case the
+    /// file checks stand alone, exactly as before.</param>
     internal static IReadOnlyList<MissingDeploymentFile> Evaluate(
         DeploymentPlanPart websitePart,
         DeploymentPlanPart serverPart,
-        IReadOnlyDictionary<string, string?> fileContentsByPath)
+        IReadOnlyDictionary<string, string?> fileContentsByPath,
+        RepositoryGraphScan? structure = null)
     {
         var missing = new List<MissingDeploymentFile>();
         var clientPrefix = Prefix(websitePart.RootDirectory);
@@ -121,21 +128,46 @@ internal static class SingleOriginComposeReadinessEvaluator
         else
         {
             missing.AddRange(EvaluateComposeFile(composePath, fileContentsByPath[composePath]!));
+
+            if (structure is { HasCompose: true })
+            {
+                missing.AddRange(ComposeGraphReadinessEvaluator.Evaluate(
+                    structure.Graph,
+                    structure.Compose!,
+                    ComposeFileName,
+                    structure.UnreadableDirectories));
+            }
         }
+
+        // These three paths are guesses — where DeployAI *would* write each file. They are what
+        // tells the generator what to produce, so they block while the repository has no compose
+        // file. Once it has one, the compose file itself says where each service builds from and
+        // which Dockerfile it uses, and the guesses are wrong as often as not: reel-hub's api
+        // builds from the repository root with `dockerfile: ReelHub.Server/Dockerfile`, and its web
+        // renders nginx.conf.template with envsubst at container start rather than shipping an
+        // nginx.conf. It had been serving for weeks, and these rules refused it twice over.
+        // The graph answers the real question — can every service be built — above.
+        var repositoryDescribesItsOwnDeployment = structure is { HasCompose: true };
 
         if (IsMissing(fileContentsByPath, webDockerfilePath))
         {
-            missing.Add(new MissingDeploymentFile(
-                webDockerfilePath,
-                "The web service builds from this directory, so it needs its own Dockerfile.",
-                DeploymentFileSeverity.Blocking));
+            if (!repositoryDescribesItsOwnDeployment)
+            {
+                missing.Add(new MissingDeploymentFile(
+                    webDockerfilePath,
+                    "The web service builds from this directory, so it needs its own Dockerfile.",
+                    DeploymentFileSeverity.Blocking));
+            }
         }
         else
         {
+            // A file that is present and wrong is a different claim from one that is absent, so
+            // the content checks run either way — this is the Mirqab guard, and it still applies
+            // to a repository that brought its own compose file.
             missing.AddRange(EvaluateWebDockerfile(webDockerfilePath, fileContentsByPath[webDockerfilePath]!));
         }
 
-        if (IsMissing(fileContentsByPath, apiDockerfilePath))
+        if (IsMissing(fileContentsByPath, apiDockerfilePath) && !repositoryDescribesItsOwnDeployment)
         {
             missing.Add(new MissingDeploymentFile(
                 apiDockerfilePath,
@@ -145,10 +177,13 @@ internal static class SingleOriginComposeReadinessEvaluator
 
         if (IsMissing(fileContentsByPath, nginxPath))
         {
-            missing.Add(new MissingDeploymentFile(
-                nginxPath,
-                "nginx.conf is what makes this single-origin: it serves the SPA and proxies /api to the api service.",
-                DeploymentFileSeverity.Blocking));
+            if (!repositoryDescribesItsOwnDeployment)
+            {
+                missing.Add(new MissingDeploymentFile(
+                    nginxPath,
+                    "nginx.conf is what makes this single-origin: it serves the SPA and proxies /api to the api service.",
+                    DeploymentFileSeverity.Blocking));
+            }
         }
         else
         {
@@ -199,14 +234,12 @@ internal static class SingleOriginComposeReadinessEvaluator
             ? string.Empty
             : $"`{path}` cannot be used as-is: ";
 
-        if (!DeclaresService(content, "api") || !DeclaresService(content, "web"))
-        {
-            yield return new MissingDeploymentFile(
-                reportedPath,
-                $"{about}the compose file must declare both an `api` and a `web` service — nginx proxies to the api service by name.",
-                DeploymentFileSeverity.Blocking);
-        }
-
+        // There used to be a Blocking rule here requiring services literally named `api` and `web`.
+        // It refused correct repositories for their naming — reel-hub's are `api`, `worker`, `web`
+        // and `db`, and any repo calling them `storefront` and `orders` was turned away with nothing
+        // wrong with it — and DeploymentOrchestrator refuses to publish on Blocking. The question it
+        // was reaching for (does the proxy reach what it routes to) is structural, and
+        // ComposeGraphReadinessEvaluator answers it from the graph instead of from names.
         if (PublishesHostPorts(content))
         {
             yield return new MissingDeploymentFile(

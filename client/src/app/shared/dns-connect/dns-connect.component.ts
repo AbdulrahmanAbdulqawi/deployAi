@@ -147,7 +147,7 @@ export class DnsConnectComponent implements OnInit, OnDestroy {
       next: (start) => {
         this.approvalUrl.set(start.approvalUrl);
         this.approvalMessage.set(
-          `Approve DeployAI in the ${provider.displayName} tab that just opened. This link is good for ten minutes.`
+          `Approve DeployAt in the ${provider.displayName} tab that just opened. This link is good for ten minutes.`
         );
         // Opened rather than only shown: the whole point is that the user does not have to go
         // and find anything. The link stays on screen for a popup blocker or a closed tab.

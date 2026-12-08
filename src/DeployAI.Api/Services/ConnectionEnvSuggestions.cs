@@ -51,7 +51,7 @@ public static class ConnectionEnvSuggestions
                 suggestions[name] = new EnvSuggestion(
                     apiToken.Trim(),
                     "your Coolify connection",
-                    "This is the token DeployAI itself uses. It can manage every application on that "
+                    "This is the token DeployAt itself uses. It can manage every application on that "
                     + "Coolify server, not just this one. Clear it and paste a narrower token if you "
                     + "would rather this app could not.");
             }

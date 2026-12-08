@@ -205,7 +205,7 @@ public sealed class ProjectServicesController : ControllerBase
 
         if (!config.IsDatabaseTarget)
         {
-            throw new DeployAIException("invalid_target", "Only data services can be removed from DeployAI.");
+            throw new DeployAIException("invalid_target", "Only data services can be removed from DeployAt.");
         }
 
         await _railwayDatabaseProvisioning.RemoveDatabaseServiceAsync(project, target, cancellationToken);

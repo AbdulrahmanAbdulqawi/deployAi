@@ -191,7 +191,7 @@ public sealed class DomainPurchaseService : IDomainPurchaseService
 
         var registrar = _registrars.GetRegistrar(quote.ProviderName)
             ?? throw new DeployAIException(
-                "dns_provider_unknown", $"'{quote.ProviderName}' is no longer a registrar DeployAI supports.");
+                "dns_provider_unknown", $"'{quote.ProviderName}' is no longer a registrar DeployAt supports.");
 
         var credentials = new ProviderCredentials(
             await _tokens.GetTokenAsync(credential, cancellationToken));

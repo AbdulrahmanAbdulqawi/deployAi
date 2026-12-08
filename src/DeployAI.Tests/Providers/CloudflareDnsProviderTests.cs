@@ -134,7 +134,7 @@ public class CloudflareDnsProviderTests
         await Provider(handler).UpsertAddressRecordAsync(
             Credentials, "zone-1", "app.example.com", "46.225.80.188", CancellationToken.None);
 
-        Assert.Contains("DeployAI", body.Value!.Value.GetProperty("comment").GetString()!);
+        Assert.Contains("DeployAt", body.Value!.Value.GetProperty("comment").GetString()!);
     }
 
     [Fact]

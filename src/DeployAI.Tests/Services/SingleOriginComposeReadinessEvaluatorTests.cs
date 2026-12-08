@@ -1,5 +1,7 @@
 using DeployAI.Api.Services;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Graph;
+using DeployAI.Infrastructure.GitHub;
 
 namespace DeployAI.Tests.Services;
 
@@ -341,6 +343,175 @@ public class SingleOriginComposeReadinessEvaluatorTests
             issue.Severity == DeploymentFileSeverity.Recommended &&
             issue.Reason.Contains("client_max_body_size", StringComparison.OrdinalIgnoreCase));
         Assert.True(SingleOriginComposeReadinessEvaluator.IsReady(issues));
+    }
+
+    /// <summary>
+    /// The rule that used to live here required services literally named `api` and `web`, Blocking,
+    /// and <c>DeploymentOrchestrator</c> refuses to publish on Blocking. reel-hub's are `api`,
+    /// `worker`, `web` and `db`; a repository calling them `storefront` and `orders` was refused
+    /// for its naming with nothing wrong with it. What the rule was reaching for — can the proxy
+    /// reach what it routes to — is structural, and is asked of the graph instead.
+    /// </summary>
+    [Fact]
+    public void Evaluate_AcceptsAComposeFileWhoseServicesAreNamedAnythingAtAll()
+    {
+        var files = BuildCompleteFiles();
+        files["docker-compose.coolify.yml"] = """
+            services:
+              orders:
+                build: ./src/api
+                restart: unless-stopped
+              storefront:
+                build: ./client
+                expose:
+                  - "80"
+                depends_on:
+                  - orders
+                restart: unless-stopped
+            """;
+
+        var issues = SingleOriginComposeReadinessEvaluator.Evaluate(Website, Server, files);
+
+        Assert.True(
+            SingleOriginComposeReadinessEvaluator.IsReady(issues),
+            "Refused for its service names:\n  " + string.Join(
+                "\n  ",
+                issues.Where(i => i.Severity == DeploymentFileSeverity.Blocking).Select(i => i.Reason)));
+    }
+
+    /// <summary>
+    /// The file checks answer "is it there and does it say the right things". This is the other
+    /// half: what the deployment those files describe would actually do. Routing traffic to a
+    /// service that listens on nothing is the case worth blocking — the deploy reports success and
+    /// every request fails.
+    /// </summary>
+    [Fact]
+    public void Evaluate_AlsoJudgesTheDeploymentTheComposeFileDescribes_WhenItCouldBeRead()
+    {
+        var files = BuildCompleteFiles();
+
+        var issues = SingleOriginComposeReadinessEvaluator.Evaluate(
+            Website, Server, files, ScanRoutingTo("web", servesAPort: false));
+
+        Assert.Contains(issues, issue =>
+            issue.Severity == DeploymentFileSeverity.Blocking &&
+            issue.Reason.Contains("nowhere to send", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The same files, with a deployment that works, stay ready — so the structural pass is adding
+    /// judgement rather than refusing everything it is handed.
+    /// </summary>
+    [Fact]
+    public void Evaluate_SaysNothingExtra_WhenTheDeploymentTheComposeFileDescribesWorks()
+    {
+        var files = BuildCompleteFiles();
+
+        var issues = SingleOriginComposeReadinessEvaluator.Evaluate(
+            Website, Server, files, ScanRoutingTo("web", servesAPort: true));
+
+        Assert.True(SingleOriginComposeReadinessEvaluator.IsReady(issues));
+    }
+
+    /// <summary>
+    /// No scan at all is not the same as a scan that found nothing wrong: the file checks still
+    /// stand on their own, and nothing structural is claimed either way.
+    /// </summary>
+    [Fact]
+    public void Evaluate_WithoutAScan_JudgesTheFilesAlone()
+    {
+        var issues = SingleOriginComposeReadinessEvaluator.Evaluate(Website, Server, BuildCompleteFiles());
+
+        Assert.True(SingleOriginComposeReadinessEvaluator.IsReady(issues));
+        Assert.DoesNotContain(issues, issue =>
+            issue.Reason.Contains("nowhere to send", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// A repository that already has a compose file is not one DeployAI is generating files for,
+    /// so "this path holds no file" is not a finding about it — the compose file says where each
+    /// service's Dockerfile is, and it is often not where the guess looks.
+    ///
+    /// reel-hub is both halves of that at once: its api builds from the repository root with
+    /// <c>dockerfile: ReelHub.Server/Dockerfile</c>, and its web renders <c>nginx.conf.template</c>
+    /// with envsubst at container start rather than shipping an <c>nginx.conf</c>. It has been
+    /// serving for weeks, and the path rules refused it twice over.
+    /// </summary>
+    [Fact]
+    public void Evaluate_DoesNotDemandFilesAtGuessedPaths_WhenTheRepositoryAlreadyHasAComposeFile()
+    {
+        var files = BuildCompleteFiles();
+        files.Remove("src/api/Dockerfile");   // named by compose's `dockerfile:` key instead
+        files.Remove("client/nginx.conf");    // rendered from a template at container start
+
+        var issues = SingleOriginComposeReadinessEvaluator.Evaluate(
+            Website, Server, files, ScanRoutingTo("web", servesAPort: true));
+
+        Assert.True(
+            SingleOriginComposeReadinessEvaluator.IsReady(issues),
+            "Refused a working compose deployment for files at guessed paths:\n  " + string.Join(
+                "\n  ",
+                issues.Where(i => i.Severity == DeploymentFileSeverity.Blocking)
+                      .Select(i => $"{i.Path}: {i.Reason}")));
+    }
+
+    /// <summary>
+    /// Dropping the presence checks must not drop the content ones. A web Dockerfile that exists
+    /// and was written for a standalone site — nginx on its own port, its config inlined, no /api
+    /// proxy — is the Mirqab incident, and it is still wrong when a compose file is present.
+    /// </summary>
+    [Fact]
+    public void Evaluate_StillRefusesAWebImageThatCannotServeTheDeployment_WhenAComposeFileExists()
+    {
+        var files = BuildCompleteFiles();
+        files["client/Dockerfile"] = StandaloneWebsiteDockerfile;
+
+        var issues = SingleOriginComposeReadinessEvaluator.Evaluate(
+            Website, Server, files, ScanRoutingTo("web", servesAPort: true));
+
+        Assert.False(SingleOriginComposeReadinessEvaluator.IsReady(issues));
+    }
+
+    /// <summary>
+    /// With no compose file, the path checks are what tell the generator which files to write, so
+    /// they must keep blocking — that is the setup flow.
+    /// </summary>
+    [Fact]
+    public void Evaluate_StillAsksForTheFilesItWouldGenerate_WhenThereIsNoComposeFileYet()
+    {
+        var files = BuildCompleteFiles();
+        files.Remove("docker-compose.coolify.yml");
+        files.Remove("client/Dockerfile");
+
+        var issues = SingleOriginComposeReadinessEvaluator.Evaluate(Website, Server, files);
+
+        Assert.False(SingleOriginComposeReadinessEvaluator.IsReady(issues));
+        Assert.Contains(issues, issue =>
+            issue.Path == "client/Dockerfile" && issue.Severity == DeploymentFileSeverity.Blocking);
+    }
+
+    private static RepositoryGraphScan ScanRoutingTo(string serviceId, bool servesAPort)
+    {
+        var graph = new DeploymentGraph(
+            [
+                new ServiceNode(
+                    serviceId,
+                    ServiceCapability.StaticSite | ServiceCapability.ReverseProxy,
+                    // ExistingPath: the repository has this one. Content would mean DeployAI could
+                    // write it and has not, which is a different answer and a blocking one.
+                    ServiceSource.FromBuild("client", new DockerfileSpec(null, "Dockerfile", 80)),
+                    Ports: servesAPort ? [80] : [])
+            ],
+            [],
+            [new IngressRule(serviceId)]);
+
+        return new RepositoryGraphScan(
+            graph,
+            "docker-compose.coolify.yml",
+            IsInconclusive: false,
+            UnreadableDirectories: [],
+            Reason: null,
+            Compose: new ComposeFile([], [], IsInconclusive: false, ParseError: null));
     }
 
     private static Dictionary<string, string?> BuildCompleteFiles() => new(StringComparer.OrdinalIgnoreCase)

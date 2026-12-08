@@ -6,7 +6,7 @@
       </div>
       <div>
         <h2 class="plan-card__title">Analyzing your repository…</h2>
-        <p class="plan-card__subtitle">DeployAI is inspecting your code to recommend a setup.</p>
+        <p class="plan-card__subtitle">DeployAt is inspecting your code to recommend a setup.</p>
       </div>
     </div>
   </div>
@@ -110,6 +110,31 @@
     }
 
     <!--
+      With two servers the recommended path used to pick servers[0] — whichever Coolify listed
+      first — and say nothing. Asked for one machine, an app could land on another. One server is
+      not a choice, so the question only appears when there is a real one to make.
+    -->
+    @if (servers.length > 1) {
+      <div class="plan-card__config">
+        <div class="plan-card__config-header">
+          <span class="u-label-caps">Server</span>
+        </div>
+        <label class="plan-card__destination">
+          <select
+            aria-label="Server"
+            [ngModel]="selectedServerId"
+            (ngModelChange)="serverChange.emit($event)">
+            <option value="">Choose…</option>
+            @for (server of servers; track server.id) {
+              <option [value]="server.id">{{ server.name }}</option>
+            }
+          </select>
+        </label>
+        <p class="plan-card__hint">The machine your app runs on. Your Coolify instance has more than one.</p>
+      </div>
+    }
+
+    <!--
       Without a domain, Coolify autogenerates one at the application level — which for a compose
       resource attaches to no service, so the proxy answers 404 and the deployment looks broken
       despite both containers running.
@@ -175,10 +200,21 @@
               <li><code>{{ file.path }}</code> — {{ file.reason }}</li>
             }
           </ul>
-          <p>Use <strong>Manual override</strong> to set up these files, then come back.</p>
+          @if (canSetUpFiles) {
+            <p>DeployAt can write these for you and open a pull request on your repository.</p>
+          } @else {
+            <p>Use <strong>Manual override</strong> to change what gets deployed.</p>
+          }
         </div>
       }
     }
+
+    <!--
+      The setup itself, on the card that refused the deploy. This used to say "use Manual override
+      to set up these files, then come back" — which sends a non-technical user to a screen that
+      reconfigures the plan and never writes a file, for four files DeployAI generates itself.
+    -->
+    <ng-content select="[planSetup]"></ng-content>
 
     <div class="plan-card__actions">
       <app-ui-button variant="secondary" icon="arrow-left" (click)="back.emit()">Back</app-ui-button>

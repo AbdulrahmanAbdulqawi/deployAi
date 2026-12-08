@@ -38,7 +38,7 @@ public sealed partial class RailwayProvider : IProviderApplicationExistence
             {
                 return new ProviderApplicationExistence(
                     ProviderApplicationPresence.Unknown, null, null,
-                    "Railway returned an error when asked about this app, so DeployAI could not check it.");
+                    "Railway returned an error when asked about this app, so DeployAt could not check it.");
             }
 
             if (result.Data is null)
@@ -99,7 +99,7 @@ public sealed partial class RailwayProvider : IProviderApplicationExistence
         {
             return new ProviderApplicationExistence(
                 ProviderApplicationPresence.Unknown, null, null,
-                $"DeployAI could not reach Railway to check this app ({ex.GetType().Name}).");
+                $"DeployAt could not reach Railway to check this app ({ex.GetType().Name}).");
         }
     }
 }

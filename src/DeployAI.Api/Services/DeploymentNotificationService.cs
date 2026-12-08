@@ -77,7 +77,7 @@ public sealed class DeploymentNotificationService : IDeploymentNotificationServi
             _ => deployment.Status
         };
 
-        var subject = $"DeployAI: {deployment.Project.Name} publish {statusLabel}";
+        var subject = $"DeployAt: {deployment.Project.Name} publish {statusLabel}";
         var body =
             $"""
             Your publish for "{deployment.Project.Name}" {statusLabel}.

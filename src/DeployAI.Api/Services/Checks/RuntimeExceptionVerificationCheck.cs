@@ -64,7 +64,7 @@ public sealed class RuntimeExceptionVerificationCheck : IProjectCheckContributor
             if (_runtimeLogsFactory.GetRuntimeLogs(target.ProviderName) is null)
             {
                 checks.Add(Check(checkId, label, VerificationCheckStatus.Skipped, target,
-                    $"{target.ProviderName} does not expose container output, so DeployAI cannot read what this app logs."));
+                    $"{target.ProviderName} does not expose container output, so DeployAt cannot read what this app logs."));
                 continue;
             }
 
@@ -73,7 +73,7 @@ public sealed class RuntimeExceptionVerificationCheck : IProjectCheckContributor
             if (scan.Inconclusive)
             {
                 checks.Add(Check(checkId, label, VerificationCheckStatus.Inconclusive, target,
-                    $"DeployAI could not read this app's output ({scan.Reason ?? "no reason given"})."));
+                    $"DeployAt could not read this app's output ({scan.Reason ?? "no reason given"})."));
                 continue;
             }
 

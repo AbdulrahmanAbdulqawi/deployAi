@@ -83,7 +83,7 @@ public sealed class ProviderExistenceCheck : IProjectCheckContributor
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return Check(checkId, label, VerificationCheckStatus.Inconclusive, target,
-                $"DeployAI could not check this app with {target.ProviderName} ({ex.GetType().Name}).");
+                $"DeployAt could not check this app with {target.ProviderName} ({ex.GetType().Name}).");
         }
 
         return result.Presence switch

@@ -556,10 +556,10 @@ public sealed class DeploymentVerificationService : IDeploymentVerificationServi
 
         if (missingWebsite)
         {
-            return "Connection checks require a public website URL. Redeploy the website or reconnect Vercel so DeployAI can read the live URL.";
+            return "Connection checks require a public website URL. Redeploy the website or reconnect Vercel so DeployAt can read the live URL.";
         }
 
-        return "Connection checks require a public API URL. Redeploy the API or reconnect Railway so DeployAI can read the live service URL.";
+        return "Connection checks require a public API URL. Redeploy the API or reconnect Railway so DeployAt can read the live service URL.";
     }
 
     private static DeployTarget? ResolveWebsiteDeployTarget(Deployment deployment, DeploymentTarget? websiteTarget) =>

@@ -80,7 +80,7 @@ public sealed class ProjectVerificationService : IProjectVerificationService
                     VerificationCheckTargets.Project,
                     contributor.Name,
                     VerificationCheckStatus.Inconclusive,
-                    $"DeployAI could not run the {contributor.Name} checks this time ({ex.GetType().Name})."));
+                    $"DeployAt could not run the {contributor.Name} checks this time ({ex.GetType().Name})."));
             }
         }
 

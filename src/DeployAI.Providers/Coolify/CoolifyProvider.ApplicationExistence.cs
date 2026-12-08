@@ -43,7 +43,7 @@ public sealed partial class CoolifyProvider : IProviderApplicationExistence
             // absent would tell a user their app had been deleted every time their network hiccuped.
             return new ProviderApplicationExistence(
                 ProviderApplicationPresence.Unknown, null, null,
-                $"DeployAI could not reach Coolify to check this app ({ex.GetType().Name}).");
+                $"DeployAt could not reach Coolify to check this app ({ex.GetType().Name}).");
         }
 
         if (response.StatusCode == HttpStatusCode.NotFound)
@@ -57,7 +57,7 @@ public sealed partial class CoolifyProvider : IProviderApplicationExistence
         {
             return new ProviderApplicationExistence(
                 ProviderApplicationPresence.Unknown, null, null,
-                "This Coolify connection is no longer authorised, so DeployAI could not check this app.");
+                "This Coolify connection is no longer authorised, so DeployAt could not check this app.");
         }
 
         if (!response.IsSuccessStatusCode)

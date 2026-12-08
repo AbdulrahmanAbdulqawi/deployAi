@@ -151,7 +151,7 @@ public sealed class ProviderConnectionCheck : IProjectCheckContributor
             false => Check(checkId, label, VerificationCheckStatus.Failed, target,
                 $"{target.ProviderName} rejected this connection. Reconnect it in settings.", "reconnect"),
             _ => Check(checkId, label, VerificationCheckStatus.Inconclusive, target,
-                $"DeployAI could not reach {target.ProviderName} to check this connection.")
+                $"DeployAt could not reach {target.ProviderName} to check this connection.")
         };
     }
 
