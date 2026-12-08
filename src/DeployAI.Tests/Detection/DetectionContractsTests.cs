@@ -60,6 +60,19 @@ public class DetectionContractsTests
         Assert.Equal("", RepositoryPath.FileName(""));
     }
 
+    [Fact]
+    public void RelativeTo_IsSegmentAware_AndRefusesAPathOutsideTheDirectory()
+    {
+        // D7: the publish path is the project file below the working directory, never a folder-name guess.
+        Assert.Equal("src/Api/Api.csproj", RepositoryPath.RelativeTo("src/Api/Api.csproj", ""));
+        Assert.Equal("Api/Api.csproj", RepositoryPath.RelativeTo("src/Api/Api.csproj", "src"));
+        Assert.Equal("Api.csproj", RepositoryPath.RelativeTo("/src/Api/Api.csproj", "src/Api/"));
+        Assert.Equal("", RepositoryPath.RelativeTo("src/Api", "src/Api"));
+        Assert.Null(RepositoryPath.RelativeTo("srcx/Api.csproj", "src"));
+        Assert.Null(RepositoryPath.RelativeTo("src/Api.csproj", "tests"));
+        Assert.Null(RepositoryPath.RelativeTo("src/../x", ""));
+    }
+
     // ---- PathIndex ------------------------------------------------------------------------------
 
     [Fact]

@@ -93,6 +93,20 @@ public static class RepositoryPath
             : p.Length > dir.Length && p[dir.Length] == '/' && p.StartsWith(dir, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// <paramref name="path"/> as seen from <paramref name="directory"/>: the empty string when they are
+    /// the same, <c>null</c> when <paramref name="path"/> is not under <paramref name="directory"/> or
+    /// either side does not normalise. Never produces a <c>..</c> segment.
+    /// </summary>
+    public static string? RelativeTo(string? path, string? directory)
+    {
+        var p = Normalize(path);
+        var dir = Normalize(directory);
+        if (p is null || dir is null || !IsUnder(p, dir))
+            return null;
+        return dir.Length == 0 ? p : p.Length == dir.Length ? Root : p[(dir.Length + 1)..];
+    }
+
     /// <summary>The last segment of <paramref name="path"/>; the empty string for the root.</summary>
     public static string FileName(string path)
     {
