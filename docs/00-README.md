@@ -25,6 +25,7 @@ The core design goal is **extensibility**: adding a new hosting provider should 
 | `10-redesign-intelligent-entry-point.md` | Reframes the product from a provider picker into a system that decides where code runs |
 | `11-frontend-design-plan.md` | Angular 18 frontend blueprint: architecture, components, state, styling, routing |
 | `12-repository-scanning.md` | **Done.** One resolver for "where does this app live in the repo", replacing seven independent guesses |
+| `13-hosting-parity-plan.md` | How Vercel/Railway/Render host apps, what Coolify already offers, and the phased plan to deploy any kind of app on our own Coolify + Hetzner |
 | `gaps/README.md` | Index of `CLAUDE.md`'s Known Gaps — full narrative per gap, one doc per theme |
 | `DEPLOYMENT.md` | Split-origin (Vercel + Railway) frontend/backend env-var wiring |
 | `coolify-smoke-test.md` | Manual smoke-test checklist for validating against a real Coolify instance |

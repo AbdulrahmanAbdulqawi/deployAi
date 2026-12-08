@@ -442,6 +442,14 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - A read-only provider token validates green and says CONNECTED — validation only authenticates,
   it never proves the writes the credential exists to perform. Cost one failed deploy on 2026-09-22.
 
+### Hosting parity — [docs/13-hosting-parity-plan.md](docs/13-hosting-parity-plan.md)
+- The server Dockerfile provisioner overwrites a user's own Dockerfile on every Coolify deploy of a
+  .NET server — it upserts whenever content differs and never checks who wrote the file.
+- Coolify always builds HEAD of the branch chosen at creation: deploys send no commit, `git_branch`
+  is never patched, so "deploy this branch" and restore-to-a-previous-deploy do not do what they say.
+- No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
+  non-.NET stacks; PHP/Ruby/Java/Elixir are not detected at all. The plan's §3.2 matrix tracks each.
+
 ### Process — [docs/gaps/process.md](docs/gaps/process.md)
 - ~~Generated commit messages were generic~~ — closed; the real cause was silently-failing no-op detection.
 - `README.md` and `docs/00-README.md` describe a Vercel+Railway product still in "planning phase"; nothing keeps them honest as the code moves.
