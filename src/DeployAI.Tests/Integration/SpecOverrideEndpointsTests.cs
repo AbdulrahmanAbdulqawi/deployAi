@@ -1,0 +1,222 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Net.Http.Json;
+using System.Text.Json;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Detection;
+using DeployAI.Data;
+using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.Auth;
+using DeployAI.Tests.Detection;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace DeployAI.Tests.Integration;
+
+/// <summary>
+/// <c>/api/projects/{id}/spec-overrides</c> through the real controller, binding, authentication and
+/// database, with only detection faked (plan item 1.24).
+/// </summary>
+/// <remarks>
+/// The settings save that replaced a target's config wholesale was a wiring bug — the request shape
+/// was wrong, not the logic behind it — so the per-field endpoints are exercised over HTTP.
+/// </remarks>
+public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplicationFactory>
+{
+    private readonly WebApplicationFactory<Program> _app;
+
+    public SpecOverrideEndpointsTests(DeployAIWebApplicationFactory factory)
+    {
+        _app = factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IDetectionService>();
+            services.AddScoped<IDetectionService, FakeDetection>();
+        }));
+    }
+
+    [Fact]
+    public async Task Put_ThenGet_RoundTripsTheChoice_WithItsFingerprint()
+    {
+        var (client, projectId, userId) = await SeedAsync();
+
+        var put = await client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
+            new { unitPath = "api", field = "port", value = "8080" });
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+
+        var get = await client.GetAsync($"/api/projects/{projectId}/spec-overrides?ref=main");
+        Assert.Equal(HttpStatusCode.OK, get.StatusCode);
+        using var body = JsonDocument.Parse(await get.Content.ReadAsStringAsync());
+        var item = Assert.Single(body.RootElement.GetProperty("overrides").EnumerateArray());
+        Assert.Equal("api", item.GetProperty("unitPath").GetString());
+        Assert.Equal("port", item.GetProperty("field").GetString());
+        Assert.Equal("8080", item.GetProperty("value").GetString());
+        Assert.Equal(userId.ToString(), item.GetProperty("setBy").GetString());
+        Assert.False(item.GetProperty("repositoryChangedSinceChosen").GetBoolean());
+        Assert.True(item.GetProperty("stillApplies").GetBoolean());
+        Assert.Equal("UserSet", item.GetProperty("status").GetString());
+
+        using var scope = _app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+        var row = await db.SpecOverrides.AsNoTracking().SingleAsync(o => o.ProjectId == projectId);
+        Assert.Equal(EvidenceFingerprint.Compute(FakeDetection.Raw.Deployables[0].Run.Port.Evidence), row.EvidenceFingerprint);
+    }
+
+    [Fact]
+    public async Task AnotherUsersProject_IsNotFound_ForEveryVerb()
+    {
+        var (_, projectId, _) = await SeedAsync();
+        var (otherClient, _, _) = await SeedAsync();
+
+        var get = await otherClient.GetAsync($"/api/projects/{projectId}/spec-overrides");
+        var put = await otherClient.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
+            new { unitPath = "api", field = "port", value = "8080" });
+        var delete = await otherClient.DeleteAsync($"/api/projects/{projectId}/spec-overrides?unitPath=api&field=port");
+
+        Assert.Equal(HttpStatusCode.NotFound, get.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, put.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, delete.StatusCode);
+        using var scope = _app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+        Assert.False(await db.SpecOverrides.AnyAsync(o => o.ProjectId == projectId));
+    }
+
+    [Fact]
+    public async Task Delete_RemovesTheChoice()
+    {
+        var (client, projectId, _) = await SeedAsync();
+        var put = await client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
+            new { unitPath = "api", field = "port", value = "8080" });
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+
+        var delete = await client.DeleteAsync($"/api/projects/{projectId}/spec-overrides?unitPath=api&field=port");
+        Assert.Equal(HttpStatusCode.NoContent, delete.StatusCode);
+
+        var again = await client.DeleteAsync($"/api/projects/{projectId}/spec-overrides?unitPath=api&field=port");
+        Assert.Equal(HttpStatusCode.NotFound, again.StatusCode);
+        using var body = JsonDocument.Parse(await (await client.GetAsync($"/api/projects/{projectId}/spec-overrides")).Content.ReadAsStringAsync());
+        Assert.Empty(body.RootElement.GetProperty("overrides").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task PuttingASolution_IsABadRequest_ThatSaysItIsNotSupportedYet()
+    {
+        var (client, projectId, _) = await SeedAsync();
+
+        var put = await client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
+            new { unitPath = "api", field = "solution", value = "App.sln" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, put.StatusCode);
+        using var body = JsonDocument.Parse(await put.Content.ReadAsStringAsync());
+        Assert.Equal("invalid_override", body.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.Contains("not supported yet", body.RootElement.GetProperty("error").GetProperty("message").GetString());
+    }
+
+    [Fact]
+    public async Task PuttingForAUnitDetectionDoesNotKnow_IsNotFound()
+    {
+        var (client, projectId, _) = await SeedAsync();
+
+        var put = await client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
+            new { unitPath = "nowhere", field = "port", value = "8080" });
+
+        Assert.Equal(HttpStatusCode.NotFound, put.StatusCode);
+        using var body = JsonDocument.Parse(await put.Content.ReadAsStringAsync());
+        Assert.Equal("unit_not_found", body.RootElement.GetProperty("error").GetProperty("code").GetString());
+    }
+
+    private async Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync()
+    {
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        using (var scope = _app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+            db.Users.Add(new User
+            {
+                Id = userId,
+                GitHubId = Random.Shared.NextInt64(1, long.MaxValue),
+                GitHubLogin = $"user-{userId:N}",
+                GitHubTokenEncrypted = [1, 2, 3],
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow
+            });
+            db.Projects.Add(new Project
+            {
+                Id = projectId,
+                UserId = userId,
+                Name = "Shop",
+                GitHubRepoFullName = "acme/shop",
+                DefaultBranch = "main",
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        string accessToken;
+        using (var scope = _app.Services.CreateScope())
+        {
+            accessToken = scope.ServiceProvider.GetRequiredService<IJwtTokenService>()
+                .CreateTokenPair(userId, $"user-{userId:N}").AccessToken;
+        }
+
+        var client = _app.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        return (client, projectId, userId);
+    }
+
+    /// <summary>
+    /// Behaves as <see cref="DetectionService"/> does for one fixed repository: the raw result with the
+    /// project's stored overrides applied on the way out.
+    /// </summary>
+    private sealed class FakeDetection(DeployAIDbContext db) : IDetectionService
+    {
+        private static Evidence Ev(string path, string fact) => new(path, fact, "test", EvidenceTiers.OwnManifest);
+
+        public static DetectionResult Raw { get; } = new(
+            SnapshotFixture.DefaultSha,
+            PipelineVersion: 1,
+            Workspaces: [],
+            Units: [new Unit("api", "api", Ecosystem.Node, "api/package.json", null, UnitKind.Application, [], false, true)],
+            Deployables:
+            [
+                new DeployableUnit(
+                    "api",
+                    UnitRole.Server,
+                    DetectedValue<string>.Detected("express", 0.9, Ev("api/package.json", "depends on express@4")),
+                    DetectedValue<string>.Defaulted("20", "no engines field"),
+                    new DetectedBuild(
+                        DetectedValue<Builder>.Detected(Builder.Static, 0.9, Ev("api/package.json", "node")),
+                        DetectedValue<string>.Detected("api", 0.8, Ev("api/package.json", "app root")),
+                        DetectedValue<string>.Detected("api", 0.8, Ev("api/package.json", "app root")),
+                        DetectedValue<string>.Detected("npm ci", 0.8, Ev("api/package-lock.json", "npm lockfile")),
+                        DetectedValue<string>.Detected("npm run build", 0.8, Ev("api/package.json", "scripts.build")),
+                        DetectedValue<string>.NotApplicable("a server has no static output"),
+                        DetectedValue<string>.NotApplicable("no Dockerfile")),
+                    new DetectedRun(
+                        DetectedValue<string>.Detected("node server.js", 0.8, Ev("api/package.json", "scripts.start")),
+                        DetectedValue<int>.Detected(3000, 0.8, Ev("api/server.js", "listen(3000)")),
+                        DetectedValue<string>.Defaulted("/", "no health route found")),
+                    0.9),
+            ],
+            Ambiguities: [],
+            OverridesApplied: [],
+            IsInconclusive: false,
+            InconclusiveReasons: []);
+
+        public async Task<ProjectDetection> DetectAsync(Project project, string gitRef, CancellationToken ct)
+        {
+            var overrides = await db.SpecOverrides.AsNoTracking()
+                .Where(o => o.ProjectId == project.Id)
+                .Select(o => new SpecOverride(o.UnitPath, o.Field, o.Value, o.EvidenceFingerprint, o.SetBy, o.SetAt))
+                .ToListAsync(ct);
+            return new ProjectDetection(null, DetectionOverrides.Apply(Raw, overrides), null);
+        }
+
+        public Task<TargetDetection> DetectForTargetAsync(Project project, DeployTarget target, string gitRef, CancellationToken ct) =>
+            throw new NotSupportedException("The spec-override endpoints detect per project, not per target.");
+    }
+}

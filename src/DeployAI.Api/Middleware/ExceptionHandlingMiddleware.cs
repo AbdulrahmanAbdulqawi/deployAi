@@ -32,6 +32,10 @@ public sealed class ExceptionHandlingMiddleware
                     => (int)HttpStatusCode.NotFound,
                 "provider_token_invalid" or "invalid_credential" => (int)HttpStatusCode.BadRequest,
                 "credential_in_use" => (int)HttpStatusCode.Conflict,
+                // Spec overrides (plan item 1.24). A choice the repository could not be read for is
+                // not the caller's mistake; it is refused because its fingerprint would be of nothing.
+                "unit_not_found" or "override_not_found" => (int)HttpStatusCode.NotFound,
+                "detection_unavailable" => (int)HttpStatusCode.Conflict,
                 // Neither of these says the caller did anything wrong, and the default 400 claims
                 // they did. A rate-limit answered as 400 also invites an immediate retry straight
                 // back into a longer lockout. Shared across every DNS and registrar provider so a

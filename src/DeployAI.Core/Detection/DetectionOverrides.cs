@@ -96,6 +96,103 @@ public static class DetectionOverrides
         };
     }
 
+    /// <summary>
+    /// The evidence <see cref="Apply"/> compares an override of <paramref name="field"/> against: the
+    /// evidence of exactly the <see cref="DetectedValue{T}"/> it hands
+    /// <see cref="OverrideApplication.Apply{T}"/> for that field. Its
+    /// <see cref="EvidenceFingerprint"/> is what is stored when the user chooses.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="SpecOverrideFields.Role"/> and <see cref="SpecOverrideFields.Deploy"/> carry no evidence
+    /// of their own on a <see cref="DeployableUnit"/>, so they rest on none, and
+    /// <see cref="SpecOverrideFields.Solution"/> is not applied yet. One map, used at set time and at
+    /// apply time: two would drift, and every choice would read "your repository changed" forever.
+    /// </remarks>
+    /// <exception cref="ArgumentException"><paramref name="field"/> is not a <see cref="SpecOverrideFields"/> field.</exception>
+    public static IReadOnlyList<Evidence> EvidenceFor(DeployableUnit unit, string field) => FieldState(unit, field).Evidence;
+
+    /// <summary>
+    /// What <paramref name="unit"/> says about <paramref name="field"/>: its evidence (see
+    /// <see cref="EvidenceFor"/>) and, for a field that is a <see cref="DetectedValue{T}"/>, its status
+    /// and <see cref="DetectedValue{T}.RepositoryChangedSinceChosen"/>. Both are <c>null</c> for role
+    /// and deploy, which are not detected values.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="field"/> is not a <see cref="SpecOverrideFields"/> field.</exception>
+    public static DetectedFieldState FieldState(DeployableUnit unit, string field)
+    {
+        ArgumentNullException.ThrowIfNull(unit);
+        return field switch
+        {
+            SpecOverrideFields.Port => Of(unit.Run.Port),
+            SpecOverrideFields.Framework => Of(unit.Framework),
+            SpecOverrideFields.BuildContext => Of(unit.Build.BuildContext),
+            SpecOverrideFields.WorkingDirectory => Of(unit.Build.WorkingDirectory),
+            SpecOverrideFields.InstallCommand => Of(unit.Build.InstallCommand),
+            SpecOverrideFields.BuildCommand => Of(unit.Build.BuildCommand),
+            SpecOverrideFields.OutputDirectory => Of(unit.Build.OutputDirectory),
+            SpecOverrideFields.DockerfilePath => Of(unit.Build.DockerfilePath),
+            SpecOverrideFields.StartCommand => Of(unit.Run.StartCommand),
+            SpecOverrideFields.HealthPath => Of(unit.Run.HealthPath),
+            SpecOverrideFields.Role or SpecOverrideFields.Deploy or SpecOverrideFields.Solution =>
+                new DetectedFieldState(Array.Empty<Evidence>(), null, null),
+            _ => throw new ArgumentException($"'{field}' is not a field a choice can be made for.", nameof(field)),
+        };
+    }
+
+    private static DetectedFieldState Of<T>(DetectedValue<T> value) =>
+        new(value.Evidence ?? Array.Empty<Evidence>(), value.Status, value.RepositoryChangedSinceChosen);
+
+    /// <summary>
+    /// Whether <paramref name="value"/> is a choice <see cref="Apply"/> would apply to
+    /// <paramref name="field"/>, through the same parsers; <paramref name="error"/> says why not, in
+    /// words a user can read. Refusing it when the user chooses beats storing it and turning it into a
+    /// question on the next deploy.
+    /// </summary>
+    public static bool TryValidate(string field, string value, out string? error)
+    {
+        if (field is null || IndexOf(SpecOverrideFields.All, field) < 0)
+        {
+            error = $"'{field}' is not a setting a choice can be made for; it is one of {string.Join(", ", SpecOverrideFields.All)}.";
+            return false;
+        }
+
+        if (field == SpecOverrideFields.Solution)
+        {
+            error = "Choosing a solution is not supported yet: applying it means re-mapping the .NET projects into units, "
+                    + "which lands in a later change.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            error = $"Choose a value for {field}. To go back to what DeployAI detects, remove the choice instead.";
+            return false;
+        }
+
+        try
+        {
+            _ = field switch
+            {
+                SpecOverrideFields.Port => (object)ParsePort(value),
+                SpecOverrideFields.Role => ParseRole(value),
+                SpecOverrideFields.Deploy => ParseDeploy(value),
+                _ => ParseString(value),
+            };
+        }
+        catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException)
+        {
+            error = $"'{value}' cannot be used for {field}: {FirstLine(ex.Message)}.";
+            return false;
+        }
+
+        error = null;
+        return true;
+    }
+
+    /// <summary>The parser's own words, without the " (Parameter 'value')" and "Actual value was" tails.</summary>
+    private static string FirstLine(string message) =>
+        message.Split('\n', 2)[0].Split(" (Parameter", 2)[0].Trim().TrimEnd('.');
+
     private static readonly IReadOnlySet<string> NoChoices = new HashSet<string>(StringComparer.Ordinal);
 
     /// <summary>
@@ -331,7 +428,10 @@ public static class DetectionOverrides
 
         private void ApplyDeploy(SpecOverride ov, string unit, int index, DeployableUnit current)
         {
-            var proposed = DetectedValue<bool>.Defaulted(true, "detection proposed this unit as a deployable");
+            // Compared against EvidenceFor, the same evidence the choice was fingerprinted against when
+            // it was stored, so the two cannot drift.
+            var proposed = DetectedValue<bool>.Defaulted(
+                true, "detection proposed this unit as a deployable", EvidenceFor(current, SpecOverrideFields.Deploy).ToArray());
             var choice = OverrideApplication.Apply(proposed, ov, ParseDeploy);
             if (choice.Status != DetectionStatus.UserSet)
             {
@@ -358,9 +458,11 @@ public static class DetectionOverrides
 
         private void ApplyRole(SpecOverride ov, string unit, int index, DeployableUnit current)
         {
-            // Role carries no evidence of its own on a DeployableUnit, so there is no fingerprint to
-            // compare; OverrideApplication is used for its parse-failure handling.
-            var detected = DetectedValue<UnitRole>.Defaulted(current.Role, "the role detection assigned");
+            // Role carries no evidence of its own on a DeployableUnit, so EvidenceFor gives none and
+            // OverrideApplication is used for its parse-failure handling. Read through EvidenceFor all
+            // the same: it is what the choice was fingerprinted against when it was stored.
+            var detected = DetectedValue<UnitRole>.Defaulted(
+                current.Role, "the role detection assigned", EvidenceFor(current, SpecOverrideFields.Role).ToArray());
             var choice = OverrideApplication.Apply(detected, ov, ParseRole);
             if (choice.Status != DetectionStatus.UserSet)
             {
@@ -410,3 +512,12 @@ public static class DetectionOverrides
             || (a.Candidates ?? []).Any(c => string.Equals(PathKey(c), unit, StringComparison.Ordinal));
     }
 }
+
+/// <summary>What a deployable says about one <see cref="SpecOverrideFields"/> field.</summary>
+/// <param name="Evidence">The facts the field rests on; empty for role and deploy.</param>
+/// <param name="Status">How the value was reached; <c>null</c> for a field that is not a detected value.</param>
+/// <param name="RepositoryChangedSinceChosen">
+/// For a user-set detected value, whether its evidence moved since the choice; <c>null</c> for a field
+/// that is not a detected value.
+/// </param>
+public sealed record DetectedFieldState(IReadOnlyList<Evidence> Evidence, DetectionStatus? Status, bool? RepositoryChangedSinceChosen);

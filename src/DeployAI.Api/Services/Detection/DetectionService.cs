@@ -15,7 +15,13 @@ namespace DeployAI.Api.Services.Detection;
 /// not be read.
 /// </param>
 /// <param name="FailureReason">Why there is no result, in words a user can read.</param>
-public sealed record ProjectDetection(RepositorySnapshot? Snapshot, DetectionResult? Result, string? FailureReason);
+/// <param name="RawResult">
+/// The same detection before the project's overrides were applied — what the repository says on its own.
+/// A choice's fingerprint is taken from this, so a unit the user chose not to deploy still has the
+/// evidence it would deploy from. <c>null</c> when there is no result, or from a caller that never had one.
+/// </param>
+public sealed record ProjectDetection(
+    RepositorySnapshot? Snapshot, DetectionResult? Result, string? FailureReason, DetectionResult? RawResult = null);
 
 /// <summary>A project's detection at one ref, narrowed to the unit one deploy target deploys.</summary>
 /// <param name="Snapshot">The repository at the ref, or <c>null</c> when it could not be read.</param>
@@ -162,7 +168,7 @@ public sealed class DetectionService : IDetectionService
             .ToListAsync(ct);
 
         var raw = await RawResultAsync(owner, repo, snapshot, ct);
-        return new ProjectDetection(snapshot, DetectionOverrides.Apply(raw, overrides), null);
+        return new ProjectDetection(snapshot, DetectionOverrides.Apply(raw, overrides), null, raw);
     }
 
     /// <summary>The override-free result for the snapshot's commit, from the cache or detected and cached.</summary>

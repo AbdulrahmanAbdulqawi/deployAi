@@ -126,6 +126,12 @@ public class DetectionServiceTests : IAsyncLifetime
         Assert.Equal(SpecOverrideFields.Port, applied.Field);
         Assert.Equal(8080, detection.Result.Deployables.Single(d => d.AppRoot == "web").Run.Port.Value);
 
+        // The raw result travels alongside, untouched: a choice is fingerprinted against what the
+        // repository says, not against what the project's other choices made of it.
+        Assert.NotNull(detection.RawResult);
+        Assert.Empty(detection.RawResult!.OverridesApplied);
+        Assert.Equal(3000, detection.RawResult.Deployables.Single(d => d.AppRoot == "web").Run.Port.Value);
+
         var stored = await Store().FindDetectionAsync("acme", "shop", Sha, _pipeline.Version, CancellationToken.None);
         Assert.NotNull(stored);
         Assert.Empty(stored!.OverridesApplied);

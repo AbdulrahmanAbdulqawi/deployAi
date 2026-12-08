@@ -470,4 +470,142 @@ public class DetectionOverridesTests
 
         Assert.Throws<ArgumentException>(() => DetectionOverrides.Apply(shaped, []));
     }
+
+    // ---- set-time fingerprint (plan item 1.24) ----------------------------------------------
+
+    /// <summary>
+    /// A deployable whose every field rests on its own evidence, so a field mapped to the wrong
+    /// <see cref="DetectedValue{T}"/> gives a different fingerprint rather than an equal one by accident.
+    /// </summary>
+    private static DeployableUnit DistinctDeployable(string appRoot)
+    {
+        DetectedValue<string> S(string field, string value) =>
+            DetectedValue<string>.Detected(value, 0.8, Ev(appRoot + "/" + field, field + " evidence"));
+        return new DeployableUnit(
+            appRoot,
+            UnitRole.Server,
+            S(SpecOverrideFields.Framework, "express"),
+            DetectedValue<string>.Defaulted("20", "no engines field"),
+            new DetectedBuild(
+                DetectedValue<Builder>.Detected(Builder.Static, 0.9, Ev(appRoot + "/builder", "builder evidence")),
+                S(SpecOverrideFields.BuildContext, appRoot),
+                S(SpecOverrideFields.WorkingDirectory, appRoot),
+                S(SpecOverrideFields.InstallCommand, "npm ci"),
+                S(SpecOverrideFields.BuildCommand, "npm run build"),
+                S(SpecOverrideFields.OutputDirectory, appRoot + "/dist"),
+                S(SpecOverrideFields.DockerfilePath, appRoot + "/Dockerfile")),
+            new DetectedRun(
+                S(SpecOverrideFields.StartCommand, "node server.js"),
+                DetectedValue<int>.Detected(3000, 0.8, Ev(appRoot + "/" + SpecOverrideFields.Port, "port evidence")),
+                S(SpecOverrideFields.HealthPath, "/health")),
+            0.6);
+    }
+
+    private static DetectionResult DistinctRaw() => Raw() with
+    {
+        Deployables = [Deployable("web"), DistinctDeployable("api")],
+        Ambiguities = [],
+    };
+
+    public static TheoryData<string, string> SettableFields() => new()
+    {
+        { SpecOverrideFields.Framework, "fastify" },
+        { SpecOverrideFields.BuildContext, "." },
+        { SpecOverrideFields.WorkingDirectory, "api/src" },
+        { SpecOverrideFields.InstallCommand, "pnpm install" },
+        { SpecOverrideFields.BuildCommand, "pnpm build" },
+        { SpecOverrideFields.OutputDirectory, "api/out" },
+        { SpecOverrideFields.DockerfilePath, "api/Dockerfile.prod" },
+        { SpecOverrideFields.StartCommand, "node dist/main.js" },
+        { SpecOverrideFields.Port, "8080" },
+        { SpecOverrideFields.HealthPath, "/healthz" },
+        { SpecOverrideFields.Role, "worker" },
+        { SpecOverrideFields.Deploy, "true" },
+    };
+
+    [Theory]
+    [MemberData(nameof(SettableFields))]
+    public void TheFingerprintStoredAtSetTime_IsTheOneApplyCompares(string field, string value)
+    {
+        // The service fingerprints EvidenceFor(the deployable, field) when the user chooses; Apply
+        // compares against the DetectedValue it hands OverrideApplication. Two separate field-to-value
+        // maps would drift, and every choice would then read "your repository changed" forever.
+        var raw = DistinctRaw();
+        var fingerprint = EvidenceFingerprint.Compute(DetectionOverrides.EvidenceFor(Unit(raw, "api"), field));
+        var ov = Ov("api", field, value, fingerprint);
+
+        var applied = DetectionOverrides.Apply(raw, [ov]);
+
+        Assert.Equal([ov], applied.OverridesApplied);
+        var api = Unit(applied, "api");
+        var state = DetectionOverrides.FieldState(api, field);
+        if (field is not (SpecOverrideFields.Role or SpecOverrideFields.Deploy))
+        {
+            Assert.False(state.RepositoryChangedSinceChosen);
+            Assert.Equal(DetectionStatus.UserSet, state.Status);
+        }
+
+        // The list reads the applied result, the set reads detection: both must see the same evidence.
+        Assert.Equal(fingerprint, EvidenceFingerprint.Compute(DetectionOverrides.EvidenceFor(api, field)));
+    }
+
+    [Theory]
+    [MemberData(nameof(SettableFields))]
+    public void EvidenceFor_IsTheEvidenceOfTheFieldItNames(string field, string value)
+    {
+        _ = value;
+        var evidence = DetectionOverrides.EvidenceFor(DistinctDeployable("api"), field);
+
+        if (field is SpecOverrideFields.Role or SpecOverrideFields.Deploy)
+            // Neither carries evidence of its own on a DeployableUnit; ApplyRole and ApplyDeploy
+            // compare against exactly this, through EvidenceFor.
+            Assert.Empty(evidence);
+        else
+            Assert.Equal(new[] { "api/" + field }, evidence.Select(e => e.Path).ToArray());
+    }
+
+    [Fact]
+    public void AFingerprintFromOtherEvidence_IsFlaggedThroughFieldState()
+    {
+        var raw = DistinctRaw();
+        var stale = EvidenceFingerprint.Compute([Ev("api/port", "listen(4000)")]);
+
+        var applied = DetectionOverrides.Apply(raw, [Ov("api", SpecOverrideFields.Port, "8080", stale)]);
+
+        var state = DetectionOverrides.FieldState(Unit(applied, "api"), SpecOverrideFields.Port);
+        Assert.True(state.RepositoryChangedSinceChosen);
+        Assert.Equal(DetectionStatus.UserSet, state.Status);
+    }
+
+    [Theory]
+    [InlineData(SpecOverrideFields.Port, "8080", true)]
+    [InlineData(SpecOverrideFields.Port, "0", false)]
+    [InlineData(SpecOverrideFields.Port, "65536", false)]
+    [InlineData(SpecOverrideFields.Port, "http", false)]
+    [InlineData(SpecOverrideFields.Role, "server", true)]
+    [InlineData(SpecOverrideFields.Role, "Website", true)]
+    [InlineData(SpecOverrideFields.Role, "1", false)]
+    [InlineData(SpecOverrideFields.Role, "database", false)]
+    [InlineData(SpecOverrideFields.Deploy, "false", true)]
+    [InlineData(SpecOverrideFields.Deploy, "yes", false)]
+    [InlineData(SpecOverrideFields.StartCommand, "node server.js", true)]
+    [InlineData("colour", "blue", false)]
+    [InlineData(SpecOverrideFields.Solution, "App.sln", false)]
+    public void TryValidate_UsesTheParsersApplyUses(string field, string value, bool valid)
+    {
+        var ok = DetectionOverrides.TryValidate(field, value, out var error);
+
+        Assert.Equal(valid, ok);
+        if (valid)
+            Assert.Null(error);
+        else
+            Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void TryValidate_SaysASolutionIsNotSupportedYet()
+    {
+        Assert.False(DetectionOverrides.TryValidate(SpecOverrideFields.Solution, "App.sln", out var error));
+        Assert.Contains("not supported yet", error);
+    }
 }

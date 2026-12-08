@@ -50,9 +50,10 @@ public static class EvidenceTiers
 /// <para>
 /// Changing the encoding changes every fingerprint, and a stored override whose fingerprint differs is
 /// reported as "your repository changed since you chose this". That change was free when it was made:
-/// no override rows existed yet, because nothing writes <c>ProjectSpecOverride</c> (no endpoint stores
-/// a user's choice), so it invalidated nothing. Once overrides are stored, a further change to this
-/// encoding needs a migration of the stored fingerprints, which is why a test pins its output.
+/// no override rows existed yet, because nothing wrote <c>ProjectSpecOverride</c> then, so it invalidated
+/// nothing. <c>PUT /api/projects/{id}/spec-overrides</c> (plan item 1.24) now stores them, so a further
+/// change to this encoding needs a migration of the stored fingerprints, which is why a test pins its
+/// output.
 /// </para>
 /// </remarks>
 public static class EvidenceFingerprint
