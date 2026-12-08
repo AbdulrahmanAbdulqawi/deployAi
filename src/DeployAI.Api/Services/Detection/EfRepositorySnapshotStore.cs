@@ -187,6 +187,41 @@ public sealed class EfRepositorySnapshotStore : IRepositorySnapshotStore
         await db.SaveChangesAsync(ct);
     }
 
+    /// <summary>Rows deleted per statement when pruning.</summary>
+    internal const int PruneBatchSize = 500;
+
+    public async Task<int> PruneAsync(DateTimeOffset unusedSince, CancellationToken ct)
+    {
+        // In batches by id rather than one DELETE ... WHERE LastUsedAt < x: the first sweep after
+        // retention shipped meets every row the cache has ever written, and one statement over all of
+        // them would hold its locks for as long as that takes while scans are trying to save.
+        var total = 0;
+        while (true)
+        {
+            await using var db = new DeployAIDbContext(_options);
+            var ids = await db.RepositorySnapshots.AsNoTracking()
+                .Where(r => r.LastUsedAt < unusedSince)
+                .OrderBy(r => r.LastUsedAt)
+                .Select(r => r.Id)
+                .Take(PruneBatchSize)
+                .ToListAsync(ct);
+            if (ids.Count == 0)
+                break;
+
+            total += await db.RepositorySnapshots.Where(r => ids.Contains(r.Id)).ExecuteDeleteAsync(ct);
+            if (ids.Count < PruneBatchSize)
+                break;
+        }
+
+        if (total > 0)
+            _logger.LogInformation(
+                "Pruned {Count} repository snapshot(s) unused since {UnusedSince:O}", total, unusedSince);
+        else
+            _logger.LogDebug("No repository snapshots unused since {UnusedSince:O}", unusedSince);
+
+        return total;
+    }
+
     private static (string RepoFullName, string Sha) Key(string owner, string repo, string commitSha) =>
         ($"{owner}/{repo}".ToLowerInvariant(), commitSha.ToLowerInvariant());
 

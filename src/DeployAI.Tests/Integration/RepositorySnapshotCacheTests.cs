@@ -316,5 +316,8 @@ public class RepositorySnapshotCacheTests : IClassFixture<DeployAIWebApplication
 
         public Task SaveDetectionAsync(string owner, string repo, string commitSha, DetectionResult result, CancellationToken ct) =>
             throw new InvalidOperationException("database unavailable");
+
+        public Task<int> PruneAsync(DateTimeOffset unusedSince, CancellationToken ct) =>
+            throw new InvalidOperationException("database unavailable");
     }
 }

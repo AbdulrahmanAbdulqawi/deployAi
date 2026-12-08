@@ -29,4 +29,12 @@ public interface IRepositorySnapshotStore
     /// overrides on the way out (<see cref="DetectionOverrides.Apply"/>).
     /// </summary>
     Task SaveDetectionAsync(string owner, string repo, string commitSha, DetectionResult result, CancellationToken ct);
+
+    /// <summary>
+    /// Deletes every stored snapshot (and the detection result beside it) whose last use was before
+    /// <paramref name="unusedSince"/>, and returns how many were deleted. A pruned row is only a cache
+    /// miss: the next scan of that commit re-reads the same SHA from GitHub and stores it again, so no
+    /// data is lost, only the requests the cache would have saved.
+    /// </summary>
+    Task<int> PruneAsync(DateTimeOffset unusedSince, CancellationToken ct);
 }

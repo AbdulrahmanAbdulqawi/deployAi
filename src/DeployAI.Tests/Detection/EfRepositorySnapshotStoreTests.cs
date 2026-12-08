@@ -5,6 +5,8 @@ using DeployAI.Data.Entities;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DeployAI.Tests.Detection;
@@ -43,7 +45,36 @@ public class EfRepositorySnapshotStoreTests : IAsyncLifetime
     public async Task DisposeAsync() => await _connection.DisposeAsync();
 
     private DbContextOptions<DeployAIDbContext> Options(params IInterceptor[] interceptors) =>
-        new DbContextOptionsBuilder<DeployAIDbContext>().UseSqlite(_connection).AddInterceptors(interceptors).Options;
+        new DbContextOptionsBuilder<DeployAIDbContext>()
+            .UseSqlite(_connection)
+            .ReplaceService<IModelCustomizer, SqliteDateTimeOffsetCustomizer>()
+            .AddInterceptors(interceptors)
+            .Options;
+
+    /// <summary>
+    /// SQLite has no date type, and EF Core's SQLite provider refuses to translate a comparison or
+    /// ORDER BY on <see cref="DateTimeOffset"/> stored as text, which retention's
+    /// <c>LastUsedAt &lt; cutoff</c> needs. Stored as UTC ticks here it compares as a number; PostgreSQL
+    /// compares <c>timestamptz</c> natively, so production needs no such converter.
+    /// </summary>
+    private sealed class SqliteDateTimeOffsetCustomizer(ModelCustomizerDependencies dependencies)
+        : RelationalModelCustomizer(dependencies)
+    {
+        public override void Customize(ModelBuilder modelBuilder, DbContext context)
+        {
+            base.Customize(modelBuilder, context);
+            foreach (var property in modelBuilder.Model.GetEntityTypes().SelectMany(t => t.GetProperties()))
+            {
+                if (property.ClrType == typeof(DateTimeOffset))
+                    property.SetValueConverter(new ValueConverter<DateTimeOffset, long>(
+                        v => v.UtcTicks, v => new DateTimeOffset(v, TimeSpan.Zero)));
+                else if (property.ClrType == typeof(DateTimeOffset?))
+                    property.SetValueConverter(new ValueConverter<DateTimeOffset?, long?>(
+                        v => v.HasValue ? v.Value.UtcTicks : null,
+                        v => v.HasValue ? new DateTimeOffset(v.Value, TimeSpan.Zero) : null));
+            }
+        }
+    }
 
     private DeployAIDbContext NewContext() => new(Options());
 
@@ -277,6 +308,80 @@ public class EfRepositorySnapshotStoreTests : IAsyncLifetime
         await using var db = NewContext();
         Assert.Equal(0, await db.Projects.CountAsync());
         Assert.Equal(0, await db.DeployTargets.CountAsync());
+    }
+
+    // ---- retention ----------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Prune_DeletesRowsUnusedSinceTheCutoff_KeepsTheRest_AndCountsWhatWent()
+    {
+        await using (var db = NewContext())
+        {
+            db.RepositorySnapshots.AddRange(
+                Aged("acme/stale-1", Now.AddDays(-31)),
+                Aged("acme/stale-2", Now.AddDays(-45)),
+                Aged("acme/recent", Now.AddDays(-29)),
+                Aged("acme/today", Now));
+            await db.SaveChangesAsync();
+        }
+
+        var pruned = await Store().PruneAsync(Now - RepositorySnapshotRetention.Unused, CancellationToken.None);
+
+        Assert.Equal(2, pruned);
+        await using var check = NewContext();
+        var left = await check.RepositorySnapshots.AsNoTracking().Select(r => r.RepoFullName).ToListAsync();
+        Assert.Equal(["acme/recent", "acme/today"], left.OrderBy(r => r, StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task Prune_DeletesEveryStaleRow_AcrossMoreThanOneBatch()
+    {
+        // 1,201 rows is two full batches of 500 and a short one: a loop that stopped after one batch,
+        // or on the first full one, would leave rows behind for the next sweep to find.
+        await using (var db = NewContext())
+        {
+            for (var i = 0; i < 1201; i++)
+                db.RepositorySnapshots.Add(Aged($"acme/stale-{i}", Now.AddDays(-31).AddMinutes(-i)));
+            db.RepositorySnapshots.Add(Aged("acme/kept", Now.AddDays(-1)));
+            await db.SaveChangesAsync();
+        }
+
+        var pruned = await Store().PruneAsync(Now - RepositorySnapshotRetention.Unused, CancellationToken.None);
+
+        Assert.Equal(1201, pruned);
+        await using var check = NewContext();
+        Assert.Equal("acme/kept", (await check.RepositorySnapshots.AsNoTracking().SingleAsync()).RepoFullName);
+    }
+
+    [Fact]
+    public async Task Prune_KeepsASnapshotThatWasReadSinceItWasSaved()
+    {
+        // Retention is by last use, not by age: a commit saved long ago and rolled back to yesterday
+        // is exactly the one the cache is for.
+        _clock.Now = Now.AddDays(-60);
+        await Store().SaveAsync(Sample(), CancellationToken.None);
+        _clock.Now = Now.AddDays(-1);
+        Assert.NotNull(await Store().FindAsync("acme", "shop", Sha, CancellationToken.None));
+        _clock.Now = Now;
+
+        var pruned = await Store().PruneAsync(Now - RepositorySnapshotRetention.Unused, CancellationToken.None);
+
+        Assert.Equal(0, pruned);
+        Assert.NotNull(await Store().FindAsync("acme", "shop", Sha, CancellationToken.None));
+    }
+
+    [Fact]
+    public void Retention_IsThirtyDays()
+    {
+        Assert.Equal(TimeSpan.FromDays(30), RepositorySnapshotRetention.Unused);
+    }
+
+    private RepositorySnapshotRecord Aged(string repo, DateTimeOffset lastUsedAt)
+    {
+        var row = Row(repo, Sha, "{}");
+        row.CreatedAt = lastUsedAt;
+        row.LastUsedAt = lastUsedAt;
+        return row;
     }
 
     private RepositorySnapshotRecord Row(string repo, string sha, string json) => new()
