@@ -18,7 +18,7 @@ before proposing one.
 | `src/DeployAI.Providers` | Provider implementations: Coolify, Railway, Vercel, and Hetzner object storage |
 | `src/DeployAI.Providers.Railway.GraphQL` | Strawberry Shake typed Railway client, generated at build time from committed `Operations/**/*.graphql` + `schema.graphql` |
 | `src/DeployAI.Data` | EF Core entities, `DeployAIDbContext`, migrations |
-| `src/DeployAI.Tests` | xUnit — about 170 test files, 1951 executed tests (2026-12-08) |
+| `src/DeployAI.Tests` | xUnit — about 170 test files, 2203 executed tests (2026-12-08) |
 | `client/` | Angular 18 SPA |
 | `docs/` | Planning docs (`00-README.md` is the index), `gaps/` narratives, the Coolify smoke test, the split-origin playbook |
 | `.claude/skills/` | `diagnose-coolify-deploy`, `verify-deploy`, `curate-project-knowledge` — invoke these rather than re-deriving what they encode |
@@ -450,9 +450,13 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~The server Dockerfile provisioner overwrites a user's own Dockerfile on every Coolify deploy~~ —
   closed (plan 0.1); every generated Dockerfile starts with `GeneratedDockerfile.Marker`, and an
   unmarked one that is not the old generators' output is kept, built from, and named in the deploy log.
-- A server built from the user's own Dockerfile never has that file's `EXPOSE` port pushed to
-  Coolify on deploy (only at creation), and the port reader ignores an `EXPOSE` inherited from an
-  earlier stage — a Dockerfile listening on 80 or 5000 can 502.
+- ~~A server built from the user's own Dockerfile never had its `EXPOSE` port pushed to Coolify on
+  deploy, and the port reader ignored an `EXPOSE` inherited from an earlier stage~~ — closed (plan
+  1.12, 1.15); every Coolify server deploy reads the scan's Dockerfile at the pinned commit and routes
+  to its `EXPOSE`, inherited through `FROM <stage>`. Unverified against a live Coolify.
+- An app created on Coolify's static build pack keeps `is_static=true` after moving to a Dockerfile,
+  so Coolify wraps the image in nginx over `publish_directory` on port 80; the sync never sends
+  `is_static: false` (`docs/research/coolify-api.md` §7.16, found from source, not live).
 - ~~Coolify always built HEAD of the branch chosen at creation~~ — closed (plan 0.3); every Coolify
   deploy PATCHes `git_branch` + `git_commit_sha` just before `/deploy` and resets the commit to `HEAD`
   in a `finally`, and a restore pins the old deployment's SHA (`CommitPinReleaseJob` releases it).
@@ -464,7 +468,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   `DeployTargetConfig.MergeUpdate` (null or `""` clears a field, role never changes), the page sends
   only changed fields with the target's id, and a folder pick moves one target.
 - Where an app lives and what its build context is still have two or three independent answers each,
-  re-derived at deploy time — `docs/research/deployat-current-detection.md` §3. The Coolify Dockerfile
+  re-derived at deploy time — `docs/research/deployat-current-detection.md` §3. Two consumers now read
+  the one detection result at the pinned commit instead (plan 1.16 .NET server Dockerfile, 1.17
+  SSR/static website build); the rest still re-derive. The Coolify Dockerfile
   build context is now persisted (`buildContextDirectory`) and the config sync sends it, so the
   provisioners' choice is no longer undone (D9, D11); the other re-derivations remain. Railway's
   `DetachAllDeployTargetChanges` no longer restores job-start values (plan item 1.6), and keys

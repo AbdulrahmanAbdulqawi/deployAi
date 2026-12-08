@@ -207,7 +207,7 @@ step. Status is from the code as of `689b25a`.
 | 6 | Python API | FastAPI, Flask, Django | **Partial.** The start command is guessed (`uvicorn main:app`, …); Django has no start command; no migrations |
 | 7 | Go, Rust | `net/http`, Axum | **Partial** (Nixpacks; port guessed as 8080) |
 | 8 | PHP, Ruby, Java, Elixir, Deno, Bun | Laravel, Rails, Spring, Phoenix | **Not detected.** Deploys only if the repo brings a Dockerfile |
-| 9 | Bring-your-own Dockerfile | any | **Works.** A Dockerfile without DeployAt's marker is built as-is and never rewritten (doc 14 plan 0.1, §3.3); the server deploy path does not yet push its `EXPOSE` port |
+| 9 | Bring-your-own Dockerfile | any | **Works.** A Dockerfile without DeployAt's marker is built as-is and never rewritten (doc 14 plan 0.1, §3.3); its `EXPOSE` port is routed on every Coolify deploy (plan 1.15) |
 | 10 | Full-stack, split origin | SPA + API, two domains | **Works** for Angular + .NET; other pairs only partly |
 | 11 | Compose, multi-service | repo's own `docker-compose.yml` | **Works**; *generated* compose covers Angular + .NET only |
 | 12 | Monorepo with N apps | `apps/*`, pnpm/turbo/nx workspaces | **No.** At most 1 website + 1 server; wiring takes the first of each (`SplitOriginDetection.cs:69-74`) |
