@@ -177,6 +177,66 @@ public class GeneratedDockerfileTests
         Assert.Null(GeneratedDockerfile.ResolveExposedPort("FROM nginx\n"));
     }
 
+    /// <summary>
+    /// The Dockerfile Visual Studio scaffolds for every ASP.NET Core project: the port is EXPOSEd in
+    /// the <c>base</c> stage and the final stage is <c>FROM base</c>, so it carries no EXPOSE of its own.
+    /// Read stage by stage without inheritance it declared no port, and a user's image built from the
+    /// most common .NET Dockerfile there is got routed to the wrong one.
+    /// </summary>
+    [Fact]
+    public void ResolveExposedPort_InheritsThroughFromAnEarlierStage_TheVisualStudioTemplate()
+    {
+        const string visualStudioTemplate = """
+            FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS base
+            USER app
+            WORKDIR /app
+            EXPOSE 8080
+
+            FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+            ARG BUILD_CONFIGURATION=Release
+            WORKDIR /src
+            COPY ["src/Api/Api.csproj", "src/Api/"]
+            RUN dotnet restore "./src/Api/Api.csproj"
+            COPY . .
+            WORKDIR "/src/src/Api"
+            RUN dotnet build "./Api.csproj" -c $BUILD_CONFIGURATION -o /app/build
+
+            FROM build AS publish
+            RUN dotnet publish "./Api.csproj" -c $BUILD_CONFIGURATION -o /app/publish /p:UseAppHost=false
+
+            FROM base AS final
+            WORKDIR /app
+            COPY --from=publish /app/publish .
+            ENTRYPOINT ["dotnet", "Api.dll"]
+            """;
+
+        Assert.Equal(8080, GeneratedDockerfile.ResolveExposedPort(visualStudioTemplate));
+    }
+
+    [Fact]
+    public void ResolveExposedPort_InheritsAcrossSeveralStages_CaseInsensitively()
+    {
+        Assert.Equal(8080, GeneratedDockerfile.ResolveExposedPort(
+            "FROM img AS Base\nEXPOSE 8080\nFROM base as middle\nRUN true\nfrom MIDDLE AS final\n"));
+    }
+
+    [Fact]
+    public void ResolveExposedPort_AnExposeInTheFinalStage_StillWinsOverTheInheritedOne()
+    {
+        Assert.Equal(9000, GeneratedDockerfile.ResolveExposedPort(
+            "FROM img AS base\nEXPOSE 8080\nFROM base AS final\nEXPOSE 9000\n"));
+    }
+
+    [Fact]
+    public void ResolveExposedPort_AFinalStageFromAnExternalImage_DoesNotInherit()
+    {
+        // `base` is named, but the final stage builds on the registry image, not on it.
+        Assert.Null(GeneratedDockerfile.ResolveExposedPort(
+            "FROM img AS base\nEXPOSE 8080\nFROM mcr.microsoft.com/dotnet/aspnet:8.0 AS final\nCOPY --from=base /app .\n"));
+        Assert.Null(GeneratedDockerfile.ResolveExposedPort(
+            "FROM --platform=linux/amd64 node:20 AS build\nEXPOSE 3000\nFROM nginx\n"));
+    }
+
     private static string FirstLine(string content) =>
         content.Replace("\r\n", "\n").Split('\n')[0];
 }

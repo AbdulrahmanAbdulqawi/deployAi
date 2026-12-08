@@ -117,6 +117,12 @@ public static class GeneratedDockerfile
     /// Needed once DeployAt builds from a Dockerfile it did not write: the proxy has to route to the
     /// port the user's image listens on, not the one DeployAt's image would have used — the
     /// generator's own port there is a healthy container behind a 502.
+    /// <para>
+    /// A stage built <c>FROM</c> an earlier stage starts with that stage's port, as the image does.
+    /// The Visual Studio template EXPOSEs 8080 in its <c>base</c> stage and ends <c>FROM base AS
+    /// final</c> with no EXPOSE of its own; read stage by stage without inheritance, the most common
+    /// .NET Dockerfile there is declared no port at all. An EXPOSE inside the stage still wins.
+    /// </para>
     /// </remarks>
     public static int? ResolveExposedPort(string? dockerfileContent)
     {
@@ -125,21 +131,37 @@ public static class GeneratedDockerfile
             return null;
         }
 
+        var stagePorts = new Dictionary<string, int?>(StringComparer.OrdinalIgnoreCase);
+        string? stageName = null;
         int? port = null;
+        var exposedInStage = false;
         foreach (var raw in dockerfileContent.Replace("\r\n", "\n").Split('\n'))
         {
             var line = raw.Trim();
-            if (Regex.IsMatch(line, @"^FROM\s", RegexOptions.IgnoreCase))
+            var from = Regex.Match(
+                line,
+                @"^FROM\s+(?:--\S+\s+)*(?<image>\S+)(?:\s+AS\s+(?<name>\S+))?",
+                RegexOptions.IgnoreCase);
+            if (from.Success)
             {
-                // A new stage: whatever an earlier stage exposed is not what runs.
-                port = null;
+                if (stageName is not null)
+                {
+                    stagePorts[stageName] = port;
+                }
+
+                // A new stage: it starts with what its base exposed when that base is an earlier
+                // stage, and with nothing when it is an image DeployAt cannot see into.
+                port = stagePorts.TryGetValue(from.Groups["image"].Value, out var inherited) ? inherited : null;
+                stageName = from.Groups["name"].Success ? from.Groups["name"].Value : null;
+                exposedInStage = false;
                 continue;
             }
 
             var match = Regex.Match(line, @"^EXPOSE\s+(\d+)(?:/\w+)?\b", RegexOptions.IgnoreCase);
-            if (port is null && match.Success && int.TryParse(match.Groups[1].Value, out var parsed))
+            if (!exposedInStage && match.Success && int.TryParse(match.Groups[1].Value, out var parsed))
             {
                 port = parsed;
+                exposedInStage = true;
             }
         }
 

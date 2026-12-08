@@ -1,0 +1,117 @@
+using DeployAI.Core.Detection;
+using DeployAI.Infrastructure.GitHub;
+
+namespace DeployAI.Infrastructure.Detection.Explicit;
+
+/// <summary>
+/// Reads a compose file as explicit-config evidence: which services it builds, from where, with which
+/// Dockerfile, and which it only pulls. Pure: reads only the snapshot. Parsing is
+/// <see cref="ComposeFileReader"/>'s; this resolves what it parsed against the repository.
+/// </summary>
+/// <remarks>
+/// D13 in <c>docs/research/deployat-current-detection.md</c>: build contexts were read as if relative
+/// to the repository root, so <c>backend/docker-compose.yml</c> with <c>build: .</c> built the whole
+/// repository instead of <c>backend</c>, and <c>deploy/docker-compose.yml</c> with
+/// <c>build: ../server</c> handed on <c>../server</c>, a directory no reader could open. Compose
+/// resolves a context against the directory of the file that declares it, and so does this.
+/// </remarks>
+public static class ComposeEvidenceReader
+{
+    /// <summary>
+    /// The compose file DeployAt writes itself. It is DeployAt's own output, not the user saying how to
+    /// build; a test pins it to the name <c>SingleOriginComposeReadinessEvaluator</c> writes, which
+    /// lives in the API and cannot be referenced from here.
+    /// </summary>
+    public const string DeployAtComposeFileName = "docker-compose.coolify.yml";
+
+    /// <summary>The compose file at <paramref name="path"/>, read as evidence.</summary>
+    public static ExplicitCompose Read(RepositorySnapshot snapshot, string path)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        path = RepositoryPath.Normalize(path)
+               ?? throw new ArgumentException($"'{path}' leaves the repository.", nameof(path));
+        var generated = string.Equals(RepositoryPath.FileName(path), DeployAtComposeFileName, StringComparison.Ordinal);
+
+        if (!snapshot.TryReadText(path, out var text))
+            return new ExplicitCompose(path, generated, true,
+                $"{ExplicitConfig.NotReadReason(snapshot, path)}, so the services it declares are unknown", []);
+
+        // A file that cannot be parsed declares something DeployAt cannot see, never nothing.
+        var file = ComposeFileReader.Read(text);
+        if (file.IsInconclusive)
+            return new ExplicitCompose(path, generated, true, $"{path} could not be parsed: {file.ParseError}", []);
+
+        var directory = RepositoryPath.Parent(path) ?? RepositoryPath.Root;
+        var services = file.Services.Select(s => ReadService(snapshot, path, directory, s)).ToList();
+        return new ExplicitCompose(path, generated, false, null, services);
+    }
+
+    private static ExplicitComposeService ReadService(RepositorySnapshot snapshot, string path, string directory, ComposeService service)
+    {
+        var context = ResolveContext(snapshot, path, directory, service);
+        var dockerfile = context is { Status: DetectionStatus.Detected, Value: { } root }
+            ? ResolveDockerfile(root, service.DockerfilePath)
+            : null;
+
+        return new ExplicitComposeService(service.Name, context, dockerfile, service.Image, Ports(service), service.DependsOn);
+    }
+
+    private static DetectedValue<string> ResolveContext(RepositorySnapshot snapshot, string path, string directory, ComposeService service)
+    {
+        if (service.BuildContext is not { } declared)
+            return DetectedValue<string>.NotApplicable(service.Image is { } image
+                ? $"the service pulls {image}; it is not built from the repository"
+                : "the service declares no build");
+
+        if (declared.Contains("://", StringComparison.Ordinal) || declared.StartsWith("git@", StringComparison.Ordinal))
+            return DetectedValue<string>.Inconclusive($"the service builds from {declared}, which is not in this repository");
+
+        if (ExplicitConfig.Resolve(directory, declared, RepositoryPath.Root) is not { } context)
+            return DetectedValue<string>.Inconclusive(
+                $"build: {declared} in {path} reaches above the repository root");
+
+        var evidence = ExplicitConfig.Evidence(path,
+            $"build: {declared} in {path} is {ExplicitConfig.Label(context)}, resolved from {ExplicitConfig.Label(directory)}");
+        return ExplicitConfig.Presence(snapshot, context) switch
+        {
+            PathPresence.Missing => DetectedValue<string>.Inconclusive(
+                $"build: {declared} in {path} is {ExplicitConfig.Label(context)}, which does not exist", evidence),
+            PathPresence.CouldNotLook => DetectedValue<string>.Inconclusive(
+                $"build: {declared} in {path} is {ExplicitConfig.Label(context)}, and the repository listing could not see inside "
+                + ExplicitConfig.UnseenRegion(snapshot, context), evidence),
+            _ when snapshot.Tree.KindOf(context) == PathEntryKind.File => DetectedValue<string>.Inconclusive(
+                $"build: {declared} in {path} is {context}, a file rather than a directory", evidence),
+            _ => DetectedValue<string>.Detected(context, 1.0, evidence),
+        };
+    }
+
+    /// <summary>
+    /// <c>dockerfile:</c> joined to the resolved context, or the context's <c>Dockerfile</c> when none is
+    /// named, as compose builds. Null when it reaches above the repository or names a host path.
+    /// </summary>
+    private static string? ResolveDockerfile(string context, string? declared)
+    {
+        if (declared is null)
+            return RepositoryPath.Combine(context, "Dockerfile");
+        if (declared.StartsWith('/'))
+            return null;
+        return ExplicitConfig.Resolve(context, declared, RepositoryPath.Root);
+    }
+
+    /// <summary>
+    /// The container ports: <c>expose:</c>, then the container side of each <c>ports:</c> entry
+    /// (<c>8080:5000</c>, <c>127.0.0.1:8080:5000/tcp</c> and a bare <c>5000</c> all give 5000).
+    /// </summary>
+    private static IReadOnlyList<int> Ports(ComposeService service)
+    {
+        var ports = new List<int>(service.ExposedPorts);
+        foreach (var mapping in service.HostPortMappings)
+        {
+            var container = mapping.Split('/')[0].Split(':')[^1];
+            if (int.TryParse(container, out var port) && port > 0)
+                ports.Add(port);
+        }
+
+        return ports.Distinct().ToList();
+    }
+}
