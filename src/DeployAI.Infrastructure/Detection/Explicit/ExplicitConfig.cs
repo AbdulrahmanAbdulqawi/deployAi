@@ -91,7 +91,7 @@ public sealed record ExplicitConfigResult(
 /// The explicit-config tier (doc 14, §2.3): files in which the repository says itself how it is built.
 /// Pure: reads only the snapshot. Dockerfiles and compose files, plus (plan item 1.20) every
 /// Procfile, <c>render.yaml</c>, <c>railway.json</c>/<c>railway.toml</c> and <c>deployat.json</c>,
-/// normalised into <see cref="ExplicitConfigResult.Services"/>. Nothing applies the latter yet (1.23).
+/// normalised into <see cref="ExplicitConfigResult.Services"/>, which <see cref="DetectionPipeline"/> applies (plan item 1.23).
 /// </summary>
 /// <remarks>
 /// Only files named exactly <c>Dockerfile</c> are read on their own. A <c>Dockerfile.prod</c> or an

@@ -27,6 +27,12 @@ namespace DeployAI.Core.Detection;
 /// deployables the user's answers leave.
 /// </param>
 /// <param name="ComposePath">The compose file the plan deploys, when <paramref name="PlanShape"/> is <see cref="DeploymentPlanKind.CoolifyCompose"/>.</param>
+/// <param name="Processes">
+/// The non-web processes the repository declares beside a deployable (a Procfile's <c>worker:</c>, a
+/// <c>render.yaml</c> worker or cron service rooted at a unit already deployed as a server). Recorded,
+/// not deployed; see <see cref="DeclaredProcess"/>. <c>null</c> on a result from a pipeline that did
+/// not look (version 1); empty when it looked and found none.
+/// </param>
 public sealed record DetectionResult(
     string CommitSha,
     int PipelineVersion,
@@ -38,7 +44,33 @@ public sealed record DetectionResult(
     bool IsInconclusive,
     IReadOnlyList<string> InconclusiveReasons,
     DeploymentPlanKind? PlanShape = null,
-    string? ComposePath = null);
+    string? ComposePath = null,
+    IReadOnlyList<DeclaredProcess>? Processes = null);
+
+/// <summary>
+/// A process the repository declares that runs beside a deployable rather than as one: a Procfile's
+/// <c>worker: node worker.js</c> next to its <c>web:</c>, or a <c>render.yaml</c> worker or cron service
+/// whose root is a unit already deployed as a server.
+/// </summary>
+/// <remarks>
+/// It is recorded here and deliberately not added to <see cref="DetectionResult.Deployables"/>. A
+/// worker shares its web process's app root, and two deployables on one app root make
+/// <c>DetectionUnitBinding</c> ambiguous: a deploy target bound by app root could no longer tell which
+/// of the two it is. Workers and cron jobs become services of their own in Phase 3 (doc 14 §4, the
+/// Worker and Cron rows); until then the declaration is kept so nothing has to read the repository
+/// again to find it.
+/// </remarks>
+/// <param name="UnitPath">The app root of the unit it runs beside.</param>
+/// <param name="Name">The process's name in its file (<c>worker</c>, a Render service name).</param>
+/// <param name="Role">What it is: <see cref="UnitRole.Worker"/> or <see cref="UnitRole.Job"/>.</param>
+/// <param name="Command">The command it runs.</param>
+/// <param name="Evidence">The declaration it was read from, at the explicit-config tier.</param>
+public sealed record DeclaredProcess(
+    string UnitPath,
+    string Name,
+    UnitRole Role,
+    string Command,
+    IReadOnlyList<Evidence> Evidence);
 
 /// <summary>A package-manager workspace root: where install runs for its members.</summary>
 /// <param name="Path">The workspace root directory.</param>
@@ -103,10 +135,17 @@ public sealed record DetectedBuild(
 /// <param name="StartCommand">The start command.</param>
 /// <param name="Port">The port it listens on.</param>
 /// <param name="HealthPath">The HTTP path that proves it is up.</param>
+/// <param name="ReleaseCommand">
+/// The command run once per deploy before the new version starts (migrations): a Procfile's
+/// <c>release:</c>, Render's <c>preDeployCommand</c>, Railway's <c>deploy.preDeployCommand</c>,
+/// <c>deployat.json</c>'s <c>release</c>. <see cref="DetectionStatus.NotApplicable"/> when the pipeline
+/// looked and nothing declares one; <c>null</c> on a result from a pipeline that did not look (version 1).
+/// </param>
 public sealed record DetectedRun(
     DetectedValue<string> StartCommand,
     DetectedValue<int> Port,
-    DetectedValue<string> HealthPath);
+    DetectedValue<string> HealthPath,
+    DetectedValue<string>? ReleaseCommand = null);
 
 /// <summary>A unit detection decided deploys, with everything needed to build and run it.</summary>
 /// <param name="AppRoot">The unit's app root.</param>

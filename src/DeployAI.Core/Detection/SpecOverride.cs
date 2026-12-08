@@ -53,6 +53,13 @@ public static class SpecOverrideFields
     /// <summary><see cref="DetectedRun.HealthPath"/>.</summary>
     public const string HealthPath = "healthPath";
 
+    /// <summary>
+    /// <see cref="DetectedRun.ReleaseCommand"/>. Two of the repository's own files can name different
+    /// ones (a Procfile's <c>release:</c> and Railway's <c>preDeployCommand</c>), and a contradiction
+    /// must be a question the user can answer, not a silent pick.
+    /// </summary>
+    public const string ReleaseCommand = "releaseCommand";
+
     /// <summary><see cref="DeployableUnit.Role"/>.</summary>
     public const string Role = "role";
 
@@ -79,7 +86,7 @@ public static class SpecOverrideFields
     public static IReadOnlyList<string> All { get; } =
     [
         Framework, BuildContext, WorkingDirectory, InstallCommand, BuildCommand, OutputDirectory,
-        DockerfilePath, StartCommand, Port, HealthPath, Role, Solution, Deploy,
+        DockerfilePath, StartCommand, Port, HealthPath, ReleaseCommand, Role, Solution, Deploy,
     ];
 }
 

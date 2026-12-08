@@ -89,6 +89,52 @@ public class DetectionOverridesTests
     }
 
     [Fact]
+    public void ReleaseCommandsAndDeclaredProcesses_PassThroughEveryOverride_Unchanged()
+    {
+        // Plan item 1.23 added both to the result; Apply rebuilds the result with `raw with {...}`, so
+        // they must survive an applied override, a refused one and a deploy=false alike.
+        var release = DetectedValue<string>.Detected("npm run migrate", 1, Ev("web/Procfile", "release: npm run migrate"));
+        var process = new DeclaredProcess("web", "worker", UnitRole.Worker, "node worker.js", [Ev("web/Procfile", "worker: node worker.js")]);
+        var baseline = Raw();
+        var raw = baseline with
+        {
+            Deployables = baseline.Deployables
+                .Select(d => d.AppRoot == "web" ? d with { Run = d.Run with { ReleaseCommand = release } } : d)
+                .ToArray(),
+            Processes = [process],
+        };
+
+        var applied = DetectionOverrides.Apply(raw,
+        [
+            Ov("web", SpecOverrideFields.Port, "8080"),
+            Ov("web", SpecOverrideFields.StartCommand, "node other.js"),
+            Ov("gone", SpecOverrideFields.Port, "1"),
+            Ov("api", SpecOverrideFields.Deploy, "false"),
+        ]);
+
+        Assert.Same(release, Unit(applied, "web").Run.ReleaseCommand);
+        Assert.Equal(8080, Unit(applied, "web").Run.Port.Value);
+        Assert.Equal([process], applied.Processes);
+    }
+
+    [Fact]
+    public void AReleaseCommandOverride_AnswersTheQuestionTwoFilesRaised_EvenOnAResultThatNeverLooked()
+    {
+        // Pipeline version 1 results carry no release command at all; the answer still applies.
+        var raw = Raw(new Ambiguity(SpecOverrideFields.ReleaseCommand, "web", ["npm run migrate", "npx prisma migrate deploy"],
+            "railway.json and Procfile disagree"));
+
+        var applied = DetectionOverrides.Apply(raw, [Ov("web", SpecOverrideFields.ReleaseCommand, "npx prisma migrate deploy")]);
+
+        var release = Unit(applied, "web").Run.ReleaseCommand;
+        Assert.NotNull(release);
+        Assert.Equal(DetectionStatus.UserSet, release!.Status);
+        Assert.Equal("npx prisma migrate deploy", release.Value);
+        Assert.DoesNotContain(applied.Ambiguities, a => a.Field == SpecOverrideFields.ReleaseCommand);
+        Assert.Single(applied.OverridesApplied);
+    }
+
+    [Fact]
     public void PortOverride_SetsThePort_AndTouchesNothingElse()
     {
         var raw = Raw();

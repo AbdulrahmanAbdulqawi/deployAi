@@ -31,7 +31,7 @@ namespace DeployAI.Infrastructure.Detection;
 /// with the user's answers applied plans the same as a fresh detection with them.
 /// </para>
 /// </remarks>
-public sealed class DetectionPipeline : IDetectionPipeline
+public sealed partial class DetectionPipeline : IDetectionPipeline
 {
     /// <summary>The detector name on every <see cref="Evidence"/> the pipeline writes itself.</summary>
     public const string DetectorName = "detection-pipeline";
@@ -49,8 +49,12 @@ public sealed class DetectionPipeline : IDetectionPipeline
     internal const double StaticSiteConfidence = 0.6;
 
     /// <inheritdoc />
-    /// <remarks>1: the first pipeline (plan item 1.13).</remarks>
-    public int Version => 1;
+    /// <remarks>
+    /// 1: the first pipeline (plan item 1.13). 2: Procfile, <c>render.yaml</c>, Railway and
+    /// <c>deployat.json</c> declarations are applied, with release commands and declared processes
+    /// (plan item 1.23); a result cached by version 1 never looked at them, so it is stale.
+    /// </remarks>
+    public int Version => 2;
 
     /// <inheritdoc />
     public DetectionResult Detect(RepositorySnapshot snapshot, IReadOnlyList<SpecOverride> overrides)
@@ -81,6 +85,7 @@ public sealed class DetectionPipeline : IDetectionPipeline
             DetectUnit(run, unit);
 
         ApplyDockerfiles(run, dockerfiles);
+        ApplyDeclarations(run, explicitConfig.Services, dockerfiles);
 
         var deployables = run.Deployables
             .OrderBy(d => d.AppRoot, StringComparer.Ordinal)
@@ -118,7 +123,11 @@ public sealed class DetectionPipeline : IDetectionPipeline
             reasons.Count > 0,
             reasons,
             plan.Shape,
-            plan.ComposePath);
+            plan.ComposePath,
+            run.Processes
+                .OrderBy(p => p.UnitPath, StringComparer.Ordinal)
+                .ThenBy(p => p.Name, StringComparer.Ordinal)
+                .ToList());
     }
 
     // ---- Per unit -------------------------------------------------------------------------------
@@ -622,5 +631,8 @@ public sealed class DetectionPipeline : IDetectionPipeline
 
         /// <summary>Candidate units of an ecosystem no detector covers yet.</summary>
         public List<Unit> Undetectable { get; } = [];
+
+        /// <summary>Non-web processes declared beside a deployable (plan item 1.23).</summary>
+        public List<DeclaredProcess> Processes { get; } = [];
     }
 }

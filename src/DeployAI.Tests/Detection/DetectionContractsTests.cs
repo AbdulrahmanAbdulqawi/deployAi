@@ -541,6 +541,67 @@ public class DetectionContractsTests
         Assert.Equal(result.OverridesApplied[0], back.OverridesApplied.Single());
     }
 
+    [Fact]
+    public void DetectionResult_RoundTripsItsReleaseCommandAndDeclaredProcesses()
+    {
+        var ev = Ev("Procfile", "Procfile release: npx prisma migrate deploy (line 2)", "explicit-config", EvidenceTiers.ExplicitConfig);
+        var worker = Ev("Procfile", "Procfile worker: node worker.js (line 3)", "explicit-config", EvidenceTiers.ExplicitConfig);
+        var result = new DetectionResult(
+            SnapshotFixture.DefaultSha, 2, [], [],
+            [
+                new DeployableUnit("", UnitRole.Server,
+                    DetectedValue<string>.Detected("express", 0.9, ev),
+                    DetectedValue<string>.NotApplicable("nothing pins a version"),
+                    new DetectedBuild(
+                        DetectedValue<Builder>.Defaulted(Builder.Nixpacks, "no Dockerfile"),
+                        DetectedValue<string>.Detected("", 1, ev),
+                        DetectedValue<string>.Detected("", 1, ev),
+                        DetectedValue<string>.Defaulted("npm ci", "lockfile"),
+                        DetectedValue<string>.NotApplicable("no build script"),
+                        DetectedValue<string>.NotApplicable("a server"),
+                        DetectedValue<string>.NotApplicable("no Dockerfile")),
+                    new DetectedRun(
+                        DetectedValue<string>.Detected("node server.js", 1, ev),
+                        DetectedValue<int>.Defaulted(3000, "express default"),
+                        DetectedValue<string>.NotApplicable("no health path"),
+                        DetectedValue<string>.Detected("npx prisma migrate deploy", 1, ev)),
+                    1,
+                    "package.json"),
+            ],
+            [], [], false, [],
+            Processes: [new DeclaredProcess("", "worker", UnitRole.Worker, "node worker.js", [worker])]);
+
+        var json = DetectionJson.SerializeResult(result);
+        var back = DetectionJson.DeserializeResult(json);
+
+        Assert.NotNull(back);
+        Assert.Contains("\"releaseCommand\"", json);
+        Assert.Contains("\"Worker\"", json);
+        var release = back!.Deployables.Single().Run.ReleaseCommand;
+        Assert.NotNull(release);
+        Assert.Equal("npx prisma migrate deploy", release!.Value);
+        Assert.Equal(DetectionStatus.Detected, release.Status);
+        Assert.Equal(result.Deployables[0].Run.ReleaseCommand!.Fingerprint(), release.Fingerprint());
+        var process = Assert.Single(back.Processes!);
+        Assert.Equal(("", "worker", UnitRole.Worker, "node worker.js"), (process.UnitPath, process.Name, process.Role, process.Command));
+        Assert.Equal([worker], process.Evidence);
+        Assert.Equal(json, DetectionJson.SerializeResult(back));
+    }
+
+    [Fact]
+    public void ADetectionResultStoredBeforeReleaseCommandsAndProcesses_ReadsBackWithBothNull_MeaningNotLookedAt()
+    {
+        var json = DetectionJson.SerializeResult(new DetectionResult(
+            SnapshotFixture.DefaultSha, 1, [], [], [], [], [], false, []));
+        var v1 = json.Replace(",\"processes\":null", "", StringComparison.Ordinal);
+        Assert.DoesNotContain("processes", v1);
+
+        var back = DetectionJson.DeserializeResult(v1);
+
+        Assert.NotNull(back);
+        Assert.Null(back!.Processes);
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]

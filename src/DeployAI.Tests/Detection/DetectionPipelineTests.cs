@@ -806,6 +806,493 @@ public class DetectionPipelineTests
         Assert.Null(result.ComposePath);
     }
 
+    // ---- Explicit declarations: Procfile, render.yaml, railway, deployat.json (plan item 1.23) -------
+
+    /// <summary>Fixture 35: an Express app whose Procfile says how it starts and what runs before it does.</summary>
+    private static SnapshotFixture Fixture35(string procfile) => SnapshotFixture.Repo("o/r")
+        .File("package.json", """
+            {"name":"app","scripts":{"start":"node index.js"},
+             "dependencies":{"express":"^4.19.0","@prisma/client":"^5"},"devDependencies":{"prisma":"^5"}}
+            """)
+        .Path("package-lock.json")
+        .File("Procfile", procfile);
+
+    [Fact]
+    public void Fixture35_TheProcfilesWebLine_IsTheStartCommand_AndItsReleaseLine_TheReleaseCommand()
+    {
+        var result = Detect(Fixture35("web: node server.js\nrelease: npx prisma migrate deploy\n").Build());
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal(UnitRole.Server, app.Role);
+        AssertValue(app.Run.StartCommand, "node server.js", DetectionStatus.Detected);
+        Assert.Equal(1, app.Run.StartCommand.Confidence);
+        Assert.Contains(app.Run.StartCommand.Evidence, e => e.Path == "Procfile" && e.Tier == EvidenceTiers.ExplicitConfig);
+        // Explicit wins over package.json's start script, which is not a contradiction: both stay as evidence.
+        Assert.Contains(app.Run.StartCommand.Evidence, e => e.Path == "package.json");
+        Assert.NotNull(app.Run.ReleaseCommand);
+        AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
+        Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "Procfile" && e.Tier == EvidenceTiers.ExplicitConfig);
+        // The Procfile's web line agrees the app is a server.
+        Assert.Equal(1, app.Confidence);
+        Assert.Empty(result.Ambiguities);
+        Assert.Empty(result.Processes!);
+        AssertSettled(result);
+    }
+
+    [Fact]
+    public void AProcfileWorkerBesideItsWebLine_IsADeclaredProcess_NotASecondDeployable()
+    {
+        var result = Detect(Fixture35("web: node server.js\nworker: node worker.js\n").Build());
+
+        var app = Assert.Single(result.Deployables);
+        AssertValue(app.Run.StartCommand, "node server.js", DetectionStatus.Detected);
+        var worker = Assert.Single(result.Processes!);
+        Assert.Equal("", worker.UnitPath);
+        Assert.Equal("worker", worker.Name);
+        Assert.Equal(UnitRole.Worker, worker.Role);
+        Assert.Equal("node worker.js", worker.Command);
+        Assert.Contains(worker.Evidence, e => e.Path == "Procfile");
+        Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
+        AssertSettled(result);
+    }
+
+    /// <summary>
+    /// Fixture 31: an Express API in <c>api/</c> and a Next website in <c>web/</c>, each with its own
+    /// <c>railway.json</c>, and a root <c>render.yaml</c> listing both.
+    /// </summary>
+    private static RepositorySnapshot Fixture31(string renderApiStart) => SnapshotFixture.Repo("o/r")
+        .File("api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+        .Path("api/package-lock.json")
+        .File("api/railway.json", """
+            {"build":{"buildCommand":"npm run build"},
+             "deploy":{"startCommand":"node dist/main.js","preDeployCommand":["npm run migrate"],"healthcheckPath":"/health"}}
+            """)
+        .File("web/package.json", """{"name":"web","scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"14.2.0"}}""")
+        .Path("web/package-lock.json")
+        .File("web/railway.json", """{"deploy":{"startCommand":"npm run start -- -p 3000"}}""")
+        .File("render.yaml", $"""
+            services:
+              - name: api
+                type: web
+                runtime: node
+                rootDir: api
+                startCommand: {renderApiStart}
+              - name: web
+                type: web
+                runtime: node
+                rootDir: web
+                startCommand: npm run start -- -p 3000
+            """)
+        .Build();
+
+    [Fact]
+    public void Fixture31_EachUnitGetsItsOwnRailwayCommands()
+    {
+        var result = Detect(Fixture31(renderApiStart: "node dist/main.js"));
+
+        var api = Deployable(result, "api");
+        AssertValue(api.Run.StartCommand, "node dist/main.js", DetectionStatus.Detected);
+        AssertValue(api.Build.BuildCommand, "npm run build", DetectionStatus.Detected);
+        AssertValue(api.Run.HealthPath, "/health", DetectionStatus.Detected);
+        AssertValue(api.Run.ReleaseCommand!, "npm run migrate", DetectionStatus.Detected);
+
+        var web = Deployable(result, "web");
+        Assert.Equal(UnitRole.Website, web.Role);
+        AssertValue(web.Run.StartCommand, "npm run start -- -p 3000", DetectionStatus.Detected);
+        AssertValue(web.Run.ReleaseCommand!, null, DetectionStatus.NotApplicable);
+
+        // render.yaml agrees with both railway files, and its "web" type is any HTTP service, so the
+        // Next site being a website is no contradiction.
+        Assert.Empty(result.Ambiguities);
+        Assert.Equal(DeploymentPlanKind.CoolifyFullStack, result.PlanShape);
+        AssertSettled(result);
+    }
+
+    [Fact]
+    public void Fixture31_RenderAndRailwayDisagreeingOnTheApisStartCommand_IsOneQuestion_NamingBothFiles()
+    {
+        var result = Detect(Fixture31(renderApiStart: "npm run start:prod"));
+
+        var question = Assert.Single(result.Ambiguities);
+        Assert.Equal(SpecOverrideFields.StartCommand, question.Field);
+        Assert.Equal("api", question.UnitPath);
+        Assert.Equal(["node dist/main.js", "npm run start:prod"], question.Candidates);
+        Assert.Contains("api/railway.json", question.Reason);
+        Assert.Contains("render.yaml", question.Reason);
+
+        // Applied provisionally from the higher-precedence file, Railway's.
+        var api = Deployable(result, "api");
+        AssertValue(api.Run.StartCommand, "node dist/main.js", DetectionStatus.Detected);
+        Assert.Contains(api.Run.StartCommand.Evidence, e => e.Path == "render.yaml");
+        Assert.DoesNotContain(Deployable(result, "web").Run.StartCommand.Evidence, e => e.Path == "api/railway.json");
+    }
+
+    [Fact]
+    public void ADeployatJsonSayingWebsite_OnAUnitDetectedAsAServer_IsARoleQuestion_WithTheDeclaredRoleProvisional()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("package-lock.json")
+            .File("deployat.json", """{"version":1,"services":[{"name":"app","role":"website"}]}""")
+            .Build());
+
+        var question = Assert.Single(result.Ambiguities, a => a.Field == SpecOverrideFields.Role);
+        Assert.Equal("", question.UnitPath);
+        Assert.Equal(["website", "server"], question.Candidates);
+        Assert.Contains("deployat.json", question.Reason);
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal(UnitRole.Website, app.Role);
+        Assert.Equal(0, app.Confidence);
+    }
+
+    [Fact]
+    public void ADeployatJsonAgreeingWithTheDetectedRole_RaisesConfidenceToOne_AndOutranksRailway()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("package-lock.json")
+            .File("railway.json", """{"deploy":{"startCommand":"node railway.js"}}""")
+            .File("deployat.json", """{"version":1,"services":[{"name":"app","role":"server","start":"node deployat.js","port":8080,"release":"npm run migrate"}]}""")
+            .Build());
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal(1, app.Confidence);
+        AssertValue(app.Run.StartCommand, "node deployat.js", DetectionStatus.Detected);
+        AssertValue(app.Run.Port, 8080, DetectionStatus.Detected);
+        AssertValue(app.Run.ReleaseCommand!, "npm run migrate", DetectionStatus.Detected);
+        var question = Assert.Single(result.Ambiguities);
+        Assert.Equal(SpecOverrideFields.StartCommand, question.Field);
+        Assert.Equal(["node deployat.js", "node railway.js"], question.Candidates);
+    }
+
+    [Fact]
+    public void ARenderRootDirNamingAMissingDirectory_IsAQuestion_NamingTheFileAndThePath()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("package-lock.json")
+            .File("render.yaml", "services:\n  - name: api\n    type: web\n    rootDir: backend\n    startCommand: node backend.js\n")
+            .Build());
+
+        var question = Assert.Single(result.Ambiguities);
+        Assert.Equal("backend", question.UnitPath);
+        Assert.Contains("render.yaml", question.Reason);
+        Assert.Contains("backend", question.Reason);
+        // Nothing was applied to the app that is there.
+        AssertValue(Assert.Single(result.Deployables).Run.StartCommand, "npm run start", DetectionStatus.Detected);
+        Assert.False(result.IsInconclusive);
+    }
+
+    [Fact]
+    public void ARenderRootDirUnderATruncatedSubtree_IsAnInconclusiveReason_NotAQuestion()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("package-lock.json")
+            .File("render.yaml", "services:\n  - name: api\n    type: web\n    rootDir: services/api\n    startCommand: node api.js\n")
+            .Truncated("services")
+            .Build());
+
+        Assert.DoesNotContain(result.Ambiguities, a => a.UnitPath == "services/api");
+        Assert.True(result.IsInconclusive);
+        Assert.Contains(result.InconclusiveReasons, r => r.Contains("render.yaml") && r.Contains("services/api"));
+    }
+
+    [Fact]
+    public void AUnitBuiltFromTheUsersDockerfile_KeepsStartCommandNotApplicable_WithTheProcfileAsEvidenceOnly()
+    {
+        var result = Detect(Fixture35("web: node server.js\n")
+            .File("Dockerfile", "FROM node:20\nWORKDIR /app\nCOPY . .\nRUN npm ci\nEXPOSE 8080\nCMD [\"node\", \"server.js\"]\n")
+            .Build());
+
+        var app = Assert.Single(result.Deployables);
+        AssertValue(app.Build.Builder, Builder.UserDockerfile, DetectionStatus.Detected);
+        AssertValue(app.Run.StartCommand, null, DetectionStatus.NotApplicable);
+        Assert.Contains(app.Run.StartCommand.Evidence, e => e.Path == "Procfile");
+        Assert.Empty(result.Ambiguities);
+    }
+
+    [Fact]
+    public void ARailwayDockerfilePath_ThatExists_BuildsTheUnitFromIt()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("api/package-lock.json")
+            .File("api/docker/api.Dockerfile", "FROM node:20\nCOPY . .\nCMD [\"node\", \"index.js\"]\n")
+            .File("api/railway.json", """{"build":{"builder":"DOCKERFILE","dockerfilePath":"docker/api.Dockerfile"}}""")
+            .Build());
+
+        var api = Assert.Single(result.Deployables);
+        AssertValue(api.Build.Builder, Builder.UserDockerfile, DetectionStatus.Detected);
+        AssertValue(api.Build.DockerfilePath, "api/docker/api.Dockerfile", DetectionStatus.Detected);
+        AssertValue(api.Build.BuildContext, "api", DetectionStatus.Detected);
+        AssertValue(api.Run.StartCommand, null, DetectionStatus.NotApplicable);
+    }
+
+    [Fact]
+    public void ARailwayDockerfilePath_ThatIsMissing_IsAQuestion_AndTheBuilderIsUnchanged()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("api/package-lock.json")
+            .File("api/railway.json", """{"build":{"dockerfilePath":"docker/api.Dockerfile"}}""")
+            .Build());
+
+        var api = Assert.Single(result.Deployables);
+        AssertValue(api.Build.Builder, Builder.Nixpacks, DetectionStatus.Defaulted);
+        var question = Assert.Single(result.Ambiguities);
+        Assert.Equal(SpecOverrideFields.DockerfilePath, question.Field);
+        Assert.Contains("api/railway.json", question.Reason);
+        Assert.Contains("api/docker/api.Dockerfile", question.Reason);
+    }
+
+    [Fact]
+    public void AProcfileAboveTwoDeployables_AppliesToNeither_AndAsksWhichItIsFor()
+    {
+        var result = Detect(ClientAndServerWith("Procfile", "web: node server/index.js\n"));
+
+        var question = Assert.Single(result.Ambiguities);
+        Assert.Equal(SpecOverrideFields.StartCommand, question.Field);
+        Assert.Equal("", question.UnitPath);
+        Assert.Equal(["client", "server"], question.Candidates);
+        Assert.Contains("Procfile", question.Reason);
+        Assert.DoesNotContain(result.Deployables, d => d.Run.StartCommand.Value == "node server/index.js");
+    }
+
+    [Fact]
+    public void ARootProcfileWithOneDeployableUnderIt_AppliesToThatOne()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("server/package.json", """{"name":"server","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("server/yarn.lock")
+            .File("Procfile", "web: cd server && node index.js\n")
+            .Build());
+
+        AssertValue(Assert.Single(result.Deployables).Run.StartCommand, "cd server && node index.js", DetectionStatus.Detected);
+        Assert.Empty(result.Ambiguities);
+    }
+
+    /// <summary>An Express app at the repository root, plus one more file.</summary>
+    private static RepositorySnapshot ExpressWith(string path, string text) => SnapshotFixture.Repo("o/r")
+        .File("package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+        .Path("package-lock.json")
+        .File(path, text)
+        .Build();
+
+    [Fact]
+    public void ADeployatJsonWhoseOnlyServiceIsAWorker_IsARoleQuestion_NotASilentServer()
+    {
+        // Review of 1.23: the worker was recorded as a process beside a web process nobody declared, and
+        // the unit went on deploying as a server running npm run start — DeployAt's own file overruled
+        // without a word.
+        var result = Detect(ExpressWith("deployat.json", """{"version":1,"services":[{"name":"app","role":"worker","start":"node w.js"}]}"""));
+
+        var question = Assert.Single(result.Ambiguities, a => a.Field == SpecOverrideFields.Role);
+        Assert.Equal("", question.UnitPath);
+        Assert.Equal(["worker", "server"], question.Candidates);
+        Assert.Contains("deployat.json", question.Reason);
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal(UnitRole.Worker, app.Role);
+        Assert.Equal(0, app.Confidence);
+        AssertValue(app.Run.StartCommand, "node w.js", DetectionStatus.Detected);
+        Assert.Empty(result.Processes!);
+    }
+
+    [Fact]
+    public void ARenderWorkerInItsOwnDirectory_IsARoleQuestion_NotASecondServer()
+    {
+        // The common Render layout: a web service in api/ and a background worker in worker/, each its
+        // own package. The worker has no web process beside it, so it is not a process of anything.
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("api/package-lock.json")
+            .File("worker/package.json", """{"name":"worker","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("worker/package-lock.json")
+            .File("render.yaml", """
+                services:
+                  - name: api
+                    type: web
+                    rootDir: api
+                    startCommand: node index.js
+                  - name: jobs
+                    type: worker
+                    rootDir: worker
+                    startCommand: node consume.js
+                """)
+            .Build());
+
+        Assert.Empty(result.Processes!);
+        var question = Assert.Single(result.Ambiguities, a => a.Field == SpecOverrideFields.Role);
+        Assert.Equal("worker", question.UnitPath);
+        Assert.Equal(["worker", "server"], question.Candidates);
+        Assert.Contains("render.yaml", question.Reason);
+
+        var worker = Deployable(result, "worker");
+        Assert.Equal(UnitRole.Worker, worker.Role);
+        Assert.Equal(0, worker.Confidence);
+        AssertValue(worker.Run.StartCommand, "node consume.js", DetectionStatus.Detected);
+        Assert.Equal(UnitRole.Server, Deployable(result, "api").Role);
+    }
+
+    [Fact]
+    public void RenderWorkerAndCronServicesBesideItsWebService_AreDeclaredProcesses()
+    {
+        var result = Detect(ExpressWith("render.yaml", """
+            services:
+              - name: app
+                type: web
+                startCommand: node server.js
+              - name: queue
+                type: worker
+                startCommand: node worker.js
+              - name: nightly
+                type: cron
+                schedule: "0 3 * * *"
+                startCommand: node nightly.js
+            """));
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal(UnitRole.Server, app.Role);
+        AssertValue(app.Run.StartCommand, "node server.js", DetectionStatus.Detected);
+        Assert.Collection(result.Processes!.OrderBy(p => p.Name, StringComparer.Ordinal),
+            p => { Assert.Equal("nightly", p.Name); Assert.Equal(UnitRole.Job, p.Role); Assert.Equal("node nightly.js", p.Command); },
+            p => { Assert.Equal("queue", p.Name); Assert.Equal(UnitRole.Worker, p.Role); Assert.Equal("node worker.js", p.Command); });
+        Assert.All(result.Processes!, p => Assert.Equal("", p.UnitPath));
+        Assert.Empty(result.Ambiguities);
+        Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
+    }
+
+    [Fact]
+    public void ARenderStaticSite_OnAUnitDetectedAsAServer_IsARoleQuestion()
+    {
+        var result = Detect(ExpressWith("render.yaml", "services:\n  - name: app\n    type: static\n    staticPublishPath: dist\n"));
+
+        var question = Assert.Single(result.Ambiguities, a => a.Field == SpecOverrideFields.Role);
+        Assert.Equal(["website", "server"], question.Candidates);
+        Assert.Contains("render.yaml", question.Reason);
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal(UnitRole.Website, app.Role);
+        Assert.Equal(0, app.Confidence);
+    }
+
+    [Fact]
+    public void ADeployatRole_AnswersTheRoleQuestionDetectionHadOpen()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("package.json", """
+                {"name":"api","scripts":{"start":"node src/index.js","test":"vitest run"},
+                 "dependencies":{"express":"^4"},"devDependencies":{"vitest":"^1.6.0","vite":"^5"}}
+                """)
+            .Path("package-lock.json")
+            .File("vite.config.ts", "export default defineConfig({ test: { environment: 'node' } })")
+            .File("deployat.json", """{"version":1,"services":[{"name":"api","role":"server"}]}""")
+            .Build());
+
+        var api = Assert.Single(result.Deployables);
+        Assert.Equal(UnitRole.Server, api.Role);
+        Assert.Equal(1, api.Confidence);
+        Assert.DoesNotContain(result.Ambiguities, a => a.Field == SpecOverrideFields.Role);
+    }
+
+    [Fact]
+    public void AProcfileInADirectoryWithNoApp_AsksWithTheRepositorysDeployablesAsCandidates()
+    {
+        var result = Detect(ClientAndServerWith("docs/Procfile", "web: node docs.js\n"));
+
+        var question = Assert.Single(result.Ambiguities, a => a.UnitPath == "docs");
+        Assert.Equal(["client", "server"], question.Candidates);
+        Assert.Contains("docs/Procfile", question.Reason);
+    }
+
+    [Fact]
+    public void TwoFilesDisagreeingOnTheStartCommand_OfAUnitBuiltFromTheUsersDockerfile_AskNothing()
+    {
+        // The Dockerfile's CMD is how it starts; choosing between the two files would change nothing.
+        var result = Detect(Fixture35("web: node server.js\n")
+            .File("Dockerfile", "FROM node:20\nWORKDIR /app\nCOPY . .\nRUN npm ci\nEXPOSE 8080\nCMD [\"node\", \"server.js\"]\n")
+            .File("railway.json", """{"deploy":{"startCommand":"node railway.js"}}""")
+            .Build());
+
+        var app = Assert.Single(result.Deployables);
+        AssertValue(app.Run.StartCommand, null, DetectionStatus.NotApplicable);
+        Assert.Contains(app.Run.StartCommand.Evidence, e => e.Path == "Procfile");
+        Assert.Contains(app.Run.StartCommand.Evidence, e => e.Path == "railway.json");
+        Assert.Empty(result.Ambiguities);
+    }
+
+    [Fact]
+    public void DeclarationsThatSetNoRole_LeaveThePlanShapeAsDetectionChoseIt()
+    {
+        var without = Detect(ClientAndServer());
+        var with = Detect(SnapshotFixture.Repo("o/r")
+            .File("client/package.json", """{"name":"client","scripts":{"build":"vite build"},"dependencies":{"react":"^18","react-dom":"^18"},"devDependencies":{"vite":"^5"}}""")
+            .File("client/vite.config.ts", "export default defineConfig({})")
+            .File("client/index.html", "<!doctype html><div id=root></div>")
+            .Path("client/package-lock.json")
+            .File("client/railway.json", """{"build":{"buildCommand":"npm run build:prod"}}""")
+            .File("server/package.json", """{"name":"server","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("server/yarn.lock")
+            .File("server/railway.json", """{"deploy":{"startCommand":"node dist/index.js","healthcheckPath":"/health"}}""")
+            .Build());
+
+        Assert.Equal(without.PlanShape, with.PlanShape);
+        Assert.Equal(without.Deployables.Select(d => (d.AppRoot, d.Role)), with.Deployables.Select(d => (d.AppRoot, d.Role)));
+    }
+
+    public static TheoryData<string> PlainFixtures() => new() { "1", "2", "3", "8", "11", "20", "21" };
+
+    [Theory]
+    [MemberData(nameof(PlainFixtures))]
+    public void ARepositoryWithNoDeclarations_DeclaresNoReleaseCommand_AndNoProcesses(string fixture)
+    {
+        var snapshot = fixture switch
+        {
+            "1" => Fixture1(),
+            "2" => Fixture2(),
+            "3" => Fixture3(),
+            "8" => Fixture8(),
+            "11" => Fixture11(),
+            "20" => Fixture20(compose: "services:\n  web:\n    build: ./web\n  api:\n    build: ./api\n"),
+            _ => DockerfileEvidenceReaderTests.Fixture21(),
+        };
+
+        var result = Detect(snapshot);
+
+        Assert.Equal(2, result.PipelineVersion);
+        Assert.NotNull(result.Processes);
+        Assert.Empty(result.Processes!);
+        Assert.NotEmpty(result.Deployables);
+        Assert.All(result.Deployables, d =>
+        {
+            Assert.NotNull(d.Run.ReleaseCommand);
+            Assert.Equal(DetectionStatus.NotApplicable, d.Run.ReleaseCommand!.Status);
+            Assert.Equal("nothing in the repository declares a release command", d.Run.ReleaseCommand.Reason);
+        });
+    }
+
+    [Fact]
+    public void WithDeclarations_DetectWithOverrides_IsApplyOverTheOverrideFreeResult()
+    {
+        var snapshot = Fixture31(renderApiStart: "npm run start:prod");
+        var raw = Detect(snapshot);
+        SpecOverride[] overrides =
+        [
+            new("api", SpecOverrideFields.StartCommand, "npm run start:prod", Deployable(raw, "api").Run.StartCommand.Fingerprint(), "user-1", At),
+            new("web", SpecOverrideFields.Port, "3001", "", "user-1", At),
+        ];
+
+        var result = Pipeline.Detect(snapshot, overrides);
+
+        Assert.Equal(
+            DetectionJson.SerializeResult(DetectionOverrides.Apply(raw, overrides)),
+            DetectionJson.SerializeResult(result));
+        // The answer settles the question the two files raised.
+        Assert.DoesNotContain(result.Ambiguities, a => a.Field == SpecOverrideFields.StartCommand);
+        AssertValue(Deployable(result, "api").Run.ReleaseCommand!, "npm run migrate", DetectionStatus.Detected);
+    }
+
     // ---- Determinism, purity, wiring --------------------------------------------------------------
 
     public static TheoryData<string> Fixtures() => new() { "1", "2", "3", "8", "11", "20", "21", "32" };
@@ -868,7 +1355,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(1, pipeline.Version);
+        Assert.Equal(2, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 
@@ -929,6 +1416,17 @@ public class DetectionPipelineTests
         .Path("client/package-lock.json")
         .File("server/package.json", """{"name":"server","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
         .Path("server/yarn.lock")
+        .Build();
+
+    /// <summary><see cref="ClientAndServer"/> with one more file.</summary>
+    private static RepositorySnapshot ClientAndServerWith(string path, string text) => SnapshotFixture.Repo("o/r")
+        .File("client/package.json", """{"name":"client","scripts":{"build":"vite build"},"dependencies":{"react":"^18","react-dom":"^18"},"devDependencies":{"vite":"^5"}}""")
+        .File("client/vite.config.ts", "export default defineConfig({})")
+        .File("client/index.html", "<!doctype html><div id=root></div>")
+        .Path("client/package-lock.json")
+        .File("server/package.json", """{"name":"server","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+        .Path("server/yarn.lock")
+        .File(path, text)
         .Build();
 
     /// <summary>A Next website in <c>web/</c> beside an Express API in <c>api/</c> whose vite.config only configures vitest.</summary>

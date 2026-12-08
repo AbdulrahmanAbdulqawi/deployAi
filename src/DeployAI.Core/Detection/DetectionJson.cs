@@ -73,7 +73,9 @@ public static class DetectionJson
         && r.Deployables is not null && r.Deployables.All(IsWhole)
         && r.Ambiguities is not null && r.Ambiguities.All(a => a is not null && a.Candidates is not null)
         && r.OverridesApplied is not null && r.OverridesApplied.All(o => o is not null)
-        && r.InconclusiveReasons is not null;
+        && r.InconclusiveReasons is not null
+        && (r.Processes is null || r.Processes.All(p => p is not null && p.UnitPath is not null && p.Name is not null
+                                                        && p.Command is not null && p.Evidence is not null && p.Evidence.All(e => e is not null)));
 
     private static bool IsWhole(DeployableUnit d) =>
         d is not null
@@ -85,7 +87,8 @@ public static class DetectionJson
         && IsWhole(d.Build.InstallCommand) && IsWhole(d.Build.BuildCommand) && IsWhole(d.Build.OutputDirectory)
         && IsWhole(d.Build.DockerfilePath)
         && d.Run is not null
-        && IsWhole(d.Run.StartCommand) && IsWhole(d.Run.Port) && IsWhole(d.Run.HealthPath);
+        && IsWhole(d.Run.StartCommand) && IsWhole(d.Run.Port) && IsWhole(d.Run.HealthPath)
+        && (d.Run.ReleaseCommand is null || IsWhole(d.Run.ReleaseCommand));
 
     private static bool IsWhole<T>(DetectedValue<T>? v) =>
         v is not null && v.Evidence is not null && v.Evidence.All(e => e is not null);

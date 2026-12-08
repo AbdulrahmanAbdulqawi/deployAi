@@ -296,6 +296,12 @@ public static class DetectionOverrides
                 case SpecOverrideFields.HealthPath:
                     Set(ov, unit, index, current.Run.HealthPath, ParseString, v => current with { Run = current.Run with { HealthPath = v } });
                     return;
+                case SpecOverrideFields.ReleaseCommand:
+                    // A result from pipeline version 1 never looked; to the user that is "none declared".
+                    Set(ov, unit, index,
+                        current.Run.ReleaseCommand ?? DetectedValue<string>.NotApplicable("nothing in the repository declares a release command"),
+                        ParseString, v => current with { Run = current.Run with { ReleaseCommand = v } });
+                    return;
                 default:
                     // A field added to SpecOverrideFields.All without a case here: say so rather than drop it.
                     Ask(field, unit, [ov.Value],
