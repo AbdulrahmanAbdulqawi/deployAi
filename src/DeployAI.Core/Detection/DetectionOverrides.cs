@@ -1,0 +1,363 @@
+using System.Globalization;
+using DeployAI.Core.Deployments;
+
+namespace DeployAI.Core.Detection;
+
+/// <summary>
+/// Applies one project's stored choices to the override-free <see cref="DetectionResult"/> (DD-5,
+/// research §6.1 step 12). Pure: the same result and overrides always give the same answer, and the
+/// input is never changed.
+/// </summary>
+/// <remarks>
+/// <para>
+/// "Change how this deploys" used to replace a target's stored config wholesale: one edit dropped the
+/// compose, domain and port fields alongside it. An override is therefore one field of one unit, and
+/// applying it touches that field and nothing else. A choice that no longer fits the repository is
+/// never dropped silently and never applied silently: it becomes an <see cref="Ambiguity"/>, a question
+/// the user is asked again, and it is left out of <see cref="DetectionResult.OverridesApplied"/>.
+/// </para>
+/// <para>
+/// This runs after detection, never inside it, so the result detection caches per <c>(repo, sha)</c>
+/// is the same for every project on the repository (<see cref="IDetectionPipeline"/>).
+/// </para>
+/// </remarks>
+public static class DetectionOverrides
+{
+    /// <summary>
+    /// <paramref name="raw"/> with <paramref name="overrides"/> applied field by field.
+    /// </summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item>An override targets the deployable whose app root equals its unit path, both in
+    /// <see cref="RepositoryPath"/> form. When a project holds two for one unit and field, the most
+    /// recently set wins.</item>
+    /// <item>Each field goes through <see cref="OverrideApplication.Apply{T}"/> with an invariant
+    /// parser: <see cref="SpecOverrideFields.Port"/> is an integer from 1 to 65535,
+    /// <see cref="SpecOverrideFields.Role"/> a <see cref="UnitRole"/> name or a
+    /// <see cref="DeploymentPartRoles"/> string (any case), <see cref="SpecOverrideFields.Deploy"/>
+    /// <c>true</c> or <c>false</c>, and every other field a string. A value that no longer parses
+    /// leaves the field <see cref="DetectionStatus.Inconclusive"/> and asks again.</item>
+    /// <item>An applied override answers the question it was the answer to: ambiguities on the same
+    /// field and unit are removed. A role override also makes the unit's confidence 1.</item>
+    /// <item><see cref="SpecOverrideFields.Deploy"/> <c>false</c> removes the deployable but keeps the
+    /// unit, and with it every question about that unit; the unit's other overrides lie dormant until it
+    /// deploys again. <c>true</c> makes the confidence 1 and removes the deploy questions that name the
+    /// unit, as its path or as a candidate.</item>
+    /// <item>An override for a unit that is gone, or no longer deploys, is not applied; it becomes a
+    /// question. The one exception is <c>deploy=false</c> on a unit that is present and not deployable:
+    /// the result already says what the user chose, so there is nothing to ask.</item>
+    /// <item><see cref="SpecOverrideFields.Solution"/> is not applied yet: choosing a solution means
+    /// re-mapping the .NET projects into units, which lands in a later change. It is recorded as a
+    /// question that says so.</item>
+    /// </list>
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="raw"/> already carries overrides. Overrides go onto the override-free result once.
+    /// </exception>
+    public static DetectionResult Apply(DetectionResult raw, IReadOnlyList<SpecOverride> overrides)
+    {
+        ArgumentNullException.ThrowIfNull(raw);
+        ArgumentNullException.ThrowIfNull(overrides);
+        if (raw.OverridesApplied is { Count: > 0 })
+            throw new ArgumentException(
+                "Overrides are applied to the override-free result, Detect(snapshot, []); this one already carries some.",
+                nameof(raw));
+        if (overrides.Count == 0)
+            return raw;
+
+        var state = new State(raw);
+        foreach (var ov in Order(overrides))
+            state.Apply(ov);
+
+        return raw with
+        {
+            Deployables = state.Deployables.ToArray(),
+            Ambiguities = state.Ambiguities.Concat(state.Added).ToArray(),
+            OverridesApplied = state.Applied.ToArray(),
+        };
+    }
+
+    /// <summary>
+    /// One override per unit and field, the most recently set winning, in an order that does not
+    /// depend on how they arrived: by unit, then deploy, then role, then the other fields.
+    /// </summary>
+    private static IEnumerable<SpecOverride> Order(IReadOnlyList<SpecOverride> overrides) =>
+        overrides
+            .Where(o => o is not null)
+            .GroupBy(o => (Unit: PathKey(o.UnitPath), Field: o.Field ?? string.Empty))
+            .Select(g => g
+                .OrderByDescending(o => o.SetAt)
+                .ThenBy(o => o.Value, StringComparer.Ordinal)
+                .ThenBy(o => o.EvidenceFingerprint, StringComparer.Ordinal)
+                .ThenBy(o => o.SetBy, StringComparer.Ordinal)
+                .First())
+            .OrderBy(o => PathKey(o.UnitPath), StringComparer.Ordinal)
+            .ThenBy(o => FieldRank(o.Field))
+            .ThenBy(o => o.Field, StringComparer.Ordinal);
+
+    private static int FieldRank(string? field)
+    {
+        if (field == SpecOverrideFields.Deploy)
+            return 0;
+        if (field == SpecOverrideFields.Role)
+            return 1;
+        var index = field is null ? -1 : IndexOf(SpecOverrideFields.All, field);
+        return index < 0 ? int.MaxValue : 2 + index;
+    }
+
+    private static int IndexOf(IReadOnlyList<string> list, string value)
+    {
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (string.Equals(list[i], value, StringComparison.Ordinal))
+                return i;
+        }
+
+        return -1;
+    }
+
+    /// <summary>The path in contract form; a path that does not normalise (a <c>..</c>) is kept as given and matches no unit.</summary>
+    private static string PathKey(string? path) => RepositoryPath.Normalize(path) ?? path ?? string.Empty;
+
+    // ---- parsers ------------------------------------------------------------------------------
+
+    private static string ParseString(string value) => value;
+
+    private static int ParsePort(string value)
+    {
+        var port = int.Parse(value, NumberStyles.Integer, CultureInfo.InvariantCulture);
+        if (port is < 1 or > 65535)
+            throw new ArgumentOutOfRangeException(nameof(value), port, "a port is a number from 1 to 65535");
+        return port;
+    }
+
+    private static UnitRole ParseRole(string value)
+    {
+        var text = value?.Trim() ?? string.Empty;
+        if (DeploymentPartRoles.Is(text, DeploymentPartRoles.Website))
+            return UnitRole.Website;
+        if (DeploymentPartRoles.Is(text, DeploymentPartRoles.Server))
+            return UnitRole.Server;
+
+        // Matched by name only: Enum.Parse would also take "1", or any number at all.
+        foreach (var role in Enum.GetValues<UnitRole>())
+        {
+            if (string.Equals(role.ToString(), text, StringComparison.OrdinalIgnoreCase))
+                return role;
+        }
+
+        throw new FormatException(
+            "a role is one of " + string.Join(", ", Enum.GetValues<UnitRole>().Select(RoleText)));
+    }
+
+    private static bool ParseDeploy(string value)
+    {
+        var text = value?.Trim() ?? string.Empty;
+        if (string.Equals(text, SpecOverrideFields.DeployTrue, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (string.Equals(text, SpecOverrideFields.DeployFalse, StringComparison.OrdinalIgnoreCase))
+            return false;
+        throw new FormatException(
+            $"the choice is '{SpecOverrideFields.DeployTrue}' or '{SpecOverrideFields.DeployFalse}'");
+    }
+
+    private static string RoleText(UnitRole role) => role.ToString().ToLowerInvariant();
+
+    // ---- application --------------------------------------------------------------------------
+
+    /// <summary>The working copy one <see cref="Apply"/> call builds; the input's lists are only read.</summary>
+    private sealed class State(DetectionResult raw)
+    {
+        private readonly HashSet<string> _units = raw.Units
+            .Select(u => RepositoryPath.Normalize(u.AppRoot))
+            .OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+
+        private readonly HashSet<string> _notDeployed = new(StringComparer.Ordinal);
+
+        public List<DeployableUnit> Deployables { get; } = raw.Deployables.ToList();
+
+        public List<Ambiguity> Ambiguities { get; } = raw.Ambiguities.ToList();
+
+        public List<Ambiguity> Added { get; } = [];
+
+        public List<SpecOverride> Applied { get; } = [];
+
+        public void Apply(SpecOverride ov)
+        {
+            var unit = PathKey(ov.UnitPath);
+            var field = ov.Field ?? string.Empty;
+
+            if (field == SpecOverrideFields.Solution)
+            {
+                Ask(field, unit, [ov.Value],
+                    $"You chose the solution '{ov.Value}', which is not supported yet: applying it means re-mapping "
+                    + "the .NET projects into units, which lands in a later change. It was not applied.");
+                return;
+            }
+
+            if (IndexOf(SpecOverrideFields.All, field) < 0)
+            {
+                Ask(field, unit, [ov.Value],
+                    $"You chose '{ov.Value}' for '{field}' on '{unit}', a setting DeployAI does not recognise. It was not applied.");
+                return;
+            }
+
+            // The user chose not to deploy this unit; its other settings wait until it deploys again.
+            if (_notDeployed.Contains(unit))
+                return;
+
+            var index = Deployables.FindIndex(d => string.Equals(RepositoryPath.Normalize(d.AppRoot), unit, StringComparison.Ordinal));
+            if (index < 0)
+            {
+                NotDeployable(ov, unit, field);
+                return;
+            }
+
+            var current = Deployables[index];
+            switch (field)
+            {
+                case SpecOverrideFields.Deploy:
+                    ApplyDeploy(ov, unit, index, current);
+                    return;
+                case SpecOverrideFields.Role:
+                    ApplyRole(ov, unit, index, current);
+                    return;
+                case SpecOverrideFields.Port:
+                    Set(ov, unit, index, current.Run.Port, ParsePort, v => current with { Run = current.Run with { Port = v } });
+                    return;
+                case SpecOverrideFields.Framework:
+                    Set(ov, unit, index, current.Framework, ParseString, v => current with { Framework = v });
+                    return;
+                case SpecOverrideFields.BuildContext:
+                    Set(ov, unit, index, current.Build.BuildContext, ParseString, v => current with { Build = current.Build with { BuildContext = v } });
+                    return;
+                case SpecOverrideFields.WorkingDirectory:
+                    Set(ov, unit, index, current.Build.WorkingDirectory, ParseString, v => current with { Build = current.Build with { WorkingDirectory = v } });
+                    return;
+                case SpecOverrideFields.InstallCommand:
+                    Set(ov, unit, index, current.Build.InstallCommand, ParseString, v => current with { Build = current.Build with { InstallCommand = v } });
+                    return;
+                case SpecOverrideFields.BuildCommand:
+                    Set(ov, unit, index, current.Build.BuildCommand, ParseString, v => current with { Build = current.Build with { BuildCommand = v } });
+                    return;
+                case SpecOverrideFields.OutputDirectory:
+                    Set(ov, unit, index, current.Build.OutputDirectory, ParseString, v => current with { Build = current.Build with { OutputDirectory = v } });
+                    return;
+                case SpecOverrideFields.DockerfilePath:
+                    Set(ov, unit, index, current.Build.DockerfilePath, ParseString, v => current with { Build = current.Build with { DockerfilePath = v } });
+                    return;
+                case SpecOverrideFields.StartCommand:
+                    Set(ov, unit, index, current.Run.StartCommand, ParseString, v => current with { Run = current.Run with { StartCommand = v } });
+                    return;
+                case SpecOverrideFields.HealthPath:
+                    Set(ov, unit, index, current.Run.HealthPath, ParseString, v => current with { Run = current.Run with { HealthPath = v } });
+                    return;
+                default:
+                    // A field added to SpecOverrideFields.All without a case here: say so rather than drop it.
+                    Ask(field, unit, [ov.Value],
+                        $"You chose '{ov.Value}' for '{field}' on '{unit}', which DeployAI cannot apply yet. It was not applied.");
+                    return;
+            }
+        }
+
+        private void NotDeployable(SpecOverride ov, string unit, string field)
+        {
+            if (!_units.Contains(unit))
+            {
+                Ask(field, unit, [ov.Value],
+                    $"You chose '{ov.Value}' for '{unit}', which is no longer in the repository at this commit.");
+                return;
+            }
+
+            // Present, not deployable, and the user said not to deploy it: the result already agrees.
+            if (field == SpecOverrideFields.Deploy
+                && string.Equals(ov.Value?.Trim(), SpecOverrideFields.DeployFalse, StringComparison.OrdinalIgnoreCase))
+                return;
+
+            Ask(field, unit, [ov.Value],
+                $"You chose '{ov.Value}' for '{unit}', which is still in the repository at this commit but is no longer "
+                + "detected as something to deploy.");
+        }
+
+        private void ApplyDeploy(SpecOverride ov, string unit, int index, DeployableUnit current)
+        {
+            var proposed = DetectedValue<bool>.Defaulted(true, "detection proposed this unit as a deployable");
+            var choice = OverrideApplication.Apply(proposed, ov, ParseDeploy);
+            if (choice.Status != DetectionStatus.UserSet)
+            {
+                Ask(SpecOverrideFields.Deploy, unit, [SpecOverrideFields.DeployTrue, SpecOverrideFields.DeployFalse], choice.Reason!);
+                return;
+            }
+
+            if (choice.Value)
+            {
+                Deployables[index] = current with { Confidence = 1 };
+                Ambiguities.RemoveAll(a => a.Field == SpecOverrideFields.Deploy && Names(a, unit));
+            }
+            else
+            {
+                Deployables.RemoveAt(index);
+                _notDeployed.Add(unit);
+                Ambiguities.RemoveAll(a =>
+                    string.Equals(PathKey(a.UnitPath), unit, StringComparison.Ordinal)
+                    || (a.Field == SpecOverrideFields.Deploy && Names(a, unit)));
+            }
+
+            Applied.Add(ov);
+        }
+
+        private void ApplyRole(SpecOverride ov, string unit, int index, DeployableUnit current)
+        {
+            // Role carries no evidence of its own on a DeployableUnit, so there is no fingerprint to
+            // compare; OverrideApplication is used for its parse-failure handling.
+            var detected = DetectedValue<UnitRole>.Defaulted(current.Role, "the role detection assigned");
+            var choice = OverrideApplication.Apply(detected, ov, ParseRole);
+            if (choice.Status != DetectionStatus.UserSet)
+            {
+                Ask(SpecOverrideFields.Role, unit, [RoleText(current.Role)], choice.Reason!);
+                return;
+            }
+
+            Deployables[index] = current with { Role = choice.Value, Confidence = 1 };
+            Answered(SpecOverrideFields.Role, unit);
+            Applied.Add(ov);
+        }
+
+        private void Set<T>(
+            SpecOverride ov,
+            string unit,
+            int index,
+            DetectedValue<T> detected,
+            Func<string, T> parse,
+            Func<DetectedValue<T>, DeployableUnit> replace)
+        {
+            var value = OverrideApplication.Apply(detected, ov, parse);
+            Deployables[index] = replace(value);
+
+            if (value.Status == DetectionStatus.UserSet)
+            {
+                Answered(ov.Field, unit);
+                Applied.Add(ov);
+                return;
+            }
+
+            // The stored value no longer parses: the field is Inconclusive and the user is asked again,
+            // offered what detection found this time when it found anything.
+            var candidates = detected.Status is DetectionStatus.Detected or DetectionStatus.Defaulted && detected.Value is not null
+                ? [Convert.ToString(detected.Value, CultureInfo.InvariantCulture) ?? string.Empty]
+                : Array.Empty<string>();
+            Ask(ov.Field, unit, candidates, value.Reason!);
+        }
+
+        private void Answered(string field, string unit) =>
+            Ambiguities.RemoveAll(a => a.Field == field && string.Equals(PathKey(a.UnitPath), unit, StringComparison.Ordinal));
+
+        private void Ask(string field, string unit, IReadOnlyList<string> candidates, string reason) =>
+            Added.Add(new Ambiguity(field, unit, candidates.ToArray(), reason));
+
+        private static bool Names(Ambiguity a, string unit) =>
+            string.Equals(PathKey(a.UnitPath), unit, StringComparison.Ordinal)
+            || (a.Candidates ?? []).Any(c => string.Equals(PathKey(c), unit, StringComparison.Ordinal));
+    }
+}

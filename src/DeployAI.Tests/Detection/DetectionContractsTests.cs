@@ -246,6 +246,51 @@ public class DetectionContractsTests
         Assert.Equal(forward, DetectedValue<string>.Detected("next", 1, b, a).Fingerprint());
     }
 
+    [Fact]
+    public void Fingerprint_APathAndFactSplitDifferentlyAtANewline_HashDifferently()
+    {
+        // Path and fact used to be joined with a raw newline, so ("a\nb", "c") and ("a", "b\nc") both
+        // hashed the text "a\nb\nc\n": two different repositories, one fingerprint.
+        var left = EvidenceFingerprint.Compute([Ev("a\nb", "c")]);
+        var right = EvidenceFingerprint.Compute([Ev("a", "b\nc")]);
+
+        Assert.NotEqual(left, right);
+    }
+
+    [Fact]
+    public void Fingerprint_TwoFactsAndOneFactContainingBoth_HashDifferently()
+    {
+        // The same collision across set sizes: two lines, and one fact whose text spells both.
+        var two = EvidenceFingerprint.Compute([Ev("a", "b"), Ev("c", "d")]);
+        var one = EvidenceFingerprint.Compute([Ev("a", "b\nc\nd")]);
+
+        Assert.NotEqual(two, one);
+    }
+
+    [Fact]
+    public void Fingerprint_OrderAndDuplicates_StillDoNotMatter()
+    {
+        var a = Ev("a\nb", "c");
+        var b = Ev("a", "b\nc");
+
+        Assert.Equal(EvidenceFingerprint.Compute([a, b]), EvidenceFingerprint.Compute([b, a, b, a]));
+    }
+
+    [Fact]
+    public void Fingerprint_OfAFixedSet_IsThisExactValue()
+    {
+        // Pinned so that changing the encoding is a decision someone makes, not a side effect: every
+        // stored override's fingerprint was computed with it, and a different hash tells every user
+        // with an override that their repository changed.
+        var fingerprint = EvidenceFingerprint.Compute(
+        [
+            Ev("web/package.json", "depends on next@14"),
+            Ev("web/next.config.js", "exists", tier: EvidenceTiers.ConfigFileOnly),
+        ]);
+
+        Assert.Equal("e7cf88eecb4a9ea8d8ecd932fbbe020a93574dc0241d14c766357a762ab828a0", fingerprint);
+    }
+
     // ---- OverrideApplication --------------------------------------------------------------------
 
     private static SpecOverride Override(string value, string fingerprint) =>
@@ -286,6 +331,76 @@ public class DetectionContractsTests
         Assert.Equal(DetectionStatus.UserSet, applied.Status);
         Assert.Equal(8080, applied.Value);
         Assert.True(applied.RepositoryChangedSinceChosen);
+    }
+
+    [Theory]
+    [InlineData("abc")]
+    [InlineData("99999999999")]
+    [InlineData("")]
+    public void Apply_WithAStoredValueThatNoLongerParses_IsInconclusive_NamingTheValueAndTheField(string stored)
+    {
+        // A stored choice outlives the parser that read it. Throwing here would fail the whole detection
+        // for one stale field; returning the detected value would silently drop the user's choice.
+        var ev = Ev("web/server.js", "listen(3000)");
+        var detected = DetectedValue<int>.Detected(3000, 0.8, ev);
+
+        var applied = OverrideApplication.Apply(detected, Override(stored, detected.Fingerprint()), int.Parse);
+
+        Assert.Equal(DetectionStatus.Inconclusive, applied.Status);
+        Assert.Equal(0, applied.Value);
+        Assert.Contains($"'{stored}'", applied.Reason);
+        Assert.Contains(SpecOverrideFields.Port, applied.Reason);
+        Assert.Contains("choose again", applied.Reason);
+        Assert.Equal([ev], applied.Evidence);
+    }
+
+    [Fact]
+    public void Apply_AParserThatThrowsSomethingElse_StillThrows()
+    {
+        // Only the exceptions a parser raises for a bad value are a stale choice; a bug is not.
+        var detected = DetectedValue<int>.Detected(3000, 0.8, Ev("web/server.js", "listen(3000)"));
+
+        Assert.Throws<NullReferenceException>(() =>
+            OverrideApplication.Apply<int>(detected, Override("1", ""), _ => throw new NullReferenceException()));
+    }
+
+    // ---- SpecOverrideFields ---------------------------------------------------------------------
+
+    [Fact]
+    public void Deploy_IsAFieldAnOverrideCanTarget()
+    {
+        Assert.Equal("deploy", SpecOverrideFields.Deploy);
+        Assert.Contains(SpecOverrideFields.Deploy, SpecOverrideFields.All);
+        Assert.Equal(SpecOverrideFields.All.Count, SpecOverrideFields.All.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    // ---- RepositorySnapshotRequest --------------------------------------------------------------
+
+    [Fact]
+    public void SnapshotRequest_ToString_NeverPrintsTheToken()
+    {
+        // A record prints every member, so a request logged whole, interpolated into an exception
+        // message or shown in a debugger tooltip carried the user's GitHub token with it.
+        var request = new RepositorySnapshotRequest("gho_secret123", "acme", "shop", "main");
+
+        var printed = request.ToString();
+
+        Assert.DoesNotContain("gho_secret123", printed);
+        Assert.Contains("acme", printed);
+        Assert.Contains("shop", printed);
+        Assert.Contains("main", printed);
+        Assert.Equal("RepositorySnapshotRequest { Owner = acme, Repo = shop, GitRef = main, AccessToken = *** }", printed);
+        // Printed as a member of something else, too: the outer ToString calls this one.
+        Assert.DoesNotContain("gho_secret123", $"{new { Request = request }}");
+    }
+
+    [Fact]
+    public void SnapshotRequest_Equality_StillIncludesTheToken()
+    {
+        var request = new RepositorySnapshotRequest("gho_a", "acme", "shop", "main");
+
+        Assert.Equal(request, new RepositorySnapshotRequest("gho_a", "acme", "shop", "main"));
+        Assert.NotEqual(request, request with { AccessToken = "gho_b" });
     }
 
     // ---- UnitRoles ------------------------------------------------------------------------------

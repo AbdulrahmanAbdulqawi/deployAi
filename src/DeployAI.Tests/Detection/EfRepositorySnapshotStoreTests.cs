@@ -242,6 +242,32 @@ public class EfRepositorySnapshotStoreTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DetectionResult_ShapedByOverrides_IsRefused_AndNothingIsStored()
+    {
+        // Overrides belong to one project; this cache is keyed by (repo, sha) and shared by every
+        // project on that repository. A result carrying one project's choices, stored here, would be
+        // served to another project as what the repository says.
+        await Store().SaveAsync(Sample(), CancellationToken.None);
+        var shaped = Result(1) with
+        {
+            OverridesApplied =
+            [
+                new SpecOverride("web", SpecOverrideFields.Port, "8080", "fp", "user-1", Now),
+            ],
+        };
+
+        var ex = await Assert.ThrowsAsync<ArgumentException>(
+            () => Store().SaveDetectionAsync("acme", "shop", Sha, shaped, CancellationToken.None));
+
+        Assert.Equal("result", ex.ParamName);
+        Assert.Null(await Store().FindDetectionAsync("acme", "shop", Sha, 1, CancellationToken.None));
+        await using var db = NewContext();
+        var row = await db.RepositorySnapshots.AsNoTracking().SingleAsync();
+        Assert.Null(row.DetectionResultJson);
+        Assert.Null(row.DetectionPipelineVersion);
+    }
+
+    [Fact]
     public async Task StoringASnapshot_WritesNoProjectOrDeployTargetRows()
     {
         await Store().SaveAsync(Sample(), CancellationToken.None);

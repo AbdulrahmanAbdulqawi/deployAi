@@ -160,6 +160,17 @@ public sealed class EfRepositorySnapshotStore : IRepositorySnapshotStore
     public async Task SaveDetectionAsync(string owner, string repo, string commitSha, DetectionResult result, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(result);
+
+        // The row is keyed by (repo, sha) and read by every project on the repository, while overrides
+        // belong to one project. A result one project's choices shaped, stored here, would be served to
+        // the next project as what the repository says (1.1 review finding: the cache key ignored
+        // overrides). Thrown rather than skipped: a caller doing this has the pipeline contract wrong.
+        if (result.OverridesApplied is { Count: > 0 })
+            throw new ArgumentException(
+                "Only an override-free detection result can be cached: it is shared by every project on the repository. "
+                + "Cache Detect(snapshot, []) and apply overrides with DetectionOverrides.Apply after reading it.",
+                nameof(result));
+
         var (repoKey, sha) = Key(owner, repo, commitSha);
         await using var db = new DeployAIDbContext(_options);
         var row = await db.RepositorySnapshots.FirstOrDefaultAsync(r => r.RepoFullName == repoKey && r.CommitSha == sha, ct);

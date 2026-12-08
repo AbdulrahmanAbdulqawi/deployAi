@@ -62,11 +62,24 @@ public static class SpecOverrideFields
     /// </summary>
     public const string Solution = "solution";
 
+    /// <summary>
+    /// Whether a detected unit deploys: the staged-service confirmation (research §6.1 step 11).
+    /// <see cref="DeployTrue"/> confirms a deployable detection proposed; <see cref="DeployFalse"/>
+    /// keeps the unit out of the deployables while leaving it in the result's units.
+    /// </summary>
+    public const string Deploy = "deploy";
+
+    /// <summary>The <see cref="Deploy"/> value that confirms a unit deploys.</summary>
+    public const string DeployTrue = "true";
+
+    /// <summary>The <see cref="Deploy"/> value that keeps a unit from deploying.</summary>
+    public const string DeployFalse = "false";
+
     /// <summary>Every field, for validating a stored override.</summary>
     public static IReadOnlyList<string> All { get; } =
     [
         Framework, BuildContext, WorkingDirectory, InstallCommand, BuildCommand, OutputDirectory,
-        DockerfilePath, StartCommand, Port, HealthPath, Role, Solution,
+        DockerfilePath, StartCommand, Port, HealthPath, Role, Solution, Deploy,
     ];
 }
 
@@ -80,6 +93,14 @@ public static class OverrideApplication
     /// differs from the one stored with the override. The override is kept either way: a changed
     /// repository is a thing to tell the user, not a reason to discard their choice.
     /// </summary>
+    /// <remarks>
+    /// A stored value <paramref name="parse"/> refuses — a port that is no longer a number, a role that
+    /// no longer exists — gives <see cref="DetectionStatus.Inconclusive"/> with a reason that names the
+    /// value and the field and asks the user to choose again. It never throws, which would fail the
+    /// whole detection over one stale field, and it never returns <paramref name="detected"/>, which
+    /// would drop the user's choice without telling them (research §6.1 step 12). Only the exceptions
+    /// parsers raise for a bad value are caught; anything else is a bug and is thrown.
+    /// </remarks>
     public static DetectedValue<T> Apply<T>(DetectedValue<T> detected, SpecOverride? ov, Func<string, T> parse)
     {
         ArgumentNullException.ThrowIfNull(detected);
@@ -87,7 +108,19 @@ public static class OverrideApplication
         if (ov is null)
             return detected;
 
+        T value;
+        try
+        {
+            value = parse(ov.Value);
+        }
+        catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException or InvalidOperationException)
+        {
+            return DetectedValue<T>.Inconclusive(
+                $"Your saved choice '{ov.Value}' for {ov.Field} can no longer be used ({ex.Message}); choose again.",
+                (detected.Evidence ?? []).ToArray());
+        }
+
         var changed = !string.Equals(ov.EvidenceFingerprint, detected.Fingerprint(), StringComparison.Ordinal);
-        return DetectedValue<T>.UserSet(parse(ov.Value), detected.Evidence, changed);
+        return DetectedValue<T>.UserSet(value, detected.Evidence, changed);
     }
 }

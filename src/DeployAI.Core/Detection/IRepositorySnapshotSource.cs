@@ -5,7 +5,18 @@ namespace DeployAI.Core.Detection;
 /// <param name="Owner">Repository owner.</param>
 /// <param name="Repo">Repository name.</param>
 /// <param name="GitRef">Branch, tag or SHA; resolved to a commit SHA once, at the start (DD-1).</param>
-public sealed record RepositorySnapshotRequest(string AccessToken, string Owner, string Repo, string GitRef);
+/// <remarks>
+/// <see cref="ToString"/> masks <see cref="AccessToken"/>. A record prints every member, so a request
+/// logged whole, interpolated into an exception message or shown in a debugger carried the user's
+/// GitHub token with it (1.1 review finding). Equality still compares the token.
+/// </remarks>
+public sealed record RepositorySnapshotRequest(string AccessToken, string Owner, string Repo, string GitRef)
+{
+    /// <summary>The request with its token masked: <c>AccessToken = ***</c>.</summary>
+    public override string ToString() =>
+        $"{nameof(RepositorySnapshotRequest)} {{ {nameof(Owner)} = {Owner}, {nameof(Repo)} = {Repo}, "
+        + $"{nameof(GitRef)} = {GitRef}, {nameof(AccessToken)} = *** }}";
+}
 
 /// <summary>
 /// Takes a <see cref="RepositorySnapshot"/> from the repository host. The only component in detection
