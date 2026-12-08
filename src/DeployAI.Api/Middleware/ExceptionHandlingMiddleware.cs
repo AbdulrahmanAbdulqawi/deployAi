@@ -28,7 +28,8 @@ public sealed class ExceptionHandlingMiddleware
             {
                 "unauthorized" or GitHubErrorCodes.AuthExpired => (int)HttpStatusCode.Unauthorized,
                 "project_not_found" or "not_found" => (int)HttpStatusCode.NotFound,
-                GitHubErrorCodes.RepositoryNotFound or GitHubErrorCodes.TreeNotFound => (int)HttpStatusCode.NotFound,
+                GitHubErrorCodes.RepositoryNotFound or GitHubErrorCodes.TreeNotFound or GitHubErrorCodes.RefNotFound
+                    => (int)HttpStatusCode.NotFound,
                 "provider_token_invalid" or "invalid_credential" => (int)HttpStatusCode.BadRequest,
                 "credential_in_use" => (int)HttpStatusCode.Conflict,
                 // Neither of these says the caller did anything wrong, and the default 400 claims

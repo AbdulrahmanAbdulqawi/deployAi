@@ -17,6 +17,7 @@ public class ExceptionHandlingMiddlewareTests
     [InlineData("github_unavailable", StatusCodes.Status503ServiceUnavailable)]
     [InlineData("github_repository_not_found", StatusCodes.Status404NotFound)]
     [InlineData("github_tree_not_found", StatusCodes.Status404NotFound)]
+    [InlineData("github_ref_not_found", StatusCodes.Status404NotFound)]
     [InlineData("github_auth_expired", StatusCodes.Status401Unauthorized)]
     [InlineData("github_access_denied", StatusCodes.Status400BadRequest)]
     public async Task GitHubErrorCodes_AreAnsweredWithAStatusThatMeansWhatHappened(string code, int expectedStatus)

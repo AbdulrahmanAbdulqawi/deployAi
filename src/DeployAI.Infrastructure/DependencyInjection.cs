@@ -1,8 +1,10 @@
 using DeployAI.Core.Deployments.Adapters;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Domains;
 using DeployAI.Core.Security;
 using DeployAI.Infrastructure.Adapters;
 using DeployAI.Infrastructure.Auth;
+using DeployAI.Infrastructure.Detection;
 using DeployAI.Infrastructure.Dns;
 using DeployAI.Infrastructure.Email;
 using DeployAI.Infrastructure.GitHub;
@@ -34,6 +36,11 @@ public static class DependencyInjection
         // The snapshot's reads (SHA pin, one tree call, batched manifest reads). Kept apart from
         // IGitHubService so the 21 test files that mock that interface are untouched by it.
         services.AddHttpClient<IGitHubTreeReader, GitHubTreeReader>();
+        // The snapshot detection reads the repository through (DD-2). Registered as itself and as
+        // the interface so plan item 1.7 can re-register IRepositorySnapshotSource with a cache in
+        // front while still reaching this class underneath.
+        services.AddScoped<RepositorySnapshotService>();
+        services.AddScoped<IRepositorySnapshotSource>(sp => sp.GetRequiredService<RepositorySnapshotService>());
         services.AddHttpClient<IVercelOAuthService, VercelOAuthService>();
         services.AddHttpClient<IRailwayOAuthService, RailwayOAuthService>();
         services.AddSingleton<IFrontendBuildDetector, FrontendBuildDetector>();
