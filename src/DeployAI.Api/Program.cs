@@ -70,6 +70,9 @@ builder.Services.Replace(ServiceDescriptor.Scoped<IRepositorySnapshotSource, Cac
 // (project, ref) for one Hangfire job, so the orchestrator and the SSR provisioner detect once.
 // It needs an IDetectionPipeline, which the pipeline's own change (plan item 1.13) registers.
 builder.Services.AddScoped<IDetectionService, DetectionService>();
+// The layout the server-side deploy-time file readers read through: the detected unit at the
+// pinned ref, the one-level resolver only when detection has no unit (plan item 1.19).
+builder.Services.AddScoped<IBoundUnitLayoutSource, BoundUnitLayoutSource>();
 
 builder.Services.AddSingleton<IOAuthStateStore, InMemoryOAuthStateStore>();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
