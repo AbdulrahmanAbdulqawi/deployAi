@@ -4,6 +4,7 @@ using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
 using DeployAI.Infrastructure.GitHub;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -189,6 +190,107 @@ public class RailwayDatabaseProvisioningServiceTests
         Assert.Contains(links, link => link.Key == "ConnectionStrings__Redis" && link.ReferenceValue == "db-redis");
         // Still keyless-safe: no duplicate ConnectionStrings__Redis.
         Assert.Single(links, link => link.Key == "ConnectionStrings__Redis");
+    }
+
+    [Fact]
+    public async Task Provision_LeavesTheTrackedServerTargetHoldingTheConfigItWroteToTheRow()
+    {
+        // The service writes the server's config through raw SQL and sets the same JSON on the
+        // tracked instance, then stops the job's own SaveChanges from writing it again. Setting a
+        // modified entry to Unchanged also puts EF's original values back, so the instance the rest
+        // of the deploy reads went back to the config loaded at job start - the database link the
+        // row now records was invisible to everything after this call in the same job.
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        await using var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
+            .UseSqlite(connection)
+            .Options);
+        await db.Database.EnsureCreatedAsync();
+
+        var userId = Guid.NewGuid();
+        var credentialId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var serverTargetId = Guid.NewGuid();
+        db.Users.Add(new User
+        {
+            Id = userId,
+            GitHubId = 1,
+            GitHubLogin = Owner,
+            GitHubTokenEncrypted = [1],
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+        db.ProviderCredentials.Add(new ProviderCredential
+        {
+            Id = credentialId,
+            UserId = userId,
+            ProviderName = ProviderNameValues.Railway,
+            TokenEncrypted = [1],
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+        db.Projects.Add(new Project
+        {
+            Id = projectId,
+            UserId = userId,
+            Name = Repo,
+            GitHubRepoFullName = $"{Owner}/{Repo}",
+            DefaultBranch = Branch,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+            DeployTargets =
+            [
+                new DeployTarget
+                {
+                    Id = serverTargetId,
+                    ProjectId = projectId,
+                    ProviderName = ProviderNameValues.Railway,
+                    CredentialId = credentialId,
+                    ProviderProjectId = "api-service",
+                    ConfigJson = """{"role":"server","rootDirectory":"api"}""",
+                    CreatedAt = DateTimeOffset.UtcNow
+                }
+            ]
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        // Loaded the way the deploy job loads it: tracked, with its targets.
+        var project = await db.Projects.Include(p => p.DeployTargets).SingleAsync(p => p.Id == projectId);
+        var serverTarget = project.DeployTargets.Single(t => t.Id == serverTargetId);
+
+        var provisioning = new Mock<IProviderDatabaseProvisioning>();
+        provisioning
+            .Setup(p => p.EnsurePostgresAsync(It.IsAny<ProviderCredentials>(), "api-service", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProvisionedDatabaseService("pg-service", "Postgres", "railway-project", "production"));
+        var provisioningFactory = new Mock<IProviderDatabaseProvisioningFactory>();
+        provisioningFactory.Setup(f => f.GetProvisioning(It.IsAny<string>())).Returns(provisioning.Object);
+        var tokens = new Mock<IProviderCredentialTokenService>();
+        tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>())).ReturnsAsync("token");
+        var resolver = new RepositoryLayoutResolver(Mock.Of<IGitHubService>());
+
+        var service = new RailwayDatabaseProvisioningService(
+            db,
+            provisioningFactory.Object,
+            Mock.Of<IProviderManagementFactory>(),
+            Mock.Of<IProviderServiceOperationsFactory>(),
+            tokens.Object,
+            resolver,
+            resolver,
+            Mock.Of<IEncryptionService>(),
+            new DatabaseRequirementDetector(),
+            NullLogger<RailwayDatabaseProvisioningService>.Instance);
+
+        await service.ProvisionAsync(
+            project,
+            serverTarget,
+            new DatabaseProvisioningRequest(IncludePostgres: true, IncludeRedis: false),
+            CancellationToken.None);
+
+        var row = await db.DeployTargets.AsNoTracking().SingleAsync(t => t.Id == serverTargetId);
+        Assert.Contains("\"includePostgres\":true", row.ConfigJson, StringComparison.Ordinal);
+        Assert.Equal(row.ConfigJson, serverTarget.ConfigJson);
+
+        // And nothing is left for the job's next SaveChanges to write over the row.
+        Assert.Equal(EntityState.Unchanged, db.Entry(serverTarget).State);
     }
 
     private static async Task<DeployAI.Core.Deployments.DatabaseRequirementProfile> Detect(

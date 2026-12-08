@@ -449,10 +449,28 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
         existing.ConfigJson = configJson;
     }
 
+    /// <summary>
+    /// Stops the caller's own saves from writing deploy targets this service already wrote through
+    /// raw SQL, while keeping what it wrote on the instances the rest of the job reads.
+    /// </summary>
+    /// <remarks>
+    /// Setting a modified entry to Unchanged on its own also puts EF's original values back, so the
+    /// server target this service had just set to the linked config went back to the config loaded
+    /// at the start of the job: the row said the database was linked and everything after this call
+    /// in the same deploy read that it was not. The orchestrator's DetachDeployTargetChanges hit the
+    /// same thing with the SSR provisioner's Dockerfile switch and was fixed first; this copy was
+    /// left behind. Accepting the current values as the originals keeps them and still leaves nothing
+    /// for SaveChanges to write.
+    /// </remarks>
     private void DetachAllDeployTargetChanges()
     {
         foreach (var entry in _db.ChangeTracker.Entries<DeployTarget>().ToList())
         {
+            if (entry.State == EntityState.Modified)
+            {
+                entry.OriginalValues.SetValues(entry.CurrentValues);
+            }
+
             entry.State = EntityState.Unchanged;
         }
     }

@@ -464,7 +464,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   re-derived at deploy time — `docs/research/deployat-current-detection.md` §3. The Coolify Dockerfile
   build context is now persisted (`buildContextDirectory`) and the config sync sends it, so the
   provisioners' choice is no longer undone (D9, D11); the other re-derivations remain. Railway's
-  `DetachAllDeployTargetChanges` still restores job-start values, the bug fixed for Coolify in 0.6.
+  `DetachAllDeployTargetChanges` no longer restores job-start values (plan item 1.6), and keys
+  `DeployTargetConfig` does not model (`coolifyGitBranch`, `coolifyBuildPack`) now survive every
+  round-trip writer.
 - Coolify health checks are now set every deploy for non-compose apps on a Dockerfile DeployAt
   generated (.NET with the generated `/api/v1/health`, SSR/static sites on `/`); still off — and the
   deploy log says why — for compose, a user's own Dockerfile, Nixpacks, Coolify's static build pack

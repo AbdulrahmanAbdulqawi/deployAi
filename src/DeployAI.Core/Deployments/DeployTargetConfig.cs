@@ -156,6 +156,22 @@ public sealed class DeployTargetConfig
     [JsonPropertyName("includeRedis")]
     public bool IncludeRedis { get; set; }
 
+    /// <summary>
+    /// Keys stored in the target's config that this type does not model, carried through
+    /// <see cref="Parse"/>, <see cref="ToJson"/> and <see cref="MergeUpdate"/> unchanged. Never
+    /// passed to a provider: <see cref="ToEnvironmentEntries"/> reads modelled fields only.
+    /// </summary>
+    /// <remarks>
+    /// The wizard records the branch a Coolify application was created on (<c>coolifyGitBranch</c>)
+    /// and its build pack (<c>coolifyBuildPack</c>), and the settings page and workspace read the
+    /// branch back to warn when a deploy targets a different one. Neither key was a field here, so
+    /// the first save that went through this type — a config sync, a recorded Dockerfile build, a
+    /// settings update — silently erased them, and the branch-mismatch warning could never fire
+    /// again for that app. A persisted answer this type does not understand is still an answer.
+    /// </remarks>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? AdditionalProperties { get; set; }
+
     /// <summary>Whether this target represents a database (Postgres/Redis) rather than a deployable app.</summary>
     public bool IsDatabaseTarget =>
         string.Equals(Role, DeploymentPartRoles.Database, StringComparison.OrdinalIgnoreCase);
@@ -210,7 +226,9 @@ public sealed class DeployTargetConfig
     /// update does not mention keeps the stored value; a key sent as <c>null</c> or as an empty or
     /// whitespace string clears that field (a cleared flag becomes <c>false</c>). <see cref="Role"/>
     /// is never changed by an update — a target is created with its role and keeps it. Keys match
-    /// property names case-insensitively, and keys that are not config fields are ignored.
+    /// property names case-insensitively. A stored key this type does not model (see
+    /// <see cref="AdditionalProperties"/>) is kept, overwritten or cleared like a field; a key that is
+    /// neither a config field nor already stored is ignored.
     /// </summary>
     /// <remarks>
     /// The settings page used to send a config rebuilt from the handful of fields it shows, and the
@@ -244,7 +262,15 @@ public sealed class DeployTargetConfig
 
         // The stored node holds every serialized property, so its keys are the canonical names;
         // matching through them lets "exposedPort" reach ExposedPort, which has no camelCase name.
-        var canonicalKeys = stored.Select(kvp => kvp.Key).ToDictionary(k => k, StringComparer.OrdinalIgnoreCase);
+        // Unmodelled stored keys are written after the modelled ones, so where the two differ only
+        // in case (an old "exposedPort" kept beside "ExposedPort") the field wins, and the collision
+        // does not throw.
+        var canonicalKeys = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (key, _) in stored)
+        {
+            canonicalKeys.TryAdd(key, key);
+        }
+
         foreach (var (key, value) in update)
         {
             if (!canonicalKeys.TryGetValue(key, out var canonical) ||

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DeployAI.Core.Deployments;
 
 namespace DeployAI.Tests.Deployments;
@@ -236,4 +237,108 @@ public class DeployTargetConfigTests
 
         Assert.Equal("/", config.BuildContextDirectory);
     }
+
+    // What the wizard writes for a Coolify target and the config model never declared: the branch
+    // the application was created on (read back for the branch-mismatch warning) and its build pack.
+    private const string StoredCoolify = """
+        {"role":"server","rootDirectory":"api","framework":"dotnet",
+         "coolifyGitBranch":"release","coolifyBuildPack":"dockerfile"}
+        """;
+
+    [Fact]
+    public void ParseAndToJson_KeepKeysTheConfigDoesNotModel()
+    {
+        var json = DeployTargetConfig.Parse(StoredCoolify).ToJson();
+
+        Assert.Equal("release", StoredString(json, "coolifyGitBranch"));
+        Assert.Equal("dockerfile", StoredString(json, "coolifyBuildPack"));
+        Assert.Equal("api", StoredString(json, "rootDirectory"));
+    }
+
+    [Fact]
+    public void RecordDockerfileBuild_KeepsKeysTheConfigDoesNotModel()
+    {
+        var config = DeployTargetConfig.Parse(StoredCoolify);
+
+        config.RecordDockerfileBuild("api", "/Dockerfile", 8080);
+        var json = config.ToJson();
+
+        Assert.Equal("release", StoredString(json, "coolifyGitBranch"));
+        Assert.Equal("dockerfile", StoredString(json, "coolifyBuildPack"));
+        Assert.Equal("/api", StoredString(json, "buildContextDirectory"));
+    }
+
+    [Fact]
+    public void MergeUpdate_KeepsStoredKeysTheConfigDoesNotModel()
+    {
+        var json = DeployTargetConfig.Parse(StoredCoolify).MergeUpdate("""{"rootDirectory":"server"}""").ToJson();
+
+        Assert.Equal("server", StoredString(json, "rootDirectory"));
+        Assert.Equal("release", StoredString(json, "coolifyGitBranch"));
+        Assert.Equal("dockerfile", StoredString(json, "coolifyBuildPack"));
+    }
+
+    [Fact]
+    public void MergeUpdate_ClearsAStoredUnmodelledKey_SentAsNull()
+    {
+        var json = DeployTargetConfig.Parse(StoredCoolify).MergeUpdate("""{"coolifyGitBranch":null}""").ToJson();
+
+        Assert.False(Stored(json).TryGetProperty("coolifyGitBranch", out _));
+        Assert.Equal("dockerfile", StoredString(json, "coolifyBuildPack"));
+    }
+
+    [Fact]
+    public void MergeUpdate_OverwritesAStoredUnmodelledKey()
+    {
+        var json = DeployTargetConfig.Parse(StoredCoolify).MergeUpdate("""{"coolifyGitBranch":"main"}""").ToJson();
+
+        Assert.Equal("main", StoredString(json, "coolifyGitBranch"));
+    }
+
+    [Fact]
+    public void MergeUpdate_StillIgnoresAnUnknownKeyNothingStored()
+    {
+        // Keeping what is stored is not the same as storing whatever a client sends: a key that is
+        // neither a config field nor already on the target is still dropped.
+        var json = DeployTargetConfig.Parse(StoredCoolify).MergeUpdate("""{"somethingNew":"x"}""").ToJson();
+
+        Assert.False(Stored(json).TryGetProperty("somethingNew", out _));
+        Assert.Equal("release", StoredString(json, "coolifyGitBranch"));
+    }
+
+    [Fact]
+    public void ToJson_IsStableAcrossRoundTrips_WithUnmodelledKeys()
+    {
+        // Computed properties (IsDatabaseTarget and friends) are written but cannot be read back;
+        // they must not land in the unmodelled-key bag and be written twice on the next save.
+        var once = DeployTargetConfig.Parse(StoredCoolify).ToJson();
+        var twice = DeployTargetConfig.Parse(once).ToJson();
+
+        Assert.Equal(once, twice);
+    }
+
+    [Fact]
+    public void MergeUpdate_DoesNotThrow_WhenAStoredKeyDiffersFromAFieldOnlyInCase()
+    {
+        var merged = DeployTargetConfig.Parse("""{"role":"server","ExposedPort":"8080","exposedPort":"3000"}""")
+            .MergeUpdate("""{"exposedPort":"5000"}""");
+
+        Assert.Equal("5000", merged.ExposedPort);
+    }
+
+    [Fact]
+    public void UnmodelledKeys_AreNotPassedToTheProviderAsEnvironmentEntries()
+    {
+        var entries = DeployTargetConfig.Parse(StoredCoolify).ToEnvironmentEntries();
+
+        Assert.False(entries.ContainsKey("coolifyGitBranch"));
+        Assert.False(entries.ContainsKey("coolifyBuildPack"));
+    }
+
+    private static JsonElement Stored(string json) => JsonDocument.Parse(json).RootElement.Clone();
+
+    private static string? StoredString(string json, string key) =>
+        Stored(json).TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
 }
