@@ -1138,6 +1138,38 @@ public static class DetectionCorpus
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
 
+        new("bun-elysia", "Elysia on Bun: bun.lockb, a module field and no start script (plan item 2.25)",
+            () => Repo()
+                .File("package.json", """
+                    {
+                      "name": "api",
+                      "version": "1.0.50",
+                      "module": "src/index.ts",
+                      "type": "module",
+                      "scripts": {
+                        "test": "echo \"Error: no test specified\" && exit 1",
+                        "dev": "bun run --watch src/index.ts"
+                      },
+                      "dependencies": { "elysia": "latest" },
+                      "devDependencies": { "bun-types": "latest" }
+                    }
+                    """)
+                .Path("bun.lockb")
+                .Path("tsconfig.json")
+                .Path("src/index.ts"),
+            new CorpusExpected
+            {
+                // `bun create elysia`'s scaffold. Before 2.25 it matched nothing and planned nothing. Nixpacks
+                // installs Bun from the lockfile; port (3000, Defaulted) and builder (Nixpacks, Defaulted) are
+                // pinned in NodeFrameworkDetectorTests and DetectionPipelineTests.
+                Deployables =
+                [
+                    D("", UnitRole.Server, "elysia", "", "",
+                        Det("bun install"), Na(), Det("bun run src/index.ts"), null),
+                ],
+                PlanShape = DeploymentPlanKind.CoolifySingle,
+            }),
+
         new("35", "Procfile with web: and release:",
             () => Repo()
                 .File("package.json", """

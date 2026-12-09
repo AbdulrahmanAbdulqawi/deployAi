@@ -97,8 +97,11 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// Nixpacks routed to 8000, and a <c>package.json</c> beside a Deno config withheld rather than deployed as
     /// Node (plan item 2.23); a version-10 result planned nothing for a Fresh repository, or planned the wrong
     /// runtime for one that also carries a <c>package.json</c>, so it is stale.
+    /// 12: Bun servers are detected — Elysia, Hono, and a plain Bun package started with <c>bun run &lt;module&gt;</c>
+    /// when a Bun lockfile is committed; a Hono Cloudflare Worker is withheld with why (plan item 2.25); a
+    /// version-11 result planned nothing for an Elysia repository with no start script, so it is stale.
     /// </remarks>
-    public int Version => 11;
+    public int Version => 12;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -257,6 +260,11 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
 
         var detection = NodeFrameworkDetector.Detect(unit, workspace, run.Snapshot);
         run.Ambiguities.AddRange(detection.Ambiguities);
+        if (detection.NotDeployedKind is { } kind && detection.NotDeployedReason is { } reason)
+        {
+            run.NotDeployed[unit.ManifestPath] = (kind, reason);
+            return null;
+        }
 
         UnitRole role;
         double confidence;

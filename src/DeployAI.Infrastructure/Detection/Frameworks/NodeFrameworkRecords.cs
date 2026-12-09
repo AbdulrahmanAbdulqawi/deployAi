@@ -112,11 +112,43 @@ public static class NodeFrameworkRecords
         ServerRecord("fastify"),
         ServerRecord("koa"),
 
+        // ---- Bun servers (plan item 2.25) ---------------------------------------------------------
+        // Before 2.25 a `bun create elysia` scaffold matched nothing: it has no start script, because Bun
+        // runs its module directly. No start script is required here; StartCommand settles `bun run
+        // <module>` only when a Bun lockfile says Nixpacks will install Bun.
+        new("elysia", UnitRole.Server,
+            Every: [FrameworkRule.Dependency("elysia", includeDev: false)],
+            Some: [],
+            Supersedes: ["react", "node"],
+            Fallback: false,
+            new FrameworkDefaults(Port: 3000, StartsEntryWithBun: true),
+            PublicEnvPrefix: null),
+
+        // Hono runs on Bun, Node, Deno and Cloudflare Workers alike; Wrangler's config or types mark the
+        // last, which has no server to deploy.
+        new("hono", UnitRole.Server,
+            Every: [FrameworkRule.Dependency("hono", includeDev: false)],
+            Some: [],
+            Supersedes: ["react", "node"],
+            Fallback: false,
+            new FrameworkDefaults(Port: 3000, StartsEntryWithBun: true),
+            PublicEnvPrefix: null,
+            NotDeployedWhen:
+            [
+                FrameworkRule.File("wrangler.toml"),
+                FrameworkRule.File("wrangler.json"),
+                FrameworkRule.File("wrangler.jsonc"),
+                FrameworkRule.Dependency("wrangler"),
+                FrameworkRule.Dependency("@cloudflare/workers-types"),
+            ],
+            NotDeployedReason: "a Cloudflare Worker; DeployAt does not deploy Workers"),
+
         // ---- Fallbacks: only when nothing above matched -------------------------------------------
         new("react", UnitRole.Website,
             Every: [],
             Some: [FrameworkRule.Dependency("react-dom")],
-            Supersedes: ["node"],
+            // A React site on Bun carries a module field too; it is still a website, not a Bun server.
+            Supersedes: ["node", "bun"],
             Fallback: true,
             new FrameworkDefaults(OutputDirectory: "dist"),
             PublicEnvPrefix: null),
@@ -136,6 +168,17 @@ public static class NodeFrameworkRecords
             Supersedes: [],
             Fallback: true,
             new FrameworkDefaults(Port: 3000),
+            PublicEnvPrefix: null),
+
+        // A Bun server on no framework DeployAI knows: `Bun.serve` in the module, started as Bun starts
+        // it. The start script's absence keeps it apart from the node record; the lockfile is what makes
+        // Nixpacks install Bun at all. Bun.serve reads PORT, else 3000.
+        new("bun", UnitRole.Server,
+            Every: [FrameworkRule.PackageManager(PackageManagerNames.Bun), FrameworkRule.EntryFile(), FrameworkRule.NoStartScript()],
+            Some: [],
+            Supersedes: [],
+            Fallback: true,
+            new FrameworkDefaults(Port: 3000, StartsEntryWithBun: true),
             PublicEnvPrefix: null),
 
         new("static", UnitRole.Website,

@@ -25,6 +25,19 @@ public enum FrameworkRuleKind
     /// case (tier 4). Holds when the script is absent.
     /// </summary>
     NoScript,
+
+    /// <summary>
+    /// The workspace's package manager is the named one, settled by its own committed lockfile (tier 4).
+    /// A <c>packageManager</c> field alone does not hold: Nixpacks picks Bun from <c>bun.lock</c> or
+    /// <c>bun.lockb</c>, and without one it installs with npm and has no <c>bun</c> to run anything with.
+    /// </summary>
+    PackageManager,
+
+    /// <summary>
+    /// <c>package.json</c>'s <c>module</c> (or else <c>main</c>) field names a file committed in the tree
+    /// (tier 4). A listing that could not show the file is "could not look", never a miss.
+    /// </summary>
+    EntryFile,
 }
 
 /// <summary>One condition a <see cref="FrameworkRecord"/> tests against a unit.</summary>
@@ -64,6 +77,15 @@ public sealed record FrameworkRule(FrameworkRuleKind Kind, string Value, bool In
 
     /// <summary>The package declares a <c>start</c> script.</summary>
     public static FrameworkRule StartScript() => Script(string.Empty, "start");
+
+    /// <summary>The package declares no <c>start</c> script (a blank one counts as none).</summary>
+    public static FrameworkRule NoStartScript() => NoScript(string.Empty, "start");
+
+    /// <summary>The workspace installs with <paramref name="manager"/>, as its committed lockfile says.</summary>
+    public static FrameworkRule PackageManager(string manager) => new(FrameworkRuleKind.PackageManager, manager);
+
+    /// <summary><c>package.json</c>'s <c>module</c> or <c>main</c> names a committed file.</summary>
+    public static FrameworkRule EntryFile() => new(FrameworkRuleKind.EntryFile, string.Empty);
 }
 
 /// <summary>
@@ -83,11 +105,17 @@ public sealed record FrameworkRule(FrameworkRuleKind Kind, string Value, bool In
 /// bundle: it is served as files, and a <c>start</c> script there is a dev server.
 /// </param>
 /// <param name="Port">The port the framework listens on by default; evidence only, DeployAI sets the port.</param>
+/// <param name="StartsEntryWithBun">
+/// With no <c>start</c> script, the app is started by <c>bun run</c> on its <c>module</c> (or <c>main</c>)
+/// file — Bun's own idiom, which a Bun server rarely wraps in a script. Settled only when the workspace
+/// installs with Bun.
+/// </param>
 public sealed record FrameworkDefaults(
     string? BuildScript = null,
     string? OutputDirectory = null,
     string? StartCommand = null,
-    int? Port = null);
+    int? Port = null,
+    bool StartsEntryWithBun = false);
 
 /// <summary>
 /// One framework as data, evaluated per unit (doc 14 §2.3; research §6.1 step 7, after Vercel's
@@ -107,6 +135,11 @@ public sealed record FrameworkDefaults(
 /// <param name="PublicEnvPrefix">
 /// The prefix of variables the framework inlines into the browser bundle at build time, when it has one.
 /// </param>
+/// <param name="NotDeployedWhen">
+/// Rules of which any one, holding on a unit this record matched, means the unit is read and deliberately
+/// not deployed: a Hono app with a <c>wrangler.toml</c> is a Cloudflare Worker, not a server.
+/// </param>
+/// <param name="NotDeployedReason">Why, in words a user can read; required with <paramref name="NotDeployedWhen"/>.</param>
 public sealed record FrameworkRecord(
     string Slug,
     UnitRole Role,
@@ -115,4 +148,6 @@ public sealed record FrameworkRecord(
     IReadOnlyList<string> Supersedes,
     bool Fallback,
     FrameworkDefaults Defaults,
-    string? PublicEnvPrefix);
+    string? PublicEnvPrefix,
+    IReadOnlyList<FrameworkRule>? NotDeployedWhen = null,
+    string? NotDeployedReason = null);

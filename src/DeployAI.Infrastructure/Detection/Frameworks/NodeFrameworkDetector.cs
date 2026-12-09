@@ -13,6 +13,8 @@ namespace DeployAI.Infrastructure.Detection.Frameworks;
 /// <param name="Port">The framework's default port: evidence for the port DeployAI sets, never a requirement.</param>
 /// <param name="PublicEnvPrefix">The prefix of variables the framework inlines into the browser bundle.</param>
 /// <param name="Ambiguities">Questions this unit raised that detection cannot answer alone.</param>
+/// <param name="NotDeployedKind">What the unit is when it was read and deliberately not deployed.</param>
+/// <param name="NotDeployedReason">Why it is not deployed, in words a user can read.</param>
 public sealed record NodeUnitDetection(
     UnitRole? Role,
     DetectedValue<string> Framework,
@@ -22,7 +24,9 @@ public sealed record NodeUnitDetection(
     DetectedValue<string> StartCommand,
     DetectedValue<int> Port,
     string? PublicEnvPrefix,
-    IReadOnlyList<Ambiguity> Ambiguities);
+    IReadOnlyList<Ambiguity> Ambiguities,
+    UnitKind? NotDeployedKind = null,
+    string? NotDeployedReason = null);
 
 /// <summary>
 /// Evaluates <see cref="NodeFrameworkRecords"/> against one unit (doc 14 §2.3; research §6.1 step 7).
@@ -116,6 +120,18 @@ public static class NodeFrameworkDetector
                 DetectedValue<int>.NotApplicable(none),
                 null,
                 []);
+        }
+
+        // Read and deliberately not deployed (plan item 2.25): a Hono app with Wrangler's config is a
+        // Cloudflare Worker. Deployed as a server it would be started with nothing to listen on.
+        foreach (var (record, _) in pool)
+        {
+            if (record.NotDeployedWhen is not { Count: > 0 } withheld || record.NotDeployedReason is not { } why)
+                continue;
+            if (withheld.Select(rule => Evaluate(rule, context)).FirstOrDefault(e => e is not null) is { } marker)
+                return AllNotApplicable(
+                        $"'{unit.ManifestPath}' is {why} ({marker.Path}: {marker.Fact})")
+                    with { NotDeployedKind = UnitKind.Application, NotDeployedReason = why };
         }
 
         var roles = pool.Select(m => m.Record.Role).Distinct().ToList();
@@ -267,8 +283,64 @@ public static class NodeFrameworkDetector
         FrameworkRuleKind.NoFile => NoFileEvidence(rule, context),
         FrameworkRuleKind.Script => ScriptEvidence(rule, context),
         FrameworkRuleKind.NoScript => NoScriptEvidence(rule, context),
+        FrameworkRuleKind.PackageManager => LockfileEvidence(rule.Value, context),
+        FrameworkRuleKind.EntryFile => EntryFileEvidence(context),
         _ => null,
     };
+
+    /// <summary>
+    /// The committed lockfile that settles <paramref name="manager"/> as the workspace's, or <c>null</c>.
+    /// The manager alone is not enough: a <c>packageManager: bun@…</c> field with no <c>bun.lock(b)</c>
+    /// leaves Nixpacks installing with npm, and there is then no <c>bun</c> binary in the image.
+    /// </summary>
+    private static Evidence? LockfileEvidence(string manager, UnitContext context) =>
+        context.Workspace.Manager.Value == manager
+        && context.Workspace.LockfilePath is { } lockfile
+        && LockfileBelongsTo(manager, RepositoryPath.FileName(lockfile))
+            ? new Evidence(lockfile, $"{RepositoryPath.FileName(lockfile)} is committed", DetectorName, EvidenceTiers.OwnManifest)
+            : null;
+
+    private static Evidence? EntryFileEvidence(UnitContext context)
+    {
+        var entry = context.Entry;
+        if (entry.Evidence is null && entry.Unseen is { } unseen)
+            context.CouldNotLook.Add(unseen);
+        return entry.Evidence;
+    }
+
+    /// <summary>
+    /// The file <c>package.json</c>'s <c>module</c>, else <c>main</c>, names, when it is committed. Only a
+    /// plain relative path is taken: the value is put into a start command, and a field holding shell
+    /// syntax is not a file Bun could be pointed at.
+    /// </summary>
+    private static EntryRead ReadEntry(Unit unit, RepositorySnapshot snapshot, JsonElement? package)
+    {
+        if (package is not { } pkg)
+            return new EntryRead(null, null, null);
+
+        string? unseen = null;
+        foreach (var field in new[] { "module", "main" })
+        {
+            if (SnapshotManifests.StringProperty(pkg, field)?.Trim() is not { Length: > 0 } value
+                || !SafeEntryPath.IsMatch(value)
+                || AppRootPath.Resolve(unit.AppRoot, value) is not { Length: > 0 } path)
+                continue;
+            if (SnapshotManifests.FileExists(snapshot, path))
+                return new EntryRead(value,
+                    new Evidence(unit.ManifestPath, $"package.json {field} is '{value}'", DetectorName, EvidenceTiers.OwnManifest),
+                    null);
+            if (snapshot.Lookup(path) != PathState.Absent)
+                unseen ??= path;
+        }
+
+        return new EntryRead(null, null, unseen);
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex SafeEntryPath =
+        new(@"^[A-Za-z0-9_@][A-Za-z0-9_@./-]*$|^\./[A-Za-z0-9_@./-]+$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>What <see cref="ReadEntry"/> found: the entry and its evidence, or the path the listing could not show.</summary>
+    private sealed record EntryRead(string? Entry, Evidence? Evidence, string? Unseen);
 
     private static Evidence? DependencyEvidence(FrameworkRule rule, UnitContext context) =>
         context.Package is { } pkg ? DependencyEvidence(rule, pkg, context.Unit.ManifestPath) : null;
@@ -344,6 +416,11 @@ public static class NodeFrameworkDetector
             .ToList();
         if (inScope.Any(s => s.Body.Contains(rule.Value, StringComparison.OrdinalIgnoreCase)))
             return null;
+
+        if (rule.Value.Length == 0)
+            return new Evidence(context.Unit.ManifestPath,
+                $"declares no {(rule.ScriptName is null ? "scripts" : $"scripts.{rule.ScriptName}")}",
+                DetectorName, EvidenceTiers.OwnManifest);
 
         return rule.ScriptName is not null && inScope.Count == 1
             ? new Evidence(context.Unit.ManifestPath, $"scripts.{inScope[0].Name} is '{inScope[0].Body}'", DetectorName, EvidenceTiers.OwnManifest)
@@ -579,6 +656,9 @@ public static class NodeFrameworkDetector
             return DetectedValue<string>.Detected($"{context.Runner} run start", 0.9,
                 new Evidence(context.Unit.ManifestPath, $"scripts.start is '{start}'", DetectorName, EvidenceTiers.OwnManifest));
 
+        if (record.Defaults.StartsEntryWithBun)
+            return BunEntryStart(context, frameworkEvidence);
+
         if (record.Defaults.StartCommand is { } fallback)
             return DetectedValue<string>.Defaulted(fallback,
                 $"'{context.Unit.ManifestPath}' declares no start script, so {record.Slug}'s own start command is used",
@@ -586,6 +666,30 @@ public static class NodeFrameworkDetector
 
         return DetectedValue<string>.Inconclusive(
             $"'{context.Unit.ManifestPath}' declares no start script, and {record.Slug} has no standard one", frameworkEvidence);
+    }
+
+    /// <summary>
+    /// A Bun server with no start script is started as Bun starts it: <c>bun run &lt;module&gt;</c> (plan item
+    /// 2.25). Settled only when a Bun lockfile is committed — that is what makes Nixpacks install Bun; with
+    /// only <c>@types/bun</c> it installs with npm, and a <c>bun run</c> start fails with no binary to run.
+    /// </summary>
+    private static DetectedValue<string> BunEntryStart(UnitContext context, Evidence[] frameworkEvidence)
+    {
+        var manifest = context.Unit.ManifestPath;
+        var entry = context.Entry;
+        if (LockfileEvidence(PackageManagerNames.Bun, context) is not { } lockfile)
+            return DetectedValue<string>.Inconclusive(
+                $"'{manifest}' declares no start script, and no bun.lock or bun.lockb is committed: Nixpacks would install "
+                + $"with npm and have no bun to run {(entry.Entry is { } e ? $"'{e}'" : "the app")} with",
+                frameworkEvidence);
+
+        if (entry.Evidence is { } named)
+            return DetectedValue<string>.Detected($"bun run {entry.Entry}", 0.9, named, lockfile);
+
+        return DetectedValue<string>.Inconclusive(entry.Unseen is { } unseen
+                ? $"'{manifest}' declares no start script, and the repository listing could not show whether '{unseen}', the file it names for bun to run, exists"
+                : $"'{manifest}' declares no start script, and no module or main field names a committed file for bun to run",
+            frameworkEvidence);
     }
 
     private static DetectedValue<int> Port(FrameworkRecord record, Evidence[] frameworkEvidence) =>
@@ -815,7 +919,9 @@ public static class NodeFrameworkDetector
             Unit = unit;
             Snapshot = snapshot;
             Package = package;
+            Workspace = workspace;
             Runner = RunnerFor(workspace);
+            _entry = new Lazy<EntryRead>(() => ReadEntry(unit, snapshot, package));
             Scripts = package is { } pkg && pkg.TryGetProperty("scripts", out var scripts) && scripts.ValueKind == JsonValueKind.Object
                 ? scripts.EnumerateObject()
                     .Where(s => s.Value.ValueKind == JsonValueKind.String)
@@ -828,8 +934,14 @@ public static class NodeFrameworkDetector
                 .ToList();
         }
 
+        private readonly Lazy<EntryRead> _entry;
+
         public Unit Unit { get; }
+        public WorkspaceRoot Workspace { get; }
         public RepositorySnapshot Snapshot { get; }
+
+        /// <summary>The <c>module</c> / <c>main</c> file, read once on first use.</summary>
+        public EntryRead Entry => _entry.Value;
         public JsonElement? Package { get; }
         public IReadOnlyList<(string Name, string Body)> Scripts { get; }
         public IReadOnlyList<(string Path, string Relative)> FilesInAppRoot { get; }

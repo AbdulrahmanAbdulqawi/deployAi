@@ -229,6 +229,9 @@ public static class DeploymentPlanShapes
         "phoenix" or "plug" or "elixir" => "an Elixir server",
         // Detection's Deno slugs (plan item 2.23).
         "fresh" or "deno" => "a Deno server",
+        // Detection's Bun slugs (plan item 2.25). Hono also runs on Node, so it is named for itself.
+        "elysia" or "bun" => "a Bun server",
+        "hono" => "a Hono server",
         "docker" => "a containerized service",
         _ => "a server"
     };

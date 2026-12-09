@@ -353,6 +353,30 @@ public class DetectionPlanProjectorTests
     }
 
     /// <summary>
+    /// Plan item 2.25: an Elysia app on Bun is one Bun server part on Coolify, started with its module, where
+    /// before it matched nothing and the repository planned nothing. The slug passes through as itself: mapped
+    /// to "node" it would read as a Node server, which Bun's start is not.
+    /// </summary>
+    [Fact]
+    public void AnElysiaAppOnBun_IsOneBunServerPart()
+    {
+        var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"api","module":"src/index.ts","dependencies":{"elysia":"^1.1.0"}}""")
+            .Path("bun.lockb")
+            .Path("src/index.ts")
+            .Build(), []);
+        var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
+
+        var server = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("server", server.Role);
+        Assert.Equal("elysia", server.Framework);
+        Assert.Equal("bun run src/index.ts", server.StartCommand);
+        Assert.Equal(ProviderNameValues.Coolify, server.ProviderName);
+        Assert.Empty(projection.Detection.Unsupported);
+        Assert.Contains("a Bun server", projection.Plan.PlainSummary);
+    }
+
+    /// <summary>
     /// A package.json beside a deno.json is withheld (plan item 2.23): the plan is the Deno server alone, and it
     /// does not offer the Node unit as a second part.
     /// </summary>

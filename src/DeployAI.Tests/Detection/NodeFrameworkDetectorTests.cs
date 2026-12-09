@@ -1052,4 +1052,200 @@ public class NodeFrameworkDetectorTests
 
         Assert.Null(Release(snapshot, ""));
     }
+
+    // ---- Bun as a server runtime (plan item 2.25) ---------------------------------------------------
+    // Before 2.25 an Elysia or Hono app with no start script matched nothing: Bun's own idiom is
+    // `bun run src/index.ts`, and nothing in the table could start a package without scripts.start.
+
+    private static SnapshotFixture BunPackage(string packageJson, string lockfile = "bun.lockb") =>
+        SnapshotFixture.Repo("o/r")
+            .File("package.json", packageJson)
+            .Path(lockfile)
+            .Path("src/index.ts");
+
+    private const string ElysiaNoStart = """
+        {"name":"api","module":"src/index.ts","type":"module",
+         "scripts":{"dev":"bun run --watch src/index.ts","test":"bun test"},
+         "dependencies":{"elysia":"^1.1.0"},"devDependencies":{"bun-types":"latest"}}
+        """;
+
+    [Fact]
+    public void Elysia_OnBun_WithNoStartScript_RunsItsModuleWithBun()
+    {
+        var result = Detect(BunPackage(ElysiaNoStart).Build(), "");
+
+        Assert.Equal(UnitRole.Server, result.Role);
+        AssertDetected(result.Framework, "elysia", "package.json");
+        AssertDetected(result.InstallCommand, "bun install", "bun.lockb");
+        AssertDetected(result.StartCommand, "bun run src/index.ts", "package.json");
+        Assert.Contains(result.StartCommand.Evidence, e => e.Fact == "package.json module is 'src/index.ts'");
+        AssertDefaulted(result.Port, 3000, "package.json");
+        Assert.Equal(DetectionStatus.NotApplicable, result.BuildCommand.Status);
+        Assert.Null(result.NotDeployedReason);
+    }
+
+    [Theory]
+    [InlineData("bun.lockb")]
+    [InlineData("bun.lock")]
+    public void Elysia_WithEitherBunLockfile_SettlesTheBunStart(string lockfile)
+    {
+        var result = Detect(BunPackage(ElysiaNoStart, lockfile).Build(), "");
+
+        AssertDetected(result.StartCommand, "bun run src/index.ts", "package.json");
+    }
+
+    [Fact]
+    public void Elysia_WithAStartScript_RunsTheStartScript()
+    {
+        var result = Detect(BunPackage("""
+            {"name":"api","module":"src/index.ts","scripts":{"start":"bun src/index.ts"},
+             "dependencies":{"elysia":"^1.1.0"}}
+            """).Build(), "");
+
+        Assert.Equal(UnitRole.Server, result.Role);
+        AssertDetected(result.Framework, "elysia", "package.json");
+        AssertDetected(result.StartCommand, "bun run start", "package.json");
+    }
+
+    [Fact]
+    public void Hono_OnBun_IsAServer_RunningItsModuleWithBun()
+    {
+        var result = Detect(BunPackage("""
+            {"name":"api","module":"src/index.ts","scripts":{"dev":"bun run --hot src/index.ts"},
+             "dependencies":{"hono":"^4.6.0"},"devDependencies":{"@types/bun":"latest"}}
+            """, "bun.lock").Build(), "");
+
+        Assert.Equal(UnitRole.Server, result.Role);
+        AssertDetected(result.Framework, "hono", "package.json");
+        AssertDetected(result.StartCommand, "bun run src/index.ts", "package.json");
+        AssertDefaulted(result.Port, 3000, "package.json");
+    }
+
+    [Theory]
+    [InlineData("wrangler.toml", null)]
+    [InlineData("wrangler.json", null)]
+    [InlineData("wrangler.jsonc", null)]
+    [InlineData(null, "wrangler")]
+    [InlineData(null, "@cloudflare/workers-types")]
+    public void Hono_AsACloudflareWorker_IsNotDeployed_AndSaysWhy(string? config, string? devDependency)
+    {
+        var dev = devDependency is null ? "" : $$""","devDependencies":{"{{devDependency}}":"^3"}""";
+        var fixture = SnapshotFixture.Repo("o/r")
+            .File("package.json", $$"""
+                {"name":"worker","scripts":{"dev":"wrangler dev","deploy":"wrangler deploy --minify"},
+                 "dependencies":{"hono":"^4.6.0"}{{dev}}}
+                """)
+            .Path("package-lock.json")
+            .Path("src/index.ts");
+        if (config is not null)
+            fixture = fixture.File(config, "name = \"worker\"");
+
+        var result = Detect(fixture.Build(), "");
+
+        Assert.Null(result.Role);
+        Assert.Equal(UnitKind.Application, result.NotDeployedKind);
+        Assert.Equal("a Cloudflare Worker; DeployAt does not deploy Workers", result.NotDeployedReason);
+    }
+
+    [Fact]
+    public void Express_OnBun_WithAStartScript_IsUnchanged()
+    {
+        var result = Detect(BunPackage("""
+            {"name":"api","module":"src/index.ts","scripts":{"start":"bun src/index.ts"},
+             "dependencies":{"express":"^4.19.0"}}
+            """).Build(), "");
+
+        Assert.Equal(UnitRole.Server, result.Role);
+        AssertDetected(result.Framework, "express", "package.json");
+        AssertDetected(result.StartCommand, "bun run start", "package.json");
+    }
+
+    [Theory]
+    [InlineData("module")]
+    [InlineData("main")]
+    public void APlainBunPackage_WhoseEntryIsCommitted_IsABunServer(string field)
+    {
+        var result = Detect(BunPackage($$$"""{"name":"api","{{{field}}}":"src/index.ts","devDependencies":{"@types/bun":"latest"}}""").Build(), "");
+
+        Assert.Equal(UnitRole.Server, result.Role);
+        AssertDetected(result.Framework, "bun", "bun.lockb");
+        AssertDetected(result.StartCommand, "bun run src/index.ts", "package.json");
+        Assert.Contains(result.StartCommand.Evidence, e => e.Fact == $"package.json {field} is 'src/index.ts'");
+        AssertDefaulted(result.Port, 3000, "package.json");
+    }
+
+    [Fact]
+    public void ABunPackage_WhoseModuleNamesAMissingFile_IsUndecided()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"api","module":"src/index.ts","devDependencies":{"@types/bun":"latest"}}""")
+            .Path("bun.lockb")
+            .Path("src/app.ts")
+            .Build();
+
+        var result = Detect(snapshot, "");
+
+        Assert.Null(result.Role);
+        Assert.Equal(DetectionStatus.NotApplicable, result.Framework.Status);
+        Assert.Equal(DetectionStatus.NotApplicable, result.StartCommand.Status);
+    }
+
+    [Fact]
+    public void ABunPackage_WhoseModuleTheListingCouldNotShow_IsInconclusive_NotNothing()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"api","module":"src/index.ts"}""")
+            .Path("bun.lockb")
+            .Truncated("src")
+            .Build();
+
+        var result = Detect(snapshot, "");
+
+        Assert.Null(result.Role);
+        Assert.Equal(DetectionStatus.Inconclusive, result.Framework.Status);
+        Assert.Contains("src/index.ts", result.Framework.Reason);
+    }
+
+    [Fact]
+    public void Elysia_WithOnlyTypesBun_AndNoLockfile_HasAnInconclusiveStart()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", """
+                {"name":"api","module":"src/index.ts","dependencies":{"elysia":"^1.1.0"},"devDependencies":{"@types/bun":"latest"}}
+                """)
+            .Path("src/index.ts")
+            .Build();
+
+        var result = Detect(snapshot, "");
+
+        Assert.Equal(UnitRole.Server, result.Role);
+        AssertDetected(result.Framework, "elysia", "package.json");
+        Assert.Equal(DetectionStatus.Inconclusive, result.StartCommand.Status);
+        Assert.Contains("npm", result.StartCommand.Reason);
+        Assert.Contains("no bun", result.StartCommand.Reason);
+    }
+
+    [Fact]
+    public void APlainPackage_WithNoBunLockfile_IsNotABunServer()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"lib","module":"src/index.ts","devDependencies":{"@types/bun":"latest"}}""")
+            .Path("src/index.ts")
+            .Build();
+
+        Assert.Null(Detect(snapshot, "").Role);
+    }
+
+    [Fact]
+    public void AReactWebsite_OnBun_IsStillAWebsite()
+    {
+        var result = Detect(BunPackage("""
+            {"name":"web","module":"src/index.ts","scripts":{"build":"bun build ./src/index.ts --outdir dist"},
+             "dependencies":{"react":"^18.3.0","react-dom":"^18.3.0"}}
+            """).Build(), "");
+
+        Assert.Equal(UnitRole.Website, result.Role);
+        AssertDetected(result.Framework, "react", "package.json");
+        Assert.Empty(result.Ambiguities);
+    }
 }

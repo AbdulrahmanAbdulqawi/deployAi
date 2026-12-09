@@ -555,7 +555,7 @@ public class DetectionPipelineTests
             .Path("config/application.rb")
             .Build());
 
-        Assert.Equal(11, result.PipelineVersion);
+        Assert.Equal(12, result.PipelineVersion);
         Assert.Equal("rails", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -589,9 +589,42 @@ public class DetectionPipelineTests
             .Path("main.ts")
             .Build());
 
-        Assert.Equal(11, result.PipelineVersion);
+        Assert.Equal(12, result.PipelineVersion);
         Assert.Equal("fresh", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AnElysiaAppOnBun_IsOneNixpacksServer_WithItsStartSettled()
+    {
+        // Version 11 matched nothing in an Elysia package with no start script: Bun's idiom is
+        // `bun run src/index.ts`, and the repository planned nothing (plan item 2.25).
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"api","module":"src/index.ts","dependencies":{"elysia":"^1.1.0"}}""")
+            .Path("bun.lockb")
+            .Path("src/index.ts")
+            .Build());
+
+        Assert.Equal(12, result.PipelineVersion);
+        var server = Assert.Single(result.Deployables);
+        Assert.Equal(UnitRole.Server, server.Role);
+        Assert.Equal("elysia", server.Framework.Value);
+        AssertValue(server.Build.Builder, Builder.Nixpacks, DetectionStatus.Defaulted);
+        AssertValue(server.Run.StartCommand, "bun run src/index.ts", DetectionStatus.Detected);
+    }
+
+    [Fact]
+    public void AHonoCloudflareWorker_IsNotDeployed_AndTheUnitSaysWhy()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"worker","scripts":{"deploy":"wrangler deploy"},"dependencies":{"hono":"^4"},"devDependencies":{"wrangler":"^3"}}""")
+            .Path("package-lock.json")
+            .File("wrangler.toml", "name = \"worker\"\nmain = \"src/index.ts\"\n")
+            .Path("src/index.ts")
+            .Build());
+
+        Assert.Empty(result.Deployables);
+        Assert.Equal("a Cloudflare Worker; DeployAt does not deploy Workers", Assert.Single(result.Units).NotDeployedReason);
     }
 
     [Fact]
@@ -602,7 +635,7 @@ public class DetectionPipelineTests
             .File("mix.exs", "defmodule Hello.MixProject do\n  use Mix.Project\n  def project, do: [app: :hello, deps: deps()]\n  defp deps, do: [{:phoenix, \"~> 1.7\"}]\nend\n")
             .Build());
 
-        Assert.Equal(11, result.PipelineVersion);
+        Assert.Equal(12, result.PipelineVersion);
         Assert.Equal("phoenix", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -620,7 +653,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(11, result.PipelineVersion);
+        Assert.Equal(12, result.PipelineVersion);
         Assert.Equal("spring-boot", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -659,7 +692,7 @@ public class DetectionPipelineTests
         Assert.Equal(UnitKind.Tooling, node.Kind);
         Assert.Equal("builds the Laravel app's front-end assets; the PHP app's build runs it", node.NotDeployedReason);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
-        Assert.Equal(11, result.PipelineVersion);
+        Assert.Equal(12, result.PipelineVersion);
         AssertSettled(result);
     }
 
@@ -1011,7 +1044,7 @@ public class DetectionPipelineTests
         var result = Detect(Fixture35WithMigrations("web: node server.js\n").Build());
 
         var app = Assert.Single(result.Deployables);
-        Assert.Equal(11, result.PipelineVersion);
+        Assert.Equal(12, result.PipelineVersion);
         Assert.NotNull(app.Run.ReleaseCommand);
         AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
         Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "package.json");
@@ -1490,7 +1523,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(11, result.PipelineVersion);
+        Assert.Equal(12, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1590,7 +1623,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(11, pipeline.Version);
+        Assert.Equal(12, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 
