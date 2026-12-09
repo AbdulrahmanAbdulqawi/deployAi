@@ -475,8 +475,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   re-derived at deploy time — `docs/research/deployat-current-detection.md` §3. Deploy-time consumers
   now read the one detection result at the pinned commit instead (plan 1.16 .NET server Dockerfile,
   1.17 SSR/static build, 1.22 Coolify sync, 1.25 config check / storage / Railway DB, 1.26 preflight,
-  1.27 Coolify app creation); fix-build, Railway's docker path, the graph scanner and every scan-time
-  endpoint still re-derive. The Coolify Dockerfile
+  1.27 Coolify app creation, 1.32 single-origin compose setup, which still falls back to listings
+  when detection fails or the listing was cut short); fix-build, Railway's docker path, the graph
+  scanner and every scan-time endpoint still re-derive. The Coolify Dockerfile
   build context is now persisted (`buildContextDirectory`) and the config sync sends it, so the
   provisioners' choice is no longer undone (D9, D11); the other re-derivations remain. Railway's
   `DetachAllDeployTargetChanges` no longer restores job-start values (plan item 1.6), and keys

@@ -39,13 +39,25 @@ public static class SingleOriginGraphBuilder
         DeploymentPlanPart websitePart,
         DeploymentPlanPart serverPart,
         IReadOnlyDictionary<string, RepositorySignals> signalsByDirectory,
+        IReadOnlyList<IFrameworkAdapter> adapters) =>
+        Build(websitePart.RootDirectory ?? string.Empty, serverPart.RootDirectory ?? string.Empty, signalsByDirectory, adapters);
+
+    /// <summary>
+    /// The same graph from two build contexts rather than two plan parts. The contexts come from
+    /// detection (plan item 1.32): the plan part's root is where the user pointed, which for an API
+    /// whose sibling projects sit beside it (D14) is not where it can be built from.
+    /// </summary>
+    public static DeploymentGraph Build(
+        string webContext,
+        string apiContext,
+        IReadOnlyDictionary<string, RepositorySignals> signalsByDirectory,
         IReadOnlyList<IFrameworkAdapter> adapters)
     {
         var graph = DeploymentGraph.Empty
             .WithService(ComposeGraphBuilder.BuildNodeForDirectory(
-                WebServiceId, websitePart.RootDirectory, signalsByDirectory, adapters))
+                WebServiceId, webContext, signalsByDirectory, adapters))
             .WithService(ComposeGraphBuilder.BuildNodeForDirectory(
-                ApiServiceId, serverPart.RootDirectory, signalsByDirectory, adapters));
+                ApiServiceId, apiContext, signalsByDirectory, adapters));
 
         // A no-op when the pair is ambiguous — which is why the caller must check rather than
         // assume. An un-transformed graph has no ingress and no proxy route: it would render a
