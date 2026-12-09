@@ -97,6 +97,15 @@ chain only: it does not look at a database, so the diverged developer database a
 `Migrate()`, and no app DeployAI deploys has its chain checked before a deploy. Known limit: the
 duplicate-table check ignores drops and renames.
 
+**Narrowed for deployed apps' EF Core and Prisma chains** (plan 2.9, `76c82e1`). `MigrationChainCheck`
+reads the repository tree before the build and the deploy log gets a `Migration check:` line for two
+EF migrations with one id or one name, a migration without its `.Designer.cs`, two model snapshots
+in one folder, two Prisma migrations with one timestamp, or one without `migration.sql`; a region the
+listing could not see is a could-not-check line, never a clean chain. Advisory only — whether it
+should block is an owner decision — and reached only on Coolify non-compose targets. Not checked:
+order against what the target database already applied (needs Phase 4 release records), two
+migrations creating the same table (needs file contents), and a database from another lineage.
+
 ## Verification is shallow for everything except storage
 
 A deployment probing `/health` successfully can still have a fully broken API surface. See

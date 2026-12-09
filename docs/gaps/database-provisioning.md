@@ -26,6 +26,14 @@ Nothing equivalent exists for the other runtimes DeployAI deploys — a Node or 
 provisioned a database still meets an empty one, and the failure looks like a healthy app
 returning 500s.
 
+**Narrowed by plans 2.4, 2.5 and 2.8 (2026-12-09).** Detection now infers a release command for
+Prisma (committed migrations), Django (a migrations package), Alembic (`alembic.ini`) and Laravel
+(`php artisan migrate --force`), and a Nixpacks build on Coolify runs it in the new container before
+the app starts, printing `ReleaseLogMarkers.MigrationFailed` and exiting when it fails. Still open:
+Railway (needs `preDeployCommand` through `serviceInstanceUpdate`), compose apps, a user's own
+Dockerfile, and any app whose release command detection could not settle. None of it has run
+against a live Coolify yet.
+
 ## A provisioned Coolify database is reachable from outside only if a human makes it public
 
 **Narrowed in `6a67d38`, ten minutes after the gap was first recorded in `957669c`** — and the

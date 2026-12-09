@@ -18,7 +18,7 @@ before proposing one.
 | `src/DeployAI.Providers` | Provider implementations: Coolify, Railway, Vercel, and Hetzner object storage |
 | `src/DeployAI.Providers.Railway.GraphQL` | Strawberry Shake typed Railway client, generated at build time from committed `Operations/**/*.graphql` + `schema.graphql` |
 | `src/DeployAI.Data` | EF Core entities, `DeployAIDbContext`, migrations |
-| `src/DeployAI.Tests` | xUnit — about 190 test files, 2775 executed tests (2026-12-09) |
+| `src/DeployAI.Tests` | xUnit — about 190 test files, 3057 executed tests (2026-12-09) |
 | `client/` | Angular 18 SPA |
 | `docs/` | Planning docs (`00-README.md` is the index), `gaps/` narratives, the Coolify smoke test, the split-origin playbook |
 | `.claude/skills/` | `diagnose-coolify-deploy`, `verify-deploy`, `curate-project-knowledge` — invoke these rather than re-deriving what they encode |
@@ -390,8 +390,11 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - No divergence warning, and no migration-chain validation, before a deploy. The migration case is
   no longer hypothetical: a developer database here already collides with the committed chain, and
   `Program.cs` calls `Migrate()` with no pre-check, so it fails partway through. DeployAI's own
-  committed chain is now guarded in CI (`MigrationChainTests`); deployed apps' chains and a database
-  from another lineage are not.
+  committed chain is now guarded in CI (`MigrationChainTests`), and since plan 2.9 a deployed app's
+  EF Core or Prisma chain is checked from the repository tree before the build (duplicate ids, names
+  or timestamps, a missing designer file or `migration.sql`; advisory, Coolify non-compose only).
+  Order against what the database already applied, duplicate tables, and a database from another
+  lineage are not checked.
 - An app whose every deploy has failed for weeks still reports healthy — it is serving a container
   built before the repo stopped compiling (`yemeni-breeze`, observed 2026-09-22). "Is it serving"
   and "can what is in the repo still be deployed" are different questions; only the first is asked.
@@ -412,7 +415,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 
 ### Database provisioning — [docs/gaps/database-provisioning.md](docs/gaps/database-provisioning.md)
 - ~~DeployAI can't create a Coolify project~~ — closed in `7b23dff`; `CreateCoolifyProjectAsync` POSTs `projects`, and the wizard names a new one. This line outlived the fix.
-- Only .NET apps get their schema/migrations applied automatically.
+- Outside .NET, migrations run automatically only for a Nixpacks app on Coolify whose release command
+  detection settled — Prisma, Django, Alembic, Laravel's artisan (plans 2.4, 2.5, 2.8; unverified on a
+  live Coolify). Railway, compose and Dockerfile-built non-.NET apps still meet an empty database.
 - A provisioned Coolify database is reachable from outside only after a human turns on Coolify's public access; `data-info` now answers for it (`6a67d38`), but DeployAI never turns that on.
 
 ### Object storage — [docs/gaps/object-storage.md](docs/gaps/object-storage.md)
@@ -460,7 +465,8 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   sync sends `is_static: false` whenever it resolves the dockerfile build pack. Unverified against a
   live Coolify, including whether its PATCH accepts the field (`docs/research/coolify-api.md` §7.16).
 - A user Dockerfile built from the unit (plan 1.22) keeps a port the target already stored over the
-  Dockerfile's `EXPOSE`, so a wizard-default port can route a server that listens elsewhere to a 502;
+  Dockerfile's `EXPOSE`, so a wizard-default port can route a server that listens elsewhere to a 502
+  (since plan 2.6 the deploy names that mismatch when the started app logs its own port);
   and a declined unit build (context not settled) is logged only to the server log, not the deploy log.
 - ~~Coolify always built HEAD of the branch chosen at creation~~ — closed (plan 0.3); every Coolify
   deploy PATCHes `git_branch` + `git_commit_sha` just before `/deploy` and resets the commit to `HEAD`
@@ -500,7 +506,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   closed; the Dockerfile path and restart policy go on the service instance through
   `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
 - No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
-  non-.NET stacks; Ruby/Java/Elixir are not detected at all (Python, Go and Rust are, since plan
+  non-.NET stacks outside Coolify Nixpacks builds (plan 2.5); Ruby/Java/Elixir are not detected at all (Python, Go and Rust are, since plan
   1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8, unverified on a live Coolify Nixpacks build; and an
   undetectable server is now a `deploy` question, 1.43). Doc 13's §3.2 matrix tracks each.
 
