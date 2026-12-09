@@ -359,7 +359,11 @@ public static class DetectionPlanProjector
                 .First())
             .ToList();
 
-    private static DeploymentPlanPart WebsitePart(DeployableUnit unit, bool preferCoolify)
+    /// <summary>
+    /// A website unit as a legacy plan part. Also the <c>build-profile</c> endpoint's answer for a folder
+    /// (plan item 1.35), so the wizard's per-folder profile and the plan's part are one translation.
+    /// </summary>
+    internal static DeploymentPlanPart WebsitePart(DeployableUnit unit, bool preferCoolify)
     {
         var root = RepositoryPath.Normalize(unit.AppRoot) ?? unit.AppRoot;
         return new DeploymentPlanPart(
@@ -373,7 +377,11 @@ public static class DetectionPlanProjector
             DockerfilePath: RelativeTo(Settled(unit.Build.DockerfilePath), root));
     }
 
-    private static DeploymentPlanPart ServerPart(DetectionResult result, DeployableUnit unit, bool preferCoolify)
+    /// <summary>
+    /// A server unit as a legacy plan part. Also the <c>server-build-profile</c> endpoint's answer for a
+    /// folder (plan item 1.35).
+    /// </summary>
+    internal static DeploymentPlanPart ServerPart(DetectionResult result, DeployableUnit unit, bool preferCoolify)
     {
         var appRoot = RepositoryPath.Normalize(unit.AppRoot) ?? unit.AppRoot;
         var context = unit.Build.BuildContext;

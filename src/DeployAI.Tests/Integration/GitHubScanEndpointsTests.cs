@@ -1,0 +1,346 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Detection;
+using DeployAI.Core.Security;
+using DeployAI.Data;
+using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.Auth;
+using DeployAI.Infrastructure.Detection;
+using DeployAI.Infrastructure.GitHub;
+using DeployAI.Tests.Detection;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Moq;
+using static DeployAI.Tests.Detection.DotnetWorkspaceMapperTests;
+
+namespace DeployAI.Tests.Integration;
+
+/// <summary>
+/// The wizard's and the settings panel's four scan endpoints — <c>build-profile</c>,
+/// <c>server-build-profile</c>, <c>database-requirements</c>, <c>env-schema</c> — through the real
+/// controller, answered from the unit detection finds at the requested path (plan item 1.35).
+/// </summary>
+/// <remarks>
+/// GitHub is an in-memory repository and detection runs the real pipeline over the same files, so the
+/// legacy readers (discovery, the layout resolver, the project locator) run for real when detection
+/// cannot answer. Each of these endpoints used to find the app its own way
+/// (<c>docs/research/deployat-current-detection.md</c>): a folder holding an API and its tests gave no
+/// app directory at all (D6), a compose file under <c>backend/</c> was never read (D16), and a Vite
+/// app's output came back as <c>dist/web</c> (D17).
+/// </remarks>
+public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicationFactory>
+{
+    private const string Token = "gh-token";
+
+    private const string Compose = """
+        services:
+          api:
+            build: .
+          db:
+            image: postgres:16
+            environment:
+              POSTGRES_DB: shop
+        """;
+
+    private const string Appsettings = """
+        { "Jwt": { "Key": "", "Issuer": "shop" }, "ConnectionStrings": { "DefaultConnection": "" } }
+        """;
+
+    /// <summary>An API at backend/src/Api, its tests beside it, a compose file at backend/.</summary>
+    private static readonly IReadOnlyDictionary<string, string> Layered = new Dictionary<string, string>
+    {
+        ["backend/Shop.sln"] = Sln(@"src\Api\Api.csproj", @"tests\Api.Tests\Api.Tests.csproj"),
+        ["backend/src/Api/Api.csproj"] = Web(),
+        ["backend/src/Api/Program.cs"] = "var app = WebApplication.CreateBuilder(args).Build(); app.Run();",
+        ["backend/src/Api/appsettings.json"] = Appsettings,
+        ["backend/tests/Api.Tests/Api.Tests.csproj"] = Test(@"..\..\src\Api\Api.csproj"),
+        ["backend/docker-compose.yml"] = Compose,
+    };
+
+    /// <summary>A Vite site at web/.</summary>
+    private static readonly IReadOnlyDictionary<string, string> Vite = new Dictionary<string, string>
+    {
+        ["web/package.json"] = """{"name":"web","scripts":{"build":"vite build","dev":"vite"},"devDependencies":{"vite":"^5"}}""",
+        ["web/package-lock.json"] = "{}",
+        ["web/index.html"] = "<html></html>",
+    };
+
+    private static readonly Dictionary<string, IReadOnlyDictionary<string, string>> Repos = new()
+    {
+        ["layered"] = Layered,
+        ["vite"] = Vite,
+        // Same files, but detection throws: every endpoint must answer the old way, never a 500.
+        ["explodes"] = Layered,
+        ["explodes-vite"] = Vite,
+    };
+
+    private readonly WebApplicationFactory<Program> _app;
+
+    public GitHubScanEndpointsTests(DeployAIWebApplicationFactory factory)
+    {
+        _app = factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IDetectionService>();
+            services.AddScoped<IDetectionService, FakeDetection>();
+            services.RemoveAll<IGitHubService>();
+            services.AddSingleton(InMemoryGitHub().Object);
+            var encryption = new Mock<IEncryptionService>();
+            encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns(Token);
+            services.RemoveAll<IEncryptionService>();
+            services.AddSingleton(encryption.Object);
+        }));
+    }
+
+    // ---- server-build-profile ----------------------------------------------------------------
+
+    /// <summary>
+    /// D6: a folder holding an API and its tests. Discovery took the first project file it found, or
+    /// guessed from the folder name; detection knows which project is the web app.
+    /// </summary>
+    [Fact]
+    public async Task ServerBuildProfile_ForAServerConfiguredAtItsBuildRoot_NamesTheApi_NotItsTests()
+    {
+        var root = await GetAsync("/api/github/repos/acme/layered/server-build-profile?path=backend");
+
+        Assert.Equal("backend/src/Api", root.GetProperty("serviceDirectory").GetString());
+        // Where it builds: detection's build context, the lowest directory holding the API and every
+        // project it references — here the API alone. The deployment plan's server part says the same.
+        Assert.Equal("backend/src/Api", root.GetProperty("rootDirectory").GetString());
+        Assert.Equal("dotnet", root.GetProperty("framework").GetString());
+        AssertDetection(root, "detection", "backend/src/Api");
+    }
+
+    [Fact]
+    public async Task ServerBuildProfile_KeepsEveryLegacyKey()
+    {
+        var detected = await GetAsync("/api/github/repos/acme/layered/server-build-profile?path=backend");
+        var legacy = await GetAsync("/api/github/repos/acme/explodes/server-build-profile?path=backend");
+
+        string[] keys = ["rootDirectory", "buildCommand", "installCommand", "startCommand", "framework", "dockerfilePath", "serviceDirectory", "detection"];
+        Assert.Equal(keys.Order(), Keys(detected));
+        Assert.Equal(keys.Order(), Keys(legacy));
+        AssertDetection(legacy, "legacy", null);
+    }
+
+    // ---- database-requirements ---------------------------------------------------------------
+
+    /// <summary>D16: the endpoint read the repository root's compose file only.</summary>
+    [Fact]
+    public async Task DatabaseRequirements_ReadsTheComposeFileUnderTheServersBuildRoot()
+    {
+        var root = await GetAsync("/api/github/repos/acme/layered/database-requirements?path=backend");
+
+        Assert.True(root.GetProperty("requiresPostgres").GetBoolean());
+        AssertDetection(root, "detection", "backend/src/Api");
+    }
+
+    [Fact]
+    public async Task DatabaseRequirements_KeepsEveryLegacyKey_AndFallsBackWhenDetectionFails()
+    {
+        var detected = await GetAsync("/api/github/repos/acme/layered/database-requirements?path=backend");
+        var legacy = await GetAsync("/api/github/repos/acme/explodes/database-requirements?path=backend");
+
+        string[] keys = ["requiresPostgres", "requiresRedis", "connectionStringKeys", "postgresDatabaseName", "detection"];
+        Assert.Equal(keys.Order(), Keys(detected));
+        Assert.Equal(keys.Order(), Keys(legacy));
+        AssertDetection(legacy, "legacy", null);
+    }
+
+    // ---- build-profile -----------------------------------------------------------------------
+
+    /// <summary>
+    /// D17: the classifier's frontend reader guessed <c>dist/web</c> from the folder name; the build
+    /// writes <c>web/dist</c>. The response says it from the root directory, <c>dist</c>, because that is
+    /// how every reader of a target's output directory takes it — Coolify's <c>publish_directory</c>
+    /// under the base directory, the generated SSR image, and the deployment plan's own part — and a
+    /// repository path there would be read as <c>web/web/dist</c>.
+    /// </summary>
+    [Fact]
+    public async Task BuildProfile_ForAViteAppInAFolder_ReportsWhereTheBuildActuallyWrites()
+    {
+        var root = await GetAsync("/api/github/repos/acme/vite/build-profile?path=web");
+
+        Assert.Equal("web", root.GetProperty("rootDirectory").GetString());
+        Assert.Equal("dist", root.GetProperty("outputDirectory").GetString());
+        Assert.Equal("vite", root.GetProperty("framework").GetString());
+        AssertDetection(root, "detection", "web");
+    }
+
+    [Fact]
+    public async Task BuildProfile_KeepsEveryLegacyKey_AndFallsBackWhenDetectionFails()
+    {
+        var detected = await GetAsync("/api/github/repos/acme/vite/build-profile?path=web");
+        var legacy = await GetAsync("/api/github/repos/acme/explodes-vite/build-profile?path=web");
+
+        string[] keys = ["rootDirectory", "buildCommand", "installCommand", "outputDirectory", "framework", "detection"];
+        Assert.Equal(keys.Order(), Keys(detected));
+        Assert.Equal(keys.Order(), Keys(legacy));
+        Assert.Equal("web", legacy.GetProperty("rootDirectory").GetString());
+        AssertDetection(legacy, "legacy", null);
+    }
+
+    // ---- env-schema --------------------------------------------------------------------------
+
+    /// <summary>
+    /// The resolver looks one level below the configured folder; this API is two. The scan reports where
+    /// it looked, and that is now the unit's own directory.
+    /// </summary>
+    [Fact]
+    public async Task EnvSchema_ReadsWhereTheUnitLives_AndSaysSo()
+    {
+        var root = await GetAsync("/api/github/repos/acme/layered/env-schema?serverPath=backend");
+
+        Assert.Equal("backend/src/Api", root.GetProperty("projectDirectory").GetString());
+        Assert.Equal(["backend/src/Api", "backend/src", "backend", ""],
+            root.GetProperty("searchedIn").EnumerateArray().Select(e => e.GetString()));
+        Assert.Contains(root.GetProperty("vars").EnumerateArray(), v => v.GetProperty("name").GetString() == "Jwt__Key");
+        Assert.False(root.GetProperty("inconclusive").GetBoolean());
+        AssertDetection(root, "detection", "backend/src/Api");
+    }
+
+    [Fact]
+    public async Task EnvSchema_KeepsEveryLegacyKey_AndFallsBackWhenDetectionFails()
+    {
+        var detected = await GetAsync("/api/github/repos/acme/layered/env-schema?serverPath=backend");
+        var legacy = await GetAsync("/api/github/repos/acme/explodes/env-schema?serverPath=backend");
+
+        string[] keys = ["vars", "scanned", "notFound", "inconclusive", "projectDirectory", "searchedIn", "detection"];
+        Assert.Equal(keys.Order(), Keys(detected));
+        Assert.Equal(keys.Order(), Keys(legacy));
+        AssertDetection(legacy, "legacy", null);
+    }
+
+    // ---- plumbing ----------------------------------------------------------------------------
+
+    private static void AssertDetection(JsonElement root, string source, string? unitPath)
+    {
+        var detection = root.GetProperty("detection");
+        Assert.Equal(source, detection.GetProperty("source").GetString());
+        if (unitPath is null)
+        {
+            Assert.Equal(JsonValueKind.Null, detection.GetProperty("unitPath").ValueKind);
+            Assert.False(string.IsNullOrWhiteSpace(detection.GetProperty("reason").GetString()));
+            // The exception's own text is for the server log, not the browser.
+            Assert.DoesNotContain("fell over", detection.GetProperty("reason").GetString());
+        }
+        else
+        {
+            Assert.Equal(unitPath, detection.GetProperty("unitPath").GetString());
+        }
+    }
+
+    private static IOrderedEnumerable<string> Keys(JsonElement root) =>
+        root.EnumerateObject().Select(p => p.Name).Order();
+
+    private async Task<JsonElement> GetAsync(string url)
+    {
+        var client = await SignedInClientAsync();
+        var response = await client.GetAsync(url);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == HttpStatusCode.OK, $"{url} → {(int)response.StatusCode}: {text}");
+        return JsonDocument.Parse(text).RootElement.Clone();
+    }
+
+    private static Mock<IGitHubService> InMemoryGitHub()
+    {
+        var github = new Mock<IGitHubService>();
+        github
+            .Setup(g => g.GetFileContentAsync(Token, "acme", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string _, string repo, string path, string? _, CancellationToken _) =>
+                Repos.TryGetValue(repo, out var files) && files.TryGetValue(path.Trim('/'), out var content) ? content : null);
+        github
+            .Setup(g => g.ListAllContentsAsync(Token, "acme", It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string _, string repo, string? path, string? _, CancellationToken _) =>
+                Children(repo, path, directoriesOnly: false));
+        github
+            .Setup(g => g.ListContentsAsync(Token, "acme", It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string _, string repo, string? path, string? _, CancellationToken _) =>
+                Children(repo, path, directoriesOnly: true));
+        return github;
+    }
+
+    private static IReadOnlyList<GitHubContentItem> Children(string repo, string? path, bool directoriesOnly)
+    {
+        if (!Repos.TryGetValue(repo, out var files))
+            return [];
+        var dir = RepositoryPath.Normalize(path) ?? "";
+        var items = new Dictionary<string, GitHubContentItem>(StringComparer.Ordinal);
+        foreach (var file in files.Keys)
+        {
+            var relative = RepositoryPath.RelativeTo(file, dir);
+            if (string.IsNullOrEmpty(relative))
+                continue;
+            var slash = relative.IndexOf('/');
+            var name = slash < 0 ? relative : relative[..slash];
+            var full = RepositoryPath.Combine(dir, name)!;
+            var type = slash < 0 ? "file" : "dir";
+            if (directoriesOnly && type != "dir")
+                continue;
+            items.TryAdd(name, new GitHubContentItem(name, full, type));
+        }
+
+        return items.Values.ToList();
+    }
+
+    private async Task<HttpClient> SignedInClientAsync()
+    {
+        var userId = Guid.NewGuid();
+        using (var scope = _app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+            db.Users.Add(new User
+            {
+                Id = userId,
+                GitHubId = Random.Shared.NextInt64(1, long.MaxValue),
+                GitHubLogin = $"user-{userId:N}",
+                GitHubTokenEncrypted = [1, 2, 3],
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        string accessToken;
+        using (var scope = _app.Services.CreateScope())
+        {
+            accessToken = scope.ServiceProvider.GetRequiredService<IJwtTokenService>()
+                .CreateTokenPair(userId, $"user-{userId:N}").AccessToken;
+        }
+
+        var client = _app.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
+        return client;
+    }
+
+    /// <summary>The real pipeline over the in-memory repository's files.</summary>
+    private sealed class FakeDetection : IDetectionService
+    {
+        private static readonly DetectionPipeline Pipeline = new();
+
+        public Task<ProjectDetection> DetectRepositoryAsync(string githubToken, string owner, string repo, string gitRef, CancellationToken ct)
+        {
+            Assert.Equal(Token, githubToken);
+            if (repo.StartsWith("explodes", StringComparison.Ordinal))
+                throw new InvalidOperationException("the snapshot service fell over");
+            if (!Repos.TryGetValue(repo, out var files))
+                return Task.FromResult(new ProjectDetection(null, null, $"Detection could not read {owner}/{repo} at {gitRef}."));
+
+            var fixture = SnapshotFixture.Repo($"{owner}/{repo}");
+            foreach (var (path, content) in files)
+                fixture = fixture.File(path, content);
+            var snapshot = fixture.Build();
+            var result = Pipeline.Detect(snapshot, []);
+            return Task.FromResult(new ProjectDetection(snapshot, result, null, result));
+        }
+
+        public Task<ProjectDetection> DetectAsync(Project project, string gitRef, CancellationToken ct) =>
+            throw new NotSupportedException("The scan endpoints are asked before any project exists.");
+
+        public Task<TargetDetection> DetectForTargetAsync(Project project, DeployTarget target, string gitRef, CancellationToken ct) =>
+            throw new NotSupportedException("The scan endpoints are asked before any project exists.");
+    }
+}

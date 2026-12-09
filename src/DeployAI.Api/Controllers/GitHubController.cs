@@ -1,6 +1,7 @@
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
@@ -31,6 +32,7 @@ public sealed class GitHubController : ControllerBase
     private readonly IServerBuildProfileDiscovery _serverBuildProfileDiscovery;
     private readonly IRepositoryClassifier _repositoryClassifier;
     private readonly IDetectionPlanService _detectionPlan;
+    private readonly IDetectionService _detection;
     private readonly IEnvVarDetector _envVarDetector;
     private readonly IRepositoryLayoutResolver _layoutResolver;
     private readonly IRepositoryReader _repositoryReader;
@@ -48,6 +50,7 @@ public sealed class GitHubController : ControllerBase
         IServerBuildProfileDiscovery serverBuildProfileDiscovery,
         IRepositoryClassifier repositoryClassifier,
         IDetectionPlanService detectionPlan,
+        IDetectionService detection,
         IEnvVarDetector envVarDetector,
         IRepositoryLayoutResolver layoutResolver,
         IRepositoryReader repositoryReader,
@@ -64,6 +67,7 @@ public sealed class GitHubController : ControllerBase
         _serverBuildProfileDiscovery = serverBuildProfileDiscovery;
         _repositoryClassifier = repositoryClassifier;
         _detectionPlan = detectionPlan;
+        _detection = detection;
         _envVarDetector = envVarDetector;
         _layoutResolver = layoutResolver;
         _repositoryReader = repositoryReader;
@@ -92,6 +96,63 @@ public sealed class GitHubController : ControllerBase
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// What a scan endpoint answers from: the repository's detection and the unit at the requested
+    /// folder, or — when there is none — why, for the response's <c>detection</c> block.
+    /// </summary>
+    private sealed record ScanDetection(
+        DetectionResult? Result, RepositorySnapshot? Snapshot, DeployableUnit? Unit, string? Reason)
+    {
+        /// <summary>
+        /// The block every scan endpoint adds beside its legacy keys (plan item 1.35): which answer it
+        /// gave, the unit it read, and why it fell back when it did.
+        /// </summary>
+        public object Block => new
+        {
+            source = PlanDetectionSourceValues.ToApiValue(Unit is null ? PlanDetectionSource.Legacy : PlanDetectionSource.Detection),
+            unitPath = Unit is null ? null : RepositoryPath.Normalize(Unit.AppRoot) ?? Unit.AppRoot,
+            reason = Unit is null ? Reason : null,
+        };
+    }
+
+    /// <summary>
+    /// The unit detection finds at or below <paramref name="path"/> (plan item 1.35). These endpoints
+    /// used to answer "where is the app" each its own way — first project file, folder-name guesses, a
+    /// one-level descent, the root compose file only — and disagreed with the plan and with the deploy
+    /// (<c>docs/research/deployat-current-detection.md</c> §1.2). Never throws: a detection that fails
+    /// or finds no single unit leaves the caller on its older reading, never a 500.
+    /// </summary>
+    private async Task<ScanDetection> DetectUnitAsync(
+        string token, string owner, string repo, string? gitRef, string? path, UnitRole role, CancellationToken cancellationToken)
+    {
+        var requested = string.IsNullOrWhiteSpace(gitRef) ? "HEAD" : gitRef;
+        try
+        {
+            var detection = await _detection.DetectRepositoryAsync(token, owner, repo, requested, cancellationToken);
+            if (detection.Result is not { } result)
+            {
+                return new ScanDetection(null, null, null,
+                    detection.FailureReason ?? $"Detection could not read the repository at {requested}.");
+            }
+
+            var (unit, reason) = UnitAtPath.Find(result, path, role);
+            if (unit is null)
+            {
+                _logger.LogInformation(
+                    "Scan of {Owner}/{Repo} at '{Path}' falls back to the older reading: {Reason}", owner, repo, path, reason);
+            }
+
+            return new ScanDetection(result, detection.Snapshot, unit, reason);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Detection failed for {Owner}/{Repo} at {Ref}; scanning '{Path}' the older way", owner, repo, requested, path);
+            // The exception's text (HTTP client, GitHub API) stays in the log above; the browser gets words.
+            return new ScanDetection(null, null, null,
+                "Detection failed for this repository, so this answer comes from the older repository scan.");
+        }
     }
 
     /// <summary>Lists the current user's GitHub repos, optionally filtered by name.</summary>
@@ -290,34 +351,48 @@ public sealed class GitHubController : ControllerBase
 
         var normalizedServerPath = string.IsNullOrWhiteSpace(serverPath) ? null : serverPath.Trim().Trim('/');
 
+        // The server unit detection found at or below serverPath, read through its own layout (plan
+        // item 1.35) — the layout the deploy-time required-configuration check reads (plan item 1.25).
+        // The resolver looks one level below the configured folder; an API at backend/src/Api
+        // configured as backend is two, and the wizard's env step and the deploy's check disagreed.
+        var detected = await DetectUnitAsync(token, owner, repo, @ref, normalizedServerPath, UnitRole.Server, cancellationToken);
+        var readRef = detected.Unit is null ? @ref : detected.Result!.CommitSha;
+
         // Resolving the layout is what makes a nested app visible. Reading only the root and one
         // supplied path is why this scan returned nothing for a repository whose API lives at
         // backend/src/YemenHub.Api: appsettings.json was never at backend/src, so the wizard showed
         // no environment step and the API reached production crash-looping on missing Jwt settings.
-        var layout = await _layoutResolver.ResolveAsync(
-            token, owner, repo, @ref ?? string.Empty, normalizedServerPath, cancellationToken);
+        var layout = detected.Unit is { } unit
+            ? UnitAtPath.LayoutFor(unit, normalizedServerPath)
+            : await _layoutResolver.ResolveAsync(
+                token, owner, repo, @ref ?? string.Empty, normalizedServerPath, cancellationToken);
 
         // An explicit compose path is a caller's instruction, so it wins over the search.
         var compose = string.IsNullOrWhiteSpace(composePath)
             ? null
             : await _gitHubService.GetFileContentAsync(
-                token, owner, repo, composePath.Trim().TrimStart('/'), @ref, cancellationToken);
+                token, owner, repo, composePath.Trim().TrimStart('/'), readRef, cancellationToken);
 
-        compose ??= (await FindNearestAsync(token, owner, repo, @ref, layout,
+        compose ??= (await FindNearestAsync(token, owner, repo, readRef, layout,
             ["docker-compose.coolify.yml", "docker-compose.yml"], cancellationToken))?.Content;
-        var dotEnv = (await FindNearestAsync(token, owner, repo, @ref, layout,
+        var dotEnv = (await FindNearestAsync(token, owner, repo, readRef, layout,
             [".env.example", ".env.sample"], cancellationToken))?.Content;
-        var appsettings = (await FindNearestAsync(token, owner, repo, @ref, layout,
+        var appsettings = (await FindNearestAsync(token, owner, repo, readRef, layout,
             ["appsettings.json"], cancellationToken))?.Content;
 
         // A multi-project solution keeps appsettings.json inside the startup project, and the
         // deployment is rooted at the directory above it — which is also the directory the wizard
         // sends, because that is where the build runs. TicketHub's scan read the repository root,
         // found nothing, and reported that an app needing a connection string, a JWT signing key
-        // and two storage credentials needs no configuration at all.
-        appsettings ??= await _projectLocator.ReadProjectFileAsync(
-            token, owner, repo, @ref, normalizedServerPath ?? string.Empty, "appsettings.json", cancellationToken);
-        var readme = (await FindNearestAsync(token, owner, repo, @ref, layout,
+        // and two storage credentials needs no configuration at all. A detected unit's layout
+        // already starts at the startup project, so the locator's guess belongs to the legacy path.
+        if (detected.Unit is null)
+        {
+            appsettings ??= await _projectLocator.ReadProjectFileAsync(
+                token, owner, repo, @ref, normalizedServerPath ?? string.Empty, "appsettings.json", cancellationToken);
+        }
+
+        var readme = (await FindNearestAsync(token, owner, repo, readRef, layout,
             ["README.md"], cancellationToken))?.Content;
 
         var scan = _envVarDetector.Detect(new EnvScanInputs(
@@ -331,7 +406,10 @@ public sealed class GitHubController : ControllerBase
         // Two ways to be untrustworthy, and they are not the same. The layout being inconclusive
         // means the repository could not be listed at all; the scan being inconclusive means it was
         // listed but none of the files existed. Either makes an empty result unsafe to deploy on.
-        var inconclusive = scan.IsInconclusive || layout.IsInconclusive;
+        // A third: detection could not see the whole repository and found no server here, so the
+        // older reading may simply be looking in the wrong place.
+        var inconclusive = scan.IsInconclusive || layout.IsInconclusive
+            || (detected.Unit is null && detected.Result?.IsInconclusive == true);
 
         if (inconclusive)
         {
@@ -372,7 +450,8 @@ public sealed class GitHubController : ControllerBase
             // Where the scan actually looked. Without this, a wrong answer and a right one are the
             // same shape, and the only way to tell them apart is to guess at the repository layout.
             projectDirectory = layout.ProjectDirectory,
-            searchedIn = layout.SearchPath
+            searchedIn = layout.SearchPath,
+            detection = detected.Block
         });
     }
 
@@ -592,6 +671,26 @@ public sealed class GitHubController : ControllerBase
     {
         var token = await GetGitHubTokenAsync(cancellationToken);
         var normalizedPath = string.IsNullOrWhiteSpace(path) ? string.Empty : path.Trim().Trim('/');
+
+        // The website unit detection found here, translated exactly as the deployment plan translates
+        // it (plan item 1.35). The older reader guessed the output from the folder name: a Vite app at
+        // web/ came back as dist/web, which Coolify then published as an empty directory (D17).
+        // Output stays relative to rootDirectory, as every reader of a target's output takes it.
+        var detected = await DetectUnitAsync(token, owner, repo, @ref, normalizedPath, UnitRole.Website, cancellationToken);
+        if (detected.Unit is { } unit)
+        {
+            var part = DetectionPlanProjector.WebsitePart(unit, preferCoolify: true);
+            return Ok(new
+            {
+                rootDirectory = part.RootDirectory,
+                buildCommand = part.BuildCommand,
+                installCommand = part.InstallCommand,
+                outputDirectory = part.OutputDirectory,
+                framework = part.Framework,
+                detection = detected.Block
+            });
+        }
+
         var angularPath = string.IsNullOrEmpty(normalizedPath) ? "angular.json" : $"{normalizedPath}/angular.json";
         var packagePath = string.IsNullOrEmpty(normalizedPath) ? "package.json" : $"{normalizedPath}/package.json";
 
@@ -605,7 +704,8 @@ public sealed class GitHubController : ControllerBase
             buildCommand = profile.BuildCommand,
             installCommand = profile.InstallCommand,
             outputDirectory = profile.OutputDirectory,
-            framework = profile.Framework
+            framework = profile.Framework,
+            detection = detected.Block
         });
     }
 
@@ -627,6 +727,29 @@ public sealed class GitHubController : ControllerBase
     {
         var token = await GetGitHubTokenAsync(cancellationToken);
         var normalizedPath = string.IsNullOrWhiteSpace(path) ? string.Empty : path.Trim().Trim('/');
+
+        // The server unit detection found here (plan item 1.35): rootDirectory is where it builds,
+        // serviceDirectory where it lives, both repository paths. Discovery took the first project file
+        // in the folder — a tests project sorted ahead of the API beside it (D6) — guessed the publish
+        // command from the folder name (D7), and stored a Dockerfile's context-relative project
+        // directory as if it were a repository path (D8).
+        var detected = await DetectUnitAsync(token, owner, repo, @ref, normalizedPath, UnitRole.Server, cancellationToken);
+        if (detected.Unit is { } unit)
+        {
+            var part = DetectionPlanProjector.ServerPart(detected.Result!, unit, preferCoolify: true);
+            return Ok(new
+            {
+                rootDirectory = part.RootDirectory,
+                buildCommand = part.BuildCommand,
+                installCommand = part.InstallCommand,
+                startCommand = part.StartCommand,
+                framework = part.Framework,
+                dockerfilePath = part.DockerfilePath,
+                serviceDirectory = part.ServiceDirectory,
+                detection = detected.Block
+            });
+        }
+
         var profile = await _serverBuildProfileDiscovery.DiscoverAsync(
             token, owner, repo, normalizedPath, @ref, cancellationToken);
 
@@ -638,7 +761,8 @@ public sealed class GitHubController : ControllerBase
             startCommand = profile.StartCommand,
             framework = profile.Framework,
             dockerfilePath = profile.DockerfilePath,
-            serviceDirectory = profile.ServiceDirectory
+            serviceDirectory = profile.ServiceDirectory,
+            detection = detected.Block
         });
     }
 
@@ -660,6 +784,18 @@ public sealed class GitHubController : ControllerBase
     {
         var token = await GetGitHubTokenAsync(cancellationToken);
         var normalizedPath = string.IsNullOrWhiteSpace(path) ? string.Empty : path.Trim().Trim('/');
+
+        // The server unit detection found here, read exactly as the deployment plan reads it (plan
+        // item 1.35): through the unit's own layout at the detected commit, with the driver package
+        // taken from the unit's csproj. This endpoint read the root compose file only, so a compose
+        // file under backend/ declaring Postgres was seen by the plan and missed here (D16).
+        var detected = await DetectUnitAsync(token, owner, repo, @ref, normalizedPath, UnitRole.Server, cancellationToken);
+        if (detected.Unit is { } unit)
+        {
+            var requirement = await _detectionPlan.DatabaseRequirementForAsync(
+                token, owner, repo, detected.Result!, detected.Snapshot, UnitAtPath.LayoutFor(unit, normalizedPath), cancellationToken);
+            return Ok(DatabaseRequirementResponse(requirement, detected));
+        }
 
         var dockerCompose = await ReadFirstExistingFileAsync(
             token,
@@ -702,14 +838,17 @@ public sealed class GitHubController : ControllerBase
         // string is empty, which is the only connection string worth committing.
         var projectFiles = project is null ? null : new[] { project.Content };
         var profile = _databaseRequirementDetector.Detect(dockerCompose, appsettings, prismaSchema, projectFiles);
-        return Ok(new
-        {
-            requiresPostgres = profile.RequiresPostgres,
-            requiresRedis = profile.RequiresRedis,
-            connectionStringKeys = profile.ConnectionStringKeys,
-            postgresDatabaseName = profile.PostgresDatabaseName
-        });
+        return Ok(DatabaseRequirementResponse(profile, detected));
     }
+
+    private static object DatabaseRequirementResponse(DatabaseRequirementProfile profile, ScanDetection detected) => new
+    {
+        requiresPostgres = profile.RequiresPostgres,
+        requiresRedis = profile.RequiresRedis,
+        connectionStringKeys = profile.ConnectionStringKeys,
+        postgresDatabaseName = profile.PostgresDatabaseName,
+        detection = detected.Block
+    };
 
     /// <summary>Joins two repo-relative path segments, either of which may be the repository root.</summary>
     private static string Combine(string left, string right)

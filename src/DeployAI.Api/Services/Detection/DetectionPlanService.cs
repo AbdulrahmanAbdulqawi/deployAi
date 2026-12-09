@@ -23,6 +23,15 @@ public interface IDetectionPlanService
     /// </summary>
     Task<DetectionPlanOutcome> PlanAsync(
         string githubToken, string owner, string repo, string? gitRef, bool preferCoolify, CancellationToken ct);
+
+    /// <summary>
+    /// The database a server needs, read through <paramref name="layout"/> (a server unit's own) at the
+    /// commit <paramref name="result"/> read — the plan's reads, for the <c>database-requirements</c>
+    /// endpoint (plan item 1.35), so the wizard's per-folder answer and the plan's are read one way (D16).
+    /// </summary>
+    Task<DatabaseRequirementProfile> DatabaseRequirementForAsync(
+        string githubToken, string owner, string repo, DetectionResult result, RepositorySnapshot? snapshot,
+        RepositoryLayout layout, CancellationToken ct);
 }
 
 /// <inheritdoc cref="IDetectionPlanService"/>
@@ -103,7 +112,16 @@ public sealed class DetectionPlanService : IDetectionPlanService
         if (server is null)
             return null;
 
-        var layout = BoundUnitLayoutSource.LayoutFor(server);
+        return await DatabaseRequirementForAsync(token, owner, repo, result, snapshot, BoundUnitLayoutSource.LayoutFor(server), ct);
+    }
+
+    public async Task<DatabaseRequirementProfile> DatabaseRequirementForAsync(
+        string token, string owner, string repo, DetectionResult result, RepositorySnapshot? snapshot,
+        RepositoryLayout layout, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(layout);
+
         var sha = result.CommitSha;
         Task<RepositoryFile?> Find(string fileName) => FindAsync(token, owner, repo, sha, layout, snapshot, fileName, ct);
         var dockerCompose = await Find("docker-compose.yml") ?? await Find("docker-compose.yaml");

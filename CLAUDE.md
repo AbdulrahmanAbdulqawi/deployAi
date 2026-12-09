@@ -478,7 +478,10 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   1.27 Coolify app creation, 1.32 single-origin compose setup, which still falls back to listings
   when detection fails or the listing was cut short, 1.34 compose readiness, whose structural and
   file checks both judge detection's compose file, with contexts resolved against it, and which falls
-  back to the listing scan only when detection fails); fix-build, Railway's docker path and every scan-time endpoint still re-derive. The Coolify Dockerfile
+  back to the listing scan only when detection fails, 1.35 the build-profile, server-build-profile,
+  database-requirements and env-schema scan endpoints, which fall back to today's code when detection
+  finds no single unit at the requested path); fix-build, Railway's docker path, the deployment-plan
+  layout and the remaining scan-time answers still re-derive. The Coolify Dockerfile
   build context is now persisted (`buildContextDirectory`) and the config sync sends it, so the
   provisioners' choice is no longer undone (D9, D11); the other re-derivations remain. Railway's
   `DetachAllDeployTargetChanges` no longer restores job-start values (plan item 1.6), and keys
