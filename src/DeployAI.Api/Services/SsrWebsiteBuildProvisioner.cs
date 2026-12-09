@@ -115,7 +115,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         // Plan item 1.17 (DD-2): where the app is and what it is come from the unit detection bound
         // this target to, at the commit Coolify builds. A job that already detected pays nothing; the
         // service memoises per (project, ref).
-        var (unit, detected, unbound) = await DetectWebsiteUnitAsync(
+        var (unit, detected, snapshot, unbound) = await DetectWebsiteUnitAsync(
             project, websiteTarget, deployedCommitSha ?? branch, cancellationToken);
 
         // Detection may have just stored the target's binding on the entity. Everything written below
@@ -251,13 +251,29 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             };
         }
 
-        if (build.Notice is { } buildNotice)
+        // Everything below describes DeployAt's image: how it installs, from where, on which Node. A
+        // user's own Dockerfile builds none of that, so none of it is said beside "Using your
+        // Dockerfile" -- a workspace member whose user kept their Dockerfile was told both that it
+        // "builds from the workspace" and that their file builds it, and only the second was true (2.26).
+        if (provisioned.Outcome == DockerfileProvisionOutcome.UserOwned)
         {
+            return provisioned;
+        }
+
+        var nodeNotice = build.WorkspaceRoot is { } workspaceRoot
+            ? WorkspaceNodeFallbackNotice(snapshot, appDirectory, workspaceRoot, provisioned.NodeMajor)
+            : null;
+
+        foreach (var notice in new[] { build.Notice, nodeNotice })
+        {
+            if (notice is null)
+            {
+                continue;
+            }
+
             provisioned = provisioned with
             {
-                Notice = string.IsNullOrWhiteSpace(provisioned.Notice)
-                    ? buildNotice
-                    : $"{provisioned.Notice} {buildNotice}"
+                Notice = string.IsNullOrWhiteSpace(provisioned.Notice) ? notice : $"{provisioned.Notice} {notice}"
             };
         }
 
@@ -292,13 +308,14 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
     /// <summary>
     /// The website unit detection bound this target to, or null and the reason when there is none to
     /// build from: the repository could not be read, the run was inconclusive, the bound unit is not a
-    /// website, or neither it nor the target names a framework.
+    /// website, or neither it nor the target names a framework. With the unit comes the snapshot it was
+    /// detected from, so what detection could and could not read is not asked of GitHub a second time.
     /// </summary>
     /// <remarks>
     /// Advisory like everything around it: a detection that throws leaves the site on its current
     /// build pack, rather than costing a deploy that build would have finished.
     /// </remarks>
-    private async Task<(DeployableUnit? Unit, DetectionResult? Result, string? Reason)> DetectWebsiteUnitAsync(
+    private async Task<(DeployableUnit? Unit, DetectionResult? Result, RepositorySnapshot? Snapshot, string? Reason)> DetectWebsiteUnitAsync(
         Project project,
         DeployTarget websiteTarget,
         string gitRef,
@@ -315,7 +332,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
                 ex,
                 "Detection failed for website target {TargetId} at {Ref}; leaving its build pack as it is.",
                 websiteTarget.Id, gitRef);
-            return (null, null, $"detection failed: {ex.Message}");
+            return (null, null, null, $"detection failed: {ex.Message}");
         }
 
         var reason = detection switch
@@ -336,10 +353,10 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             _logger.LogInformation(
                 "Website target {TargetId} keeps its current build at {Ref}: {Reason}.",
                 websiteTarget.Id, gitRef, reason);
-            return (null, null, reason);
+            return (null, null, null, reason);
         }
 
-        return (detection.Unit, detection.Result, null);
+        return (detection.Unit, detection.Result, detection.Snapshot, null);
     }
 
     /// <summary>
@@ -373,6 +390,14 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             var (member, reason) = ResolveWorkspaceMember(config, unit, appRoot, result);
             if (member is not null)
             {
+                // The target's install command was written for the app directory; at the workspace root
+                // the manager installs the whole workspace from its lockfile, and nothing else can stand
+                // in for that. It is still not honoured -- but it used to be dropped without a word, and
+                // a user who set it would look for its effect in the build log and find none (2.26).
+                var ignoredInstall = Configured(config.InstallCommand) is { } install
+                    ? $" Your install command `{install}` is not used: a workspace member installs with "
+                      + $"{member.Manager} at {DisplayPath(member.Root)}."
+                    : string.Empty;
                 return new WebsiteBuild(
                     appRoot,
                     framework,
@@ -384,7 +409,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
                     member.Lockfile,
                     $"{appRoot} builds from the workspace at {DisplayPath(member.Root)}: {member.Manager} installs there, "
                     + $"then `{member.BuildCommand}` builds it."
-                    + (member.LockfileNotice is null ? string.Empty : $" {member.LockfileNotice}"),
+                    + (member.LockfileNotice is null ? string.Empty : $" {member.LockfileNotice}")
+                    + ignoredInstall,
                     member.Root);
             }
 
@@ -708,6 +734,46 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
     }
 
     private static string DisplayPath(string path) => path.Length == 0 ? "the repository root" : path;
+
+    /// <summary>
+    /// The deploy-log line saying a workspace member's image is on the default Node and why, or null
+    /// when a package.json declared the major it got.
+    /// </summary>
+    /// <remarks>
+    /// An unreadable root package.json and one that declares no engines both used to land on Node 22
+    /// in silence (plan item 2.26), though only the first is DeployAt not knowing. Read from the
+    /// snapshot detection took at the commit being built, which is the one place "could not look" is
+    /// recorded. The line is written only when it agrees with the major the image was actually given:
+    /// the generator reads package.json again itself, and a read that succeeded there must not be
+    /// reported as one that failed here. A member's own package.json the snapshot did not read leaves
+    /// nothing to say: whether it declares engines is then unknown, and "neither declares" would be a
+    /// guess.
+    /// </remarks>
+    private static string? WorkspaceNodeFallbackNotice(
+        RepositorySnapshot? snapshot, string appDirectory, string workspaceRoot, int? imageNodeMajor)
+    {
+        var appManifest = RepositoryPath.Combine(appDirectory, "package.json");
+        var rootManifest = RepositoryPath.Combine(workspaceRoot, "package.json");
+        if (snapshot is null || appManifest is null || rootManifest is null
+            || !snapshot.TryReadText(appManifest, out var appPackageJson))
+        {
+            return null;
+        }
+
+        var rootState = snapshot.Lookup(rootManifest);
+        string? rootPackageJson = snapshot.TryReadText(rootManifest, out var rootText) ? rootText : null;
+        var rootReadable = rootState is PathState.FileRead or PathState.Absent;
+
+        var (major, reason) = SsrFrontendDockerfile.ResolveWorkspaceNodeMajor(appPackageJson, rootPackageJson, rootReadable);
+        if (reason is null || major != imageNodeMajor)
+        {
+            return null;
+        }
+
+        return rootReadable
+            ? $"Node {major} is used: neither {appManifest} nor {rootManifest} declares engines.node."
+            : $"Node {major} is used: {rootManifest} could not be read ({rootState}).";
+    }
 
     /// <summary>
     /// Tells Coolify which Node major to use if it ever builds this app with Nixpacks.

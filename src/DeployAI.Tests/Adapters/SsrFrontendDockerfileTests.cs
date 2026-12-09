@@ -784,6 +784,116 @@ public class SsrFrontendDockerfileTests
         Assert.Equal(GeneratedDockerfile.Marker + "\n" + PinnedYarnNextDockerfileAfterMarker, Normalized(dockerfile));
     }
 
+    // ---- Plan item 2.26: which Node a workspace member gets, and why when it is the default. ----
+
+    private const string NoEngines = """{ "name": "web", "dependencies": { "next": "15.0.0" } }""";
+    private const string Engines20 = """{ "name": "web", "engines": { "node": ">=20" } }""";
+    private const string Engines24 = """{ "name": "mono", "private": true, "engines": { "node": "24.x" } }""";
+
+    [Theory]
+    // The member's own engines win, whatever the root says or whether it could be read.
+    [InlineData(Engines20, Engines24, true, 20, null)]
+    [InlineData(Engines20, null, false, 20, null)]
+    // The root answers for a member that declares none.
+    [InlineData(NoEngines, Engines24, true, 24, null)]
+    // Neither declares one: the default, because nothing asked for another.
+    [InlineData(NoEngines, NoEngines, true, 22, "neither")]
+    [InlineData(null, NoEngines, true, 22, "neither")]
+    // A root with no package.json declares nothing: found nothing, not could-not-look.
+    [InlineData(NoEngines, null, true, 22, "neither")]
+    // The root could not be read: the default, because DeployAt could not look.
+    [InlineData(NoEngines, null, false, 22, "could not be read")]
+    public void ResolveWorkspaceNodeMajor_SaysWhyItFellBack(
+        string? app, string? root, bool rootReadable, int expectedMajor, string? expectedReason)
+    {
+        var (major, reason) = SsrFrontendDockerfile.ResolveWorkspaceNodeMajor(app, root, rootReadable);
+
+        Assert.Equal(expectedMajor, major);
+        if (expectedReason is null)
+        {
+            Assert.Null(reason);
+        }
+        else
+        {
+            Assert.NotNull(reason);
+            Assert.Contains(expectedReason, reason);
+        }
+    }
+
+    private const string PinnedPnpmTurboMemberAfterMarker = """
+        # Built from the workspace root: the lockfile and the workspace packages this app
+        # imports live there. Public values a frontend inlines at build time are declared
+        # as build args below -- Coolify's Nixpacks build would never pass them.
+        FROM node:20-alpine AS build
+        WORKDIR /app
+        ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+        RUN corepack enable
+        COPY . .
+        RUN pnpm install --frozen-lockfile
+        ARG NEXT_PUBLIC_API_URL
+        ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+        RUN pnpm exec turbo run build --filter=web
+
+        FROM node:20-alpine
+        WORKDIR /app
+        ENV NODE_ENV=production
+        ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+        RUN corepack enable
+        COPY --from=build /app ./
+        WORKDIR /app/apps/web
+        RUN pnpm --version
+        ENV PORT=3000
+        EXPOSE 3000
+        CMD ["pnpm", "run", "start"]
+        """;
+
+    private const string PinnedNpmViteMemberAfterMarker = """
+        # Built from the workspace root: the lockfile and the workspace packages this app
+        # imports live there. Public values a frontend inlines at build time are declared
+        # as build args below -- Coolify's Nixpacks build would never pass them.
+        FROM node:22-alpine AS build
+        WORKDIR /app
+        COPY . .
+        RUN npm ci || npm install
+        ARG VITE_API_URL
+        ENV VITE_API_URL=$VITE_API_URL
+        RUN npm run build --workspace=packages/site
+
+        # This app builds to files, not to a server, so they are served directly.
+        # Running its start script instead would launch the framework's development
+        # server, which listens on its own port and never sees the proxy's traffic.
+        FROM nginx:alpine
+        COPY --from=build /app/packages/site/dist /usr/share/nginx/html
+        RUN printf '%s' 'server { listen 3000; root /usr/share/nginx/html; location / { try_files $uri $uri/ /index.html; } }' > /etc/nginx/conf.d/default.conf
+        EXPOSE 3000
+        CMD ["nginx", "-g", "daemon off;"]
+        """;
+
+    [Fact]
+    public void BuildWorkspaceMember_RootEngines_IsByteIdenticalToWhatWasGeneratedBefore()
+    {
+        // Plan item 2.26 moved the Node choice into ResolveWorkspaceNodeMajor; the image must not move.
+        var dockerfile = SsrFrontendDockerfile.BuildWorkspaceMember(
+            NoEngines,
+            """{ "name": "mono", "private": true, "engines": { "node": ">=20" } }""",
+            "apps/web", PackageManagerNames.Pnpm, "pnpm-lock.yaml", "pnpm exec turbo run build --filter=web",
+            startCommand: null, outputDirectory: ".next", buildTimeEnvKeys: ["NEXT_PUBLIC_API_URL"]);
+
+        Assert.Equal(GeneratedDockerfile.Marker + "\n" + PinnedPnpmTurboMemberAfterMarker, Normalized(dockerfile));
+    }
+
+    [Fact]
+    public void BuildWorkspaceMember_NoEnginesAnywhere_IsByteIdenticalToWhatWasGeneratedBefore()
+    {
+        var dockerfile = SsrFrontendDockerfile.BuildWorkspaceMember(
+            """{ "name": "web", "dependencies": { "vite": "5.0.0" } }""",
+            rootPackageJsonContent: null,
+            "packages/site", PackageManagerNames.Npm, "package-lock.json", "npm run build --workspace=packages/site",
+            startCommand: null, outputDirectory: "dist", buildTimeEnvKeys: ["VITE_API_URL"]);
+
+        Assert.Equal(GeneratedDockerfile.Marker + "\n" + PinnedNpmViteMemberAfterMarker, Normalized(dockerfile));
+    }
+
     /// <summary>Everything from the last FROM line on.</summary>
     private static string RuntimeStage(string dockerfile)
     {

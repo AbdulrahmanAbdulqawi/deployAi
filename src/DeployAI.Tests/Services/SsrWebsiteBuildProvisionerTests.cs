@@ -7,6 +7,7 @@ using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
 using DeployAI.Infrastructure.GitHub;
+using DeployAI.Tests.Detection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -689,6 +690,136 @@ public class SsrWebsiteBuildProvisionerTests
         Assert.DoesNotContain("still builds it from", result.Notice);
     }
 
+    // ---- Plan item 2.26: the workspace image says what it did not use. ----
+
+    /// <summary>A pnpm/Turbo member at apps/web of a workspace at the repository root.</summary>
+    private static FakeDetection TurboMember() => FakeDetection.For(
+        Member("apps/web", "turbo run build --filter=web"),
+        Workspace("", Detected(PackageManagerNames.Pnpm), "pnpm-lock.yaml"));
+
+    private const string MemberNoEngines = """{ "name": "web", "dependencies": { "next": "15.0.0" } }""";
+
+    [Fact]
+    public async Task EnsureAsync_AUsersDockerfileAtTheMemberPath_GetsNoWorkspaceLine()
+    {
+        // The user's own Dockerfile builds from apps/web with its own COPY lines; DeployAt's workspace
+        // image is never generated. The deploy log used to say both "apps/web builds from the workspace"
+        // and "Using your Dockerfile", and the first described a build that did not happen.
+        var github = new Mock<IGitHubService>();
+        github.Setup(g => g.GetFileContentAsync(
+                It.IsAny<string>(), "tester", "Mirqab", "apps/web/package.json", "master", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(MemberNoEngines);
+        github.Setup(g => g.GetFileContentAsync(
+                It.IsAny<string>(), "tester", "Mirqab", "package.json", "master", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("""{ "name": "mono", "private": true }""");
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), "tester", "Mirqab", "apps/web/Dockerfile", "master", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(
+                "FROM node:20-alpine\nWORKDIR /srv\nCOPY . .\nRUN npm ci && npm run build\nEXPOSE 4000\nCMD [\"node\", \"server.js\"]\n",
+                "sha-user"));
+
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web","installCommand":"pnpm i"}""",
+            new ServerDockerfileProvisioner(github.Object, NullLogger<ServerDockerfileProvisioner>.Instance),
+            TurboMember().WithSnapshot(SnapshotFixture.Repo("tester/Mirqab")
+                .File("apps/web/package.json", MemberNoEngines)
+                .Path("package.json")
+                .Build()));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Contains("Using your Dockerfile at apps/web/Dockerfile", result.Notice);
+        Assert.DoesNotContain("builds from the workspace", result.Notice);
+        // Nor anything else about an image DeployAt did not build.
+        Assert.DoesNotContain("Node 22 is used", result.Notice);
+        Assert.DoesNotContain("Your install command", result.Notice);
+    }
+
+    [Theory]
+    [InlineData(false, "Node 22 is used: package.json could not be read (FileNotRead).")]
+    [InlineData(true, "Node 22 is used: package.json could not be read (Unreadable).")]
+    public async Task EnsureAsync_AnUnreadableWorkspaceRootPackageJson_SaysNode22IsADefault(bool unreadable, string expected)
+    {
+        // The root's engines.node is the member's answer when it declares none. A root DeployAt could
+        // not read used to fall back to Node 22 in silence, the same as a root that declares nothing.
+        var snapshot = SnapshotFixture.Repo("tester/Mirqab").File("apps/web/package.json", MemberNoEngines);
+        snapshot = unreadable
+            ? snapshot.Unreadable("package.json", UnreadableReason.ReadFailed)
+            : snapshot.Path("package.json");
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
+            detection: TurboMember().WithSnapshot(snapshot.Build()));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("", harness.WorkspaceRootDirectory);
+        Assert.Contains(expected, result.Notice);
+        Assert.DoesNotContain("declares engines.node", result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_NeitherPackageJsonDeclaresEngines_SaysNode22IsADefault()
+    {
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
+            detection: TurboMember().WithSnapshot(SnapshotFixture.Repo("tester/Mirqab")
+                .File("apps/web/package.json", MemberNoEngines)
+                .File("package.json", """{ "name": "mono", "private": true }""")
+                .Build()));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Contains(
+            "Node 22 is used: neither apps/web/package.json nor package.json declares engines.node.",
+            result.Notice);
+        Assert.DoesNotContain("could not be read", result.Notice);
+    }
+
+    [Theory]
+    [InlineData("20")]
+    // 22 declared is the same image as 22 defaulted, so only the declaration keeps the line away.
+    [InlineData("22")]
+    public async Task EnsureAsync_AMemberThatDeclaresItsNode_GetsNoNodeLine(string declared)
+    {
+        var engines = $$"""{ "name": "web", "engines": { "node": ">={{declared}}" }, "dependencies": { "next": "15.0.0" } }""";
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
+            detection: TurboMember().WithSnapshot(SnapshotFixture.Repo("tester/Mirqab")
+                .File("apps/web/package.json", engines)
+                .Path("package.json")
+                .Build()));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("", harness.WorkspaceRootDirectory);
+        Assert.DoesNotContain("Node 22 is used", result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AMembersConfiguredInstallCommand_IsSaidNotToBeUsed()
+    {
+        // A workspace member installs with the root's manager at the root; the target's own install
+        // command was written for the app directory, and was dropped on this path without a word.
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web","installCommand":"pnpm install --no-frozen-lockfile"}""",
+            detection: TurboMember());
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("", harness.WorkspaceRootDirectory);
+        Assert.Null(harness.InstallCommand);
+        Assert.Contains(
+            "Your install command `pnpm install --no-frozen-lockfile` is not used: "
+            + "a workspace member installs with pnpm at the repository root.",
+            result.Notice);
+    }
+
     [Theory]
     [InlineData(PackageManagerNames.Pnpm, "nx build web", "pnpm exec nx build web")]
     [InlineData(PackageManagerNames.Npm, "turbo run build --filter=web", "npx --no-install turbo run build --filter=web")]
@@ -1050,6 +1181,15 @@ public class SsrWebsiteBuildProvisionerTests
             return this;
         }
 
+        private RepositorySnapshot? _snapshot;
+
+        /// <summary>The repository as detection read it: which files it holds the text of.</summary>
+        public FakeDetection WithSnapshot(RepositorySnapshot snapshot)
+        {
+            _snapshot = snapshot;
+            return this;
+        }
+
         /// <summary>An inconclusive run that still names a unit, so only the inconclusive flag can refuse it.</summary>
         public static FakeDetection Inconclusive(DeployableUnit unit) => new(unit, true, false);
 
@@ -1102,7 +1242,7 @@ public class SsrWebsiteBuildProvisionerTests
                 target.ConfigJson = config.ToJson();
             }
 
-            return Task.FromResult(new TargetDetection(null, result, unit, null, _storesBinding));
+            return Task.FromResult(new TargetDetection(_snapshot, result, unit, null, _storesBinding));
         }
     }
 

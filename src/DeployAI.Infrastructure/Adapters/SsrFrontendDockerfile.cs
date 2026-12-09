@@ -197,9 +197,7 @@ public static class SsrFrontendDockerfile
     {
         var manager = NodeManager.For(packageManager);
         var appDir = appDirectory.Trim().Replace('\\', '/').Trim('/');
-        var nodeMajor = ResolveNodeMajor(appPackageJsonContent)
-                        ?? ResolveNodeMajor(rootPackageJsonContent)
-                        ?? DefaultNodeMajor;
+        var (nodeMajor, _) = ResolveWorkspaceNodeMajor(appPackageJsonContent, rootPackageJsonContent, rootReadable: true);
         var start = string.IsNullOrWhiteSpace(startCommand) ? $"{manager.Runner} run start" : startCommand.Trim();
 
         var builder = new StringBuilder();
@@ -467,6 +465,31 @@ public static class SsrFrontendDockerfile
     /// </remarks>
     public static int ResolveNodeMajorOrDefault(string? packageJsonContent) =>
         ResolveNodeMajor(packageJsonContent) ?? DefaultNodeMajor;
+
+    /// <summary>
+    /// The Node major a workspace member is built on -- its own <c>engines.node</c>, else the
+    /// workspace root's, else the default -- and, when it is the default, why.
+    /// </summary>
+    /// <remarks>
+    /// The default used to be taken in silence whether the root declared nothing or could not be read
+    /// at all (plan item 2.26). Those are different answers: the first is the repository's, the second
+    /// is DeployAt not having looked, and only the second can be wrong about what the app needs.
+    /// </remarks>
+    /// <param name="rootReadable">False when the root's package.json exists but its text could not be
+    /// had; a root with no package.json at all is readable and declares nothing.</param>
+    /// <returns>The major, and a reason only when it is the default.</returns>
+    public static (int Major, string? Reason) ResolveWorkspaceNodeMajor(
+        string? appPackageJson, string? rootPackageJson, bool rootReadable)
+    {
+        if ((ResolveNodeMajor(appPackageJson) ?? ResolveNodeMajor(rootPackageJson)) is { } declared)
+        {
+            return (declared, null);
+        }
+
+        return (DefaultNodeMajor, rootReadable
+            ? "neither the app's package.json nor the workspace root's declares engines.node"
+            : "the workspace root's package.json could not be read");
+    }
 
     public static int? ResolveNodeMajor(string? packageJsonContent)
     {
