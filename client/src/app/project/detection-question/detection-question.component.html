@@ -1,0 +1,49 @@
+<fieldset class="question">
+  <legend class="question__prompt">{{ prompt() }}</legend>
+  <p class="question__reason">DeployAt could not decide: {{ ambiguity.reason }}.</p>
+
+  @if (choices().length > 0) {
+    <div class="question__choices">
+      @for (candidate of choices(); track candidate) {
+        <label class="question__choice" [class.question__choice--selected]="selected() === candidate && !picking()">
+          <input
+            type="radio"
+            [name]="name"
+            [value]="candidate"
+            [checked]="selected() === candidate && !picking()"
+            (change)="choose(candidate)" />
+          <span>{{ choiceLabel(candidate) }}</span>
+        </label>
+      }
+      @if (offersPicker()) {
+        <label class="question__choice" [class.question__choice--selected]="picking() || answeredElsewhere()">
+          <input
+            type="radio"
+            [name]="name"
+            [value]="elsewhere"
+            [checked]="picking() || answeredElsewhere()"
+            (change)="chooseElsewhere()" />
+          <span>Somewhere else…</span>
+        </label>
+      }
+    </div>
+  } @else if (tooManyToList()) {
+    <p class="question__hint">
+      There are {{ ambiguity.candidates.length }} possible folders. Choose the one that holds your app.
+    </p>
+  }
+
+  @if (picking()) {
+    <app-repo-folder-picker
+      [owner]="owner"
+      [repo]="repo"
+      [gitRef]="gitRef"
+      [initialPath]="ambiguity.unitPath"
+      [confirmedSelection]="answeredElsewhere() ? selected() : null"
+      (pathSelected)="onFolderPicked($event)" />
+  }
+
+  @if (answeredElsewhere()) {
+    <p class="question__hint">You chose <code>{{ selected() || '/' }}</code>.</p>
+  }
+</fieldset>

@@ -10,7 +10,7 @@
       </div>
     </div>
   </div>
-} @else if (!showManualOverride && plan?.confidence === 'high') {
+} @else if (!showManualOverride && showsPlan()) {
   <div class="plan-card u-glass-panel">
     <div class="plan-card__watermark" aria-hidden="true">
       <app-ui-icon name="code" size="md" />
@@ -57,6 +57,9 @@
         }
       </ul>
     }
+
+    <!-- Why each part was chosen, and the questions detection could not answer alone (plan item 1.36). -->
+    <ng-content select="[planDetection]"></ng-content>
 
     @if (buildConfigRows().length > 0) {
       <div class="plan-card__config">

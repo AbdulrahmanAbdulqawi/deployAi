@@ -96,6 +96,49 @@ export interface DeploymentPlanAmbiguity {
   reason: string;
 }
 
+/**
+ * The fields a spec override can target. Mirrors `SpecOverrideFields` in
+ * `DeployAI.Core/Detection/SpecOverride.cs`; the values are persisted there, so never rename one here.
+ */
+export enum SpecOverrideField {
+  Framework = 'framework',
+  BuildContext = 'buildContext',
+  WorkingDirectory = 'workingDirectory',
+  InstallCommand = 'installCommand',
+  BuildCommand = 'buildCommand',
+  OutputDirectory = 'outputDirectory',
+  DockerfilePath = 'dockerfilePath',
+  StartCommand = 'startCommand',
+  Port = 'port',
+  HealthPath = 'healthPath',
+  ReleaseCommand = 'releaseCommand',
+  Role = 'role',
+  Solution = 'solution',
+  Deploy = 'deploy',
+}
+
+/** The `deploy` override values (`SpecOverrideFields.DeployTrue` / `DeployFalse`). */
+export enum SpecOverrideDeployValue {
+  True = 'true',
+  False = 'false',
+}
+
+/** The body of `PUT /api/projects/{id}/spec-overrides`: one field of one unit. */
+export interface SetSpecOverrideRequest {
+  unitPath: string;
+  field: SpecOverrideField;
+  value: string;
+  /** The ref the evidence is fingerprinted at; the project's default branch when omitted. */
+  ref?: string | null;
+}
+
+/** One answer to a detection ambiguity, as the wizard's question emits it. */
+export interface DetectionAnswer {
+  unitPath: string;
+  field: string;
+  value: string;
+}
+
 /** A deployable detection found that the plan cannot deploy yet (a worker or a job). */
 export interface DeploymentPlanUnsupported {
   unitPath: string;

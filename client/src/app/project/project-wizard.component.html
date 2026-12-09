@@ -93,7 +93,27 @@
         <app-app-logo-picker [(selectedLogoKey)]="selectedLogoKey" [compact]="true" />
       </div>
 
-      @if (showEnvStep()) {
+      @if (deployedWithNotices()) {
+        <!--
+          The deploy has started and the project exists; an answer that was not saved only matters to
+          later re-detection. Shown before leaving so it is read rather than navigated past.
+        -->
+        <div class="wizard__panel u-glass-panel">
+          <div class="wizard__section-header">
+            <app-ui-icon name="info" size="sm" statusClass="accent" />
+            <h2>Your app is deploying</h2>
+          </div>
+          <p class="wizard__hint">This deploy uses your answers, but not all of them were saved for later deploys:</p>
+          <ul class="wizard__notices">
+            @for (notice of specOverrideNotices(); track notice) {
+              <li>{{ notice }}</li>
+            }
+          </ul>
+          <div class="wizard__actions">
+            <app-ui-button variant="primary" icon="arrow-right" (click)="goToStartedDeploy()">Go to your deploy</app-ui-button>
+          </div>
+        </div>
+      } @else if (showEnvStep()) {
         <!--
           Env collection sits between accepting the plan and deploying, because a compose app
           boots straight into its env — deployed without it, the API crash-loops on missing
@@ -235,7 +255,45 @@
         (override)="showManualConfiguration()"
         (selectOption)="selectClarifyingOption($event)"
         (connectProviders)="goToConnections()"
-        (back)="step.set(2)">
+        (back)="step.set(2)"
+        [reviewable]="detectionReviewable()"
+        [acceptBlocked]="unansweredDetectionQuestions().length > 0">
+        <!--
+          Why each part was chosen, and one question per thing detection could not decide alone.
+          A legacy plan carries neither, and this renders nothing for it.
+        -->
+        <div planDetection class="wizard__detection">
+          @if (planDetection() && evidenceParts().length > 0) {
+            <div class="wizard__evidence">
+              <p class="u-label-caps">Why DeployAt chose this</p>
+              @for (part of evidenceParts(); track part.role) {
+                <div class="wizard__evidence-part">
+                  <p class="wizard__evidence-title">
+                    <strong>{{ part.role === 'website' ? 'Your site' : 'Your API' }}</strong>
+                    @if (part.unitPath !== null && part.unitPath !== undefined) {
+                      <code>{{ part.unitPath || '/' }}</code>
+                    }
+                  </p>
+                  <app-detection-evidence [part]="part" />
+                </div>
+              }
+            </div>
+          }
+          @if (detectionQuestions().length > 0 && repoOwner() && repoName()) {
+            <div class="wizard__questions">
+              <p class="u-label-caps">Before deploying, tell us</p>
+              @for (question of detectionQuestions(); track question.field + ':' + question.unitPath) {
+                <app-detection-question
+                  [ambiguity]="question"
+                  [owner]="repoOwner()!"
+                  [repo]="repoName()!"
+                  [gitRef]="scannedRef()"
+                  [value]="detectionAnswer(question)"
+                  (answered)="answerDetectionQuestion(question, $event)" />
+              }
+            </div>
+          }
+        </div>
         @if (canSetUpFilesFromPlan() && repoOwner() && repoName() && selectedBranch()) {
           <app-deployment-setup-panel
             planSetup
@@ -251,6 +309,21 @@
             <app-ui-icon name="rocket" size="sm" statusClass="accent" />
             <h2>What to deploy</h2>
           </div>
+
+          <!--
+            "Found nothing" and "could not look" are different answers: a plan built from a partial
+            read says which folders it could not read instead of passing for a complete one.
+          -->
+          @if (planDetection()?.inconclusive) {
+            <div class="wizard__detection-inconclusive">
+              <p>We could not read all of your repository; check these folders.</p>
+              <ul>
+                @for (reason of planDetection()!.reasons; track reason) {
+                  <li>{{ reason }}</li>
+                }
+              </ul>
+            </div>
+          }
 
           <!--
             Ordered and described by deployment shape rather than provider name: the same repo

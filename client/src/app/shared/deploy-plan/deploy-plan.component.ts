@@ -84,8 +84,23 @@ export class DeployPlanComponent {
     return this.servers.length > 1 && !this.selectedServerId;
   }
 
+  /**
+   * A low-confidence plan whose only open points are questions the host asks on this card (plan item
+   * 1.36). Reviewed like a confident one rather than dropped into the manual screen, which never said
+   * what detection had been unsure of.
+   */
+  @Input() reviewable = false;
+
+  /** Set by the host while one of its questions is unanswered: deploying would pick for the user. */
+  @Input() acceptBlocked = false;
+
+  showsPlan(): boolean {
+    return this.plan?.confidence === 'high' || (this.reviewable && !!this.plan);
+  }
+
   canAccept(): boolean {
     return !this.deploying &&
+      !this.acceptBlocked &&
       this.activeParts.length > 0 &&
       this.blockingFindings().length === 0 &&
       !this.needsServerChoice();

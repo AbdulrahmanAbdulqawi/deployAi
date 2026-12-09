@@ -1,7 +1,7 @@
 import { Component, OnInit, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { forkJoin, map, Observable, of, switchMap, throwError } from 'rxjs';
+import { catchError, forkJoin, map, Observable, of, switchMap, throwError } from 'rxjs';
 import { ApiService } from '../core/services/api.service';
 import {
   CredentialSummary,
@@ -21,8 +21,16 @@ import {
   CoolifyInfrastructure,
   CoolifyInfrastructureResource,
   CoolifyBuildPack,
-  CoolifyCreationDetection
+  CoolifyCreationDetection,
+  DeploymentPlanAmbiguity,
+  DeploymentPlanSource,
+  DetectionAnswer,
+  SetSpecOverrideRequest,
+  SpecOverrideDeployValue,
+  SpecOverrideField
 } from '../core/models/api.models';
+import { DetectionEvidenceComponent } from './detection-evidence/detection-evidence.component';
+import { DetectionQuestionComponent } from './detection-question/detection-question.component';
 import { RepoFolderPickerComponent } from '../shared/repo-folder-picker/repo-folder-picker.component';
 import { DeployPlanComponent } from '../shared/deploy-plan/deploy-plan.component';
 import { DeploymentSetupPanelComponent } from '../shared/deployment-setup-panel/deployment-setup-panel.component';
@@ -40,10 +48,47 @@ interface EnvRow {
 
 type DeploymentMode = 'website' | 'server' | 'both' | 'coolify' | 'coolify-fullstack';
 
+/** Every field a spec override accepts; an ambiguity about any other field cannot be stored as one. */
+const OverridableFields: ReadonlySet<string> = new Set<string>(Object.values(SpecOverrideField));
+
+/**
+ * Whether the wizard can ask an ambiguity and keep the answer. A solution choice is refused by the
+ * API until .NET projects can be re-mapped, and a field outside `SpecOverrideFields` (the Angular
+ * project name) has no override to store; asking either would collect an answer that goes nowhere.
+ */
+function isAskable(ambiguity: DeploymentPlanAmbiguity): boolean {
+  return OverridableFields.has(ambiguity.field) && ambiguity.field !== SpecOverrideField.Solution;
+}
+
+function answerKey(ambiguity: { field: string; unitPath: string }): string {
+  return `${ambiguity.field}:${ambiguity.unitPath}`;
+}
+
+function samePath(a: string | null | undefined, b: string | null | undefined): boolean {
+  const normalize = (path: string | null | undefined) => (path ?? '').trim().replace(/^\/+|\/+$/g, '');
+  return normalize(a) === normalize(b);
+}
+
+/**
+ * The folder a `deploy` answer names. A candidate is a unit's folder, or — when two apps share one
+ * folder — the manifest that tells them apart (`api/Api.csproj`); the part deploys from the folder.
+ */
+function folderOf(answer: string, candidates: string[]): string {
+  const last = answer.split('/').pop() ?? '';
+  if (candidates.includes(answer) && /\.[A-Za-z]+$/.test(last)) {
+    return answer.split('/').slice(0, -1).join('/');
+  }
+  return answer;
+}
+
+function isAppPart(part: DeploymentPlanPart): boolean {
+  return part.role === 'website' || part.role === 'server';
+}
+
 @Component({
   selector: 'app-project-wizard',
   standalone: true,
-  imports: [FormsModule, RepoFolderPickerComponent, DeployPlanComponent, DeploymentSetupPanelComponent, ReadinessScorecardComponent, ButtonComponent, IconComponent, AppLogoPickerComponent],
+  imports: [FormsModule, RepoFolderPickerComponent, DeployPlanComponent, DeploymentSetupPanelComponent, ReadinessScorecardComponent, ButtonComponent, IconComponent, AppLogoPickerComponent, DetectionEvidenceComponent, DetectionQuestionComponent],
   templateUrl: './project-wizard.component.html',
   styleUrl: './project-wizard.component.scss'
 })
@@ -112,6 +157,55 @@ export class ProjectWizardComponent implements OnInit {
       server: detected.server ?? planned('server')
     };
   });
+
+  /**
+   * The answers to detection's questions, keyed by field and unit. Applied to the plan's parts here so
+   * the from-plan request carries them, and stored as spec overrides once the project exists so the
+   * next detection keeps them instead of asking again.
+   */
+  readonly detectionAnswers = signal<Record<string, DetectionAnswer>>({});
+  /** Overrides that could not be saved after the project was created; shown, never blocking. */
+  readonly specOverrideNotices = signal<string[]>([]);
+  /** Set when a deploy started but an answer was not saved, so the notice is read before leaving. */
+  readonly deployedWithNotices = signal<{ projectId: string; deploymentId: string } | null>(null);
+
+  /** What detection said about the plan, or null for a legacy plan (which carries no evidence or questions). */
+  readonly planDetection = computed(() => {
+    const detection = this.deploymentPlan()?.detection;
+    return detection?.source === DeploymentPlanSource.Detection ? detection : null;
+  });
+
+  /**
+   * Whether the plan card can review a low-confidence detection plan whose only open points are
+   * questions the card asks. Before, any ambiguity made the plan "low" and dropped the user into the
+   * manual "what to deploy" screen with nothing saying what had been unclear. An inconclusive read, an
+   * app detection could not read, or the classifier's own question keep today's paths.
+   */
+  readonly detectionReviewable = computed(() => {
+    const plan = this.deploymentPlan();
+    const detection = this.planDetection();
+    return !!plan && !!detection &&
+      plan.confidence === 'low' &&
+      !plan.clarifyingQuestion &&
+      !detection.inconclusive &&
+      detection.ambiguities.length > 0 &&
+      detection.ambiguities.every(isAskable) &&
+      !detection.unsupported.some(item => item.role === 'server') &&
+      plan.parts.some(isAppPart);
+  });
+
+  /** One question per ambiguity the card asks; none for a legacy plan or one the card does not review. */
+  readonly detectionQuestions = computed<DeploymentPlanAmbiguity[]>(() =>
+    this.detectionReviewable() ? this.planDetection()!.ambiguities : []
+  );
+
+  readonly unansweredDetectionQuestions = computed(() => {
+    const answers = this.detectionAnswers();
+    return this.detectionQuestions().filter(question => !answers[answerKey(question)]);
+  });
+
+  /** The ref detection read: the picker browses it and overrides are fingerprinted against it. */
+  readonly scannedRef = computed(() => this.planDetection()?.commitSha || this.selectedBranch() || '');
 
   readonly stepTotal = computed(() => {
     if (this.showManualOverride() || this.step() > 3) {
@@ -419,6 +513,166 @@ export class ProjectWizardComponent implements OnInit {
     });
   }
 
+  detectionAnswer(question: DeploymentPlanAmbiguity): string | null {
+    return this.detectionAnswers()[answerKey(question)]?.value ?? null;
+  }
+
+  /** The parts the evidence list explains: the website and server the card shows, never a database. */
+  evidenceParts(): DeploymentPlanPart[] {
+    return this.activePlanParts().filter(isAppPart);
+  }
+
+  answerDetectionQuestion(question: DeploymentPlanAmbiguity, answer: DetectionAnswer): void {
+    this.detectionAnswers.update(current => ({ ...current, [answerKey(question)]: answer }));
+    const plan = this.deploymentPlan();
+    if (!plan) {
+      return;
+    }
+    this.error.set(null);
+    this.activePlanParts.set(this.partsWithAnswers(plan.parts));
+    this.loadDeploymentReadiness();
+  }
+
+  /**
+   * The plan's parts with every answer applied, so what the user chose is what from-plan creates —
+   * storing the override alone would leave the first deploy on the folder detection guessed.
+   */
+  private partsWithAnswers(parts: DeploymentPlanPart[]): DeploymentPlanPart[] {
+    const result = parts.map(part => ({ ...part }));
+    const answers = this.detectionAnswers();
+    for (const question of this.detectionQuestions()) {
+      const answer = answers[answerKey(question)];
+      if (!answer) {
+        continue;
+      }
+
+      if (question.field === SpecOverrideField.Deploy) {
+        // A deploy question is asked at the repository root and names no part; the part it is about
+        // is the one detection planned from one of the candidates (or the only app part there is).
+        const appParts = result.filter(isAppPart);
+        const target = appParts.find(part => part.unitPath != null && question.candidates.includes(part.unitPath))
+          ?? (appParts.length === 1 ? appParts[0] : undefined);
+        if (target) {
+          this.moveToFolder(target, folderOf(answer.value, question.candidates));
+        }
+        continue;
+      }
+
+      const target = result.find(part => isAppPart(part) && samePath(part.unitPath, question.unitPath));
+      if (!target) {
+        continue;
+      }
+      switch (question.field) {
+        case SpecOverrideField.Role:
+          if (answer.value === 'website' || answer.value === 'server') {
+            target.role = answer.value;
+          }
+          break;
+        case SpecOverrideField.BuildContext:
+          target.rootDirectory = answer.value;
+          break;
+        case SpecOverrideField.WorkingDirectory:
+          if (target.role === 'server') {
+            target.serviceDirectory = answer.value;
+          } else {
+            target.rootDirectory = answer.value;
+          }
+          break;
+        case SpecOverrideField.OutputDirectory:
+          target.outputDirectory = answer.value;
+          break;
+        case SpecOverrideField.DockerfilePath:
+          target.dockerfilePath = answer.value;
+          break;
+        default:
+          // Framework, port, commands: nothing on the plan part carries them in a form the answer
+          // maps onto, so they take effect through the stored override at the first deploy.
+          break;
+      }
+    }
+    return result;
+  }
+
+  /** Re-points a part at another folder: the directories that named the old unit, and the binding. */
+  private moveToFolder(part: DeploymentPlanPart, folder: string): void {
+    const previous = part.unitPath ?? null;
+    if (previous !== null && samePath(previous, folder)) {
+      return;
+    }
+    let moved = false;
+    if (previous !== null && samePath(part.rootDirectory, previous)) {
+      part.rootDirectory = folder;
+      moved = true;
+    }
+    if (previous !== null && part.serviceDirectory != null && samePath(part.serviceDirectory, previous)) {
+      part.serviceDirectory = folder;
+      moved = true;
+    }
+    if (!moved) {
+      part.rootDirectory = folder;
+      if (part.serviceDirectory != null) {
+        part.serviceDirectory = folder;
+      }
+    }
+    part.unitPath = folder;
+    // The evidence was read for the folder detection guessed; it says nothing about the one chosen.
+    part.evidence = null;
+  }
+
+  /** One override per answer, in the shape the API stores: a `deploy` answer is `deploy=true` on the folder. */
+  private specOverrideRequests(): SetSpecOverrideRequest[] {
+    const answers = this.detectionAnswers();
+    const ref = this.scannedRef() || null;
+    return this.detectionQuestions()
+      .map(question => ({ question, answer: answers[answerKey(question)] }))
+      .filter(item => !!item.answer)
+      .map(({ question, answer }) =>
+        question.field === SpecOverrideField.Deploy
+          ? {
+              unitPath: folderOf(answer.value, question.candidates),
+              field: SpecOverrideField.Deploy,
+              value: SpecOverrideDeployValue.True,
+              ref
+            }
+          : { unitPath: question.unitPath, field: question.field as SpecOverrideField, value: answer.value, ref }
+      );
+  }
+
+  /**
+   * Stores each answer against the project just created. A failure is a notice, not an error: the
+   * project exists and its parts already carry the answer, so failing the deploy over the override
+   * would strand a created project for a choice that only matters to the next re-detection.
+   */
+  private saveDetectionAnswers(projectId: string): Observable<void> {
+    const requests = this.specOverrideRequests();
+    if (requests.length === 0) {
+      return of(undefined);
+    }
+    return forkJoin(
+      requests.map(request =>
+        this.api.setSpecOverride(projectId, request).pipe(
+          map((): string | null => null),
+          catchError(err => {
+            const reason = err?.error?.error?.message ?? 'the server did not accept it';
+            const where = request.unitPath === '' ? 'the repository root' : request.unitPath;
+            return of(`Your choice for ${request.field} (${where}) was used for this deploy but not saved for later ones: ${reason}`);
+          })
+        )
+      )
+    ).pipe(
+      map(notices => {
+        this.specOverrideNotices.set(notices.filter((notice): notice is string => notice !== null));
+      })
+    );
+  }
+
+  goToStartedDeploy(): void {
+    const started = this.deployedWithNotices();
+    if (started) {
+      void this.router.navigate(['/projects', started.projectId, 'deploy', started.deploymentId]);
+    }
+  }
+
   enterPartsStep(): void {
     this.step.set(3);
     this.showManualOverride.set(false);
@@ -437,11 +691,14 @@ export class ProjectWizardComponent implements OnInit {
 
     this.loadingDeploymentPlan.set(true);
     this.error.set(null);
+    this.detectionAnswers.set({});
+    this.specOverrideNotices.set([]);
+    this.deployedWithNotices.set(null);
     this.api.getDeploymentPlan(owner, name, branch).subscribe({
       next: (plan) => {
         this.deploymentPlan.set(plan);
         this.loadingDeploymentPlan.set(false);
-        if (plan.confidence === 'high') {
+        if (plan.confidence === 'high' || this.detectionReviewable()) {
           this.activePlanParts.set(plan.parts);
         }
 
@@ -498,6 +755,11 @@ export class ProjectWizardComponent implements OnInit {
       return;
     }
 
+    if (this.unansweredDetectionQuestions().length > 0) {
+      this.error.set('Answer the questions above so DeployAt deploys the right folder.');
+      return;
+    }
+
     this.applyPlanParts(parts);
 
     // A compose app boots straight into its env, so the env is collected *before* the first
@@ -546,7 +808,7 @@ export class ProjectWizardComponent implements OnInit {
       return false;
     }
 
-    return this.activePlanParts().length > 0;
+    return this.activePlanParts().length > 0 && this.unansweredDetectionQuestions().length === 0;
   }
 
   onSetupComplete(): void {
@@ -583,9 +845,12 @@ export class ProjectWizardComponent implements OnInit {
 
     this.saving.set(true);
     this.error.set(null);
+    this.specOverrideNotices.set([]);
 
     this.ensureProviderProjects().pipe(
       switchMap(() => this.createProjectFromPlanRequest()),
+      // After create, not before: an override belongs to a project, and there is none until now.
+      switchMap(project => this.saveDetectionAnswers(project.id).pipe(map(() => project))),
       // Env lands between create and the first deploy — the planner's proven ordering — so a
       // compose app boots configured instead of crash-looping on missing secrets.
       switchMap(project => this.pushEnvironmentIfCollected(project.id).pipe(map(() => project))),
@@ -598,6 +863,12 @@ export class ProjectWizardComponent implements OnInit {
       next: ({ project, response }) => {
         this.saving.set(false);
         this.projectsStore.refresh();
+        if (this.specOverrideNotices().length > 0) {
+          // The deploy is running either way; stopping here only makes sure the notice is read
+          // rather than navigated past.
+          this.deployedWithNotices.set({ projectId: project.id, deploymentId: response.deploymentId });
+          return;
+        }
         void this.router.navigate(['/projects', project.id, 'deploy', response.deploymentId]);
       },
       error: (err) => {

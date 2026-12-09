@@ -59,7 +59,8 @@ import {
   EnvSchemaVar,
   EnvVariable,
   UnreadableEnvTarget,
-  MissingConfigurationItem
+  MissingConfigurationItem,
+  SetSpecOverrideRequest
 } from '../models/api.models';
 
 @Injectable({ providedIn: 'root' })
@@ -578,6 +579,14 @@ export class ApiService {
 
   getDataServiceInfo(projectId: string, targetId: string) {
     return this.http.get<DataServiceInfo>(`/api/projects/${projectId}/services/${targetId}/data-info`);
+  }
+
+  /**
+   * Pins one field of one detected unit against re-detection (doc 14 DD-5). One row per call: there is
+   * deliberately no endpoint that saves a unit's whole spec.
+   */
+  setSpecOverride(projectId: string, request: SetSpecOverrideRequest) {
+    return this.http.put<unknown>(`/api/projects/${projectId}/spec-overrides`, request);
   }
 
   triggerDeployment(projectId: string, branch?: string) {
