@@ -260,7 +260,7 @@
         [acceptBlocked]="unansweredDetectionQuestions().length > 0">
         <!--
           Why each part was chosen, and one question per thing detection could not decide alone.
-          A legacy plan carries neither, and this renders nothing for it.
+          An unread plan carries neither, and this renders nothing for it.
         -->
         <div planDetection class="wizard__detection">
           @if (planDetection() && evidenceParts().length > 0) {
@@ -289,6 +289,8 @@
                   [repo]="repoName()!"
                   [gitRef]="scannedRef()"
                   [value]="detectionAnswer(question)"
+                  [problem]="detectionProblem(question)"
+                  [checking]="detectionCheckingFolder(question)"
                   (answered)="answerDetectionQuestion(question, $event)" />
               }
             </div>
@@ -314,6 +316,21 @@
             "Found nothing" and "could not look" are different answers: a plan built from a partial
             read says which folders it could not read instead of passing for a complete one.
           -->
+          @if (planUnread(); as unread) {
+            <!--
+              Unread: detection could not read the repository at all, so there is no plan to review
+              and nothing can be deployed from here. Until plan item 1.43 the classifier answered
+              instead, with a plan read a different way from what the deploy then did.
+            -->
+            <div class="wizard__detection-inconclusive">
+              <p>DeployAt could not read your repository, so it cannot plan or deploy it yet.</p>
+              <ul>
+                @for (reason of unread.reasons; track reason) {
+                  <li>{{ reason }}</li>
+                }
+              </ul>
+            </div>
+          }
           @if (planDetection()?.inconclusive) {
             <div class="wizard__detection-inconclusive">
               <p>We could not read all of your repository; check these folders.</p>

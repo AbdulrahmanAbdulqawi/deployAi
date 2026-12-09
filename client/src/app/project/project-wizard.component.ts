@@ -30,7 +30,7 @@ import {
   SpecOverrideField
 } from '../core/models/api.models';
 import { DetectionEvidenceComponent } from './detection-evidence/detection-evidence.component';
-import { DetectionQuestionComponent } from './detection-question/detection-question.component';
+import { DetectionQuestionComponent, isDeployAloneQuestion } from './detection-question/detection-question.component';
 import { RepoFolderPickerComponent } from '../shared/repo-folder-picker/repo-folder-picker.component';
 import { DeployPlanComponent } from '../shared/deploy-plan/deploy-plan.component';
 import { DeploymentSetupPanelComponent } from '../shared/deployment-setup-panel/deployment-setup-panel.component';
@@ -58,6 +58,14 @@ const OverridableFields: ReadonlySet<string> = new Set<string>(Object.values(Spe
  */
 function isAskable(ambiguity: DeploymentPlanAmbiguity): boolean {
   return OverridableFields.has(ambiguity.field) && ambiguity.field !== SpecOverrideField.Solution;
+}
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) {
+    return record;
+  }
+  const { [key]: _removed, ...rest } = record;
+  return rest;
 }
 
 function answerKey(ambiguity: { field: string; unitPath: string }): string {
@@ -164,22 +172,43 @@ export class ProjectWizardComponent implements OnInit {
    * next detection keeps them instead of asking again.
    */
   readonly detectionAnswers = signal<Record<string, DetectionAnswer>>({});
+  /**
+   * Per deploy-alone question, the server detection read in the folder the user picked instead. The
+   * answer is recorded only once this exists, so the part from-plan creates is the unit detection
+   * found there — never a bare folder taken on trust.
+   */
+  private readonly elsewhereServers = signal<Record<string, ServerBuildProfile>>({});
+  /** Per question, why the folder the user picked cannot be used; the question stays open. */
+  readonly detectionProblems = signal<Record<string, string>>({});
+  /** Questions whose picked folder is being scanned. */
+  readonly detectionChecking = signal<Record<string, boolean>>({});
   /** Overrides that could not be saved after the project was created; shown, never blocking. */
   readonly specOverrideNotices = signal<string[]>([]);
   /** Set when a deploy started but an answer was not saved, so the notice is read before leaving. */
   readonly deployedWithNotices = signal<{ projectId: string; deploymentId: string } | null>(null);
 
-  /** What detection said about the plan, or null for a legacy plan (which carries no evidence or questions). */
+  /** What detection said about the plan, or null for an unread one (which carries no evidence or questions). */
   readonly planDetection = computed(() => {
     const detection = this.deploymentPlan()?.detection;
     return detection?.source === DeploymentPlanSource.Detection ? detection : null;
   });
 
   /**
+   * What detection said when it could not read the repository at all (plan item 1.43), or null. There
+   * is no plan then, only reasons; the classifier used to answer instead, with a plan read a different
+   * way from what the deploy then did.
+   */
+  readonly planUnread = computed(() => {
+    const detection = this.deploymentPlan()?.detection;
+    return detection?.source === DeploymentPlanSource.Unread ? detection : null;
+  });
+
+  /**
    * Whether the plan card can review a low-confidence detection plan whose only open points are
    * questions the card asks. Before, any ambiguity made the plan "low" and dropped the user into the
-   * manual "what to deploy" screen with nothing saying what had been unclear. An inconclusive read, an
-   * app detection could not read, or the classifier's own question keep today's paths.
+   * manual "what to deploy" screen with nothing saying what had been unclear. An inconclusive read, or
+   * the pages-or-server question, keep today's paths. A server detection cannot read is reviewable
+   * when the plan asks about it (plan item 1.43): deploy the website alone, or point at its folder.
    */
   readonly detectionReviewable = computed(() => {
     const plan = this.deploymentPlan();
@@ -190,11 +219,13 @@ export class ProjectWizardComponent implements OnInit {
       !detection.inconclusive &&
       detection.ambiguities.length > 0 &&
       detection.ambiguities.every(isAskable) &&
-      !detection.unsupported.some(item => item.role === 'server') &&
+      detection.unsupported
+        .filter(item => item.role === 'server')
+        .every(item => detection.ambiguities.some(a => isDeployAloneQuestion(a) && samePath(a.unitPath, item.unitPath))) &&
       plan.parts.some(isAppPart);
   });
 
-  /** One question per ambiguity the card asks; none for a legacy plan or one the card does not review. */
+  /** One question per ambiguity the card asks; none for an unread plan or one the card does not review. */
   readonly detectionQuestions = computed<DeploymentPlanAmbiguity[]>(() =>
     this.detectionReviewable() ? this.planDetection()!.ambiguities : []
   );
@@ -522,8 +553,72 @@ export class ProjectWizardComponent implements OnInit {
     return this.activePlanParts().filter(isAppPart);
   }
 
+  detectionProblem(question: DeploymentPlanAmbiguity): string | null {
+    return this.detectionProblems()[answerKey(question)] ?? null;
+  }
+
+  detectionCheckingFolder(question: DeploymentPlanAmbiguity): boolean {
+    return this.detectionChecking()[answerKey(question)] === true;
+  }
+
   answerDetectionQuestion(question: DeploymentPlanAmbiguity, answer: DetectionAnswer): void {
+    const key = answerKey(question);
+    this.detectionProblems.update(current => withoutKey(current, key));
+    if (isDeployAloneQuestion(question) && answer.value !== SpecOverrideDeployValue.False) {
+      this.checkServerElsewhere(question, answer.value);
+      return;
+    }
+    this.elsewhereServers.update(current => withoutKey(current, key));
+    this.recordDetectionAnswer(question, answer);
+  }
+
+  /**
+   * "Somewhere else…" on the question about a server detection cannot read: scan the picked folder
+   * first. Review of plan item 1.43 — the folder used to be taken on trust: a bare server part with no
+   * framework or commands went to from-plan, and deploy=true was stored on a folder that almost always
+   * held nothing detection could deploy (the question only exists because it found no server), which
+   * DetectionOverrides then raised as a question on every later detection. Only a server unit detection
+   * actually found there answers the question.
+   */
+  private checkServerElsewhere(question: DeploymentPlanAmbiguity, folder: string): void {
+    const key = answerKey(question);
+    const owner = this.repoOwner();
+    const name = this.repoName();
+    // Unanswered while the folder is read, so Deploy stays disabled until there is a server to deploy.
+    this.detectionAnswers.update(current => withoutKey(current, key));
+    this.elsewhereServers.update(current => withoutKey(current, key));
+    this.refreshPlanParts();
+    if (!owner || !name) {
+      return;
+    }
+    const where = folder === '' ? 'the repository root' : folder;
+    this.detectionChecking.update(current => ({ ...current, [key]: true }));
+    this.api.detectServerBuildProfile(owner, name, folder, this.scannedRef()).subscribe({
+      next: profile => {
+        this.detectionChecking.update(current => withoutKey(current, key));
+        const unitPath = profile?.detection?.source === DeploymentPlanSource.Detection ? profile.unitPath ?? null : null;
+        if (unitPath === null) {
+          const reason = profile?.detection?.reason ?? 'it found no server there';
+          this.detectionProblems.update(current => ({ ...current, [key]: `DeployAt cannot deploy ${where} either: ${reason}` }));
+          return;
+        }
+        this.elsewhereServers.update(current => ({ ...current, [key]: profile }));
+        this.recordDetectionAnswer(question, { unitPath: question.unitPath, field: question.field, value: unitPath });
+      },
+      error: err => {
+        this.detectionChecking.update(current => withoutKey(current, key));
+        const reason = err?.error?.error?.message ?? 'the request failed';
+        this.detectionProblems.update(current => ({ ...current, [key]: `DeployAt could not read ${where}: ${reason}` }));
+      }
+    });
+  }
+
+  private recordDetectionAnswer(question: DeploymentPlanAmbiguity, answer: DetectionAnswer): void {
     this.detectionAnswers.update(current => ({ ...current, [answerKey(question)]: answer }));
+    this.refreshPlanParts();
+  }
+
+  private refreshPlanParts(): void {
     const plan = this.deploymentPlan();
     if (!plan) {
       return;
@@ -543,6 +638,29 @@ export class ProjectWizardComponent implements OnInit {
     for (const question of this.detectionQuestions()) {
       const answer = answers[answerKey(question)];
       if (!answer) {
+        continue;
+      }
+
+      if (isDeployAloneQuestion(question)) {
+        // "Deploy the website alone" changes nothing; a folder picked instead adds the server detection
+        // read there (plan item 1.43) — with its own commands and framework, never a bare folder.
+        const profile = this.elsewhereServers()[answerKey(question)];
+        if (answer.value !== SpecOverrideDeployValue.False && profile && !result.some(part => part.role === 'server')) {
+          const website = result.find(part => part.role === 'website');
+          result.push({
+            role: 'server',
+            providerName: website?.providerName === ProviderName.Coolify ? ProviderName.Coolify : ProviderName.Railway,
+            rootDirectory: profile.rootDirectory ?? answer.value,
+            serviceDirectory: profile.serviceDirectory ?? profile.rootDirectory ?? answer.value,
+            buildCommand: profile.buildCommand ?? undefined,
+            installCommand: profile.installCommand ?? undefined,
+            startCommand: profile.startCommand ?? undefined,
+            framework: profile.framework ?? undefined,
+            dockerfilePath: profile.dockerfilePath ?? undefined,
+            unitPath: answer.value,
+            evidence: profile.evidence ?? null
+          });
+        }
         continue;
       }
 
@@ -627,7 +745,15 @@ export class ProjectWizardComponent implements OnInit {
       .map(question => ({ question, answer: answers[answerKey(question)] }))
       .filter(item => !!item.answer)
       .map(({ question, answer }) =>
-        question.field === SpecOverrideField.Deploy
+        isDeployAloneQuestion(question)
+          ? answer.value === SpecOverrideDeployValue.False
+            // Stored on the server's folder: detection treats deploy=false on an app it found but
+            // cannot deploy as settled, so the next detection does not ask again.
+            ? { unitPath: question.unitPath, field: SpecOverrideField.Deploy, value: SpecOverrideDeployValue.False, ref }
+            // The answer is the unit detection found in the picked folder (checkServerElsewhere), so
+            // deploy=true names a present, deployable unit and the next detection plans it.
+            : { unitPath: answer.value, field: SpecOverrideField.Deploy, value: SpecOverrideDeployValue.True, ref }
+          : question.field === SpecOverrideField.Deploy
           ? {
               unitPath: folderOf(answer.value, question.candidates),
               field: SpecOverrideField.Deploy,
@@ -692,6 +818,9 @@ export class ProjectWizardComponent implements OnInit {
     this.loadingDeploymentPlan.set(true);
     this.error.set(null);
     this.detectionAnswers.set({});
+    this.elsewhereServers.set({});
+    this.detectionProblems.set({});
+    this.detectionChecking.set({});
     this.specOverrideNotices.set([]);
     this.deployedWithNotices.set(null);
     this.api.getDeploymentPlan(owner, name, branch).subscribe({
@@ -1277,6 +1406,11 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   canContinueFromPartsStep(): boolean {
+    // Nothing of an unread repository was read, the folders offered here included: a deploy from it
+    // would build whatever the guess named (plan item 1.43).
+    if (this.planUnread()) {
+      return false;
+    }
     if (this.deploymentMode === null) {
       return false;
     }
@@ -1296,6 +1430,9 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   partsStepBlockedHint(): string {
+    if (this.planUnread()) {
+      return 'DeployAt could not read this repository, so it cannot deploy it yet.';
+    }
     if (this.deploymentMode === null) {
       return 'Choose what you want to publish.';
     }
@@ -1462,6 +1599,12 @@ export class ProjectWizardComponent implements OnInit {
 
   detectedDatabaseSummary(): string {
     const profile = this.databaseRequirements();
+    if (profile?.isInconclusive) {
+      // "Could not look" is not "needs none" (plan item 1.43): the scan read no server here, so its
+      // all-false answer says nothing about whether the app needs a database.
+      const reason = profile.detection?.reason ?? 'DeployAt found no server it could read.';
+      return `DeployAt could not check whether this app needs a database: ${reason}`;
+    }
     if (!profile || (!profile.requiresPostgres && !profile.requiresRedis)) {
       return '';
     }

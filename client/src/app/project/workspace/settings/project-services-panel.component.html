@@ -243,6 +243,11 @@
           <div class="add-resource">
             @if (detectingRequirements()) {
               <p class="detail__muted">Detecting…</p>
+            } @else if (databaseRequirements()?.isInconclusive) {
+              <!-- "Could not look" is not "needs none" (plan item 1.43): no server was read, so say why. -->
+              <p class="setup-panel__hint">
+                Could not check which databases this app needs: {{ databaseRequirements()!.detection?.reason || 'DeployAt found no server it could read.' }}
+              </p>
             } @else if (databaseRequirements()) {
               <p class="setup-panel__hint">
                 Detected:

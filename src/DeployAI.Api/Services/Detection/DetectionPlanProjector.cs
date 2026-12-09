@@ -1,6 +1,7 @@
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
+using DeployAI.Infrastructure.Detection;
 using DeployAI.Infrastructure.GitHub;
 
 namespace DeployAI.Api.Services.Detection;
@@ -11,20 +12,24 @@ public enum PlanDetectionSource
     /// <summary>The repository's <see cref="DetectionResult"/>, projected by <see cref="DetectionPlanProjector"/>.</summary>
     Detection,
 
-    /// <summary>The legacy <see cref="RepositoryClassifier"/>: detection could not answer.</summary>
-    Legacy,
+    /// <summary>
+    /// Detection could not read the repository, failed, or saw too little to find anything: no plan,
+    /// only why (<see cref="DetectionPlanProjector.Unread"/>). Until plan item 1.43 the legacy classifier
+    /// answered here instead, a second reading of the repository that disagreed with the deploy's.
+    /// </summary>
+    Unread,
 }
 
 /// <summary>The wire values of <see cref="PlanDetectionSource"/>.</summary>
 public static class PlanDetectionSourceValues
 {
     public const string Detection = "detection";
-    public const string Legacy = "legacy";
+    public const string Unread = "unread";
 
     public static string ToApiValue(PlanDetectionSource source) => source switch
     {
         PlanDetectionSource.Detection => Detection,
-        PlanDetectionSource.Legacy => Legacy,
+        PlanDetectionSource.Unread => Unread,
         _ => throw new ArgumentOutOfRangeException(nameof(source), source, null),
     };
 }
@@ -39,7 +44,7 @@ public static class PlanEvidenceFields
     public const string StartCommand = SpecOverrideFields.StartCommand;
 }
 
-/// <summary>What detection says about one plan part, beside the legacy part shape.</summary>
+/// <summary>What detection says about one plan part, beside the part's own keys.</summary>
 /// <param name="UnitPath">The unit's app root — the binding key a target stores as <c>detectionUnitPath</c>.</param>
 /// <param name="Evidence">Per field, the repository files the value was read from.</param>
 public sealed record PlanPartDetection(string UnitPath, IReadOnlyDictionary<string, IReadOnlyList<string>> Evidence);
@@ -50,28 +55,21 @@ public sealed record PlanPartDetection(string UnitPath, IReadOnlyDictionary<stri
 public sealed record UnsupportedDeployable(string UnitPath, string Role);
 
 /// <summary>The additive <c>detection</c> block of the deployment-plan response.</summary>
-/// <param name="Source">Whether the plan came from detection or from the legacy classifier.</param>
-/// <param name="CommitSha">The commit detection read; <c>null</c> on the legacy path.</param>
+/// <param name="Source">Whether detection answered, or could not read the repository.</param>
+/// <param name="CommitSha">The commit detection read; <c>null</c> when it read none.</param>
 /// <param name="Inconclusive">Detection could not see enough of the repository to trust its answer.</param>
 /// <param name="Reasons">Why, in words a user can read.</param>
 /// <param name="Ambiguities">Every question detection left open, including the one the plan asks.</param>
 /// <param name="Unsupported">Deployables the plan cannot deploy yet (workers, jobs), listed rather than dropped.</param>
-/// <param name="FallbackReason">Why detection did not answer, on the legacy path.</param>
 public sealed record PlanDetectionSummary(
     PlanDetectionSource Source,
     string? CommitSha,
     bool Inconclusive,
     IReadOnlyList<string> Reasons,
     IReadOnlyList<Ambiguity> Ambiguities,
-    IReadOnlyList<UnsupportedDeployable> Unsupported,
-    string? FallbackReason)
-{
-    /// <summary>The block for a plan the legacy classifier answered.</summary>
-    public static PlanDetectionSummary ForLegacy(string fallbackReason) =>
-        new(PlanDetectionSource.Legacy, null, false, [], [], [], fallbackReason);
-}
+    IReadOnlyList<UnsupportedDeployable> Unsupported);
 
-/// <summary>A deployment plan in the legacy shape, with what detection adds to it.</summary>
+/// <summary>A deployment plan in the shape the wizard reads, with what detection adds to it.</summary>
 /// <param name="Plan">The plan, every field meaning what it meant when the classifier answered.</param>
 /// <param name="PartDetections">Detection's answer per part, keyed by the part (by value).</param>
 /// <param name="Detection">The additive top-level block.</param>
@@ -83,16 +81,13 @@ public sealed record DeploymentPlanProjection(
     /// <summary>Detection's answer for <paramref name="part"/>, or <c>null</c> for a part no unit produced (a database).</summary>
     public PlanPartDetection? DetectionFor(DeploymentPlanPart part) =>
         PartDetections.TryGetValue(part, out var found) ? found : null;
-
-    /// <summary>The classifier's plan, carried with why detection did not answer.</summary>
-    public static DeploymentPlanProjection Legacy(DeploymentPlan plan, string fallbackReason) =>
-        new(plan, new Dictionary<DeploymentPlanPart, PlanPartDetection>(), PlanDetectionSummary.ForLegacy(fallbackReason));
 }
 
 /// <summary>
 /// The wizard's deployment plan answered from one <see cref="DetectionResult"/> (plan item 1.31, doc 14
-/// DD-2) in the shape <see cref="RepositoryClassifier"/> answered it: same parts, same keys, same
-/// meanings, with each part's unit and evidence beside it.
+/// DD-2) in the shape the legacy classifier answered it: same parts, same keys, same meanings, with
+/// each part's unit and evidence beside it. Since plan item 1.43 it is the only answer: a repository
+/// detection cannot read is <see cref="Unread"/>, never a second reading by the classifier.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -121,6 +116,11 @@ public static class DetectionPlanProjector
         ["fastify"] = "node",
         ["koa"] = "node",
         ["static"] = null,
+        // Ecosystem-level fallbacks (no framework DeployAI recognises), named as the summary words them.
+        // A framework slug (django, fastapi, flask, axum) is not listed and passes through as itself.
+        ["python"] = "python",
+        ["go"] = "go",
+        ["rust"] = "rust",
     };
 
     /// <summary>The legacy framework value for a server built from the user's own Dockerfile.</summary>
@@ -141,17 +141,18 @@ public static class DetectionPlanProjector
     }
 
     /// <summary>
-    /// Application units in an ecosystem detection cannot read yet (Python, Go, Ruby, ...) that no
-    /// deployable covers. The pipeline names them only when it found nothing else, so a Flask API beside
-    /// a Vite site vanished from the plan without a word; listing them here keeps "could not look"
-    /// distinct from "found nothing".
+    /// Application units in an ecosystem detection cannot read yet (PHP, Ruby, Java, Elixir) that no
+    /// deployable covers. The pipeline names them only when it found nothing else, so an API beside a
+    /// Vite site vanished from the plan without a word; listing them here keeps "could not look"
+    /// distinct from "found nothing". Which ecosystems are readable is the pipeline's one set, so an
+    /// ecosystem a detector learns (Python in 1.37, Go and Rust in 1.40) stops being reported here with it.
     /// </summary>
     public static IReadOnlyList<Unit> UndetectableApplications(DetectionResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
         return result.Units
             .Where(u => u.Kind is UnitKind.Application or UnitKind.Unknown
-                        && u.Ecosystem is not (Ecosystem.Node or Ecosystem.DotNet or Ecosystem.Static)
+                        && !DetectionPipeline.DetectableEcosystems.Contains(u.Ecosystem)
                         && !u.InExampleDirectory
                         && !result.Deployables.Any(d => SamePath(d.AppRoot, u.AppRoot)))
             .OrderBy(u => u.AppRoot, StringComparer.Ordinal)
@@ -160,8 +161,7 @@ public static class DetectionPlanProjector
 
     /// <summary>
     /// Detection found no server, but found an app it cannot read that may be one. Its plan would be a
-    /// confident website alone where the classifier (which ranks Python and Go servers) planned both, so
-    /// the caller falls back to the classifier with <see cref="UndetectableReason"/>.
+    /// confident website alone, so the projection asks <see cref="DeployAloneQuestion"/> about each.
     /// </summary>
     public static bool MissesAServerItCannotDetect(DetectionResult result) =>
         UndetectableApplications(result).Count > 0
@@ -181,6 +181,42 @@ public static class DetectionPlanProjector
         };
         var where = unit.AppRoot.Length == 0 ? "the repository root" : unit.AppRoot;
         return $"found a {name} app at {where}; DeployAt cannot detect {name} yet";
+    }
+
+    /// <summary>
+    /// The question for an app detection cannot read beside a plan with no server (plan item 1.43): one
+    /// candidate, <c>deploy=false</c> on that app, and the folder picker for a server that lives
+    /// elsewhere. <see cref="DetectionOverrides"/> already treats <c>deploy=false</c> on a present,
+    /// non-deployable unit as settled, so the answer is stored and the next detection does not ask.
+    /// </summary>
+    /// <remarks>
+    /// The classifier answered this shape before, with a plan read a different way from the deploy's;
+    /// the website alone with nothing said was the other wrong answer. Asking is the only one that is
+    /// not a guess.
+    /// </remarks>
+    public static Ambiguity DeployAloneQuestion(Unit unit)
+    {
+        ArgumentNullException.ThrowIfNull(unit);
+        return new Ambiguity(
+            SpecOverrideFields.Deploy,
+            RepositoryPath.Normalize(unit.AppRoot) ?? unit.AppRoot,
+            [SpecOverrideFields.DeployFalse],
+            $"{UndetectableReason(unit)}. Deploy the website alone, or pick the server's folder if it is somewhere else.");
+    }
+
+    /// <summary>
+    /// The plan for a repository detection could not read, failed on, or saw too little of to find
+    /// anything (plan item 1.43): no parts, and the reason. The classifier used to answer here with a
+    /// plan of its own, read a different way from what the deploy then did; "could not look" is now
+    /// said as itself.
+    /// </summary>
+    public static DeploymentPlanProjection Unread(string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        return new DeploymentPlanProjection(
+            new DeploymentPlan([], "low", "DeployAt could not read this repository, so it has no plan for it yet."),
+            new Dictionary<DeploymentPlanPart, PlanPartDetection>(),
+            new PlanDetectionSummary(PlanDetectionSource.Unread, null, true, [reason], [], []));
     }
 
     /// <summary>
@@ -226,14 +262,18 @@ public static class DetectionPlanProjector
             .Concat(undetectable.Select(UndetectableReason))
             .Distinct(StringComparer.Ordinal)
             .ToList();
+        // A server detection cannot read beside a plan with none: ask, rather than plan the website alone
+        // as though nothing else were there.
+        var ambiguities = MissesAServerItCannotDetect(result)
+            ? result.Ambiguities.Concat(undetectable.Select(DeployAloneQuestion)).ToList()
+            : result.Ambiguities;
         var summary = new PlanDetectionSummary(
             PlanDetectionSource.Detection,
             result.CommitSha,
             result.IsInconclusive,
             reasons,
-            result.Ambiguities,
-            unsupported,
-            null);
+            ambiguities,
+            unsupported);
 
         DeploymentPlanPart ToPart(DeployableUnit unit, UnitRole role)
         {
@@ -254,14 +294,14 @@ public static class DetectionPlanProjector
         }
 
         if (members.Count == 0)
-            return new DeploymentPlanProjection(RepositoryClassifier.BuildLowConfidencePlan(preferCoolify), details, summary);
+            return new DeploymentPlanProjection(DeploymentPlanShapes.BuildLowConfidencePlan(preferCoolify), details, summary);
 
         // A unit detection could not tell the role of: one option per role, each the whole plan with
         // that answer in it, because answering replaces the wizard's parts with the option's.
         if (RoleQuestion(result, members) is { } asked)
         {
             var others = PickOnePerRole(members.Where(m => !ReferenceEquals(m, asked)).Select(m => (m, m.Role)));
-            var plan = RepositoryClassifier.BuildRoleQuestionPlan(
+            var plan = DeploymentPlanShapes.BuildRoleQuestionPlan(
                 Parts(PickOnePerRole(others.Append((asked, UnitRole.Website)), preferred: asked)),
                 Parts(PickOnePerRole(others.Append((asked, UnitRole.Server)), preferred: asked)));
             return new DeploymentPlanProjection(plan, details, summary);
@@ -277,7 +317,7 @@ public static class DetectionPlanProjector
             var website = sameRoot.First(m => m.Role == UnitRole.Website);
             var server = sameRoot.First(m => m.Role == UnitRole.Server);
             var others = PickOnePerRole(members.Where(m => m.AppRoot != sameRoot.Key).Select(m => (m, m.Role)));
-            var plan = RepositoryClassifier.BuildRoleQuestionPlan(
+            var plan = DeploymentPlanShapes.BuildRoleQuestionPlan(
                 Parts(PickOnePerRole(others.Append((website, UnitRole.Website)), preferred: website)),
                 Parts(PickOnePerRole(others.Append((server, UnitRole.Server)), preferred: server)));
             return new DeploymentPlanProjection(plan, details, summary);
@@ -288,7 +328,7 @@ public static class DetectionPlanProjector
         var serverPart = finalParts.FirstOrDefault(p => p.Role == DeploymentPartRoles.Server);
         var hasWebsite = websitePart is not null;
         var hasServer = serverPart is not null;
-        var plainSummary = RepositoryClassifier.BuildPlainSummary(
+        var plainSummary = DeploymentPlanShapes.BuildPlainSummary(
             websitePart?.Framework,
             serverPart?.Framework,
             serverPart?.DockerfilePath,
@@ -319,7 +359,7 @@ public static class DetectionPlanProjector
     {
         if (preferCoolify && result.PlanShape is DeploymentPlanKind.CoolifySingle or DeploymentPlanKind.CoolifyCompose)
             return result.PlanShape.Value;
-        return RepositoryClassifier.ResolvePlanKind(parts, hasWebsite, hasServer, preferCoolify);
+        return DeploymentPlanShapes.ResolvePlanKind(parts, hasWebsite, hasServer, preferCoolify);
     }
 
     internal static IReadOnlySet<string> ChosenByUser(DetectionResult result) =>
@@ -397,7 +437,7 @@ public static class DetectionPlanProjector
 
         return new DeploymentPlanPart(
             DeploymentPartRoles.Server,
-            RepositoryClassifier.ShouldUseCoolifyForServer(framework, dockerfile, preferCoolify)
+            DeploymentPlanShapes.ShouldUseCoolifyForServer(framework, dockerfile, preferCoolify)
                 ? ProviderNameValues.Coolify
                 : ProviderNameValues.Railway,
             RootDirectory: root,
@@ -425,6 +465,9 @@ public static class DetectionPlanProjector
         {
             Ecosystem.Node => "node",
             Ecosystem.DotNet => "dotnet",
+            Ecosystem.Python => "python",
+            Ecosystem.Go => "go",
+            Ecosystem.Rust => "rust",
             _ => null,
         };
     }

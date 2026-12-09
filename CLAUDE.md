@@ -480,14 +480,18 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   1.34 compose readiness, whose structural and file checks both judge detection's compose file, with
   contexts resolved against it, and which since 1.39 reports inconclusive when detection fails
   instead of running a listing scan, 1.35 the build-profile, server-build-profile,
-  database-requirements and env-schema scan endpoints, which fall back to today's code when detection
-  finds no single unit at the requested path, 1.28 the Claude fix-build plan, which since 1.39 uses the user's configured build command or
+  database-requirements and env-schema scan endpoints, which since 1.43 answer every value null (or
+  all false and `isInconclusive`) with the reason when detection finds no single unit at the
+  requested path, 1.28 the Claude fix-build plan, which since 1.39 uses the user's configured build command or
   runs no build and says the fix was not verified, never a guessed one, 1.29 Railway's Docker
   build settings, 1.31 the deployment plan); since 1.41 deploy time has no
   fallback at all: a target with no bound unit builds on its current settings and the deploy log
   says DeployAt could not tell which app it is, and the config check, storage and Railway database
-  readers report could-not-check with the reason. `RepositoryClassifier` and the legacy discovery
-  helpers still re-derive as the fallback for scan-time endpoints whenever detection fails. The Coolify Dockerfile
+  readers report could-not-check with the reason. Since 1.43 scan time has none either: an unreadable
+  repository's plan is `detection.source = "unread"` with no parts and the reason, and a server
+  detection cannot read (PHP, Ruby, Java, Elixir) beside a website is one deploy question, not the
+  classifier's plan. `RepositoryClassifier` and the discovery helpers are now unreferenced by the API
+  and go in 1.45. The Coolify Dockerfile
   build context is now persisted (`buildContextDirectory`) and the config sync sends it, so the
   provisioners' choice is no longer undone (D9, D11); the other re-derivations remain. Railway's
   `DetachAllDeployTargetChanges` no longer restores job-start values (plan item 1.6), and keys

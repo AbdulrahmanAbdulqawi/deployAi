@@ -52,3 +52,13 @@
   background: var(--status-accent-bg);
   color: var(--text-primary);
 }
+
+.question__problem {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--status-danger-bg);
+  font-size: var(--font-size-sm);
+  color: var(--status-danger-strong);
+}

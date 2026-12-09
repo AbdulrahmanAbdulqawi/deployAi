@@ -45,11 +45,11 @@ export enum DeploymentPartRole {
 }
 
 /**
- * Which answer a scan endpoint gave: from detection (`source` 'detection', with the unit it read)
- * or from the older reader (`source` 'legacy', with why detection could not answer).
+ * Which answer a scan endpoint gave: from detection (`source` 'detection', with the unit it read),
+ * or none (`source` 'unread', every value null, with why detection found no unit there).
  */
 export interface ScanDetection {
-  source: string;
+  source: DeploymentPlanSource;
   unitPath: string | null;
   reason: string | null;
 }
@@ -60,7 +60,7 @@ export interface FrontendBuildProfile {
   installCommand: string;
   outputDirectory: string;
   framework?: string;
-  /** Per field, the files the value was read from. Null when the older reader answered. */
+  /** Per field, the files the value was read from. Null when detection found no unit. */
   evidence?: Record<string, string[]> | null;
   /** The detected unit's app root; the same as `detection.unitPath`. */
   unitPath?: string | null;
@@ -75,7 +75,7 @@ export interface ServerBuildProfile {
   framework?: string;
   dockerfilePath?: string;
   serviceDirectory?: string;
-  /** Per field, the files the value was read from. Null when the older reader answered. */
+  /** Per field, the files the value was read from. Null when detection found no unit. */
   evidence?: Record<string, string[]> | null;
   /** The detected unit's app root; the same as `detection.unitPath`. */
   unitPath?: string | null;
@@ -87,6 +87,9 @@ export interface DatabaseRequirementProfile {
   requiresRedis: boolean;
   connectionStringKeys: string[];
   postgresDatabaseName?: string;
+  /** No server was read, so "no database" here means "could not look", not "needs none". */
+  isInconclusive?: boolean;
+  detection?: ScanDetection;
 }
 
 export interface DeploymentPlanPart {
@@ -103,17 +106,20 @@ export interface DeploymentPlanPart {
   databaseEngine?: string;
   /**
    * The detected unit this part deploys (its app root) — the key a target stores as
-   * `detectionUnitPath`. Null for a database part, or when the plan came from the legacy classifier.
+   * `detectionUnitPath`. Null for a database part.
    */
   unitPath?: string | null;
   /** Per field (`framework`, `buildContext`, `outputDirectory`, `port`, `startCommand`), the files the value was read from. */
   evidence?: Record<string, string[]> | null;
 }
 
-/** Where a deployment plan came from. Values match the API's JSON. */
+/**
+ * Where a deployment plan or scan answer came from (`PlanDetectionSource` in the API). Values match
+ * the API's JSON. `Unread`: detection could not read the repository, so there is no plan, only reasons.
+ */
 export enum DeploymentPlanSource {
   Detection = 'detection',
-  Legacy = 'legacy',
+  Unread = 'unread',
 }
 
 /** A field detection could not decide alone, with the candidates. */
@@ -181,8 +187,6 @@ export interface DeploymentPlanDetection {
   reasons: string[];
   ambiguities: DeploymentPlanAmbiguity[];
   unsupported: DeploymentPlanUnsupported[];
-  /** Why detection did not answer, when `source` is `legacy`. */
-  fallbackReason?: string | null;
 }
 
 /**

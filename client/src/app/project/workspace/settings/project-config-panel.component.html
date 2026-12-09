@@ -136,8 +136,8 @@
               </label>
 
               @if (detectionNote(target); as note) {
-                @if (note.legacyReason) {
-                  <p class="edit__warning">DeployAt could not detect this folder: {{ note.legacyReason }}</p>
+                @if (note.unreadReason) {
+                  <p class="edit__warning">DeployAt could not detect this folder: {{ note.unreadReason }}</p>
                 } @else if (note.subject) {
                   <div class="edit__evidence">
                     <app-detection-evidence [part]="note.subject" />

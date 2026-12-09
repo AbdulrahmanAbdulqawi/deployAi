@@ -26,8 +26,8 @@ export interface EvidenceRow {
  *
  * The plan review used to state its answers and never its reasons, so a wrong guess looked exactly
  * as authoritative as a right one and the user had nothing to check it against. A field with no
- * evidence says "could not tell" rather than borrowing the confidence of its neighbours. A part from
- * the legacy classifier carries no evidence at all, and then this renders nothing: inventing reasons
+ * evidence says "could not tell" rather than borrowing the confidence of its neighbours. A part with
+ * no evidence at all (a folder the user picked instead) renders nothing: inventing reasons
  * for a plan that was not built from any would be worse than showing none.
  */
 @Component({

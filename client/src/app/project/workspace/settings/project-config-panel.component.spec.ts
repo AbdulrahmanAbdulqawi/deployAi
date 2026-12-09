@@ -338,16 +338,17 @@ describe('ProjectConfigPanelComponent', () => {
       expect(text()).toContain('because backend/src/Api/Api.csproj');
     });
 
-    it('shows why detection could not answer when the response came from the older reader', () => {
-      load([coolifyTarget('website-id', { role: 'website', rootDirectory: 'web', detectionUnitPath: 'web' })]);
+    it('shows why detection could not answer, and keeps the settings it had', () => {
+      load([coolifyTarget('website-id', { role: 'website', rootDirectory: 'web', buildCommand: 'npm run build', detectionUnitPath: 'web' })]);
       api.detectBuildProfile.and.returnValue(of({
-        rootDirectory: 'web',
-        buildCommand: 'npm run build',
-        installCommand: 'npm ci',
-        outputDirectory: 'dist',
+        rootDirectory: null,
+        buildCommand: null,
+        installCommand: null,
+        outputDirectory: null,
+        framework: null,
         evidence: null,
         unitPath: null,
-        detection: { source: 'legacy', unitPath: null, reason: 'more than one app at web' }
+        detection: { source: 'unread', unitPath: null, reason: 'more than one app at web' }
       }) as any);
 
       component.redetectBuildSettings(target('website-id'));
@@ -355,6 +356,9 @@ describe('ProjectConfigPanelComponent', () => {
 
       expect(text()).toContain('DeployAt could not detect this folder: more than one app at web');
       expect(target('website-id').detectionUnitPath).toBe('web');
+      // An answer with no unit carries no values; it must not blank the ones the target has.
+      expect(target('website-id').rootDirectory).toBe('web');
+      expect(target('website-id').buildCommand).toBe('npm run build');
     });
   });
 });

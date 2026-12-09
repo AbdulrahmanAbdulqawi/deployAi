@@ -303,8 +303,54 @@ public class DetectionPlanProjectorTests
         Assert.Equal("api", unsupported.UnitPath);
         Assert.Equal("server", unsupported.Role);
         Assert.Contains(projection.Detection.Reasons, r => r.Contains("PHP") && r.Contains("api"));
-        // With no server of its own, the plan cannot be detection's: the service falls back to the classifier.
         Assert.True(DetectionPlanProjector.MissesAServerItCannotDetect(result));
+    }
+
+    /// <summary>
+    /// Plan item 1.43: the classifier used to answer this shape, as a second plan that disagreed with
+    /// detection's. Now detection's plan keeps the website and asks one question about the server it
+    /// cannot read — deploy the website alone, or point at the server's folder — and the plan stays low
+    /// so the review card will not deploy until it is answered.
+    /// </summary>
+    [Fact]
+    public void AServerDetectionCannotRead_BesideAWebsite_IsTheWebsite_AndOneDeployQuestionAboutTheServer()
+    {
+        var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
+            .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18"},"devDependencies":{"vite":"^5"}}""")
+            .Path("web/package-lock.json")
+            .File("api/composer.json", """{"name":"acme/api","require":{"laravel/framework":"^11.0"}}""")
+            .Path("api/artisan")
+            .Build(), []);
+        var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
+
+        Assert.Equal(PlanDetectionSource.Detection, projection.Detection.Source);
+        Assert.Equal("website", Assert.Single(projection.Plan.Parts).Role);
+        Assert.Equal("low", projection.Plan.Confidence);
+        Assert.Null(projection.Plan.ClarifyingQuestion);
+        var question = Assert.Single(projection.Detection.Ambiguities, a => a.Field == SpecOverrideFields.Deploy);
+        Assert.Equal("api", question.UnitPath);
+        Assert.Equal([SpecOverrideFields.DeployFalse], question.Candidates);
+        Assert.Equal(
+            "found a PHP app at api; DeployAt cannot detect PHP yet. Deploy the website alone, or pick the server's folder if it is somewhere else.",
+            question.Reason);
+        Assert.Contains(projection.Detection.Unsupported, u => u.UnitPath == "api" && u.Role == "server");
+    }
+
+    [Fact]
+    public void Unread_IsNoParts_FromNoUnit_InconclusiveWithTheReason()
+    {
+        var projection = DetectionPlanProjector.Unread("Detection could not read acme/gone at main.");
+
+        Assert.Empty(projection.Plan.Parts);
+        Assert.Equal("low", projection.Plan.Confidence);
+        Assert.Null(projection.Plan.ClarifyingQuestion);
+        Assert.Equal(PlanDetectionSource.Unread, projection.Detection.Source);
+        Assert.Equal("unread", PlanDetectionSourceValues.ToApiValue(projection.Detection.Source));
+        Assert.True(projection.Detection.Inconclusive);
+        Assert.Equal(["Detection could not read acme/gone at main."], projection.Detection.Reasons);
+        Assert.Null(projection.Detection.CommitSha);
+        Assert.Empty(projection.Detection.Ambiguities);
+        Assert.Empty(projection.Detection.Unsupported);
     }
 
     [Fact]
@@ -372,6 +418,12 @@ public class DetectionPlanProjectorTests
     [InlineData("nest", UnitRole.Server, Builder.UserDockerfile, "docker")]
     [InlineData("docker", UnitRole.Server, Builder.UserDockerfile, "docker")]
     [InlineData("next", UnitRole.Website, Builder.UserDockerfile, "next")]
+    [InlineData("python", UnitRole.Server, Builder.Nixpacks, "python")]
+    [InlineData("go", UnitRole.Server, Builder.OwnedDockerfile, "go")]
+    [InlineData("rust", UnitRole.Server, Builder.OwnedDockerfile, "rust")]
+    [InlineData("django", UnitRole.Server, Builder.Nixpacks, "django")]
+    [InlineData("fastapi", UnitRole.Server, Builder.Nixpacks, "fastapi")]
+    [InlineData("flask", UnitRole.Server, Builder.Nixpacks, "flask")]
     public void TheFrameworkSlug_MapsToTheValueTheClientAndTargetConfigExpect(string slug, UnitRole role, Builder builder, string? expected)
     {
         Assert.Equal(expected, DetectionPlanProjector.LegacyFramework(slug, role, builder));

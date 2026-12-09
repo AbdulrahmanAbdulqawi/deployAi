@@ -25,9 +25,9 @@ namespace DeployAI.Tests.Integration;
 /// controller, answered from the unit detection finds at the requested path (plan item 1.35).
 /// </summary>
 /// <remarks>
-/// GitHub is an in-memory repository and detection runs the real pipeline over the same files, so the
-/// legacy readers (discovery, the layout resolver, the project locator) run for real when detection
-/// cannot answer. Each of these endpoints used to find the app its own way
+/// GitHub is an in-memory repository and detection runs the real pipeline over the same files. Since
+/// plan item 1.43 nothing else answers: where detection finds no unit, the endpoint says why rather
+/// than asking the older readers. Each of these endpoints used to find the app its own way
 /// (<c>docs/research/deployat-current-detection.md</c>): a folder holding an API and its tests gave no
 /// app directory at all (D6), a compose file under <c>backend/</c> was never read (D16), and a Vite
 /// app's output came back as <c>dist/web</c> (D17).
@@ -79,6 +79,7 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
     };
 
     private readonly WebApplicationFactory<Program> _app;
+    private readonly Mock<IGitHubService> _gh = InMemoryGitHub();
 
     public GitHubScanEndpointsTests(DeployAIWebApplicationFactory factory)
     {
@@ -87,7 +88,7 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
             services.RemoveAll<IDetectionService>();
             services.AddScoped<IDetectionService, FakeDetection>();
             services.RemoveAll<IGitHubService>();
-            services.AddSingleton(InMemoryGitHub().Object);
+            services.AddSingleton(_gh.Object);
             var encryption = new Mock<IEncryptionService>();
             encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns(Token);
             services.RemoveAll<IEncryptionService>();
@@ -114,17 +115,35 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
         AssertDetection(root, "detection", "backend/src/Api");
     }
 
+    private static readonly string[] ServerProfileValueKeys =
+        ["rootDirectory", "buildCommand", "installCommand", "startCommand", "framework", "dockerfilePath", "serviceDirectory"];
+
     [Fact]
-    public async Task ServerBuildProfile_KeepsEveryLegacyKey()
+    public async Task ServerBuildProfile_WhenDetectionFails_IsEveryKeyNull_Unread_WithTheReason()
     {
         var detected = await GetAsync("/api/github/repos/acme/layered/server-build-profile?path=backend");
-        var legacy = await GetAsync("/api/github/repos/acme/explodes/server-build-profile?path=backend");
+        var unread = await GetAsync("/api/github/repos/acme/explodes/server-build-profile?path=backend");
 
-        string[] keys = ["rootDirectory", "buildCommand", "installCommand", "startCommand", "framework", "dockerfilePath", "serviceDirectory", "detection", "evidence", "unitPath"];
+        string[] keys = [.. ServerProfileValueKeys, "detection", "evidence", "unitPath"];
         Assert.Equal(keys.Order(), Keys(detected));
-        Assert.Equal(keys.Order(), Keys(legacy));
-        AssertDetection(legacy, "legacy", null);
-        AssertNoEvidence(legacy);
+        Assert.Equal(keys.Order(), Keys(unread));
+        AssertAllNull(unread, ServerProfileValueKeys);
+        AssertDetection(unread, "unread", null);
+        AssertNoEvidence(unread);
+    }
+
+    /// <summary>
+    /// Plan item 1.43: a folder detection found no server in used to be answered by discovery, which
+    /// guessed from the folder: a second answer that disagreed with the plan's. Now it says so.
+    /// </summary>
+    [Fact]
+    public async Task ServerBuildProfile_ForAFolderWithNoServer_IsEveryKeyNull_SayingWhy()
+    {
+        var root = await GetAsync("/api/github/repos/acme/vite/server-build-profile?path=api");
+
+        AssertAllNull(root, ServerProfileValueKeys);
+        AssertDetection(root, "unread", null);
+        Assert.Contains("no server", root.GetProperty("detection").GetProperty("reason").GetString());
     }
 
     // ---- database-requirements ---------------------------------------------------------------
@@ -140,15 +159,26 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
     }
 
     [Fact]
-    public async Task DatabaseRequirements_KeepsEveryLegacyKey_AndFallsBackWhenDetectionFails()
+    public async Task DatabaseRequirements_KeepsEveryKey_AndWhenDetectionFails_IsAllFalse_Inconclusive_WithTheReason()
     {
         var detected = await GetAsync("/api/github/repos/acme/layered/database-requirements?path=backend");
-        var legacy = await GetAsync("/api/github/repos/acme/explodes/database-requirements?path=backend");
+        var unread = await GetAsync("/api/github/repos/acme/explodes/database-requirements?path=backend");
 
-        string[] keys = ["requiresPostgres", "requiresRedis", "connectionStringKeys", "postgresDatabaseName", "detection"];
+        string[] keys = ["requiresPostgres", "requiresRedis", "connectionStringKeys", "postgresDatabaseName", "isInconclusive", "detection"];
         Assert.Equal(keys.Order(), Keys(detected));
-        Assert.Equal(keys.Order(), Keys(legacy));
-        AssertDetection(legacy, "legacy", null);
+        Assert.Equal(keys.Order(), Keys(unread));
+        Assert.False(detected.GetProperty("isInconclusive").GetBoolean());
+        AssertNoDatabase(unread);
+        AssertDetection(unread, "unread", null);
+    }
+
+    [Fact]
+    public async Task DatabaseRequirements_ForAFolderWithNoServer_IsAllFalse_Inconclusive_SayingWhy()
+    {
+        var root = await GetAsync("/api/github/repos/acme/vite/database-requirements?path=api");
+
+        AssertNoDatabase(root);
+        AssertDetection(root, "unread", null);
     }
 
     // ---- build-profile -----------------------------------------------------------------------
@@ -171,18 +201,31 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
         AssertDetection(root, "detection", "web");
     }
 
+    private static readonly string[] BuildProfileValueKeys =
+        ["rootDirectory", "buildCommand", "installCommand", "outputDirectory", "framework"];
+
     [Fact]
-    public async Task BuildProfile_KeepsEveryLegacyKey_AndFallsBackWhenDetectionFails()
+    public async Task BuildProfile_WhenDetectionFails_IsEveryKeyNull_Unread_WithTheReason()
     {
         var detected = await GetAsync("/api/github/repos/acme/vite/build-profile?path=web");
-        var legacy = await GetAsync("/api/github/repos/acme/explodes-vite/build-profile?path=web");
+        var unread = await GetAsync("/api/github/repos/acme/explodes-vite/build-profile?path=web");
 
-        string[] keys = ["rootDirectory", "buildCommand", "installCommand", "outputDirectory", "framework", "detection", "evidence", "unitPath"];
+        string[] keys = [.. BuildProfileValueKeys, "detection", "evidence", "unitPath"];
         Assert.Equal(keys.Order(), Keys(detected));
-        Assert.Equal(keys.Order(), Keys(legacy));
-        Assert.Equal("web", legacy.GetProperty("rootDirectory").GetString());
-        AssertDetection(legacy, "legacy", null);
-        AssertNoEvidence(legacy);
+        Assert.Equal(keys.Order(), Keys(unread));
+        AssertAllNull(unread, BuildProfileValueKeys);
+        AssertDetection(unread, "unread", null);
+        AssertNoEvidence(unread);
+    }
+
+    [Fact]
+    public async Task BuildProfile_ForAFolderWithNoWebsite_IsEveryKeyNull_SayingWhy()
+    {
+        var root = await GetAsync("/api/github/repos/acme/layered/build-profile?path=backend");
+
+        AssertAllNull(root, BuildProfileValueKeys);
+        AssertDetection(root, "unread", null);
+        Assert.Contains("no website", root.GetProperty("detection").GetProperty("reason").GetString());
     }
 
     // ---- env-schema --------------------------------------------------------------------------
@@ -205,15 +248,55 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
     }
 
     [Fact]
-    public async Task EnvSchema_KeepsEveryLegacyKey_AndFallsBackWhenDetectionFails()
+    public async Task EnvSchema_KeepsEveryKey_AndWhenDetectionFails_IsInconclusive_WithTheReason()
     {
         var detected = await GetAsync("/api/github/repos/acme/layered/env-schema?serverPath=backend");
-        var legacy = await GetAsync("/api/github/repos/acme/explodes/env-schema?serverPath=backend");
+        var unread = await GetAsync("/api/github/repos/acme/explodes/env-schema?serverPath=backend");
 
         string[] keys = ["vars", "scanned", "notFound", "inconclusive", "projectDirectory", "searchedIn", "detection"];
         Assert.Equal(keys.Order(), Keys(detected));
-        Assert.Equal(keys.Order(), Keys(legacy));
-        AssertDetection(legacy, "legacy", null);
+        Assert.Equal(keys.Order(), Keys(unread));
+        AssertNoEnv(unread);
+        AssertDetection(unread, "unread", null);
+    }
+
+    [Fact]
+    public async Task EnvSchema_ForAFolderWithNoServer_IsInconclusive_SayingWhy()
+    {
+        var root = await GetAsync("/api/github/repos/acme/vite/env-schema?serverPath=api");
+
+        AssertNoEnv(root);
+        AssertDetection(root, "unread", null);
+    }
+
+    // ---- no listing (plan item 1.43) ---------------------------------------------------------
+
+    /// <summary>
+    /// The legacy readers listed directories to guess where the app was: the layout resolver, the
+    /// discovery's ranking, the project locator. Detection reads one snapshot; no path through these
+    /// endpoints lists the repository again.
+    /// </summary>
+    [Theory]
+    [InlineData("/api/github/repos/acme/layered/server-build-profile?path=backend")]
+    [InlineData("/api/github/repos/acme/explodes/server-build-profile?path=backend")]
+    [InlineData("/api/github/repos/acme/vite/server-build-profile?path=api")]
+    [InlineData("/api/github/repos/acme/vite/build-profile?path=web")]
+    [InlineData("/api/github/repos/acme/explodes-vite/build-profile?path=web")]
+    [InlineData("/api/github/repos/acme/layered/build-profile?path=backend")]
+    [InlineData("/api/github/repos/acme/layered/database-requirements?path=backend")]
+    [InlineData("/api/github/repos/acme/explodes/database-requirements?path=backend")]
+    [InlineData("/api/github/repos/acme/vite/database-requirements?path=api")]
+    [InlineData("/api/github/repos/acme/layered/env-schema?serverPath=backend")]
+    [InlineData("/api/github/repos/acme/explodes/env-schema?serverPath=backend")]
+    [InlineData("/api/github/repos/acme/vite/env-schema?serverPath=api")]
+    public async Task NoPath_ListsTheRepository(string url)
+    {
+        await GetAsync(url);
+
+        _gh.Verify(g => g.ListAllContentsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        _gh.Verify(g => g.ListContentsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // ---- evidence (plan item 1.38) -----------------------------------------------------------
@@ -245,7 +328,28 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
 
     // ---- plumbing ----------------------------------------------------------------------------
 
-    /// <summary>The legacy readers read no evidence; inventing some would be worse than none.</summary>
+    private static void AssertAllNull(JsonElement root, IEnumerable<string> keys)
+    {
+        foreach (var key in keys)
+            Assert.True(root.GetProperty(key).ValueKind == JsonValueKind.Null, $"{key} should be null: {root.GetProperty(key)}");
+    }
+
+    private static void AssertNoDatabase(JsonElement root)
+    {
+        Assert.False(root.GetProperty("requiresPostgres").GetBoolean());
+        Assert.False(root.GetProperty("requiresRedis").GetBoolean());
+        Assert.Empty(root.GetProperty("connectionStringKeys").EnumerateArray());
+        Assert.True(root.GetProperty("isInconclusive").GetBoolean());
+    }
+
+    private static void AssertNoEnv(JsonElement root)
+    {
+        Assert.Empty(root.GetProperty("vars").EnumerateArray());
+        Assert.True(root.GetProperty("inconclusive").GetBoolean());
+        Assert.Empty(root.GetProperty("searchedIn").EnumerateArray());
+    }
+
+    /// <summary>An answer with no unit read nothing; inventing evidence would be worse than none.</summary>
     private static void AssertNoEvidence(JsonElement root)
     {
         Assert.Equal(JsonValueKind.Null, root.GetProperty("evidence").ValueKind);

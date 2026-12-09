@@ -31,8 +31,8 @@ type TargetIdentity = Pick<TargetConfig, 'id' | 'providerName' | 'role'>;
 interface DetectionNote {
   /** The detected values with the files they were read from; null when detection did not answer. */
   subject: EvidenceSubject | null;
-  /** Why the older reader answered instead of detection; null when detection answered. */
-  legacyReason: string | null;
+  /** Why detection found no unit in this folder (an `unread` answer); null when it found one. */
+  unreadReason: string | null;
 }
 
 /**
@@ -353,6 +353,11 @@ export class ProjectConfigPanelComponent implements OnInit {
             if (this.targetKey(t) !== key) {
               return t;
             }
+            // An unread answer names no unit and carries no values (plan item 1.43): applying its
+            // nulls would blank the folder and commands the target already deploys with.
+            if (profile.detection?.source === DeploymentPlanSource.Unread) {
+              return t;
+            }
             const applied = role === DeploymentPartRole.Server
               ? this.applyServerProfile(t, profile as ServerBuildProfile)
               : this.applyFrontendProfile(t, profile as FrontendBuildProfile);
@@ -360,7 +365,7 @@ export class ProjectConfigPanelComponent implements OnInit {
           })
         );
         this.detectionNotes.update(notes => ({ ...notes, [key]: this.noteFor(role, profile) }));
-        if (showSuccessMessage) {
+        if (showSuccessMessage && profile.detection?.source !== DeploymentPlanSource.Unread) {
           this.message.set('Build settings updated.');
           this.isError.set(false);
         }
@@ -377,7 +382,7 @@ export class ProjectConfigPanelComponent implements OnInit {
   }
 
   /**
-   * Binds the unit detection answered with. A legacy answer leaves the binding as it was: it names
+   * Binds the unit detection answered with. An unread answer leaves the binding as it was: it names
    * no unit, and a re-detect that could not read the repository should not unbind a good one.
    */
   private bindDetectedUnit(target: TargetConfig, detection: ScanDetection | undefined): TargetConfig {
@@ -388,8 +393,8 @@ export class ProjectConfigPanelComponent implements OnInit {
   }
 
   private noteFor(role: string | undefined, profile: FrontendBuildProfile | ServerBuildProfile): DetectionNote {
-    if (profile.detection?.source === DeploymentPlanSource.Legacy) {
-      return { subject: null, legacyReason: profile.detection.reason ?? 'no reason was given.' };
+    if (profile.detection?.source === DeploymentPlanSource.Unread) {
+      return { subject: null, unreadReason: profile.detection.reason ?? 'no reason was given.' };
     }
     return {
       subject: {
@@ -399,7 +404,7 @@ export class ProjectConfigPanelComponent implements OnInit {
         outputDirectory: 'outputDirectory' in profile ? profile.outputDirectory : null,
         evidence: profile.evidence
       },
-      legacyReason: null
+      unreadReason: null
     };
   }
 

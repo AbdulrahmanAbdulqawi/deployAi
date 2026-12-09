@@ -15,6 +15,8 @@ import {
 import { ApiService } from '../core/services/api.service';
 import { ProjectsStore } from '../core/stores/projects.store';
 import { ProjectWizardComponent } from './project-wizard.component';
+import { DetectionQuestionComponent } from './detection-question/detection-question.component';
+import { By } from '@angular/platform-browser';
 
 /**
  * The env step must tell two empty answers apart: "this app declares no configuration" and "I
@@ -183,7 +185,6 @@ describe('ProjectWizardComponent detection questions', () => {
         }
       ],
       unsupported: [],
-      fallbackReason: null,
       ...detection
     }
   });
@@ -307,32 +308,220 @@ describe('ProjectWizardComponent detection questions', () => {
     expect(text()).toContain('because api/Api.csproj');
   });
 
-  it('leaves a legacy plan exactly as before: no evidence, no questions, no override saved', () => {
-    const legacy: DeploymentPlan = {
-      parts: [{ role: 'server', providerName: ProviderName.Coolify, rootDirectory: 'api', framework: 'dotnet' }],
-      confidence: 'high',
-      plainSummary: '',
-      planKind: DeploymentPlanKind.CoolifySingle,
+  /**
+   * Plan item 1.43: a repository detection could not read used to get the classifier's plan, read a
+   * different way from what the deploy then did. Now there is no plan, the reasons are shown the way
+   * an inconclusive read's are, and nothing can be deployed from it.
+   */
+  it('shows why an unread repository has no plan, and does not let it be deployed', () => {
+    const unread: DeploymentPlan = {
+      parts: [],
+      confidence: 'low',
+      plainSummary: 'DeployAt could not read this repository.',
+      planKind: DeploymentPlanKind.Default,
       detection: {
-        source: DeploymentPlanSource.Legacy,
+        source: DeploymentPlanSource.Unread,
         commitSha: null,
-        inconclusive: false,
-        reasons: [],
+        inconclusive: true,
+        reasons: ['Detection could not read tester/shop at main.'],
         ambiguities: [],
-        unsupported: [],
-        fallbackReason: 'detection failed'
+        unsupported: []
       }
     };
-    loadPlan(legacy);
+    loadPlan(unread);
 
-    expect(text()).not.toContain('because');
-    expect(host().querySelector('input[type="radio"]')).toBeNull();
+    expect(text()).toContain('DeployAt could not read your repository');
+    expect(text()).toContain('Detection could not read tester/shop at main.');
+    expect(deployButton()).toBeUndefined();
+
+    // The manual screen cannot deploy it either: its folders were never read.
+    component.setDeploymentMode('website');
+    component.websiteFolderSelected = true;
+    fixture.detectChanges();
+    expect(component.canContinueFromPartsStep()).toBeFalse();
+    const next = Array.from(host().querySelectorAll('button')).find(button => (button.textContent ?? '').trim() === 'Continue');
+    expect(next?.disabled).toBeTrue();
+  });
+
+  /**
+   * A website detection reads beside a server it cannot (PHP): the plan is the website, and one
+   * question — deploy the website alone, or point at the server's folder. Answering "alone" deploys
+   * the website and stores deploy=false on the server's folder, so the next detection does not ask.
+   */
+  it("asks about a server it cannot read, and stores 'Deploy the website alone' as deploy=false", () => {
+    const websitePart = {
+      role: 'website',
+      providerName: ProviderName.Coolify,
+      rootDirectory: 'web',
+      framework: 'vite',
+      unitPath: 'web',
+      evidence: { framework: ['web/package.json'] }
+    };
+    loadPlan({
+      ...detectionPlan({
+        ambiguities: [
+          {
+            field: SpecOverrideField.Deploy,
+            unitPath: 'api',
+            candidates: ['false'],
+            reason: "found a PHP app at api; DeployAt cannot detect PHP yet. Deploy the website alone, or pick the server's folder if it is somewhere else."
+          }
+        ],
+        unsupported: [{ unitPath: 'api', role: 'server' }],
+        reasons: ['found a PHP app at api; DeployAt cannot detect PHP yet']
+      }),
+      parts: [websitePart]
+    });
+
+    expect(text()).toContain('DeployAt cannot detect PHP yet');
+    expect(deployButton()).withContext('the plan card').toBeDefined();
+    expect(deployButton()!.disabled).toBeTrue();
+
+    radio('Deploy the website alone')!.click();
+    fixture.detectChanges();
     expect(deployButton()!.disabled).toBeFalse();
 
+    // A website-only plan publishes through the wizard's website path, which wants a website host and
+    // a destination of its own; neither is what this test is about.
+    component.credentials.update(list => [
+      ...list,
+      { id: 'cred-vercel', providerName: ProviderName.Vercel, label: 'Default', isValid: true }
+    ]);
+    component.selectedVercelProjectId.set('existing-site');
+    component.selectedCoolifyWebsiteProjectId.set('existing-site');
+
     deployButton()!.click();
-    http.expectOne(request => request.url === '/api/projects/from-plan').flush({ id: 'project-1' });
+    const create = http.expectOne(request => request.url === '/api/projects/from-plan');
+    const sent = (create.request.body as { parts: Record<string, unknown>[] }).parts;
+    expect(sent.map(part => part['role'])).toEqual(['website']);
+    create.flush({ id: 'project-1' });
+
+    const put = http.expectOne(request => request.url === '/api/projects/project-1/spec-overrides');
+    expect(put.request.body).toEqual({ unitPath: 'api', field: SpecOverrideField.Deploy, value: 'false', ref: 'abc123' });
+    put.flush({});
     http.expectOne(request => request.url === '/api/projects/project-1/deployments').flush({ deploymentId: 'dep-1' });
-    expect(http.match(request => request.url.includes('/spec-overrides')).length).toBe(0);
     expect(router.navigate).toHaveBeenCalledWith(['/projects', 'project-1', 'deploy', 'dep-1']);
+  });
+
+  describe("'Somewhere else…' on the question about a server it cannot read", () => {
+    const phpQuestion = {
+      field: SpecOverrideField.Deploy,
+      unitPath: 'api',
+      candidates: ['false'],
+      reason: "found a PHP app at api; DeployAt cannot detect PHP yet. Deploy the website alone, or pick the server's folder if it is somewhere else."
+    };
+
+    const loadPhpPlan = () =>
+      loadPlan({
+        ...detectionPlan({
+          ambiguities: [phpQuestion],
+          unsupported: [{ unitPath: 'api', role: 'server' }],
+          reasons: ['found a PHP app at api; DeployAt cannot detect PHP yet']
+        }),
+        parts: [
+          {
+            role: 'website',
+            providerName: ProviderName.Coolify,
+            rootDirectory: 'web',
+            framework: 'vite',
+            unitPath: 'web',
+            evidence: { framework: ['web/package.json'] }
+          }
+        ]
+      });
+
+    const pickFolder = (path: string) => {
+      const question = fixture.debugElement.query(By.directive(DetectionQuestionComponent))
+        .componentInstance as DetectionQuestionComponent;
+      question.onFolderPicked(path);
+      fixture.detectChanges();
+    };
+
+    const scanAt = (path: string) =>
+      http.expectOne(request =>
+        request.url === '/api/github/repos/tester/shop/server-build-profile' &&
+        request.params.get('path') === path &&
+        request.params.get('ref') === 'abc123');
+
+    /**
+     * Review of plan item 1.43: the folder used to be taken on trust — a bare server part with no
+     * framework or commands went to from-plan, and deploy=true was stored on a folder detection had
+     * found nothing in, which DetectionOverrides then raised as a question on every detection.
+     */
+    it('keeps the question open and says why when detection finds no server in the folder', () => {
+      loadPhpPlan();
+      pickFolder('legacy');
+
+      scanAt('legacy').flush({
+        rootDirectory: null,
+        detection: { source: DeploymentPlanSource.Unread, unitPath: null, reason: 'No server unit at legacy.' },
+        unitPath: null,
+        evidence: null
+      });
+      fixture.detectChanges();
+
+      expect(text()).toContain('DeployAt cannot deploy legacy either: No server unit at legacy.');
+      expect(deployButton()!.disabled).withContext('the question is still unanswered').toBeTrue();
+      expect(component.activePlanParts().map(part => part.role)).toEqual(['website']);
+    });
+
+    it('adds the server detection read there, and stores deploy=true on the unit it found', () => {
+      loadPhpPlan();
+      pickFolder('backend/src');
+
+      scanAt('backend/src').flush({
+        rootDirectory: 'backend',
+        serviceDirectory: 'backend',
+        framework: 'fastapi',
+        startCommand: 'uvicorn main:app',
+        installCommand: 'pip install -r requirements.txt',
+        detection: { source: DeploymentPlanSource.Detection, unitPath: 'backend', reason: null },
+        unitPath: 'backend',
+        evidence: { framework: ['backend/requirements.txt'] }
+      });
+      fixture.detectChanges();
+
+      expect(deployButton()!.disabled).toBeFalse();
+      const server = component.activePlanParts().find(part => part.role === 'server');
+      expect(server).withContext('the server detection read in the picked folder').toBeDefined();
+      expect(server!.framework).toBe('fastapi');
+      expect(server!.startCommand).toBe('uvicorn main:app');
+      expect(server!.unitPath).toBe('backend');
+      expect(server!.providerName).toBe(ProviderName.Coolify);
+
+      // Website and server on Coolify: the full-stack path, which wants a destination for each half.
+      component.selectedCoolifyWebsiteProjectId.set('existing-site');
+      deployButton()!.click();
+      // The added server's database needs are read like any planned server's, at the unit detection found.
+      http.expectOne(request => request.url.endsWith('/database-requirements') && request.params.get('path') === 'backend')
+        .flush({ requiresPostgres: false, requiresRedis: false, connectionStringKeys: [], isInconclusive: false });
+      const create = http.expectOne(request => request.url === '/api/projects/from-plan');
+      const sent = (create.request.body as { parts: Record<string, unknown>[] }).parts;
+      expect(sent.map(part => part['role'])).toEqual(['website', 'server']);
+      expect(sent[1]['detectionUnitPath']).toBe('backend');
+      create.flush({ id: 'project-1' });
+
+      const put = http.expectOne(request => request.url === '/api/projects/project-1/spec-overrides');
+      expect(put.request.body).toEqual({ unitPath: 'backend', field: SpecOverrideField.Deploy, value: 'true', ref: 'abc123' });
+      put.flush({});
+      http.expectOne(request => request.url === '/api/projects/project-1/deployments').flush({ deploymentId: 'dep-1' });
+    });
+  });
+
+  /**
+   * Review of plan item 1.43: database-requirements answers all-false with isInconclusive when it read
+   * no server. Shown as nothing, that read as "needs no database" — the answer the endpoint keeps apart.
+   */
+  it('says it could not check the database when the scan read no server', () => {
+    component.databaseRequirements.set({
+      requiresPostgres: false,
+      requiresRedis: false,
+      connectionStringKeys: [],
+      isInconclusive: true,
+      detection: { source: DeploymentPlanSource.Unread, unitPath: null, reason: 'No server unit at api.' }
+    });
+
+    expect(component.detectedDatabaseSummary())
+      .toBe('DeployAt could not check whether this app needs a database: No server unit at api.');
   });
 });

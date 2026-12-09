@@ -4,11 +4,6 @@ using DeployAI.Infrastructure.GitHub;
 
 namespace DeployAI.Api.Services.Detection;
 
-/// <summary>A deployment plan from detection, or why there is none.</summary>
-/// <param name="Projection">The plan, or <c>null</c> when detection could not answer.</param>
-/// <param name="FallbackReason">Why not, in words a user can read; the caller falls back to the classifier.</param>
-public sealed record DetectionPlanOutcome(DeploymentPlanProjection? Projection, string? FallbackReason);
-
 /// <summary>
 /// The wizard's deployment plan for a repository no project exists for yet, from detection (plan
 /// item 1.31): detect once, read the server's database requirement through the server unit's own
@@ -18,10 +13,12 @@ public interface IDetectionPlanService
 {
     /// <summary>
     /// The plan for <paramref name="owner"/>/<paramref name="repo"/> at <paramref name="gitRef"/> (the
-    /// default branch's head when <c>null</c>). Never throws for a repository detection could not read
-    /// or a detection that failed: the outcome carries no projection and a reason instead.
+    /// default branch's head when <c>null</c>). Always a projection: for a repository detection could
+    /// not read, a detection that failed, or one that saw too little to find anything, it is
+    /// <see cref="DetectionPlanProjector.Unread"/> with the reason — never a throw, and never the
+    /// classifier's plan (plan item 1.43).
     /// </summary>
-    Task<DetectionPlanOutcome> PlanAsync(
+    Task<DeploymentPlanProjection> PlanAsync(
         string githubToken, string owner, string repo, string? gitRef, bool preferCoolify, CancellationToken ct);
 
     /// <summary>
@@ -60,7 +57,7 @@ public sealed class DetectionPlanService : IDetectionPlanService
         _logger = logger;
     }
 
-    public async Task<DetectionPlanOutcome> PlanAsync(
+    public async Task<DeploymentPlanProjection> PlanAsync(
         string githubToken, string owner, string repo, string? gitRef, bool preferCoolify, CancellationToken ct)
     {
         var requested = string.IsNullOrWhiteSpace(gitRef) ? "HEAD" : gitRef;
@@ -68,7 +65,7 @@ public sealed class DetectionPlanService : IDetectionPlanService
         {
             var detection = await _detection.DetectRepositoryAsync(githubToken, owner, repo, requested, ct);
             if (detection.Result is not { } result)
-                return new DetectionPlanOutcome(null,
+                return DetectionPlanProjector.Unread(
                     detection.FailureReason ?? $"Detection could not read the repository at {requested}.");
 
             var deployables = result.Deployables.Count(d => d.Role is UnitRole.Website or UnitRole.Server);
@@ -78,26 +75,20 @@ public sealed class DetectionPlanService : IDetectionPlanService
                 var why = result.InconclusiveReasons.Count > 0
                     ? string.Join(" ", result.InconclusiveReasons)
                     : "Detection could not see enough of the repository.";
-                return new DetectionPlanOutcome(null, $"Detection found nothing to deploy and could not read all of the repository: {why}");
+                return DetectionPlanProjector.Unread($"Detection found nothing to deploy and could not read all of the repository: {why}");
             }
 
-            if (DetectionPlanProjector.MissesAServerItCannotDetect(result))
-            {
-                // A Flask or Go API beside a JS site: detection's plan would be the site alone, the
-                // classifier's has the server. Until detection reads these, the classifier answers.
-                var why = string.Join("; ", DetectionPlanProjector.UndetectableApplications(result)
-                    .Select(DetectionPlanProjector.UndetectableReason));
-                return new DetectionPlanOutcome(null, $"Detection {why}, so this plan comes from the older repository scan.");
-            }
-
+            // A server detection cannot read (PHP, Ruby, Java, Elixir) beside a website is no longer a
+            // reason to ask the classifier: the projection lists it and asks whether to deploy the
+            // website alone (plan item 1.43).
             var database = await DatabaseRequirementAsync(githubToken, owner, repo, result, detection.Snapshot, ct);
-            return new DetectionPlanOutcome(DetectionPlanProjector.Project(result, database, preferCoolify), null);
+            return DetectionPlanProjector.Project(result, database, preferCoolify);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
-            _logger.LogWarning(ex, "Detection failed for {Owner}/{Repo} at {Ref}; planning with the classifier", owner, repo, requested);
+            _logger.LogWarning(ex, "Detection failed for {Owner}/{Repo} at {Ref}; the plan is unread", owner, repo, requested);
             // The exception's text (HTTP client, GitHub API) stays in the log above; the browser gets words.
-            return new DetectionPlanOutcome(null, "Detection failed for this repository, so this plan comes from the older repository scan.");
+            return DetectionPlanProjector.Unread("Detection failed for this repository. Try again in a moment.");
         }
     }
 

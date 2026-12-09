@@ -1,5 +1,5 @@
 import { Component, EventEmitter, Input, OnChanges, Output, SimpleChanges, signal } from '@angular/core';
-import { DeploymentPlanAmbiguity, DetectionAnswer, SpecOverrideField } from '../../core/models/api.models';
+import { DeploymentPlanAmbiguity, DetectionAnswer, SpecOverrideDeployValue, SpecOverrideField } from '../../core/models/api.models';
 import { RepoFolderPickerComponent } from '../../shared/repo-folder-picker/repo-folder-picker.component';
 
 /** More candidates than this and the list stops being a choice; the folder picker takes over. */
@@ -39,6 +39,10 @@ export class DetectionQuestionComponent implements OnChanges {
   @Input({ required: true }) gitRef!: string;
   /** The answer already given, if any. */
   @Input() value: string | null = null;
+  /** Why the folder picked cannot be used (the question stays open), from the wizard's scan of it. */
+  @Input() problem: string | null = null;
+  /** Whether the wizard is still reading the folder picked. */
+  @Input() checking = false;
   @Output() answered = new EventEmitter<DetectionAnswer>();
 
   readonly elsewhere = Elsewhere;
@@ -60,6 +64,23 @@ export class DetectionQuestionComponent implements OnChanges {
     return FolderFields.has(this.ambiguity.field);
   }
 
+  /**
+   * A server detection cannot read beside a website it can (plan item 1.43): the one candidate is
+   * `deploy=false` on that server's folder, shown as "Deploy the website alone", and "Somewhere else…"
+   * points at the server's real folder. The classifier used to answer this shape with a plan of its
+   * own; a bare "false" radio would have been no better a question.
+   */
+  isDeployAlone(): boolean {
+    return isDeployAloneQuestion(this.ambiguity);
+  }
+
+  /** The help line: what detection could not decide, or — for the deploy-alone question — why it asks. */
+  reasonText(): string {
+    return this.isDeployAlone()
+      ? this.ambiguity.reason
+      : `DeployAt could not decide: ${this.ambiguity.reason}.`;
+  }
+
   tooManyToList(): boolean {
     return this.offersPicker() && this.ambiguity.candidates.length > MaxDetectionChoices;
   }
@@ -78,7 +99,9 @@ export class DetectionQuestionComponent implements OnChanges {
     const unit = folderLabel(this.ambiguity.unitPath);
     switch (this.ambiguity.field) {
       case SpecOverrideField.Deploy:
-        return 'Which folder holds the app to deploy?';
+        return this.isDeployAlone()
+          ? `DeployAt cannot deploy ${unit} yet. What should it do?`
+          : 'Which folder holds the app to deploy?';
       case SpecOverrideField.Role:
         return `Is ${unit} a website or a server?`;
       case SpecOverrideField.BuildContext:
@@ -99,6 +122,9 @@ export class DetectionQuestionComponent implements OnChanges {
   }
 
   choiceLabel(candidate: string): string {
+    if (this.isDeployAlone() && candidate === SpecOverrideDeployValue.False) {
+      return 'Deploy the website alone';
+    }
     if (this.ambiguity.field === SpecOverrideField.Role) {
       switch (candidate.toLowerCase()) {
         case 'website':
@@ -133,6 +159,17 @@ export class DetectionQuestionComponent implements OnChanges {
 }
 
 let nextId = 0;
+
+/**
+ * Whether `ambiguity` is the question about a server detection cannot read: a `deploy` field whose
+ * only candidate is `false`. Shared with the wizard, which applies and stores its answer differently
+ * from the "which folder holds the app" deploy question.
+ */
+export function isDeployAloneQuestion(ambiguity: Pick<DeploymentPlanAmbiguity, 'field' | 'candidates'>): boolean {
+  return ambiguity.field === SpecOverrideField.Deploy &&
+    ambiguity.candidates.length === 1 &&
+    ambiguity.candidates[0] === SpecOverrideDeployValue.False;
+}
 
 function folderLabel(path: string): string {
   return path === '' ? 'the repository root' : path;

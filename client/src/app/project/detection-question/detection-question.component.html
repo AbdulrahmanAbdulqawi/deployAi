@@ -1,6 +1,6 @@
 <fieldset class="question">
   <legend class="question__prompt">{{ prompt() }}</legend>
-  <p class="question__reason">DeployAt could not decide: {{ ambiguity.reason }}.</p>
+  <p class="question__reason">{{ reasonText() }}</p>
 
   @if (choices().length > 0) {
     <div class="question__choices">
@@ -43,7 +43,11 @@
       (pathSelected)="onFolderPicked($event)" />
   }
 
-  @if (answeredElsewhere()) {
+  @if (checking) {
+    <p class="question__hint">Reading <code>{{ selected() || '/' }}</code>…</p>
+  } @else if (problem) {
+    <p class="question__problem" role="alert">{{ problem }}</p>
+  } @else if (answeredElsewhere()) {
     <p class="question__hint">You chose <code>{{ selected() || '/' }}</code>.</p>
   }
 </fieldset>

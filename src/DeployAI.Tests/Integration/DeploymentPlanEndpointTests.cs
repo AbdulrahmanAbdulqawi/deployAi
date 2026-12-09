@@ -22,7 +22,9 @@ namespace DeployAI.Tests.Integration;
 
 /// <summary>
 /// <c>GET /api/github/repos/{owner}/{repo}/deployment-plan</c> through the real controller, binding and
-/// authentication, with detection, the file reader and the legacy classifier faked (plan item 1.31).
+/// authentication, with detection and the file reader faked (plan item 1.31). The GitHub service is
+/// mocked only to prove no path lists the repository any more (plan item 1.43): the classifier that did
+/// is no longer a dependency of the endpoint, and its listing was the only way to reach it.
 /// </summary>
 /// <remarks>
 /// The wizard and <c>from-plan</c> read this response key by key, so the change is pinned at the wire:
@@ -38,29 +40,18 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         "startCommand", "outputDirectory", "framework", "dockerfilePath", "databaseEngine",
     ];
 
-    private static readonly DeploymentPlan LegacyPlan = new(
-        [new DeploymentPlanPart("server", "coolify", RootDirectory: "legacy", ServiceDirectory: "legacy", Framework: "node")],
-        "high",
-        "Looks like a Node server.",
-        PlanKind: DeploymentPlanKind.CoolifySingle);
-
     private readonly WebApplicationFactory<Program> _app;
-    private readonly Mock<IRepositoryClassifier> _classifier = new();
+    private readonly Mock<IGitHubService> _gitHub = new();
     private readonly Mock<IRepositoryReader> _reader = new();
 
     public DeploymentPlanEndpointTests(DeployAIWebApplicationFactory factory)
     {
-        _classifier
-            .Setup(c => c.ClassifyAsync(Token, It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
-                It.IsAny<RepositoryClassificationOptions?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(LegacyPlan);
-
         _app = factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
         {
             services.RemoveAll<IDetectionService>();
             services.AddScoped<IDetectionService, FakeDetection>();
-            services.RemoveAll<IRepositoryClassifier>();
-            services.AddSingleton(_classifier.Object);
+            services.RemoveAll<IGitHubService>();
+            services.AddSingleton(_gitHub.Object);
             _reader.Setup(r => r.FindAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
                     It.IsAny<RepositoryLayout>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((RepositoryFile?)null);
@@ -116,8 +107,7 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         Assert.False(detection.GetProperty("inconclusive").GetBoolean());
         Assert.Equal(JsonValueKind.Array, detection.GetProperty("ambiguities").ValueKind);
         Assert.Equal(JsonValueKind.Array, detection.GetProperty("unsupported").ValueKind);
-        Assert.Equal(JsonValueKind.Null, detection.GetProperty("fallbackReason").ValueKind);
-        _classifier.VerifyNoOtherCalls();
+        VerifyTheRepositoryWasNeverListed();
     }
 
     /// <summary>
@@ -146,8 +136,13 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
             It.IsAny<RepositoryLayout>(), It.Is<string>(f => f.EndsWith(".csproj")), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    /// <summary>
+    /// Plan item 1.43: an unreadable repository used to get the classifier's plan — a second answer,
+    /// read a different way, that disagreed with what the deploy would then do. Now it is no plan at
+    /// all, saying why, in the same shape.
+    /// </summary>
     [Fact]
-    public async Task ARepositoryDetectionCannotRead_FallsBackToTheClassifier_SaysSo_AndIsStill200()
+    public async Task ARepositoryDetectionCannotRead_IsUnread_WithTheReason_AndIsStill200()
     {
         var client = await SignedInClientAsync();
 
@@ -156,16 +151,31 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var root = body.RootElement;
-        var part = Assert.Single(root.GetProperty("parts").EnumerateArray());
-        Assert.Equal("legacy", part.GetProperty("rootDirectory").GetString());
-        Assert.Equal("coolify-single", root.GetProperty("planKind").GetString());
+        Assert.Empty(root.GetProperty("parts").EnumerateArray());
+        Assert.Equal("low", root.GetProperty("confidence").GetString());
         var detection = root.GetProperty("detection");
-        Assert.Equal("legacy", detection.GetProperty("source").GetString());
-        Assert.Contains("could not read", detection.GetProperty("fallbackReason").GetString());
+        Assert.Equal("unread", detection.GetProperty("source").GetString());
+        Assert.True(detection.GetProperty("inconclusive").GetBoolean());
+        Assert.Contains("could not read", Assert.Single(detection.GetProperty("reasons").EnumerateArray()).GetString());
+        VerifyTheRepositoryWasNeverListed();
+    }
+
+    /// <summary>An unread plan has exactly the keys a detected one has, so the client reads one shape.</summary>
+    [Fact]
+    public async Task AnUnreadPlan_HasTheSameKeys_AsADetectedOne()
+    {
+        var client = await SignedInClientAsync();
+
+        using var unread = JsonDocument.Parse(await client.GetStringAsync("/api/github/repos/acme/gone/deployment-plan"));
+        using var detected = JsonDocument.Parse(await client.GetStringAsync("/api/github/repos/acme/fullstack/deployment-plan"));
+
+        Assert.Equal(Keys(detected.RootElement), Keys(unread.RootElement));
+        Assert.Equal(Keys(detected.RootElement.GetProperty("detection")), Keys(unread.RootElement.GetProperty("detection")));
+        Assert.DoesNotContain("fallbackReason", Keys(detected.RootElement.GetProperty("detection")));
     }
 
     [Fact]
-    public async Task ADetectionThatThrows_FallsBackToTheClassifier_NeverA500()
+    public async Task ADetectionThatThrows_IsUnread_NeverA500()
     {
         var client = await SignedInClientAsync();
 
@@ -174,19 +184,21 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var detection = body.RootElement.GetProperty("detection");
-        Assert.Equal("legacy", detection.GetProperty("source").GetString());
+        Assert.Equal("unread", detection.GetProperty("source").GetString());
+        var reason = Assert.Single(detection.GetProperty("reasons").EnumerateArray()).GetString();
         // The exception's own text is for the server log, not the browser.
-        Assert.DoesNotContain("fell over", detection.GetProperty("fallbackReason").GetString());
+        Assert.DoesNotContain("fell over", reason);
+        Assert.DoesNotContain("older repository scan", reason);
+        VerifyTheRepositoryWasNeverListed();
     }
 
     /// <summary>
-    /// A Vite site beside a PHP API (Flask until plan item 1.37 taught detection Python, Go until 1.40). Detection
-    /// cannot read PHP yet, so its plan would be the website alone; the classifier, which ranks other
-    /// servers, plans both. Until detection reads the
-    /// server, the classifier answers, and says why.
+    /// A Vite site beside a PHP API. Detection cannot read PHP, and the classifier used to answer
+    /// instead; now detection's plan is the website, the API is listed as a server it cannot deploy,
+    /// and one question asks whether to deploy the website alone.
     /// </summary>
     [Fact]
-    public async Task AServerDetectionCannotRead_BesideAWebsite_FallsBackToTheClassifier_NamingWhy()
+    public async Task AServerDetectionCannotRead_BesideAWebsite_IsTheWebsite_AnUnsupportedServer_AndTheDeployQuestion()
     {
         var client = await SignedInClientAsync();
 
@@ -195,12 +207,41 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
         var root = body.RootElement;
-        Assert.Equal("legacy", Assert.Single(root.GetProperty("parts").EnumerateArray()).GetProperty("rootDirectory").GetString());
+        var website = Assert.Single(root.GetProperty("parts").EnumerateArray());
+        Assert.Equal("website", website.GetProperty("role").GetString());
+        Assert.Equal("web", website.GetProperty("unitPath").GetString());
+        Assert.Equal("low", root.GetProperty("confidence").GetString());
         var detection = root.GetProperty("detection");
-        Assert.Equal("legacy", detection.GetProperty("source").GetString());
-        var reason = detection.GetProperty("fallbackReason").GetString();
-        Assert.Contains("PHP", reason);
-        Assert.Contains("api", reason);
+        Assert.Equal("detection", detection.GetProperty("source").GetString());
+        var unsupported = Assert.Single(detection.GetProperty("unsupported").EnumerateArray());
+        Assert.Equal("api", unsupported.GetProperty("unitPath").GetString());
+        Assert.Equal("server", unsupported.GetProperty("role").GetString());
+        var question = Assert.Single(detection.GetProperty("ambiguities").EnumerateArray());
+        Assert.Equal("deploy", question.GetProperty("field").GetString());
+        Assert.Equal("api", question.GetProperty("unitPath").GetString());
+        Assert.Equal(["false"], question.GetProperty("candidates").EnumerateArray().Select(c => c.GetString()));
+        Assert.Contains("PHP", question.GetProperty("reason").GetString());
+        VerifyTheRepositoryWasNeverListed();
+    }
+
+    /// <summary>A Vite site beside a Flask API: both parts, from detection, which reads Python now (1.37).</summary>
+    [Fact]
+    public async Task AViteSiteBesideAFlaskApi_IsTwoPartsFromDetection()
+    {
+        var client = await SignedInClientAsync();
+
+        var response = await client.GetAsync("/api/github/repos/acme/flask/deployment-plan");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var root = body.RootElement;
+        Assert.Equal("detection", root.GetProperty("detection").GetProperty("source").GetString());
+        var parts = root.GetProperty("parts").EnumerateArray().ToList();
+        Assert.Equal(["website", "server"], parts.Select(p => p.GetProperty("role").GetString()));
+        Assert.Equal("web", parts[0].GetProperty("unitPath").GetString());
+        Assert.Equal("api", parts[1].GetProperty("unitPath").GetString());
+        Assert.Equal("flask", parts[1].GetProperty("framework").GetString());
+        VerifyTheRepositoryWasNeverListed();
     }
 
     /// <summary>
@@ -234,7 +275,7 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
     }
 
     [Fact]
-    public async Task AnInconclusiveDetectionWithNothingToDeploy_FallsBackToTheClassifier()
+    public async Task AnInconclusiveDetectionWithNothingToDeploy_IsUnread()
     {
         var client = await SignedInClientAsync();
 
@@ -242,9 +283,27 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var detection = body.RootElement.GetProperty("detection");
-        Assert.Equal("legacy", detection.GetProperty("source").GetString());
-        Assert.False(string.IsNullOrWhiteSpace(detection.GetProperty("fallbackReason").GetString()));
+        var root = body.RootElement;
+        Assert.Empty(root.GetProperty("parts").EnumerateArray());
+        var detection = root.GetProperty("detection");
+        Assert.Equal("unread", detection.GetProperty("source").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(Assert.Single(detection.GetProperty("reasons").EnumerateArray()).GetString()));
+        VerifyTheRepositoryWasNeverListed();
+    }
+
+    private static IReadOnlyList<string> Keys(JsonElement element) =>
+        element.EnumerateObject().Select(p => p.Name).Order().ToList();
+
+    /// <summary>
+    /// The classifier answered by listing the repository; detection reads its own snapshot. A listing
+    /// call here would mean a legacy path still answers part of the plan.
+    /// </summary>
+    private void VerifyTheRepositoryWasNeverListed()
+    {
+        _gitHub.Verify(g => g.ListAllContentsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        _gitHub.Verify(g => g.ListContentsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     private async Task<HttpClient> SignedInClientAsync()
@@ -313,6 +372,15 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
                         .Build();
                     var pyapiResult = Pipeline.Detect(pyapi, []);
                     return Task.FromResult(new ProjectDetection(pyapi, pyapiResult, null, pyapiResult));
+                case "flask":
+                    var flask = SnapshotFixture.Repo($"{owner}/{repo}")
+                        .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"devDependencies":{"vite":"^5"}}""")
+                        .Path("web/package-lock.json")
+                        .File("api/requirements.txt", "flask>=3.0\ngunicorn\n")
+                        .Path("api/app.py")
+                        .Build();
+                    var flaskResult = Pipeline.Detect(flask, []);
+                    return Task.FromResult(new ProjectDetection(flask, flaskResult, null, flaskResult));
                 case "monorepo":
                     var monorepo = SnapshotFixture.Repo($"{owner}/{repo}")
                         .File("package.json", """{"name":"acme","private":true,"scripts":{"build":"turbo run build"},"devDependencies":{"turbo":"^2"}}""")
