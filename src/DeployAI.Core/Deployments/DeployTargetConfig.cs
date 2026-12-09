@@ -57,6 +57,20 @@ public sealed class DeployTargetConfig
     [JsonPropertyName("managedPort")]
     public string? ManagedPort { get; set; }
 
+    /// <summary>
+    /// The release command DeployAt last set as the Railway service's <c>preDeployCommand</c>, so a
+    /// later deploy can take back its own command when the repository stops declaring one. Null when
+    /// DeployAt has set none.
+    /// </summary>
+    /// <remarks>
+    /// Without the record there are two wrong answers: never clear, and a migrate step removed from
+    /// the repository keeps running before every deploy; always clear, and a command the user set in
+    /// Railway's dashboard is wiped by the next deploy. A command DeployAt never wrote is the user's
+    /// and is never touched (plan item 2.12).
+    /// </remarks>
+    [JsonPropertyName("managedPreDeployCommand")]
+    public string? ManagedPreDeployCommand { get; set; }
+
     [JsonPropertyName("serviceDirectory")]
     public string? ServiceDirectory { get; set; }
 

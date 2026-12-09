@@ -381,6 +381,37 @@ public class DeployTargetConfigTests
         Assert.False(entries.ContainsKey("coolifyBuildPack"));
     }
 
+    [Fact]
+    public void ManagedPreDeployCommand_RoundTrips_AndIsNeverAnEnvironmentEntry()
+    {
+        var config = DeployTargetConfig.Parse(
+            """{"role":"server","framework":"node","managedPreDeployCommand":"npx prisma migrate deploy"}""");
+
+        Assert.Equal("npx prisma migrate deploy", config.ManagedPreDeployCommand);
+        Assert.Equal("npx prisma migrate deploy", StoredString(config.ToJson(), "managedPreDeployCommand"));
+        Assert.Equal("npx prisma migrate deploy", DeployTargetConfig.Parse(config.ToJson()).ManagedPreDeployCommand);
+
+        // What DeployAt last wrote is bookkeeping; the command itself goes out per deploy (2.12).
+        var entries = config.ToEnvironmentEntries();
+        Assert.False(entries.ContainsKey("managedPreDeployCommand"));
+        Assert.False(entries.ContainsKey("preDeployCommand"));
+
+        var written = new DeployTargetConfig { Role = "server", ManagedPreDeployCommand = "python manage.py migrate" };
+        Assert.Equal("python manage.py migrate", StoredString(written.ToJson(), "managedPreDeployCommand"));
+    }
+
+    [Fact]
+    public void MergeUpdate_KeepsTheManagedPreDeployCommand_WhenTheUpdateLeavesItOut()
+    {
+        var stored = DeployTargetConfig.Parse(
+            """{"role":"server","rootDirectory":"api","managedPreDeployCommand":"npx prisma migrate deploy"}""");
+
+        var merged = stored.MergeUpdate("""{"rootDirectory":"backend","startCommand":"node server.js"}""");
+
+        Assert.Equal("npx prisma migrate deploy", merged.ManagedPreDeployCommand);
+        Assert.Equal("backend", merged.RootDirectory);
+    }
+
     private static JsonElement Stored(string json) => JsonDocument.Parse(json).RootElement.Clone();
 
     private static string? StoredString(string json, string key) =>

@@ -228,6 +228,14 @@ internal static class RailwayGraphQlMapping
             input = input with { RestartPolicyType = policy };
         }
 
+        // An empty list clears the command DeployAt set before; a null would too, so a missing
+        // key must never reach here as one (plan item 2.12).
+        if (settings.TryGetValue(RailwayProvider.PreDeployCommandSetting, out var preDeployCommand) &&
+            preDeployCommand is IReadOnlyList<string> commands)
+        {
+            input = input with { PreDeployCommand = commands };
+        }
+
         return input;
     }
 

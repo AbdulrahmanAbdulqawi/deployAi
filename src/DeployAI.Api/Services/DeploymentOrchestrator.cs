@@ -765,6 +765,19 @@ public sealed class DeploymentJobRunner
                     cancellationToken);
             }
 
+            if (string.Equals(target.ProviderName, "railway", StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(targetConfig.Role, DeploymentPartRoles.Server, StringComparison.OrdinalIgnoreCase))
+            {
+                await ApplyRailwayReleaseCommandAsync(
+                    project,
+                    deployTarget,
+                    deployment,
+                    target,
+                    targetConfig,
+                    environment,
+                    cancellationToken);
+            }
+
             if (string.Equals(target.ProviderName, "railway", StringComparison.OrdinalIgnoreCase))
             {
                 var commitSha = deployment.GitCommitSha ??
@@ -2654,5 +2667,137 @@ public sealed class DeploymentJobRunner
             $"Building from the configured Dockerfile {configuredDockerfile} with context {DisplayDirectory(configuredContext)}; "
             + $"detection could not settle the build ({why}).",
             cancellationToken);
+    }
+
+    /// <summary>The environment key the Railway provider reads as the service's <c>preDeployCommand</c>.</summary>
+    private const string RailwayPreDeployCommandKey = "preDeployCommand";
+
+    /// <summary>
+    /// Decides, per deploy, what Railway's <c>preDeployCommand</c> should be for a server target and
+    /// puts the decision in <paramref name="environment"/> for the provider (plan item 2.12): the
+    /// bound unit's settled release command; <c>""</c> to clear one DeployAt set before and the
+    /// repository no longer declares; or no key at all, which leaves Railway's value as it is.
+    /// </summary>
+    /// <remarks>
+    /// Plans 2.4, 2.5 and 2.8 taught detection the migrate step of a Prisma, Django, Alembic or Laravel
+    /// app, and only a Coolify Nixpacks build ever ran it: the same app on Railway met an empty
+    /// database. Railway has the hook Coolify lacks -- a pre-deploy command run in a container of the
+    /// NEW image before traffic moves, which stops the deploy when it fails -- so nothing is wrapped
+    /// into the start command here. Sent on every deploy, so a service created before this existed
+    /// gets it on its next one. Only a command DeployAt recorded writing
+    /// (<see cref="DeployTargetConfig.ManagedPreDeployCommand"/>) is ever cleared; one the user set in
+    /// Railway's dashboard is theirs. When detection cannot answer, nothing is sent and the record is
+    /// kept: "could not look" must not read as "there is none". Advisory: a failure here is logged
+    /// and the deploy goes on as it would have before.
+    /// </remarks>
+    private async Task ApplyRailwayReleaseCommandAsync(
+        Project project,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        DeploymentTarget target,
+        DeployTargetConfig targetConfig,
+        IDictionary<string, string> environment,
+        CancellationToken cancellationToken)
+    {
+        string notChecked;
+        try
+        {
+            TargetDetection detection;
+            try
+            {
+                detection = await _detection.DetectForTargetAsync(
+                    project, deployTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
+            }
+            finally
+            {
+                // Detection may store a new unit binding on the target; it must not ride along as a
+                // pending change for a later SaveChanges.
+                DetachDeployTargetChanges();
+            }
+
+            var managed = string.IsNullOrWhiteSpace(targetConfig.ManagedPreDeployCommand)
+                ? null
+                : targetConfig.ManagedPreDeployCommand.Trim();
+
+            if (detection.Unit is not { } unit)
+            {
+                notChecked = detection.Reason ?? "no deployable unit is bound to this server";
+            }
+            else if (CoolifyUnitBuild.SettledRelease(unit) is { } release)
+            {
+                var command = release.Value!.Trim();
+                environment[RailwayPreDeployCommandKey] = command;
+                if (!string.Equals(managed, command, StringComparison.Ordinal))
+                {
+                    await SaveManagedPreDeployCommandAsync(project, deployTarget, targetConfig, command, cancellationToken);
+                }
+
+                await LogAsync(
+                    target,
+                    deployment.Id,
+                    $"Before the new version takes traffic Railway runs {command} ({CoolifyUnitBuild.ReleaseBecause(release)}) "
+                    + "in a container of the new image; if it fails, the deploy stops and the current version keeps serving.",
+                    cancellationToken);
+                return;
+            }
+            else if (unit.Run.ReleaseCommand is not { } looked ||
+                     looked.Status == DetectionStatus.Inconclusive)
+            {
+                notChecked = unit.Run.ReleaseCommand?.Reason
+                    ?? "detection did not look for a release command in this repository";
+            }
+            else
+            {
+                // Detection looked and found none (a .NET server among them: its entrypoint migrates).
+                // Only DeployAt's own earlier command is taken back.
+                if (managed is not null)
+                {
+                    environment[RailwayPreDeployCommandKey] = string.Empty;
+                    await SaveManagedPreDeployCommandAsync(project, deployTarget, targetConfig, null, cancellationToken);
+                    await LogAsync(
+                        target,
+                        deployment.Id,
+                        $"DeployAt removed the release command it had set ({managed}): "
+                        + $"{looked.Reason ?? "the repository no longer declares one"}. "
+                        + "Railway no longer runs it before the new version takes traffic.",
+                        cancellationToken);
+                }
+
+                return;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Release command check failed for Railway target {TargetId}; deploying without it.", target.Id);
+            notChecked = $"detection failed: {ex.Message}";
+        }
+
+        // Whatever was decided before the failure is withdrawn: sending half a decision could clear
+        // a command without the record that says DeployAt did.
+        environment.Remove(RailwayPreDeployCommandKey);
+        try
+        {
+            await LogAsync(target, deployment.Id, $"Release command not checked on this deploy: {notChecked}.", cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not log the release command note for target {TargetId}.", target.Id);
+        }
+    }
+
+    /// <summary>Records (or, with <c>null</c>, forgets) the release command DeployAt set on Railway.</summary>
+    private async Task SaveManagedPreDeployCommandAsync(
+        Project project,
+        DeployTarget deployTarget,
+        DeployTargetConfig targetConfig,
+        string? command,
+        CancellationToken cancellationToken)
+    {
+        // Re-read from the row as it stands, so nothing an earlier step of this deploy recorded is put
+        // back to how the job loaded it.
+        var config = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+        config.ManagedPreDeployCommand = command;
+        await DeployTargetConfigStore.SaveAsync(_db, project, deployTarget, config, cancellationToken);
+        targetConfig.ManagedPreDeployCommand = command;
     }
 }

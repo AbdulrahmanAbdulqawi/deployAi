@@ -30,9 +30,20 @@ returning 500s.
 Prisma (committed migrations), Django (a migrations package), Alembic (`alembic.ini`) and Laravel
 (`php artisan migrate --force`), and a Nixpacks build on Coolify runs it in the new container before
 the app starts, printing `ReleaseLogMarkers.MigrationFailed` and exiting when it fails. Still open:
-Railway (needs `preDeployCommand` through `serviceInstanceUpdate`), compose apps, a user's own
-Dockerfile, and any app whose release command detection could not settle. None of it has run
-against a live Coolify yet.
+compose apps, a user's own Dockerfile on Coolify, and any app whose release command detection could
+not settle. None of it has run against a live Coolify yet.
+
+**Narrowed by plan 2.12 (2026-12-09).** A Railway server whose bound unit has a settled release
+command (detected or user-set) now sends it on every deploy as the service instance's
+`preDeployCommand` through `serviceInstanceUpdate`, and records it as `managedPreDeployCommand` on the
+target. When detection looked and found none, DeployAt clears only a command it recorded itself; a
+value the user set in Railway's dashboard is never touched, and a detection that could not look
+sends nothing and says so in the deploy log. Unverified against a live Railway: that it accepts the
+field beside the others, that `[]` clears it, and that a failing command stops the deploy while the
+previous version keeps serving. Open from review: the record is saved before Railway accepts the
+update, so a trigger that fails in between leaves a record a later clear could act on; and unlike the
+Coolify path there is no check that the start command already runs the migration, so such an app
+runs it twice.
 
 ## A provisioned Coolify database is reachable from outside only if a human makes it public
 

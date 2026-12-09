@@ -415,9 +415,11 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 
 ### Database provisioning — [docs/gaps/database-provisioning.md](docs/gaps/database-provisioning.md)
 - ~~DeployAI can't create a Coolify project~~ — closed in `7b23dff`; `CreateCoolifyProjectAsync` POSTs `projects`, and the wizard names a new one. This line outlived the fix.
-- Outside .NET, migrations run automatically only for a Nixpacks app on Coolify whose release command
-  detection settled — Prisma, Django, Alembic, Laravel's artisan (plans 2.4, 2.5, 2.8; unverified on a
-  live Coolify). Railway, compose and Dockerfile-built non-.NET apps still meet an empty database.
+- Outside .NET, migrations run automatically only where release command detection settled — Prisma,
+  Django, Alembic, Laravel's artisan, Rails — and only on a Coolify Nixpacks app (plans 2.4, 2.5, 2.8,
+  2.11) or a Railway server, where it goes out as the service's `preDeployCommand` every deploy (2.12);
+  neither is verified live. Compose apps and Dockerfile-built non-.NET apps on Coolify still meet an
+  empty database.
 - A provisioned Coolify database is reachable from outside only after a human turns on Coolify's public access; `data-info` now answers for it (`6a67d38`), but DeployAI never turns that on.
 
 ### Object storage — [docs/gaps/object-storage.md](docs/gaps/object-storage.md)
@@ -506,7 +508,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   closed; the Dockerfile path and restart policy go on the service instance through
   `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
 - No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
-  non-.NET stacks outside Coolify Nixpacks builds (plan 2.5); Java/Elixir are not detected at all (Python, Go and Rust are, since plan
+  non-.NET stacks outside Coolify Nixpacks builds and Railway servers (plans 2.5, 2.12); Java/Elixir are not detected at all (Python, Go and Rust are, since plan
   1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8; Ruby — Rails and Rack — since 2.11, both unverified on a
   live Coolify Nixpacks build; and an undetectable server is now a `deploy` question, 1.43). Every detector
   defaults its Nixpacks builder, and `CoolifyUnitBuild.From` acts only on a Detected or user-set builder, so a

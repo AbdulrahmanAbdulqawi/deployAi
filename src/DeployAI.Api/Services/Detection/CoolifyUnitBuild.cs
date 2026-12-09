@@ -255,12 +255,13 @@ public sealed record CoolifyUnitBuild(
     }
 
     /// <summary>The unit's release command when detection or the user settled one; otherwise <c>null</c>.</summary>
-    private static DetectedValue<string>? SettledRelease(DeployableUnit unit) =>
+    internal static DetectedValue<string>? SettledRelease(DeployableUnit unit) =>
         unit.Run.ReleaseCommand is { } release && IsSettled(release) && !string.IsNullOrWhiteSpace(release.Value)
             ? release
             : null;
 
-    private static string ReleaseBecause(DetectedValue<string> release) =>
+    /// <summary>Why the release command is what it is, for a deploy-log line: its evidence, or that the user chose it.</summary>
+    internal static string ReleaseBecause(DetectedValue<string> release) =>
         release.Status == DetectionStatus.UserSet ? "you chose it" : Because(release);
 
     private static bool IsSettled<T>(DetectedValue<T> value) =>

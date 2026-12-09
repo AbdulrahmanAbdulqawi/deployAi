@@ -14,6 +14,7 @@ public sealed partial class RailwayProvider
     private const string DockerfilePathVariable = "RAILWAY_DOCKERFILE_PATH";
     internal const string DockerfilePathSetting = "dockerfilePath";
     internal const string RestartPolicyTypeSetting = "restartPolicyType";
+    internal const string PreDeployCommandSetting = "preDeployCommand";
 
     /// <summary>Maps a target's environment entries to the subset of Railway service settings that need to change (root directory, build/start commands).</summary>
     private static Dictionary<string, object?> BuildSettingsFromEnvironment(IReadOnlyDictionary<string, string> environment)
@@ -203,6 +204,30 @@ public sealed partial class RailwayProvider
         settings[RestartPolicyTypeSetting] = RestartPolicyType.OnFailure;
     }
 
+    /// <summary>
+    /// Carries the orchestrator's release-command decision onto the service instance as Railway's
+    /// <c>preDeployCommand</c>, which Railway runs in a container of the new image before traffic
+    /// moves and which stops the deploy when it fails (plan item 2.12).
+    /// </summary>
+    /// <remarks>
+    /// Three states, because the field is shared with the user's dashboard: a command sets it; an
+    /// empty string is DeployAt taking back a command it set earlier and goes out as an empty list,
+    /// which clears it; no key sends nothing, so a command the user set in Railway is left alone.
+    /// </remarks>
+    private static void AddPreDeployCommandSetting(
+        Dictionary<string, object?> settings,
+        IReadOnlyDictionary<string, string> environment)
+    {
+        if (!environment.TryGetValue(PreDeployCommandSetting, out var command))
+        {
+            return;
+        }
+
+        settings[PreDeployCommandSetting] = string.IsNullOrWhiteSpace(command)
+            ? Array.Empty<string>()
+            : new[] { command.Trim() };
+    }
+
     /// <summary>Pushes resolved build settings (root directory/commands, and for a Dockerfile build the Dockerfile path and restart policy) and, if a Dockerfile path is resolved, the RAILWAY_DOCKERFILE_PATH env var, to the service.</summary>
     private async Task ApplyBuildConfigurationAsync(
         ProviderCredentials credentials,
@@ -213,6 +238,7 @@ public sealed partial class RailwayProvider
     {
         var settings = BuildSettingsFromEnvironment(environment);
         AddDockerfileBuildSettings(settings, environment);
+        AddPreDeployCommandSetting(settings, environment);
         if (settings.Count > 0)
         {
             await ApplyServiceSettingsAsync(credentials, serviceId, environmentId, settings, cancellationToken);
