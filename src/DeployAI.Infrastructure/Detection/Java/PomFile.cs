@@ -6,12 +6,13 @@ namespace DeployAI.Infrastructure.Detection.Java;
 /// <summary>The <c>&lt;parent&gt;</c> of a pom.</summary>
 /// <param name="GroupId">The parent's groupId.</param>
 /// <param name="ArtifactId">The parent's artifactId.</param>
+/// <param name="Version">The parent's version as written, which a module with none of its own inherits.</param>
 /// <param name="RelativePath">
 /// The <c>&lt;relativePath&gt;</c> as written: <c>null</c> when absent (Maven then looks at
 /// <c>../pom.xml</c>), the empty string for <c>&lt;relativePath/&gt;</c>, which tells Maven to fetch the
 /// parent from a repository and never look locally.
 /// </param>
-internal sealed record PomParent(string? GroupId, string? ArtifactId, string? RelativePath);
+internal sealed record PomParent(string? GroupId, string? ArtifactId, string? RelativePath, string? Version = null);
 
 /// <summary>One direct <c>&lt;dependency&gt;</c> of a pom.</summary>
 internal sealed record PomDependency(string? GroupId, string ArtifactId);
@@ -21,6 +22,10 @@ internal sealed record PomDependency(string? GroupId, string ArtifactId);
 /// never the parent's; its direct dependencies, never <c>dependencyManagement</c>'s, which only pins
 /// versions.
 /// </summary>
+/// <remarks>
+/// <see cref="Version"/> and <see cref="FinalName"/> are as written: a <c>${revision}</c> stays a property
+/// reference, because what it resolves to is decided at build time, not in the repository (plan item 2.27).
+/// </remarks>
 internal sealed record PomFile(
     string? ArtifactId,
     string? Packaging,
@@ -28,7 +33,9 @@ internal sealed record PomFile(
     PomParent? Parent,
     IReadOnlyDictionary<string, string> Properties,
     IReadOnlyList<PomDependency> Dependencies,
-    IReadOnlyList<string> Plugins)
+    IReadOnlyList<string> Plugins,
+    string? Version = null,
+    string? FinalName = null)
 {
     /// <summary>The pom in <paramref name="text"/>; <c>null</c> when it is not XML with a <c>project</c> root.</summary>
     public static PomFile? Parse(string text)
@@ -49,7 +56,7 @@ internal sealed record PomFile(
             return null;
 
         var parent = Child(project, "parent") is { } p
-            ? new PomParent(Value(p, "groupId"), Value(p, "artifactId"), Child(p, "relativePath")?.Value.Trim())
+            ? new PomParent(Value(p, "groupId"), Value(p, "artifactId"), Child(p, "relativePath")?.Value.Trim(), Value(p, "version"))
             : null;
 
         var properties = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -70,7 +77,9 @@ internal sealed record PomFile(
             Children(Child(Child(project, "build"), "plugins"), "plugin")
                 .Select(pl => Value(pl, "artifactId"))
                 .OfType<string>()
-                .ToList());
+                .ToList(),
+            Value(project, "version"),
+            Child(project, "build") is { } build ? Value(build, "finalName") : null);
     }
 
     private static XElement? Child(XElement? element, string name) =>

@@ -23,7 +23,9 @@ namespace DeployAI.Infrastructure.Detection;
 /// <item><c>pom.xml</c> → Java on Maven, <c>build.gradle</c> / <c>build.gradle.kts</c> → Java on Gradle (plan
 /// item 2.13): one unit per directory, Maven's manifest when both are there, the other build files claimed
 /// with it. <c>settings.gradle*</c> is always claimed and never a unit: it configures a build, it is not
-/// one.</item>
+/// one. The modules of a multi-module build are claimed first by <see cref="Java.JvmWorkspaceMapper"/>
+/// (plan item 2.27); what reaches this branch is a single-module build, or a build whose root could not be
+/// read to say which modules it has.</item>
 /// <item>A directory with <c>index.html</c> and no manifest in it or above it → Static (fixture 22).
 /// The "or above it" is what keeps a Vite app's root <c>index.html</c> and an Angular app's
 /// <c>src/index.html</c> from becoming second units.</item>

@@ -100,8 +100,11 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// 12: Bun servers are detected — Elysia, Hono, and a plain Bun package started with <c>bun run &lt;module&gt;</c>
     /// when a Bun lockfile is committed; a Hono Cloudflare Worker is withheld with why (plan item 2.25); a
     /// version-11 result planned nothing for an Elysia repository with no start script, so it is stale.
+    /// 13: multi-module Maven and Gradle builds are mapped as JVM workspaces, and a Spring Boot module is a
+    /// Nixpacks server built from the root with its own build and start (plan item 2.27); a version-12 result
+    /// called the aggregator Tooling and every module undecided, deploying nothing, so it is stale.
     /// </remarks>
-    public int Version => 12;
+    public int Version => 13;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -590,9 +593,13 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
         if (detection.Role is not { } role)
             return null;
 
-        var builder = DetectedValue<Builder>.Defaulted(Builder.Nixpacks,
-            "no Dockerfile; Nixpacks' Java provider builds the jar and starts it",
-            detection.Framework.Evidence?.ToArray() ?? []);
+        // A module of a multi-module build (plan item 2.27) is settled on Nixpacks: Defaulted, the config sync
+        // sends nothing, and Coolify builds the target's own folder — the module's, where no reactor exists.
+        var builder = detection.BuildsFromRoot is { } root
+            ? DetectedValue<Builder>.Detected(Builder.Nixpacks, 0.9, [root, .. detection.Framework.Evidence ?? []])
+            : DetectedValue<Builder>.Defaulted(Builder.Nixpacks,
+                "no Dockerfile; Nixpacks' Java provider builds the jar and starts it",
+                detection.Framework.Evidence?.ToArray() ?? []);
         return new DeployableUnit(
             unit.AppRoot,
             role,

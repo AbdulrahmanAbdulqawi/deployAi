@@ -26,6 +26,10 @@ namespace DeployAI.Infrastructure.Detection.Java;
 /// parsed (the map's own reason, word for word, for a read failure), or it is one module of a multi-module
 /// build DeployAt cannot build on its own.
 /// </param>
+/// <param name="BuildsFromRoot">
+/// Set for a module of a multi-module build (plan item 2.27): why it builds from the build's root, which
+/// settles the Nixpacks builder so the config sync sends base directory, build and start.
+/// </param>
 internal sealed record JavaUnitDetection(
     UnitRole? Role,
     DetectedValue<string> Framework,
@@ -40,7 +44,8 @@ internal sealed record JavaUnitDetection(
     Ambiguity? Question = null,
     UnitKind? NotDeployedKind = null,
     string? NotDeployedReason = null,
-    string? Undecided = null);
+    string? Undecided = null,
+    Evidence? BuildsFromRoot = null);
 
 /// <summary>
 /// The Java detector (plan item 2.13; doc 14 Phase 2): single-module Spring Boot apps on Maven and Gradle,
@@ -59,9 +64,13 @@ internal sealed record JavaUnitDetection(
 /// nothing here is sent to Coolify in place of what Nixpacks does itself.
 /// </para>
 /// <para>
-/// A multi-module build is never deployed wrong: building one module needs the parent's reactor (Maven) or
-/// the settings' project graph (Gradle), which a Nixpacks build of the module's own directory does not
-/// have. The parent says what it is; each module stays undecided with why.
+/// A module of a multi-module build (plan item 2.27) needs the parent's reactor (Maven) or the settings'
+/// project graph (Gradle), which a Nixpacks build of the module's own directory does not have. So it builds
+/// from the root <see cref="JvmWorkspaceMapper"/> found, with a build command that selects the module, and
+/// runs the jar by its literal name — never <c>*.jar</c>, which also matches Gradle's <c>-plain.jar</c>,
+/// a jar with no main class. Those commands are Detected, not Defaulted: Nixpacks'
+/// own build at the root would package every module and start none of them. A module DeployAt cannot place
+/// in its build — its parent unread, or a parent that is not the aggregator listing it — stays undecided.
 /// </para>
 /// </remarks>
 internal static class JavaUnitDetector
@@ -97,7 +106,13 @@ internal static class JavaUnitDetector
 
     internal const string ParentBuildReason = "the parent build of a multi-module project";
 
-    internal const string ModuleReason = "DeployAt cannot build one module of a multi-module JVM build yet";
+    /// <summary>
+    /// A module whose parent build is not an aggregator listing it (plan item 2.27 builds those from the
+    /// root): DeployAt has no root to build it from.
+    /// </summary>
+    internal const string ModuleReason = "its parent build does not list it as a module, so DeployAt has no root to build it from";
+
+    internal const string SpringBootMavenPlugin = "spring-boot-maven-plugin";
 
     internal const string WorkerReason = "a Spring Boot app with no web starter serves no HTTP";
 
@@ -121,11 +136,22 @@ internal static class JavaUnitDetector
         """(?:\bid\s*\(?\s*|\bplugin\s*[:=]\s*)["']application["']|^\s*application\s*$""",
         RegexOptions.CultureInvariant | RegexOptions.Multiline);
 
-    // include 'api', ':core' — include(":api", ":web") — never includeBuild, which composes a separate build.
-    private static readonly Regex GradleInclude = new(
-        """\binclude\b\s*\(?((?:\s*["'][^"']+["']\s*,?)+)""", RegexOptions.CultureInvariant);
+    // version = '0.3.1' / version = "0.3.1" — a literal only: "$x", a property, or a call names no jar.
+    private static readonly Regex GradleVersion = new(
+        """^\s*(?:project\.)?version\s*=\s*["']([^"'$\s]+)["']\s*$""", RegexOptions.CultureInvariant | RegexOptions.Multiline);
 
-    private static readonly Regex Quoted = new("""["']([^"']+)["']""", RegexOptions.CultureInvariant);
+    private static readonly Regex GradleSharedBlock = new(@"\b(?:allprojects|subprojects)\s*\{", RegexOptions.CultureInvariant);
+
+    private static readonly Regex GradleArchiveOverride = new(
+        @"\b(?:archiveFileName|archiveBaseName|archiveVersion|archiveClassifier|archivesBaseName|archivesName)\b", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The characters Coolify's API accepts in an unquoted command word (<c>CoolifyCommandRules</c> in the
+    /// Coolify provider, which Infrastructure cannot reference). A jar name outside it is refused with a 422 at
+    /// deploy time, so the start is Inconclusive instead.
+    /// </summary>
+    private static readonly Regex CoolifyAcceptedCommand = new(
+        @"^[a-zA-Z0-9._\-/=:@,+\[\]{}#%^~*?! ]+$", RegexOptions.CultureInvariant);
 
     private static readonly Regex[] GradleJavaVersions =
     [
@@ -147,14 +173,22 @@ internal static class JavaUnitDetector
         if (!snapshot.TryReadText(unit.ManifestPath, out var text))
             return Undecided(SnapshotManifests.UnreadReason(snapshot, unit.ManifestPath));
 
+        var workspace = unit.WorkspaceRootPath is { } workspaceRoot && workspaceRoot != unit.AppRoot
+            ? JvmWorkspaceMapper.Read(snapshot, workspaceRoot)
+            : null;
+        if (workspace is { Missing.Count: > 0 })
+            // The mapper already said which module and whether it is absent or unseen; this only names the unit.
+            return Undecided($"the Java app at {Label(unit.AppRoot)} is a module of the build at '{workspace.Manifest}', which lists a module "
+                             + "DeployAt could not find, so it is not deployed");
+
         return RepositoryPath.FileName(unit.ManifestPath) == "pom.xml"
-            ? Maven(unit, snapshot, text)
-            : Gradle(unit, snapshot, text);
+            ? Maven(unit, snapshot, text, workspace)
+            : Gradle(unit, snapshot, text, workspace);
     }
 
     // ---- Maven ------------------------------------------------------------------------------------
 
-    private static JavaUnitDetection Maven(Unit unit, RepositorySnapshot snapshot, string text)
+    private static JavaUnitDetection Maven(Unit unit, RepositorySnapshot snapshot, string text, JvmWorkspace? workspace)
     {
         var root = unit.AppRoot;
         var manifest = unit.ManifestPath;
@@ -164,13 +198,15 @@ internal static class JavaUnitDetector
         if (pom.Modules.Count > 0 || string.Equals(pom.Packaging, "pom", StringComparison.Ordinal))
             return NotDeployed(UnitKind.Tooling, ParentBuildReason);
 
-        if (MavenParentInRepository(snapshot, root, manifest, pom) is { } parent)
-            return Undecided($"the Java app at {Label(root)} is a module of the Maven build at {parent}: {ModuleReason}, so it is not deployed");
+        if (workspace is null && MavenParentInRepository(snapshot, root, manifest, pom) is { } parent)
+            return snapshot.TryReadText(parent, out _)
+                ? Undecided($"the Java app at {Label(root)} is a module of the Maven build at {parent}: {ModuleReason}, so it is not deployed")
+                : Undecided($"Could not read '{parent}', the parent pom of the Java app at {Label(root)}, so which multi-module build it belongs to is unknown; it is not deployed");
 
         var artifacts = pom.Dependencies.Select(d => d.ArtifactId).ToHashSet(StringComparer.Ordinal);
         var springFact = pom.Parent is { ArtifactId: "spring-boot-starter-parent" }
             ? "the pom's parent is spring-boot-starter-parent"
-            : pom.Plugins.Contains("spring-boot-maven-plugin")
+            : pom.Plugins.Contains(SpringBootMavenPlugin)
                 ? "the pom builds with spring-boot-maven-plugin"
                 : pom.Dependencies.FirstOrDefault(d => d.GroupId == "org.springframework.boot" || d.ArtifactId.StartsWith("spring-boot-starter", StringComparison.Ordinal)) is { } dependency
                     ? $"the pom depends on {dependency.ArtifactId}"
@@ -181,7 +217,14 @@ internal static class JavaUnitDetector
 
         var framework = DetectedValue<string>.Detected(SpringBoot, 0.9,
             new Evidence(manifest, springFact, Detector, EvidenceTiers.OwnManifest));
-        var runtime = MavenRuntime(manifest, pom);
+        var webStarter = WebStarters.FirstOrDefault(artifacts.Contains);
+        var actuator = artifacts.Contains(Actuator);
+        var migrations = artifacts.Any(a => a.Contains("flyway", StringComparison.Ordinal) || a.Contains("liquibase", StringComparison.Ordinal));
+
+        if (workspace is not null)
+            return MavenModule(unit, snapshot, pom, workspace, framework, webStarter, actuator, migrations);
+
+        var runtime = MavenRuntime((manifest, pom));
         var wrapper = At(root, "mvnw");
         var build = SnapshotManifests.FileExists(snapshot, wrapper)
             ? DetectedValue<string>.Defaulted(MavenWrapperBuild, "the repository commits the Maven wrapper; Nixpacks' Java provider packages the jar with it",
@@ -193,19 +236,140 @@ internal static class JavaUnitDetector
             runtime,
             build,
             DetectedValue<string>.Defaulted(MavenStart, StartReason("target"), framework.Evidence?.ToArray() ?? []),
-            WebStarters.FirstOrDefault(artifacts.Contains),
-            artifacts.Contains(Actuator),
-            artifacts.Any(a => a.Contains("flyway", StringComparison.Ordinal) || a.Contains("liquibase", StringComparison.Ordinal)),
+            webStarter,
+            actuator,
+            migrations,
             manifest);
     }
 
-    private static DetectedValue<string> MavenRuntime(string manifest, PomFile pom)
+    /// <summary>
+    /// A Spring Boot module of a Maven reactor (plan item 2.27), built from the root with <c>-pl &lt;module&gt; -am</c>
+    /// so the modules it depends on build first, and started from the jar its artifactId and version name.
+    /// </summary>
+    private static JavaUnitDetection MavenModule(
+        Unit unit, RepositorySnapshot snapshot, PomFile pom, JvmWorkspace workspace, DetectedValue<string> framework,
+        string? webStarter, bool actuator, bool migrations)
     {
-        foreach (var property in new[] { "java.version", "maven.compiler.release" })
+        var manifest = unit.ManifestPath;
+        var module = RepositoryPath.RelativeTo(unit.AppRoot, workspace.Root) ?? unit.AppRoot;
+        var rootPom = snapshot.TryReadText(workspace.Manifest, out var rootText) ? PomFile.Parse(rootText) : null;
+        var listed = new Evidence(workspace.Manifest, $"the aggregator pom builds module {module}", Detector, EvidenceTiers.ExplicitConfig);
+
+        // A shared module that depends on a Spring starter (data-jpa, validation) is a library, not an app:
+        // without the Boot plugin its jar has no main class, and a "worker" started from it crash-loops.
+        if (!pom.Plugins.Contains(SpringBootMavenPlugin) && rootPom?.Plugins.Contains(SpringBootMavenPlugin) != true)
+            return NotDeployed(UnitKind.Library,
+                $"a Spring library module of the Maven build at '{workspace.Manifest}': nothing applies {SpringBootMavenPlugin} to it, so it packages no runnable jar");
+
+        Evidence? starterEvidence = null;
+        if (webStarter is null)
         {
-            if (pom.Properties.TryGetValue(property, out var value) && value.Length > 0 && !value.Contains("${", StringComparison.Ordinal))
-                return DetectedValue<string>.Detected(value, 0.9,
-                    new Evidence(manifest, $"the pom's {property} property is {value}", Detector, EvidenceTiers.OwnManifest));
+            var reached = MavenSiblingStarter(snapshot, workspace, manifest, pom);
+            if (reached.Unread is { } unread)
+                return Undecided($"Could not read '{unread}', a module of the Maven build at '{workspace.Manifest}' that the Java app at {Label(unit.AppRoot)} "
+                                 + "may depend on, so whether it serves HTTP is unknown; it is not deployed");
+            if (reached.Starter is { } starter)
+            {
+                webStarter = starter;
+                starterEvidence = new Evidence(reached.From!, $"{module} depends on this module, which depends on {starter}", Detector, EvidenceTiers.OwnManifest);
+            }
+        }
+
+        // The root's plugins reach every module, the shared libraries too: a module with no plugin of its own and
+        // no web starter is as likely a library as a worker, and a worker started from a library crash-loops.
+        if (webStarter is null && !pom.Plugins.Contains(SpringBootMavenPlugin))
+            return Undecided($"the Java app at {Label(unit.AppRoot)} gets {SpringBootMavenPlugin} only from the root build at '{workspace.Manifest}', "
+                             + "which applies it to every module, and has no web starter, so whether it is an app or a shared library is unknown; it is not deployed");
+
+        var wrapper = At(workspace.Root, "mvnw");
+        var hasWrapper = SnapshotManifests.FileExists(snapshot, wrapper);
+        var build = Settled(
+            $"{(hasWrapper ? "./mvnw" : "mvn")} -pl {module} -am -DskipTests package",
+            hasWrapper
+                ? [listed, new Evidence(wrapper, "mvnw is the Maven wrapper", Detector, EvidenceTiers.ConfigFileOnly)]
+                : [listed]);
+
+        var start = MavenModuleJar(manifest, module, pom) is { } jar
+            ? Settled($"java -jar {jar.Path}", [new Evidence(manifest, jar.Fact, Detector, EvidenceTiers.OwnManifest)])
+            : DetectedValue<string>.Inconclusive(MavenModuleJarUnknown(module, pom));
+
+        var runtime = rootPom is null ? MavenRuntime((manifest, pom)) : MavenRuntime((manifest, pom), (workspace.Manifest, rootPom));
+        return Spring(framework, runtime, build, start, webStarter, actuator, migrations, manifest, starterEvidence) with { BuildsFromRoot = listed };
+    }
+
+    /// <summary>
+    /// A web starter the module reaches through the sibling modules it depends on, followed transitively:
+    /// <c>api → web-common → spring-boot-starter-web</c> serves HTTP as surely as a direct dependency.
+    /// <c>Unread</c> names a sibling that could not be read — it may be the one that brings the starter.
+    /// </summary>
+    private static (string? Starter, string? From, string? Unread) MavenSiblingStarter(
+        RepositorySnapshot snapshot, JvmWorkspace workspace, string manifest, PomFile pom)
+    {
+        var siblings = new Dictionary<string, (string Manifest, PomFile Pom)>(StringComparer.Ordinal);
+        string? unread = null;
+        foreach (var member in workspace.Members.Where(m => m.Manifest != manifest && RepositoryPath.FileName(m.Manifest) == "pom.xml"))
+        {
+            if (!snapshot.TryReadText(member.Manifest, out var text) || PomFile.Parse(text) is not { } sibling)
+                unread ??= member.Manifest;
+            else if (sibling.ArtifactId is { } artifactId)
+                siblings.TryAdd(artifactId, (member.Manifest, sibling));
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<PomFile>([pom]);
+        while (queue.Count > 0)
+        {
+            foreach (var dependency in queue.Dequeue().Dependencies)
+            {
+                if (!siblings.TryGetValue(dependency.ArtifactId, out var sibling) || !seen.Add(dependency.ArtifactId))
+                    continue;
+                if (WebStarters.FirstOrDefault(sibling.Pom.Dependencies.Select(d => d.ArtifactId).Contains) is { } starter)
+                    return (starter, sibling.Manifest, null);
+                queue.Enqueue(sibling.Pom);
+            }
+        }
+
+        return (null, null, unread);
+    }
+
+    /// <summary>The jar <c>package</c> writes for a module, when the pom names it literally.</summary>
+    private static (string Path, string Fact)? MavenModuleJar(string manifest, string module, PomFile pom)
+    {
+        if (pom.Packaging is { } packaging && packaging != "jar")
+            return null;
+        if (pom.FinalName is { } finalName)
+            return IsLiteral(finalName) ? ($"{module}/target/{finalName}.jar", $"the pom's finalName is {finalName}") : null;
+
+        var version = pom.Version ?? pom.Parent?.Version;
+        if (pom.ArtifactId is not { } artifactId || version is null || !IsLiteral(version) || !IsLiteral(artifactId))
+            return null;
+        return ($"{module}/target/{artifactId}-{version}.jar",
+            $"the module's artifactId is {artifactId} and its version {version}{(pom.Version is null ? ", inherited from its parent" : "")}");
+    }
+
+    private static string MavenModuleJarUnknown(string module, PomFile pom)
+    {
+        var prefix = $"the name of the jar the module {module} packages is not written in the repository";
+        if (pom.Packaging is { } packaging && packaging != "jar")
+            return $"{prefix}: its packaging is {packaging}, not jar";
+        if (pom.FinalName is { } finalName)
+            return $"{prefix}: its finalName is {finalName}";
+        var version = pom.Version ?? pom.Parent?.Version;
+        return version is null
+            ? $"{prefix}: neither the module nor its <parent> declares a version"
+            : $"{prefix}: its version is {version}, a property Maven resolves at build time";
+    }
+
+    private static DetectedValue<string> MavenRuntime(params (string Manifest, PomFile Pom)[] poms)
+    {
+        foreach (var (manifest, pom) in poms)
+        {
+            foreach (var property in new[] { "java.version", "maven.compiler.release" })
+            {
+                if (pom.Properties.TryGetValue(property, out var value) && value.Length > 0 && !value.Contains("${", StringComparison.Ordinal))
+                    return DetectedValue<string>.Detected(value, 0.9,
+                        new Evidence(manifest, $"the pom's {property} property is {value}", Detector, EvidenceTiers.OwnManifest));
+            }
         }
 
         return DetectedValue<string>.NotApplicable(
@@ -236,20 +400,34 @@ internal static class JavaUnitDetector
 
     // ---- Gradle -----------------------------------------------------------------------------------
 
-    private static JavaUnitDetection Gradle(Unit unit, RepositorySnapshot snapshot, string text)
+    private static JavaUnitDetection Gradle(Unit unit, RepositorySnapshot snapshot, string text, JvmWorkspace? workspace)
     {
         var root = unit.AppRoot;
         var manifest = unit.ManifestPath;
         var script = StripComments(text);
 
-        if (GradleBuildPosition(snapshot, root) is { } position)
+        if (workspace is null && GradleBuildPosition(snapshot, root) is { } position)
             return position;
 
-        var spring = GradleSpringBootPlugin.IsMatch(script);
-        var application = !spring && GradleApplicationPlugin.IsMatch(script);
+        // Boot applied in the root's allprojects/subprojects reaches this subproject as surely as its own plugins block.
+        var shared = workspace?.RootBuildFile is { } rootBuild && snapshot.TryReadText(rootBuild, out var rootText)
+            ? string.Join('\n', SharedBlocks(StripComments(rootText)))
+            : "";
+        var spring = GradleSpringBootPlugin.IsMatch(script) || GradleSpringBootPlugin.IsMatch(shared);
+        var application = !spring && (GradleApplicationPlugin.IsMatch(script) || GradleApplicationPlugin.IsMatch(shared));
         if (!spring && !application)
             return NotDeployed(UnitKind.Library,
                 "a Java library on Gradle: no Spring Boot or application plugin, so nothing here runs as a server DeployAt knows how to start");
+
+        if (workspace is not null)
+        {
+            // A plain application subproject builds with installDist and starts from a generated script whose
+            // name DeployAt has not verified; it is not deployed on a guess.
+            if (application)
+                return Undecided($"the Java app at {Label(root)} is a plain Gradle application in the multi-module build at '{workspace.Manifest}': "
+                                 + "DeployAt builds only Spring Boot subprojects of a multi-module build yet, so it is not deployed");
+            return GradleSubproject(unit, snapshot, script, shared, workspace);
+        }
 
         var runtime = GradleRuntime(manifest, script);
         var wrapper = At(root, "gradlew");
@@ -270,10 +448,172 @@ internal static class JavaUnitDetector
             runtime,
             build,
             start with { Evidence = framework.Evidence },
-            WebStarters.FirstOrDefault(s => Regex.IsMatch(script, Regex.Escape(s) + @"(?![\w-])")),
+            WebStarterIn(script),
             script.Contains(Actuator, StringComparison.Ordinal),
             script.Contains("flyway", StringComparison.Ordinal) || script.Contains("liquibase", StringComparison.Ordinal),
             manifest);
+    }
+
+    /// <summary>
+    /// A Spring Boot subproject of a multi-project Gradle build (plan item 2.27), built from the root with its
+    /// own <c>bootJar</c> task and started from the jar <c>bootJar</c> names: the project's name (its directory)
+    /// and the literal version its build or the root build sets.
+    /// </summary>
+    private static JavaUnitDetection GradleSubproject(Unit unit, RepositorySnapshot snapshot, string script, string shared, JvmWorkspace workspace)
+    {
+        var manifest = unit.ManifestPath;
+        var ownBoot = GradleSpringBootPlugin.IsMatch(script);
+        var combined = script + "\n" + shared;
+        var webStarter = WebStarterIn(combined);
+        Evidence? starterEvidence = null;
+        if (webStarter is null)
+        {
+            var reached = GradleSiblingStarter(snapshot, workspace, combined);
+            if (reached.Unread is { } unread)
+                return Undecided($"Could not read '{unread}', a subproject the Java app at {Label(unit.AppRoot)} depends on, "
+                                 + "so whether it serves HTTP is unknown; it is not deployed");
+            if (reached.Starter is { } starter)
+            {
+                webStarter = starter;
+                starterEvidence = new Evidence(reached.From!, $"the subproject depends on this one, which depends on {starter}", Detector, EvidenceTiers.OwnManifest);
+            }
+        }
+
+        // As for a Maven module: Boot from the root reaches the shared libraries too, so without a web starter
+        // or a Boot plugin of its own the subproject is a question, not a worker that crash-loops.
+        if (!ownBoot && webStarter is null)
+            return Undecided($"the Java app at {Label(unit.AppRoot)} gets the Spring Boot plugin only from the root build at '{workspace.RootBuildFile}', "
+                             + "which applies it to every subproject, and has no web starter, so whether it is an app or a shared library is unknown; it is not deployed");
+        var path = RepositoryPath.RelativeTo(unit.AppRoot, workspace.Root) ?? unit.AppRoot;
+        var task = ":" + path.Replace('/', ':') + ":bootJar";
+        var listed = new Evidence(workspace.Manifest, $"the settings include the subproject {path}", Detector, EvidenceTiers.ExplicitConfig);
+
+        var wrapper = At(workspace.Root, "gradlew");
+        var hasWrapper = SnapshotManifests.FileExists(snapshot, wrapper);
+        var build = Settled(
+            $"{(hasWrapper ? "./gradlew" : "gradle")} {task} -x test",
+            hasWrapper
+                ? [listed, new Evidence(wrapper, "gradlew is the Gradle wrapper", Detector, EvidenceTiers.ConfigFileOnly)]
+                : [listed]);
+
+        var rootScript = workspace.RootBuildFile is { } rootBuild && snapshot.TryReadText(rootBuild, out var rootText)
+            ? StripComments(rootText)
+            : null;
+        var name = RepositoryPath.FileName(unit.AppRoot);
+        (string File, string Value)? version =
+            GradleVersion.Match(script) is { Success: true } own ? (manifest, own.Groups[1].Value)
+            : rootScript is not null && SharedVersion(rootScript) is { } inherited ? (workspace.RootBuildFile!, inherited)
+            : null;
+
+        DetectedValue<string> start;
+        if (GradleArchiveOverride.IsMatch(script) || (rootScript is not null && GradleArchiveOverride.IsMatch(rootScript)))
+            start = DetectedValue<string>.Inconclusive(
+                $"the build renames the jar the subproject {path} writes (an archive name setting), so DeployAt does not know which file to run");
+        else if (version is { } v)
+            start = Settled($"java -jar {path}/build/libs/{name}-{v.Value}.jar",
+                [new Evidence(v.File, $"the build sets version = '{v.Value}', and the project is named {name}", Detector, EvidenceTiers.OwnManifest)]);
+        else
+            start = DetectedValue<string>.Inconclusive(
+                $"neither the subproject {path} nor the root build sets a literal version, so the name of the jar bootJar writes is not "
+                + "known from the repository (a version in gradle.properties or computed at build time is not read)");
+
+        var runtime = GradleRuntime(manifest, script);
+        if (runtime.Status != DetectionStatus.Detected && rootScript is not null)
+            runtime = GradleRuntime(workspace.RootBuildFile!, rootScript);
+        var framework = DetectedValue<string>.Detected(SpringBoot, 0.9, ownBoot
+            ? new Evidence(manifest, "the build applies the org.springframework.boot plugin", Detector, EvidenceTiers.OwnManifest)
+            : new Evidence(workspace.RootBuildFile!, "the root build applies the org.springframework.boot plugin to its subprojects", Detector, EvidenceTiers.OwnManifest));
+        return Spring(
+            framework,
+            runtime,
+            build,
+            start,
+            webStarter,
+            combined.Contains(Actuator, StringComparison.Ordinal),
+            combined.Contains("flyway", StringComparison.Ordinal) || combined.Contains("liquibase", StringComparison.Ordinal),
+            manifest,
+            starterEvidence) with { BuildsFromRoot = listed };
+    }
+
+    private static readonly Regex GradleProjectDependency = new(
+        """\bproject\s*\(\s*(?:path\s*[:=]\s*)?["']:?([^"']+)["']""", RegexOptions.CultureInvariant);
+
+    private static string? WebStarterIn(string script) =>
+        WebStarters.FirstOrDefault(s => Regex.IsMatch(script, Regex.Escape(s) + @"(?![\w-])"));
+
+    /// <summary>
+    /// A web starter a subproject reaches through the <c>project(':x')</c> dependencies it declares, followed
+    /// transitively through the subprojects of the same build. <c>Unread</c> names one it depends on that could
+    /// not be read.
+    /// </summary>
+    private static (string? Starter, string? From, string? Unread) GradleSiblingStarter(RepositorySnapshot snapshot, JvmWorkspace workspace, string script)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var queue = new Queue<string>([script]);
+        while (queue.Count > 0)
+        {
+            foreach (Match dependency in GradleProjectDependency.Matches(queue.Dequeue()))
+            {
+                var directory = RepositoryPath.Combine(workspace.Root, dependency.Groups[1].Value.Replace(':', '/'));
+                if (directory is null || !seen.Add(directory)
+                    || workspace.Members.FirstOrDefault(m => m.Directory == directory) is not { } member)
+                    continue;
+                if (!snapshot.TryReadText(member.Manifest, out var text))
+                    return (null, null, member.Manifest);
+                var sibling = StripComments(text);
+                if (WebStarterIn(sibling) is { } starter)
+                    return (starter, member.Manifest, null);
+                queue.Enqueue(sibling);
+            }
+        }
+
+        return (null, null, null);
+    }
+
+    /// <summary>
+    /// A command DeployAt will send as Detected, or Inconclusive when Coolify's API would refuse it — a
+    /// command it cannot send is not a settled answer, it is a 422 in the middle of a deploy.
+    /// </summary>
+    private static DetectedValue<string> Settled(string command, Evidence[] evidence) =>
+        IsCoolifyAccepted(command)
+            ? DetectedValue<string>.Detected(command, 0.9, evidence)
+            : DetectedValue<string>.Inconclusive(
+                $"'{command}' has characters Coolify's API refuses in a command, so DeployAt cannot send it", evidence);
+
+    /// <summary>Whether Coolify's API would accept <paramref name="command"/>; never looser than <c>CoolifyCommandRules</c>.</summary>
+    internal static bool IsCoolifyAccepted(string command) =>
+        command.Length is > 0 and <= 1000 && CoolifyAcceptedCommand.IsMatch(command);
+
+    private static bool IsLiteral(string value) => !value.Contains("${", StringComparison.Ordinal);
+
+    /// <summary>
+    /// A literal version the root build gives its subprojects: one set inside <c>allprojects { }</c> or
+    /// <c>subprojects { }</c>. A <c>version =</c> at the root's top level is the root project's own and
+    /// names no subproject's jar.
+    /// </summary>
+    private static string? SharedVersion(string rootScript) =>
+        SharedBlocks(rootScript).Select(b => GradleVersion.Match(b)).FirstOrDefault(m => m.Success)?.Groups[1].Value;
+
+    /// <summary>The bodies of the root build's <c>allprojects { }</c> and <c>subprojects { }</c> blocks.</summary>
+    private static IEnumerable<string> SharedBlocks(string rootScript)
+    {
+        foreach (Match block in GradleSharedBlock.Matches(rootScript))
+        {
+            var open = block.Index + block.Length - 1;
+            var depth = 0;
+            var close = rootScript.Length;
+            for (var i = open; i < rootScript.Length; i++)
+            {
+                depth += rootScript[i] switch { '{' => 1, '}' => -1, _ => 0 };
+                if (depth == 0)
+                {
+                    close = i;
+                    break;
+                }
+            }
+
+            yield return rootScript[(open + 1)..close];
+        }
     }
 
     /// <summary>
@@ -297,25 +637,18 @@ internal static class JavaUnitDetector
                 return Undecided(
                     $"Could not read '{settings}', so whether the Java app at {Label(root)} is one module of a multi-module Gradle build is unknown; it is not deployed");
 
-            var includes = Includes(StripComments(text));
+            var includes = JvmWorkspaceMapper.GradleIncludes(text);
             if (directory == root)
                 return includes.Count > 0 ? NotDeployed(UnitKind.Tooling, ParentBuildReason) : null;
 
             // The nearest settings above defines the build this directory belongs to, as Gradle's own search does.
             return includes.Contains(RepositoryPath.RelativeTo(root, directory) ?? root)
-                ? Undecided($"the Java app at {Label(root)} is a subproject of the Gradle build at {settings}: {ModuleReason}, so it is not deployed")
+                ? Undecided($"the Java app at {Label(root)} is a subproject of the Gradle build at {settings}, which was not mapped as a multi-module build DeployAt builds from its root, so it is not deployed")
                 : null;
         }
 
         return null;
     }
-
-    private static HashSet<string> Includes(string settings) =>
-        GradleInclude.Matches(settings)
-            .SelectMany(m => Quoted.Matches(m.Groups[1].Value))
-            .Select(q => q.Groups[1].Value.TrimStart(':').Replace(':', '/'))
-            .Where(p => p.Length > 0)
-            .ToHashSet(StringComparer.Ordinal);
 
     private static DetectedValue<string> GradleRuntime(string manifest, string script)
     {
@@ -368,7 +701,8 @@ internal static class JavaUnitDetector
         string? webStarter,
         bool actuator,
         bool migrations,
-        string manifest)
+        string manifest,
+        Evidence? starterEvidence = null)
     {
         var release = migrations
             ? DetectedValue<string>.NotApplicable(MigrationsAtStartup + ", so no separate release command runs")
@@ -395,7 +729,7 @@ internal static class JavaUnitDetector
             UnitRole.Server,
             framework with
             {
-                Evidence = [.. framework.Evidence ?? [], new Evidence(manifest, $"the build depends on {webStarter}", Detector, EvidenceTiers.OwnManifest)],
+                Evidence = [.. framework.Evidence ?? [], starterEvidence ?? new Evidence(manifest, $"the build depends on {webStarter}", Detector, EvidenceTiers.OwnManifest)],
             },
             runtime,
             NoInstall,

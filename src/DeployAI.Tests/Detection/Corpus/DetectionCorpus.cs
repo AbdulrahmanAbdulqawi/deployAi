@@ -1045,6 +1045,53 @@ public static class DetectionCorpus
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
 
+        new("java-maven-multimodule", "A Maven aggregator with a Spring Boot web module and a library module (plan item 2.27)",
+            () => Repo()
+                .File("pom.xml", """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <project xmlns="http://maven.apache.org/POM/4.0.0">
+                      <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.3.0</version><relativePath/></parent>
+                      <groupId>com.example</groupId><artifactId>shop-parent</artifactId><version>1.0.0</version>
+                      <packaging>pom</packaging>
+                      <properties><java.version>21</java.version></properties>
+                      <modules><module>api</module><module>core</module></modules>
+                    </project>
+                    """)
+                .File("api/pom.xml", """
+                    <project xmlns="http://maven.apache.org/POM/4.0.0">
+                      <parent><groupId>com.example</groupId><artifactId>shop-parent</artifactId><version>1.0.0</version></parent>
+                      <artifactId>shop-api</artifactId>
+                      <dependencies>
+                        <dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>
+                        <dependency><groupId>com.example</groupId><artifactId>shop-core</artifactId><version>${project.version}</version></dependency>
+                      </dependencies>
+                      <build><plugins><plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>
+                    </project>
+                    """)
+                .File("core/pom.xml", """
+                    <project xmlns="http://maven.apache.org/POM/4.0.0">
+                      <parent><groupId>com.example</groupId><artifactId>shop-parent</artifactId><version>1.0.0</version></parent>
+                      <artifactId>shop-core</artifactId>
+                    </project>
+                    """)
+                .Path("mvnw")
+                .Path(".mvn/wrapper/maven-wrapper.properties")
+                .Path("api/src/main/java/com/example/shop/ShopApplication.java")
+                .Path("core/src/main/java/com/example/shop/core/Cart.java"),
+            new CorpusExpected
+            {
+                // Before 2.27 the aggregator was Tooling and api undecided: nothing deployed. The module
+                // builds from the root, where the reactor is, and runs the jar named by its own artifactId and
+                // the parent's literal version.
+                Deployables =
+                [
+                    D("api", UnitRole.Server, "spring-boot", "", "",
+                        Na(), Det("./mvnw -pl api -am -DskipTests package"), Det("java -jar api/target/shop-api-1.0.0.jar"), null),
+                ],
+                Excluded = [X("", Ecosystem.Java, UnitKind.Tooling), X("core", Ecosystem.Java, UnitKind.Library)],
+                PlanShape = DeploymentPlanKind.CoolifySingle,
+            }),
+
         new("elixir-phoenix", "Phoenix with Ecto migrations and the assets.deploy alias (plan item 2.20)",
             () => Repo()
                 .File("mix.exs", """

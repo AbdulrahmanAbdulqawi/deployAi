@@ -2,6 +2,7 @@ using System.Text.Json;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection.Dotnet;
 using DeployAI.Infrastructure.Detection.Go;
+using DeployAI.Infrastructure.Detection.Java;
 using DeployAI.Infrastructure.Detection.Python;
 using DeployAI.Infrastructure.Detection.Rust;
 
@@ -62,7 +63,8 @@ public static class WorkspaceMap
     /// The .NET mapper claims every project file, so the fallback's own .NET branch only sees project
     /// files when it runs without it. The uv mapper claims a uv workspace's root and members, so the
     /// fallback never makes each member a workspace of its own directory (plan item 1.37); the Go and
-    /// Cargo mappers do the same for <c>go.work</c> modules and Cargo workspace members (plan item 1.40).
+    /// Cargo mappers do the same for <c>go.work</c> modules and Cargo workspace members (plan item 1.40), and
+    /// the JVM mapper for the modules of a Maven aggregator or a Gradle multi-project build (plan item 2.27).
     /// The ASP.NET SPA mapper runs first of all: a <c>ClientApp/package.json</c> MSBuild builds inside a
     /// web project must be claimed before the Node mapper or the fallback makes it a website of its own
     /// (fixture 10, which was two targets).
@@ -75,6 +77,7 @@ public static class WorkspaceMap
         new PythonWorkspaceMapper(),
         new GoWorkspaceMapper(),
         new CargoWorkspaceMapper(),
+        new JvmWorkspaceMapper(),
         new ManifestFallback(),
     ];
 

@@ -1013,6 +1013,7 @@ public class WorkspaceMapTests
                 typeof(DeployAI.Infrastructure.Detection.Python.PythonWorkspaceMapper),
                 typeof(DeployAI.Infrastructure.Detection.Go.GoWorkspaceMapper),
                 typeof(DeployAI.Infrastructure.Detection.Rust.CargoWorkspaceMapper),
+                typeof(DeployAI.Infrastructure.Detection.Java.JvmWorkspaceMapper),
                 typeof(ManifestFallback),
             ],
             WorkspaceMap.DefaultMappers.Select(m => m.GetType()));
@@ -1048,6 +1049,53 @@ public class WorkspaceMapTests
         Assert.Equal(["", "api"], result.Units.Select(u => u.AppRoot));
         Assert.All(result.Units, u => Assert.Equal(RepositoryPath.Root, u.WorkspaceRootPath));
         Assert.Equal([RepositoryPath.Root], result.Workspaces.Select(w => w.Path));
+    }
+
+    /// <summary>
+    /// Plan item 2.27. A Maven reactor builds its modules from the root: mapped by the fallback, each module
+    /// was a workspace of its own directory, where neither the reactor nor its sibling modules exist.
+    /// </summary>
+    [Fact]
+    public void AMavenAggregatorsModules_AreMembersOfOneWorkspaceAtTheRoot()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("pom.xml", "<project><artifactId>shop</artifactId><version>1.0</version><packaging>pom</packaging>"
+                             + "<modules><module>api</module><module>libs/core</module></modules></project>")
+            .File("api/pom.xml", "<project><artifactId>shop-api</artifactId></project>")
+            .File("libs/core/pom.xml", "<project><artifactId>shop-core</artifactId></project>")
+            .Build();
+
+        var result = WorkspaceMap.Build(snapshot);
+
+        Assert.Equal(["", "api", "libs/core"], result.Units.Select(u => u.AppRoot));
+        Assert.Equal(["shop", "shop-api", "shop-core"], result.Units.Select(u => u.Name));
+        Assert.All(result.Units, u => Assert.Equal(RepositoryPath.Root, u.WorkspaceRootPath));
+        Assert.All(result.Units, u => Assert.Equal(Ecosystem.Java, u.Ecosystem));
+        var workspace = Assert.Single(result.Workspaces);
+        Assert.Equal(RepositoryPath.Root, workspace.Path);
+        Assert.Equal(["api", "libs/core"], workspace.MemberGlobs);
+        Assert.Empty(result.InconclusiveReasons);
+    }
+
+    [Fact]
+    public void AGradleSettingsIncludes_AreMembersOfOneWorkspaceAtTheRoot()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("settings.gradle.kts", "rootProject.name = \"shop\"\ninclude(\":services:web\", \"core\")\n")
+            .File("build.gradle.kts", "plugins { java }\n")
+            .File("services/web/build.gradle.kts", "plugins { id(\"org.springframework.boot\") }\n")
+            .File("core/build.gradle", "plugins { id 'java-library' }\n")
+            .Build();
+
+        var result = WorkspaceMap.Build(snapshot);
+
+        Assert.Equal(["", "core", "services/web"], result.Units.Select(u => u.AppRoot));
+        Assert.Equal(["build.gradle.kts", "core/build.gradle", "services/web/build.gradle.kts"], result.Units.Select(u => u.ManifestPath));
+        Assert.All(result.Units, u => Assert.Equal(RepositoryPath.Root, u.WorkspaceRootPath));
+        var workspace = Assert.Single(result.Workspaces);
+        Assert.Equal("settings.gradle.kts", workspace.ManifestPath);
+        Assert.Equal(PackageManagerNames.Gradle, workspace.Manager.Value);
+        Assert.Empty(result.InconclusiveReasons);
     }
 
     [Fact]

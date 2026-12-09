@@ -1,5 +1,8 @@
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection;
+using DeployAI.Infrastructure.Detection.Java;
 using DeployAI.Providers.Coolify;
 using DeployAI.Tests.Detection.Corpus;
 
@@ -10,8 +13,8 @@ namespace DeployAI.Tests.Detection;
 /// <c>build.gradle</c> were files the snapshot never read and the workspace map never mapped, so a Spring
 /// Boot repository planned nothing at all — not even "DeployAt cannot detect Java".
 ///
-/// A single-module Spring Boot app builds on Nixpacks' Java provider. A multi-module build is not deployed
-/// wrong: its parent says what it is, and a module under it stays undecided with the reason.
+/// A single-module Spring Boot app builds on Nixpacks' Java provider. A module of a multi-module build
+/// (plan item 2.27) builds from the root, where the reactor or the settings' project graph is.
 /// </summary>
 public class JavaDetectionTests
 {
@@ -20,7 +23,7 @@ public class JavaDetectionTests
     private const string WebStarter =
         "<dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency>";
 
-    private const string ModuleReason = "DeployAt cannot build one module of a multi-module JVM build yet";
+    private const string ModuleReason = "DeployAt cannot build one module of a multi-module JVM build yet"; // 2.13's answer, gone since 2.27
 
     private static DetectionResult Detect(SnapshotFixture fixture) => Pipeline.Detect(fixture.Build(), []);
 
@@ -231,48 +234,366 @@ public class JavaDetectionTests
         Assert.Contains("server", question.Candidates);
     }
 
-    // ---- Multi-module builds ----------------------------------------------------------------------
+    // ---- Multi-module builds (plan item 2.27) ------------------------------------------------------
 
-    [Fact]
-    public void AMavenAggregator_IsTheParentBuild_AndItsModuleIsUndecided_NeverDeployedWrong()
+    private const string RootPom = """
+        <project>
+          <parent>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-parent</artifactId>
+            <version>3.3.0</version>
+            <relativePath/>
+          </parent>
+          <groupId>com.example</groupId>
+          <artifactId>shop-parent</artifactId>
+          <version>1.2.0</version>
+          <packaging>pom</packaging>
+          <properties><java.version>21</java.version></properties>
+          <modules><module>api</module><module>core</module></modules>
+        </project>
+        """;
+
+    private static string ApiPom(string version = "") => $"""
+        <project>
+          <parent><groupId>com.example</groupId><artifactId>shop-parent</artifactId><version>1.2.0</version></parent>
+          <artifactId>shop-api</artifactId>
+          {version}
+          <dependencies>{WebStarter}<dependency><groupId>com.example</groupId><artifactId>shop-core</artifactId></dependency></dependencies>
+          <build><plugins><plugin><groupId>org.springframework.boot</groupId><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>
+        </project>
+        """;
+
+    private const string CorePom = """
+        <project>
+          <parent><groupId>com.example</groupId><artifactId>shop-parent</artifactId><version>1.2.0</version></parent>
+          <artifactId>shop-core</artifactId>
+        </project>
+        """;
+
+    private static SnapshotFixture MavenMultiModule(string rootPom = RootPom, string? apiPom = null, bool wrapper = true, string corePom = CorePom)
     {
-        var result = Detect(SnapshotFixture.Repo("o/r")
-            .File("pom.xml", """
-                <project>
-                  <groupId>com.example</groupId>
-                  <artifactId>shop-parent</artifactId>
-                  <packaging>pom</packaging>
-                  <modules><module>api</module><module>core</module></modules>
-                </project>
-                """)
-            .File("api/pom.xml", $"""
-                <project>
-                  <parent><groupId>com.example</groupId><artifactId>shop-parent</artifactId></parent>
-                  <artifactId>shop-api</artifactId>
-                  <dependencies>{WebStarter}</dependencies>
-                  <build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build>
-                </project>
-                """));
+        var fixture = SnapshotFixture.Repo("o/r")
+            .File("pom.xml", rootPom)
+            .File("api/pom.xml", apiPom ?? ApiPom())
+            .File("core/pom.xml", corePom)
+            .Path("api/src/main/java/com/example/shop/ShopApplication.java")
+            .Path("core/src/main/java/com/example/shop/core/Cart.java");
+        return wrapper ? fixture.Path("mvnw").Path(".mvn/wrapper/maven-wrapper.properties") : fixture;
+    }
 
-        Assert.Empty(result.Deployables);
-        var parent = Assert.Single(result.Units, u => u.AppRoot == "");
-        Assert.Equal(UnitKind.Tooling, parent.Kind);
-        Assert.Equal("the parent build of a multi-module project", parent.NotDeployedReason);
-        Assert.True(result.IsInconclusive);
-        Assert.Contains(result.InconclusiveReasons, r => r.Contains(ModuleReason, StringComparison.Ordinal) && r.Contains("api", StringComparison.Ordinal));
+    /// <summary>
+    /// Red before 2.27: the aggregator yielded no deployable at all, its web module undecided with "cannot
+    /// build one module of a multi-module JVM build yet". A module builds from the root, where the reactor is.
+    /// </summary>
+    [Fact]
+    public void AMavenAggregator_DeploysItsWebModule_BuiltFromTheRoot_WithASettledBuildAndStart()
+    {
+        var result = Detect(MavenMultiModule());
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal("api", app.AppRoot);
+        Assert.Equal("api/pom.xml", app.ManifestPath);
+        Assert.Equal(UnitRole.Server, app.Role);
+        AssertValue(app.Framework, "spring-boot", DetectionStatus.Detected);
+        AssertValue(app.Build.Builder, Builder.Nixpacks, DetectionStatus.Detected);
+        AssertValue(app.Build.BuildContext, "", DetectionStatus.Detected);
+        AssertValue(app.Build.WorkingDirectory, "", DetectionStatus.Detected);
+        AssertValue(app.Build.BuildCommand, "./mvnw -pl api -am -DskipTests package", DetectionStatus.Detected);
+        AssertValue(app.Run.StartCommand, "java -jar api/target/shop-api-1.2.0.jar", DetectionStatus.Detected);
+        Assert.True(CoolifyCommandRules.IsAccepted(app.Run.StartCommand.Value!));
+        AssertValue(app.Run.Port, 8080, DetectionStatus.Defaulted);
+        // The module pins no Java version; the root pom it builds with does.
+        AssertValue(app.RuntimeVersion, "21", DetectionStatus.Detected);
+
+        Assert.Equal(UnitKind.Tooling, Assert.Single(result.Units, u => u.AppRoot == "").Kind);
+        Assert.Equal(UnitKind.Library, Assert.Single(result.Units, u => u.AppRoot == "core").Kind);
+        Assert.All(result.Units, u => Assert.Equal("", u.WorkspaceRootPath));
+        Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains(ModuleReason, StringComparison.Ordinal));
+        AssertSettled(result);
     }
 
     [Fact]
-    public void AGradleSubproject_ListedByTheRootSettings_IsUndecided()
+    public void AMavenModule_WithoutAWrapper_BuildsWithMvn()
+    {
+        var app = Assert.Single(Detect(MavenMultiModule(wrapper: false)).Deployables);
+
+        AssertValue(app.Build.BuildCommand, "mvn -pl api -am -DskipTests package", DetectionStatus.Detected);
+    }
+
+    /// <summary>
+    /// A shared module that only depends on a Spring starter has no Boot plugin, so its jar has no main class:
+    /// a "worker" started from it would crash-loop. It is a library.
+    /// </summary>
+    [Fact]
+    public void ASpringStarterModule_WithoutTheBootPlugin_IsALibrary_NotAWorker()
     {
         var result = Detect(SnapshotFixture.Repo("o/r")
-            .File("settings.gradle", "rootProject.name = 'shop'\ninclude 'api', ':core'\n")
-            .File("build.gradle", "plugins { id 'java' }\n")
-            .File("api/build.gradle", "plugins {\n  id 'org.springframework.boot' version '3.3.0'\n}\ndependencies { implementation 'org.springframework.boot:spring-boot-starter-web' }\n"));
+            .File("pom.xml", RootPom)
+            .File("api/pom.xml", ApiPom())
+            .File("core/pom.xml", CorePom.Replace("</project>",
+                "<dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-data-jpa</artifactId></dependency></dependencies></project>",
+                StringComparison.Ordinal)));
+
+        Assert.Equal("api", Assert.Single(result.Deployables).AppRoot);
+        var core = Assert.Single(result.Units, u => u.AppRoot == "core");
+        Assert.Equal(UnitKind.Library, core.Kind);
+        Assert.Contains("spring-boot-maven-plugin", core.NotDeployedReason);
+    }
+
+    [Fact]
+    public void AModulesOwnVersion_NamesTheJar_OverTheParents()
+    {
+        var app = Assert.Single(Detect(MavenMultiModule(apiPom: ApiPom("<version>2.0.1</version>"))).Deployables);
+
+        AssertValue(app.Run.StartCommand, "java -jar api/target/shop-api-2.0.1.jar", DetectionStatus.Detected);
+    }
+
+    [Fact]
+    public void ARevisionPropertyVersion_LeavesTheStartInconclusive_AndSaysWhy()
+    {
+        var result = Detect(MavenMultiModule(
+            rootPom: RootPom.Replace("1.2.0", "${revision}", StringComparison.Ordinal),
+            apiPom: ApiPom().Replace("1.2.0", "${revision}", StringComparison.Ordinal)));
+
+        var app = Assert.Single(result.Deployables);
+        AssertValue(app.Build.BuildCommand, "./mvnw -pl api -am -DskipTests package", DetectionStatus.Detected);
+        Assert.Equal(DetectionStatus.Inconclusive, app.Run.StartCommand.Status);
+        Assert.Null(app.Run.StartCommand.Value);
+        Assert.Contains("${revision}", app.Run.StartCommand.Reason);
+    }
+
+    [Fact]
+    public void AJarNameCoolifyWouldRefuse_LeavesTheStartInconclusive()
+    {
+        var app = Assert.Single(Detect(MavenMultiModule(apiPom: ApiPom("<version>1.0 (beta)</version>"))).Deployables);
+
+        Assert.Equal(DetectionStatus.Inconclusive, app.Run.StartCommand.Status);
+        Assert.Contains("Coolify", app.Run.StartCommand.Reason);
+    }
+
+    [Fact]
+    public void AModuleListedButMissing_IsNamed_AndNoModuleDeploys()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("pom.xml", RootPom)
+            .File("api/pom.xml", ApiPom())
+            .Path("mvnw"));
+
+        // Maven refuses to build any module of a reactor that lists one it cannot find.
+        Assert.Empty(result.Deployables);
+        Assert.True(result.IsInconclusive);
+        Assert.Contains(result.InconclusiveReasons, r => r.Contains("'core'", StringComparison.Ordinal) && r.Contains("pom.xml", StringComparison.Ordinal));
+        Assert.Single(result.Units, u => u.AppRoot == "api");
+    }
+
+    [Fact]
+    public void AnUnreadModulePom_IsUndecided_WithTheReason()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("pom.xml", RootPom)
+            .Path("api/pom.xml")
+            .Unreadable("api/pom.xml", UnreadableReason.ReadFailed)
+            .File("core/pom.xml", CorePom));
 
         Assert.Empty(result.Deployables);
+        Assert.True(result.IsInconclusive);
+        Assert.Contains(result.InconclusiveReasons, r => r.Contains("api/pom.xml", StringComparison.Ordinal));
+        var api = Assert.Single(result.Units, u => u.AppRoot == "api");
+        Assert.Equal(Ecosystem.Java, api.Ecosystem);
+        Assert.Equal("", api.WorkspaceRootPath);
+        Assert.False(api.ManifestReadable);
+        Assert.Null(api.NotDeployedReason);
+    }
+
+    /// <summary>
+    /// Review of 2.27: a module that leaves the aggregator's directory was a member built "from the root"
+    /// it is not under — a Detected <c>mvn -pl api</c> run in 'parent', where there is no 'api', failing the
+    /// first deploy of a scan that called itself settled.
+    /// </summary>
+    [Fact]
+    public void AModuleOutsideTheAggregatorsDirectory_IsNotBuiltFromIt_AndSaysWhy()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("parent/pom.xml", RootPom.Replace("<module>api</module><module>core</module>", "<module>../api</module>", StringComparison.Ordinal))
+            .File("api/pom.xml", ApiPom().Replace("</parent>", "<relativePath>../parent/pom.xml</relativePath></parent>", StringComparison.Ordinal))
+            .Path("parent/mvnw"));
+
+        Assert.Empty(result.Deployables);
+        Assert.True(result.IsInconclusive);
+        Assert.Contains(result.InconclusiveReasons, r => r.Contains("'../api'", StringComparison.Ordinal) && r.Contains("outside 'parent'", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.Units, u => u.AppRoot == "api" && u.WorkspaceRootPath == "parent");
+    }
+
+    /// <summary>
+    /// Review of 2.27: a web module that gets its web starter through a sibling module it depends on was a
+    /// Worker — Detected build and start, no port, no health — though it serves HTTP.
+    /// </summary>
+    [Fact]
+    public void AWebStarterFromASiblingModule_MakesTheModuleAServer()
+    {
+        var result = Detect(MavenMultiModule(
+            apiPom: ApiPom().Replace(WebStarter, "", StringComparison.Ordinal),
+            rootPom: RootPom.Replace("<module>core</module>", "<module>core</module><module>web-common</module>", StringComparison.Ordinal),
+            corePom: CorePom.Replace("</project>",
+                "<dependencies><dependency><groupId>com.example</groupId><artifactId>shop-web-common</artifactId></dependency></dependencies></project>",
+                StringComparison.Ordinal))
+            .File("web-common/pom.xml", """
+                <project>
+                  <parent><groupId>com.example</groupId><artifactId>shop-parent</artifactId><version>1.2.0</version></parent>
+                  <artifactId>shop-web-common</artifactId>
+                  <dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies>
+                </project>
+                """));
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal("api", app.AppRoot);
+        Assert.Equal(UnitRole.Server, app.Role);
+        AssertValue(app.Run.Port, 8080, DetectionStatus.Defaulted);
+        Assert.Contains(app.Framework.Evidence!, e => e.Path == "web-common/pom.xml");
+    }
+
+    [Fact]
+    public void AnUnreadSiblingModule_LeavesTheRoleUndecided_NotAWorker()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("pom.xml", RootPom)
+            .File("api/pom.xml", ApiPom().Replace(WebStarter, "", StringComparison.Ordinal))
+            .Path("core/pom.xml")
+            .Unreadable("core/pom.xml", UnreadableReason.ReadFailed)
+            .Path("mvnw"));
+
+        Assert.Empty(result.Deployables);
+        var api = Assert.Single(result.Units, u => u.AppRoot == "api");
+        Assert.Null(api.NotDeployedReason);
+        Assert.Contains(result.InconclusiveReasons, r => r.Contains("core/pom.xml", StringComparison.Ordinal));
+    }
+
+    private const string GradleWebModule =
+        "plugins {\n  id 'org.springframework.boot'\n  id 'java'\n}\ndependencies { implementation 'org.springframework.boot:spring-boot-starter-web' }\n";
+
+    private static SnapshotFixture GradleMultiProject(
+        bool wrapper = true, string rootBuild = "allprojects {\n  group = 'com.example'\n  version = '0.3.1'\n}\n",
+        string webBuild = GradleWebModule, string coreBuild = "plugins { id 'java-library' }\n", string includes = "'services:web', ':core'")
+    {
+        var fixture = SnapshotFixture.Repo("o/r")
+            .File("settings.gradle", $"rootProject.name = 'shop'\ninclude {includes}\n")
+            .File("build.gradle", rootBuild)
+            .File("services/web/build.gradle", webBuild)
+            .File("core/build.gradle", coreBuild);
+        return wrapper ? fixture.Path("gradlew").Path("gradle/wrapper/gradle-wrapper.properties") : fixture;
+    }
+
+    [Theory]
+    [InlineData(true, "./gradlew :services:web:bootJar -x test")]
+    [InlineData(false, "gradle :services:web:bootJar -x test")]
+    public void AGradleSubproject_InANestedPath_IsAServerBuiltFromTheRoot(bool wrapper, string build)
+    {
+        var result = Detect(GradleMultiProject(wrapper));
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal("services/web", app.AppRoot);
+        Assert.Equal(UnitRole.Server, app.Role);
+        AssertValue(app.Build.Builder, Builder.Nixpacks, DetectionStatus.Detected);
+        AssertValue(app.Build.BuildContext, "", DetectionStatus.Detected);
+        AssertValue(app.Build.WorkingDirectory, "", DetectionStatus.Detected);
+        AssertValue(app.Build.BuildCommand, build, DetectionStatus.Detected);
+        AssertValue(app.Run.StartCommand, "java -jar services/web/build/libs/web-0.3.1.jar", DetectionStatus.Detected);
+        Assert.True(CoolifyCommandRules.IsAccepted(app.Run.StartCommand.Value!));
         Assert.Equal(UnitKind.Tooling, Assert.Single(result.Units, u => u.AppRoot == "").Kind);
-        Assert.Contains(result.InconclusiveReasons, r => r.Contains(ModuleReason, StringComparison.Ordinal));
+        Assert.Equal(UnitKind.Library, Assert.Single(result.Units, u => u.AppRoot == "core").Kind);
+        AssertSettled(result);
+    }
+
+    [Fact]
+    public void AGradleSubproject_WithNoLiteralVersion_HasAnInconclusiveStart_NeverAGlob()
+    {
+        var app = Assert.Single(Detect(GradleMultiProject(rootBuild: "allprojects { group = 'com.example' }\n")).Deployables);
+
+        // build/libs/*.jar would also match Gradle's -plain.jar, which has no main class.
+        Assert.Equal(DetectionStatus.Inconclusive, app.Run.StartCommand.Status);
+        Assert.Contains("version", app.Run.StartCommand.Reason);
+        AssertValue(app.Build.BuildCommand, "./gradlew :services:web:bootJar -x test", DetectionStatus.Detected);
+    }
+
+    /// <summary>
+    /// Review of 2.27: Boot applied from the root's <c>subprojects { }</c> made the web subproject a Library
+    /// "with no Spring Boot plugin". Maven already honoured a root-applied plugin; Gradle now does too.
+    /// </summary>
+    [Fact]
+    public void BootAppliedFromTheRootBuild_MakesAWebSubprojectAServer()
+    {
+        var result = Detect(GradleMultiProject(
+            rootBuild: "subprojects {\n  apply plugin: 'org.springframework.boot'\n  version = '0.3.1'\n}\n",
+            webBuild: "dependencies { implementation 'org.springframework.boot:spring-boot-starter-web' }\n"));
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal("services/web", app.AppRoot);
+        Assert.Equal(UnitRole.Server, app.Role);
+        AssertValue(app.Run.StartCommand, "java -jar services/web/build/libs/web-0.3.1.jar", DetectionStatus.Detected);
+        Assert.Contains(app.Framework.Evidence!, e => e.Path == "build.gradle");
+
+        // Boot on every subproject reaches the shared library too; with no web starter, whether it is an app
+        // or a library is a question, not a confident "no Spring Boot".
+        var core = Assert.Single(result.Units, u => u.AppRoot == "core");
+        Assert.Null(core.NotDeployedReason);
+        Assert.Contains(result.InconclusiveReasons, r => r.Contains("'core'", StringComparison.Ordinal) && r.Contains("root build", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AWebStarterFromASiblingSubproject_MakesTheSubprojectAServer()
+    {
+        var result = Detect(GradleMultiProject(
+                includes: "'services:web', ':core', ':web-common'",
+                webBuild: "plugins { id 'org.springframework.boot' }\ndependencies { implementation project(':core') }\n",
+                coreBuild: "plugins { id 'java-library' }\ndependencies { api project(\":web-common\") }\n")
+            .File("web-common/build.gradle", "plugins { id 'java-library' }\ndependencies { api 'org.springframework.boot:spring-boot-starter-web' }\n"));
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal(UnitRole.Server, app.Role);
+        Assert.Contains(app.Framework.Evidence!, e => e.Path == "web-common/build.gradle");
+    }
+
+    /// <summary>
+    /// Infrastructure cannot reference the Coolify provider, so the detector keeps its own copy of the rule
+    /// Coolify's API applies to a command. It may be stricter, never looser: a command it calls sendable
+    /// that Coolify refuses is a 422 in the middle of a deploy.
+    /// </summary>
+    [Theory]
+    [InlineData("java -jar api/target/shop-api-1.2.0.jar")]
+    [InlineData("./mvnw -pl services/web -am -DskipTests package")]
+    [InlineData("./gradlew :a:b:bootJar -x test")]
+    [InlineData("java -jar api/target/shop-api-1.0 (beta).jar")]
+    [InlineData("java -Dserver.port=$PORT -jar app.jar")]
+    [InlineData("java -jar a.jar; rm -rf /")]
+    [InlineData("java -jar `x`.jar")]
+    [InlineData("java -jar a.jar | tee log")]
+    [InlineData("java -jar 'a b'.jar")]
+    [InlineData("java -jar \"a\".jar")]
+    [InlineData("java -jar a.jar && echo ok")]
+    [InlineData("java -jar a<b.jar")]
+    public void TheDetectorsCommandRule_IsNeverLooserThanCoolifys(string command)
+    {
+        if (JavaUnitDetector.IsCoolifyAccepted(command))
+            Assert.True(CoolifyCommandRules.IsAccepted(command), $"the detector would send '{command}', which Coolify refuses");
+    }
+
+    /// <summary>
+    /// What reaches Coolify: base_directory '/' — the module's own folder has no reactor to build in — with
+    /// the module build and its jar. A Defaulted builder would have sent nothing at all.
+    /// </summary>
+    [Fact]
+    public void TheConfigSync_ForAMavenModule_SendsTheRoot_TheModuleBuild_AndItsJar()
+    {
+        var result = Detect(MavenMultiModule());
+        var unit = Assert.Single(result.Deployables);
+
+        var build = CoolifyUnitBuild.From(unit, new DeployTargetConfig { Role = "server", RootDirectory = "api" }, out var why, result.CommitSha);
+
+        Assert.True(build is not null, why);
+        Assert.Equal("nixpacks", build!.BuildPack);
+        Assert.Equal("/", build.BaseDirectory);
+        Assert.Equal("./mvnw -pl api -am -DskipTests package", build.BuildCommand);
+        Assert.Equal("java -jar api/target/shop-api-1.2.0.jar", build.StartCommand);
     }
 
     [Fact]

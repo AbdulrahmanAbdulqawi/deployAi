@@ -35,8 +35,9 @@ public sealed record ResolvedBuildContext(DetectedValue<string> BuildContext, De
 /// <c>server</c> each their own).
 /// </para>
 /// <para>
-/// Python, Go and Rust: a member of a declared workspace (uv, <c>go.work</c>, Cargo) builds from the
-/// workspace root; anything else from its own directory, as a default.
+/// Python, Go, Rust and Java: a member of a declared workspace (uv, <c>go.work</c>, Cargo, a Maven
+/// aggregator or Gradle settings) builds from the workspace root; anything else from its own directory, as
+/// a default.
 /// </para>
 /// </remarks>
 public static class BuildContextResolver
@@ -77,12 +78,19 @@ public static class BuildContextResolver
                 return new ResolvedBuildContext(
                     DetectedValue<string>.Detected(workspace.Path, 0.9, evidence),
                     DetectedValue<string>.Detected(unit.AppRoot, 0.9, evidence));
-            case Ecosystem.Go or Ecosystem.Rust when MemberWorkspaceOf(unit, map) is { } workspace:
+            case Ecosystem.Go or Ecosystem.Rust or Ecosystem.Java when MemberWorkspaceOf(unit, map) is { } workspace:
                 // A go.work module or Cargo workspace member builds from the workspace root (plan item 1.40):
                 // go.work and Cargo.lock are there, and so are the sibling modules and crates it resolves
-                // imports to. Built from its own folder, neither exists and the build fails.
+                // imports to. Built from its own folder, neither exists and the build fails. A Maven or Gradle
+                // module likewise needs the reactor or the settings at the root (plan item 2.27).
+                var kind = unit.Ecosystem switch
+                {
+                    Ecosystem.Go => "go.work workspace",
+                    Ecosystem.Rust => "Cargo workspace",
+                    _ => "multi-module JVM build",
+                };
                 var memberEvidence = new Evidence(workspace.ManifestPath ?? workspace.Path,
-                    $"'{unit.AppRoot}' is a member of the {(unit.Ecosystem == Ecosystem.Go ? "go.work" : "Cargo")} workspace at {Label(workspace.Path)}, which builds its members together",
+                    $"'{unit.AppRoot}' is a member of the {kind} at {Label(workspace.Path)}, which builds its members together",
                     Detector, EvidenceTiers.ExplicitConfig);
                 var root = DetectedValue<string>.Detected(workspace.Path, 0.9, memberEvidence);
                 return new ResolvedBuildContext(root, root);
