@@ -152,8 +152,8 @@ public sealed class CoolifyManagementController : ControllerBase
         // alone. A repository whose own Dockerfile at apps/api/Dockerfile COPYs packages/shared was
         // created on the Nixpacks pack at /apps/api, which the wizard derived for want of a Dockerfile
         // path, so its first build failed before the sync could ever correct it. The detected unit is
-        // what every deploy builds from, so creation builds from it too, and the request is the
-        // fallback whenever detection cannot answer. A named Dockerfile or compose file is the user's
+        // what every deploy builds from, so creation builds from it too, and the request is what is
+        // created whenever detection cannot answer -- never a second guess at the project. A named Dockerfile or compose file is the user's
         // own choice and is left alone.
         if (!string.IsNullOrWhiteSpace(request.ComposeFileLocation))
         {
@@ -177,43 +177,11 @@ public sealed class CoolifyManagementController : ControllerBase
             }
         }
 
-        // Nixpacks can't build a .NET modular monolith (it runs `dotnet restore` where there is
-        // no project, and ships an SDK older than net10.0). For a .NET server with no Dockerfile
-        // yet, generate one and commit it, then create the app with the Dockerfile build pack.
-        // The fallback when the detected unit was not used: the configured folders, as before detection.
-        if (detection.UnitPath is null &&
-            string.Equals(request.Framework, "dotnet", StringComparison.OrdinalIgnoreCase) &&
-            string.IsNullOrWhiteSpace(request.DockerfilePath) &&
-            string.IsNullOrWhiteSpace(request.ComposeFileLocation))
-        {
-            var githubToken = await ResolveGitHubTokenAsync(cancellationToken);
-            var repoParts = request.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries);
-            if (githubToken is not null && repoParts.Length == 2)
-            {
-                var provisioned = await _serverDockerfileProvisioner.EnsureDockerfileAsync(
-                    githubToken,
-                    repoParts[0],
-                    repoParts[1],
-                    request.GitBranch,
-                    request.RootDirectory ?? string.Empty,
-                    request.ServiceDirectory,
-                    cancellationToken);
-                if (provisioned is not null)
-                {
-                    build = build with
-                    {
-                        DockerfilePath = provisioned.DockerfileLocation,
-                        RootDirectory = provisioned.BaseDirectory,
-                        // Let ResolveBuildPack pick Dockerfile from the path; don't force nixpacks.
-                        BuildPack = null,
-                        // Route Coolify's proxy at the port the generated Dockerfile EXPOSEs, or the
-                        // app 502s (framework is "docker" here, so port guessing can't help).
-                        ExposedPort = provisioned.ExposedPort.ToString(CultureInfo.InvariantCulture),
-                    };
-                }
-            }
-        }
-
+        // Nixpacks can't build a .NET modular monolith (it runs `dotnet restore` where there is no
+        // project, and ships an SDK older than net10.0), so a .NET unit gets a generated Dockerfile in
+        // BuildFromDetectionAsync. With no unit there is none: the configured folders used to be handed
+        // to a generator that guessed the project from them (plan item 1.41 retired that guess), so the
+        // app is created exactly as the request asks and the first deploy says why it built that way.
         var project = await _coolifyProvider.CreateProjectAsync(
             new ProviderCredentials(token),
             new CreateProviderProjectRequest(

@@ -480,13 +480,20 @@ public sealed class DeploymentJobRunner
                     // Read at the commit this deploy builds (DD-1). Branch HEAD can be ahead of it,
                     // and a Dockerfile generated from a newer package.json than the build checks out
                     // installs and starts something the commit does not have.
+                    string? websiteDeclined = null;
                     var websiteBuild = await _ssrWebsiteBuildProvisioner.EnsureAsync(
                         project,
                         deployTarget,
                         deployment.Branch,
                         cancellationToken,
-                        deployment.GitCommitSha);
+                        deployment.GitCommitSha,
+                        line => websiteDeclined = line);
                     DetachDeployTargetChanges();
+                    if (websiteDeclined is not null)
+                    {
+                        await LogAsync(target, deployment.Id, websiteDeclined, cancellationToken);
+                    }
+
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
                     dockerfileBuild = websiteBuild;
                     await LogDockerfileNoticeAsync(target, deployment.Id, websiteBuild, cancellationToken);
@@ -510,8 +517,9 @@ public sealed class DeploymentJobRunner
                 // was made. Regenerating here means a fix lands on the next deploy, the way the
                 // website path already worked.
                 //
-                // Safe to call for any server: the provisioner looks for a csproj and returns null
-                // when there is none, so a server that is not .NET is left alone.
+                // Safe to call for any server: only a bound .NET unit gets a Dockerfile, a server that is
+                // not .NET is left alone, and a target no unit is bound to keeps its current build
+                // settings with one line in the deploy log saying why (plan item 1.41).
                 try
                 {
                     var serverBuild = await EnsureServerDockerfileAsync(
@@ -1098,8 +1106,11 @@ public sealed class DeploymentJobRunner
     /// Built from the unit detection bound to this target at the deployment's pinned commit (plan
     /// item 1.16). The configured folders used to decide it: an API referencing
     /// <c>../../shared/Lib</c> was built from its own folder, which cannot see <c>shared/</c>, and
-    /// failed restore on every deploy (D7). They remain the fallback for when detection could not
-    /// decide -- said in the deploy log, because "could not look" must not pass for an answer.
+    /// failed restore on every deploy (D7). Until plan item 1.41 they were still the fallback whenever
+    /// detection could not decide, read through the layout resolver -- the same guess, arriving by a
+    /// second door. Now no unit means no Dockerfile: the target builds with its current settings, and
+    /// the deploy log says why in one line, because "could not look" must not pass for an answer.
+    /// Advisory either way; it never fails the deploy.
     /// </remarks>
     private async Task<ServerDockerfileResult?> EnsureServerDockerfileAsync(
         Data.Entities.Project project,
@@ -1116,56 +1127,46 @@ public sealed class DeploymentJobRunner
 
         // Read before detection runs: detection may store a new unit binding on the target.
         var config = DeployTargetConfig.Parse(serverTarget.ConfigJson);
+
+        var (detection, undecided) = await DetectServerUnitAsync(project, serverTarget, deployment, cancellationToken);
+        if (detection is not { Unit: { } unit, Snapshot: { } snapshot })
+        {
+            // Null for a server detection found is not .NET: nothing to generate and nothing to say. A
+            // server configured as another runtime (node, python...) would never get a generated
+            // Dockerfile either, so a detection that could not decide is no news for it.
+            if (undecided is not null && MightGetAGeneratedDockerfile(config.Framework))
+            {
+                await LogAsync(
+                    target,
+                    deployment.Id,
+                    $"No Dockerfile was generated: DeployAt could not tell which app this target is ({undecided}). "
+                    + KeepsItsCurrentSettings,
+                    cancellationToken);
+            }
+
+            return null;
+        }
+
         var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
         var githubToken = _encryption.Decrypt(user.GitHubTokenEncrypted);
 
-        var (detection, undecided) = await DetectServerUnitAsync(project, serverTarget, deployment, cancellationToken);
+        await LogAsync(target, deployment.Id, DescribeBoundBuild(unit), cancellationToken);
+        string? declined = null;
+        var result = await _serverDockerfileProvisioner.EnsureDockerfileForUnitAsync(
+            githubToken, parts[0], parts[1], deployment.Branch, unit, snapshot, cancellationToken,
+            reason => declined = reason);
 
-        ServerDockerfileResult? result = null;
-        var bound = false;
-        if (detection is { Unit: { } unit, Snapshot: { } snapshot })
+        // A bound path that declines must not leave the user's log at "Building X from Y" with nothing
+        // after it. It no longer falls back to the configured folders either (plan item 1.41).
+        if (result is null)
         {
-            await LogAsync(target, deployment.Id, DescribeBoundBuild(unit), cancellationToken);
-            string? declined = null;
-            result = await _serverDockerfileProvisioner.EnsureDockerfileForUnitAsync(
-                githubToken, parts[0], parts[1], deployment.Branch, unit, snapshot, cancellationToken,
-                reason => declined = reason);
-            bound = result is not null;
-
-            // A bound path that declines must not leave the user's log at "Building X from Y" with
-            // nothing after it, and must not leave the build where it was either: the configured
-            // folders are what every deploy used before detection, so they are the fallback here too.
-            if (!bound)
-            {
-                await LogAsync(
-                    target,
-                    deployment.Id,
-                    $"DeployAt could not build {unit.ManifestPath} from the detected project ({declined ?? "no reason was given"}); "
-                    + "using the configured folders.",
-                    cancellationToken);
-            }
-        }
-
-        if (!bound)
-        {
-            if (undecided is not null)
-            {
-                await LogAsync(
-                    target,
-                    deployment.Id,
-                    $"Detection could not decide this server's project ({undecided}); using the configured folders.",
-                    cancellationToken);
-            }
-
-            result = await _serverDockerfileProvisioner.EnsureDockerfileAsync(
-                githubToken,
-                parts[0],
-                parts[1],
-                deployment.Branch,
-                config.RootDirectory ?? string.Empty,
-                config.ServiceDirectory,
-                cancellationToken,
-                deployment.GitCommitSha);
+            await LogAsync(
+                target,
+                deployment.Id,
+                $"No Dockerfile was generated: DeployAt could not build {unit.ManifestPath} from the detected project "
+                + $"({declined ?? "no reason was given"}). " + KeepsItsCurrentSettings,
+                cancellationToken);
+            return null;
         }
 
         // A context that moved leaves DeployAt's Dockerfile at the old one in the repository: nothing
@@ -1292,10 +1293,23 @@ public sealed class DeploymentJobRunner
         }
     }
 
+    /// <summary>The deploy-log ending of every "No Dockerfile was generated" line: advisory, never a failure.</summary>
+    private const string KeepsItsCurrentSettings = "The app builds with its current settings.";
+
+    /// <summary>
+    /// Whether a server configured with <paramref name="framework"/> could have had a .NET Dockerfile
+    /// generated: unknown, .NET, or a Docker build (which the scan records for a .NET API whose own
+    /// Dockerfile it found).
+    /// </summary>
+    private static bool MightGetAGeneratedDockerfile(string? framework) =>
+        string.IsNullOrWhiteSpace(framework)
+        || string.Equals(framework, "dotnet", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(framework, "docker", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>
     /// The unit detection bound to this server at the deployment's pinned commit, when it is .NET and
     /// its build context is settled; otherwise why not, or null when there is nothing to say (a
-    /// server that is not .NET keeps the legacy path, which leaves it alone, without a warning).
+    /// server that is not .NET is left alone, without a line).
     /// </summary>
     private async Task<(TargetDetection? Detection, string? Undecided)> DetectServerUnitAsync(
         Data.Entities.Project project,
@@ -1313,7 +1327,7 @@ public sealed class DeploymentJobRunner
         {
             // Advisory like the rest of this step: a detection that fails costs the bound path, not
             // the deploy.
-            _logger.LogWarning(ex, "Detection failed for server target {TargetId}; using the configured folders.", serverTarget.Id);
+            _logger.LogWarning(ex, "Detection failed for server target {TargetId}; no Dockerfile is generated.", serverTarget.Id);
             return (null, $"detection failed: {ex.Message}");
         }
 
@@ -2070,16 +2084,17 @@ public sealed class DeploymentJobRunner
     /// <summary>
     /// Where Railway builds a Docker target from: the unit detection bound to it at the deployment's
     /// pinned commit when that unit settles its Dockerfile and build context (plan item 1.29), else
-    /// the heuristic over the Dockerfile's COPY lines, read at that same commit.
+    /// exactly what the target stores.
     /// </summary>
     /// <remarks>
     /// D12: <c>apps/api/Dockerfile</c> with <c>COPY apps/api/package.json ./</c> was given the build
-    /// context <c>apps/api</c> by the heuristic -- a context in which <c>apps/api/package.json</c> does
-    /// not exist -- and the Railway build failed on it, while detection had already worked out that
-    /// the context is the repository root. The heuristic also read the Dockerfile at the branch, so a
-    /// deploy pinned to an older commit was configured from whatever the branch held now (DD-1).
-    /// Per deploy and never written to ConfigJson (DD-7). Advisory: a detection that fails falls back
-    /// to the heuristic rather than failing the deploy.
+    /// context <c>apps/api</c> by a heuristic over the Dockerfile's COPY lines -- a context in which
+    /// <c>apps/api/package.json</c> does not exist -- and the Railway build failed on it, while
+    /// detection had already worked out that the context is the repository root. Plan item 1.29 put
+    /// detection first; the heuristic stayed as the fallback until plan item 1.41, so D12's wrong answer
+    /// came back whenever detection could not settle the build. Now the configured paths are kept as
+    /// they are, and the deploy log says which and why. Per deploy and never written to ConfigJson
+    /// (DD-7). Advisory: a detection that fails leaves the stored build, not a failed deploy.
     /// </remarks>
     private async Task ApplyResolvedDockerBuildEnvironmentAsync(
         Project project,
@@ -2138,49 +2153,24 @@ public sealed class DeploymentJobRunner
         }
 
         _logger.LogInformation(
-            "Railway Docker target {TargetId} resolves its build from the Dockerfile, not detection: {Why}",
+            "Railway Docker target {TargetId} builds from its configured paths, not detection: {Why}",
             deployTarget.Id,
             why);
 
-        var serviceDirectory = config.ServiceDirectory?.Trim().Trim('/')
-            ?? config.RootDirectory?.Trim().Trim('/')
-            ?? string.Empty;
-
-        var dockerfilePathInRepo = config.DockerfilePath?.Trim().Trim('/');
-        if (string.IsNullOrWhiteSpace(dockerfilePathInRepo))
-        {
-            dockerfilePathInRepo = string.IsNullOrEmpty(serviceDirectory)
-                ? "Dockerfile"
-                : $"{serviceDirectory}/Dockerfile";
-        }
-
-        var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 2)
-        {
-            return;
-        }
-
-        var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
-        var token = _encryption.Decrypt(user.GitHubTokenEncrypted);
-        var dockerfileContent = await _gitHubService.GetFileContentAsync(
-            token,
-            parts[0],
-            parts[1],
-            dockerfilePathInRepo,
-            buildRef,
+        // Nothing is read and nothing is re-guessed: the environment already carries the stored
+        // rootDirectory, serviceDirectory and dockerfilePath (ToEnvironmentEntries), and the provider
+        // resolves them the way it always has.
+        var configuredContext = config.RootDirectory?.Trim().Trim('/') is { Length: > 0 } root && root != "."
+            ? root
+            : string.Empty;
+        var configuredDockerfile = config.DockerfilePath?.Trim().Trim('/') is { Length: > 0 } configured
+            ? configured
+            : InDirectory(config.ServiceDirectory?.Trim().Trim('/') ?? configuredContext, "Dockerfile");
+        await LogAsync(
+            target,
+            deployment.Id,
+            $"Building from the configured Dockerfile {configuredDockerfile} with context {DisplayDirectory(configuredContext)}; "
+            + $"detection could not settle the build ({why}).",
             cancellationToken);
-
-        if (string.IsNullOrWhiteSpace(dockerfileContent))
-        {
-            return;
-        }
-
-        foreach (var entry in DockerBuildEnvironmentResolver.Resolve(
-                     dockerfileContent,
-                     serviceDirectory,
-                     config.DockerfilePath))
-        {
-            environment[entry.Key] = entry.Value;
-        }
     }
 }

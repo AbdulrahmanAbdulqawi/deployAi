@@ -99,10 +99,11 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         await using var harness = await Harness.CreateAsync(
             coolify,
             """{"role":"server","rootDirectory":"api","framework":"dotnet","serviceDirectory":"api"}""");
+        BindADotnetUnitAtApi(harness);
         harness.Dockerfiles
-            .Setup(p => p.EnsureDockerfileAsync(
+            .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -128,10 +129,11 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         await using var harness = await Harness.CreateAsync(
             coolify,
             """{"role":"server","rootDirectory":"api","framework":"dotnet","dockerfilePath":"docker/api.Dockerfile"}""");
+        BindADotnetUnitAtApi(harness);
         harness.Dockerfiles
-            .Setup(p => p.EnsureDockerfileAsync(
+            .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -166,10 +168,11 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         // that commit, and the port must come from api/Dockerfile as that commit holds it.
         var coolify = new FakeCoolify(deploymentStatus: "finished");
         await using var harness = await Harness.CreateAsync(coolify, ScanChoseApiDockerfile);
+        BindADotnetUnitAtApi(harness);
         harness.Dockerfiles
-            .Setup(p => p.EnsureDockerfileAsync(
+            .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "", "/Dockerfile", 8080, DockerfileProvisionOutcome.Created, CommitSha: "def456"));
         SetUpRepositoryFile(harness, "api/Dockerfile", "def456", "FROM mcr.microsoft.com/dotnet/aspnet:8.0\nEXPOSE 5000\n");
@@ -200,10 +203,11 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         // and names api/Dockerfile as the reason. The scan's file has no EXPOSE; the port stays put.
         var coolify = new FakeCoolify(deploymentStatus: "finished");
         await using var harness = await Harness.CreateAsync(coolify, ScanChoseApiDockerfile);
+        BindADotnetUnitAtApi(harness);
         harness.Dockerfiles
-            .Setup(p => p.EnsureDockerfileAsync(
+            .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "", "/Dockerfile", 3000, DockerfileProvisionOutcome.UserOwned,
                 Notice: "Using your Dockerfile at Dockerfile; DeployAt did not change it.",
@@ -309,10 +313,11 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         await using var harness = await Harness.CreateAsync(
             coolify,
             """{"role":"server","rootDirectory":"api","framework":"dotnet","serviceDirectory":"api"}""");
+        BindADotnetUnitAtApi(harness);
         harness.Dockerfiles
-            .Setup(p => p.EnsureDockerfileAsync(
+            .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged, HealthCheckPath: "/api/v1/health"));
 
@@ -339,17 +344,20 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         await using var harness = await Harness.CreateAsync(
             coolify,
             """{"role":"server","rootDirectory":"api","framework":"dotnet","serviceDirectory":"api"}""");
+        BindADotnetUnitAtApi(harness);
         harness.Dockerfiles
-            .Setup(p => p.EnsureDockerfileAsync(
+            .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
-        harness.Dockerfiles.Verify(p => p.EnsureDockerfileAsync(
+        // The unit path reads the health endpoint at the snapshot's commit when it commits nothing.
+        harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "main",
-            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), "abc123"), Times.Once);
+            It.IsAny<DeployableUnit>(), It.Is<RepositorySnapshot>(s => s.CommitSha == "abc123"),
+            It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()), Times.Once);
     }
 
     [Fact]
@@ -361,10 +369,11 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         await using var harness = await Harness.CreateAsync(
             coolify,
             """{"role":"server","rootDirectory":"api","framework":"dotnet","serviceDirectory":"api","dockerfilePath":"/Dockerfile","buildContextDirectory":"/api"}""");
+        BindADotnetUnitAtApi(harness);
         harness.Dockerfiles
-            .Setup(p => p.EnsureDockerfileAsync(
+            .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
             .ThrowsAsync(new HttpRequestException("GitHub returned 502"));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -476,6 +485,23 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             "apps/api/package.json");
     }
 
+    /// <summary>A single .NET web project at <c>api/</c>, detected at the pinned commit and bound to the
+    /// server: only a bound .NET unit gets a generated Dockerfile (plan item 1.41).</summary>
+    internal static TargetDetection DotnetUnitAtApi()
+    {
+        var snapshot = DeployAI.Tests.Detection.SnapshotFixture.Repo("tester/demo")
+            .At("abc123")
+            .File("api/Api.csproj", DeployAI.Tests.Detection.DotnetWorkspaceMapperTests.Web())
+            .Build();
+        var result = new DeployAI.Infrastructure.Detection.DetectionPipeline().Detect(snapshot, []);
+        return new TargetDetection(snapshot, result, Assert.Single(result.Deployables, d => d.AppRoot == "api"), null, false);
+    }
+
+    private static void BindADotnetUnitAtApi(Harness harness) =>
+        harness.Detection
+            .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DotnetUnitAtApi());
+
     private static void BindUnit(Harness harness, DeployableUnit unit) =>
         harness.Detection
             .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -552,12 +578,12 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         await using var harness = await Harness.CreateAsync(
             coolify,
             """{"role":"server","rootDirectory":"api","framework":"dotnet","serviceDirectory":"api"}""");
+        BindADotnetUnitAtApi(harness);
         harness.Dockerfiles
-            .Setup(p => p.EnsureDockerfileAsync(
+            .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
-        BindUnit(harness, UserDockerfileUnit());
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
@@ -858,9 +884,10 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 provider,
                 tokens.Object,
                 encryption.Object,
-                // Its own not-read detection, so a test that binds the server to a detected unit
-                // leaves the website build on its configured folders.
-                NoDetection().Object,
+                // Its own detection, answering a website unit at the configured directory: a test that
+                // binds the server to a detected unit leaves the website where it is configured, and a
+                // website test reaches the generator (plan item 1.41 builds only a bound unit).
+                SsrWebsiteBuildProvisionerTests.FakeDetection.AtTheConfiguredDirectory(),
                 NullLogger<SsrWebsiteBuildProvisioner>.Instance);
 
             var hub = new Mock<IHubContext<DeploymentHub>> { DefaultValue = DefaultValue.Mock };

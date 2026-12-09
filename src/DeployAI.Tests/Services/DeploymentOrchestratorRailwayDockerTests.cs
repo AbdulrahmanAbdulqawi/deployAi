@@ -75,8 +75,12 @@ public class DeploymentOrchestratorRailwayDockerTests
             await harness.LogLinesAsync());
     }
 
+    // Plan item 1.41: with no settled unit the build is the one the target stores. The fallback used to
+    // re-read the Dockerfile and re-guess the context from its COPY lines -- D12's wrong answer, given
+    // again whenever detection could not answer.
+
     [Fact]
-    public async Task WithNoBoundUnitTheDockerfileIsReadAtThePinnedCommit_NotTheBranch()
+    public async Task WithNoBoundUnit_TheStoredPathsAreUsed_AndTheDockerfileIsNotRead()
     {
         await using var harness = await Harness.CreateAsync(D12TargetConfig);
         harness.GitHub
@@ -88,24 +92,42 @@ public class DeploymentOrchestratorRailwayDockerTests
 
         harness.GitHub.Verify(
             g => g.GetFileContentAsync(
-                It.IsAny<string>(), "tester", "demo", "apps/api/Dockerfile", PinnedSha, It.IsAny<CancellationToken>()),
-            Times.Once);
-        harness.GitHub.Verify(
-            g => g.GetFileContentAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "main", It.IsAny<CancellationToken>()),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "apps/api/Dockerfile", It.IsAny<string?>(), It.IsAny<CancellationToken>()),
             Times.Never);
 
-        // The legacy resolution, unchanged: its entries are what the provider is handed.
-        var expected = DockerBuildEnvironmentResolver.Resolve(D12Dockerfile, "apps/api");
         var environment = Assert.Single(harness.Environments);
-        foreach (var entry in expected)
-        {
-            Assert.Equal(entry.Value, environment[entry.Key]);
-        }
+        Assert.Equal("apps/api", environment["rootDirectory"]);
+        Assert.Equal("apps/api", environment["serviceDirectory"]);
+        Assert.False(environment.ContainsKey("dockerfilePath"));
+        Assert.False(environment.ContainsKey("dockerUsesRepositoryRoot"));
+
+        Assert.Contains(
+            "Building from the configured Dockerfile apps/api/Dockerfile with context apps/api; "
+            + "detection could not settle the build (the repository was not read in this test).",
+            await harness.LogLinesAsync());
     }
 
     [Fact]
-    public async Task ADetectionThatThrowsFallsBackToTheLegacyPathAndTheDeployGoesOn()
+    public async Task WithNoBoundUnit_AConfiguredDockerfilePathIsKeptAsStored()
+    {
+        await using var harness = await Harness.CreateAsync(
+            """{"role":"server","framework":"docker","rootDirectory":".","serviceDirectory":"apps/api","dockerfilePath":"docker/api.Dockerfile","dockerUsesRepositoryRoot":true}""");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var environment = Assert.Single(harness.Environments);
+        Assert.Equal(".", environment["rootDirectory"]);
+        Assert.Equal("docker/api.Dockerfile", environment["dockerfilePath"]);
+        Assert.Equal("true", environment["dockerUsesRepositoryRoot"]);
+        Assert.Equal("apps/api", environment["serviceDirectory"]);
+        harness.GitHub.Verify(
+            g => g.GetFileContentAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task ADetectionThatThrows_KeepsTheStoredPaths_AndTheDeployGoesOn()
     {
         await using var harness = await Harness.CreateAsync(D12TargetConfig);
         harness.Detection
@@ -119,10 +141,16 @@ public class DeploymentOrchestratorRailwayDockerTests
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
         var environment = Assert.Single(harness.Environments);
-        var expected = DockerBuildEnvironmentResolver.Resolve(D12Dockerfile, "apps/api");
-        Assert.Equal(expected["rootDirectory"], environment["rootDirectory"]);
-        Assert.Equal(expected["dockerfilePath"], environment["dockerfilePath"]);
+        Assert.Equal("apps/api", environment["rootDirectory"]);
+        Assert.False(environment.ContainsKey("dockerfilePath"));
         Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
+        Assert.Contains(await harness.LogLinesAsync(), line =>
+            line.StartsWith("Building from the configured Dockerfile apps/api/Dockerfile with context apps/api; ", StringComparison.Ordinal)
+            && line.Contains("detection failed: GitHub said no", StringComparison.Ordinal));
+        harness.GitHub.Verify(
+            g => g.GetFileContentAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "apps/api/Dockerfile", It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
     }
 
     internal sealed class Harness : IAsyncDisposable

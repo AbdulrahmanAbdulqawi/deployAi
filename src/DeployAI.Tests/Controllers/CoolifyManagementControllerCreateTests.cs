@@ -277,10 +277,6 @@ public class CoolifyManagementControllerCreateTests
         var result = await harness.Controller.CreateCoolifyProject(
             Request(harness.CredentialId, framework: "dotnet", rootDirectory: "src/Api"), CancellationToken.None);
 
-        harness.Provisioner.Verify(p => p.EnsureDockerfileAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()), Times.Never);
-
         var body = harness.Body();
         Assert.Equal("dockerfile", Field(body, "build_pack"));
         Assert.Equal("/", Field(body, "base_directory"));
@@ -289,8 +285,13 @@ public class CoolifyManagementControllerCreateTests
         Assert.Equal("src/Api", DetectionOf(result).UnitPath);
     }
 
+    // Plan item 1.41: when creation detection declines, no Dockerfile is generated. The configured
+    // folders used to be the fallback, through the layout resolver's one-level descent (the generator
+    // that took them is gone from IServerDockerfileProvisioner); now the app is created with the
+    // request's own build settings and the response's detection block says why.
+
     [Fact]
-    public async Task ADotnetUnitTheProvisionerDeclines_FallsBackToTheConfiguredFolders()
+    public async Task ADotnetUnitTheProvisionerDeclines_CommitsNoDockerfile_AndCreatesWhatWasAsked()
     {
         var unit = Unit(
             Builder.OwnedDockerfile,
@@ -305,21 +306,14 @@ public class CoolifyManagementControllerCreateTests
             .Callback((string _, string _, string _, string _, DeployableUnit _, RepositorySnapshot _, CancellationToken _, Action<string>? declined) =>
                 declined?.Invoke("the project file could not be read"))
             .ReturnsAsync((ServerDockerfileResult?)null);
-        harness.Provisioner
-            .Setup(p => p.EnsureDockerfileAsync(
-                GitHubToken, "acme", "shop", "main", "src/Api", null, It.IsAny<CancellationToken>(), It.IsAny<string?>()))
-            .ReturnsAsync(new ServerDockerfileResult("/src/Api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Created));
 
         var result = await harness.Controller.CreateCoolifyProject(
             Request(harness.CredentialId, framework: "dotnet", rootDirectory: "src/Api"), CancellationToken.None);
 
-        harness.Provisioner.Verify(p => p.EnsureDockerfileAsync(
-            GitHubToken, "acme", "shop", "main", "src/Api", null, It.IsAny<CancellationToken>(), It.IsAny<string?>()), Times.Once);
-
         var body = harness.Body();
-        Assert.Equal("dockerfile", Field(body, "build_pack"));
+        Assert.NotEqual("dockerfile", Field(body, "build_pack"));
         Assert.Equal("/src/Api", Field(body, "base_directory"));
-        Assert.Equal("/Dockerfile", Field(body, "dockerfile_location"));
+        Assert.Null(Field(body, "dockerfile_location"));
 
         var detection = DetectionOf(result);
         Assert.Null(detection.UnitPath);
@@ -365,24 +359,22 @@ public class CoolifyManagementControllerCreateTests
     }
 
     [Fact]
-    public async Task DetectionUnavailable_ADotnetServerStillGetsTheLegacyDockerfile()
+    public async Task DetectionUnavailable_ADotnetServerCommitsNoDockerfile_AndSaysWhy()
     {
         var harness = CreateHarness();
-        harness.Provisioner
-            .Setup(p => p.EnsureDockerfileAsync(
-                GitHubToken, "acme", "shop", "main", "src/Api", null, It.IsAny<CancellationToken>(), It.IsAny<string?>()))
-            .ReturnsAsync(new ServerDockerfileResult("/src/Api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Created));
 
-        await harness.Controller.CreateCoolifyProject(
+        var result = await harness.Controller.CreateCoolifyProject(
             Request(harness.CredentialId, framework: "dotnet", rootDirectory: "src/Api"), CancellationToken.None);
 
-        var body = harness.Body();
-        Assert.Equal("dockerfile", Field(body, "build_pack"));
-        Assert.Equal("/src/Api", Field(body, "base_directory"));
-        Assert.Equal("/Dockerfile", Field(body, "dockerfile_location"));
         harness.Provisioner.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeployableUnit>(),
             It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()), Times.Never);
+
+        var body = harness.Body();
+        Assert.NotEqual("dockerfile", Field(body, "build_pack"));
+        Assert.Equal("/src/Api", Field(body, "base_directory"));
+        Assert.Null(Field(body, "dockerfile_location"));
+        Assert.Equal("Could not read the repository at main: not in this test.", DetectionOf(result).Reason);
     }
 
     [Fact]

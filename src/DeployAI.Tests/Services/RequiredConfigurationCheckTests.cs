@@ -222,18 +222,39 @@ public class RequiredConfigurationCheckTests
     }
 
     [Fact]
-    public async Task RecordsThatABlindAnswerCameFromTheResolverFallback()
+    public async Task RecordsThatABlindAnswerHadNoDetectedUnitToReadThrough()
     {
-        // Two different problems to chase: detection gave no unit and the fallback could not read
-        // either, versus a bound unit whose directory could not be read. The stored reason says which.
+        // Two different problems to chase: no unit was read through and the configured folder could not
+        // be read, versus a bound unit whose directory could not be read. The stored reason says which.
         var db = NewDatabase();
         var result = await Check(present: [], repositoryUnreadable: true, db: db);
 
         Assert.True(result.Inconclusive);
         var manifest = await db.TargetConfigManifests.SingleAsync();
         Assert.True(manifest.WasInconclusive);
-        Assert.Contains("layout resolver", manifest.InconclusiveReason);
+        Assert.Contains("no detected unit", manifest.InconclusiveReason);
         Assert.Contains("'backend/src'", manifest.InconclusiveReason);
+    }
+
+    [Fact]
+    public async Task AnUnboundTarget_CouldNotCheck_AndSaysWhy_RatherThanReportingNothingMissing()
+    {
+        // Plan item 1.41: with no unit there is no layout to read through. The resolver used to supply
+        // one by guessing, and a guess that missed the app read as "this code needs no settings".
+        var github = new Mock<IGitHubService>(MockBehavior.Strict);
+        var unbound = new BoundUnitLayout(
+            new RepositoryLayout("backend", "backend", null, ["backend"], []),
+            BoundLayoutSource.Unbound,
+            null,
+            "Two apps could be this target: 'api-one' (server), 'api-two' (server). Choose which one it deploys.");
+
+        var result = await Check(present: [], github: github, bound: unbound, configJson: BackendConfig);
+
+        Assert.True(result.Inconclusive);
+        Assert.Empty(result.Missing);
+        Assert.Contains("DeployAt could not tell which app this target is", result.Message);
+        Assert.Contains("Choose which one it deploys", result.Message);
+        github.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -355,7 +376,7 @@ public class RequiredConfigurationCheckTests
             .Returns(async (Project _, DeployTarget _, string requested, string token, CancellationToken ct) =>
                 bound ?? new BoundUnitLayout(
                     await resolver.ResolveAsync(token, Owner, Repo, requested, "backend/src", ct),
-                    BoundLayoutSource.Resolver, null, fallbackReason));
+                    BoundLayoutSource.Detection, null, fallbackReason));
 
         var encryption = new Mock<IEncryptionService>();
         encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("gh-token");

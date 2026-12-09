@@ -154,6 +154,30 @@ public class ObjectStorageAutoProvisionerTests
         Assert.Equal(manifest, reads.First(r => r.EndsWith(".csproj", StringComparison.Ordinal)));
     }
 
+    [Fact]
+    public async Task EnsureAsync_AnUnboundTarget_SaysItCannotTell_AndWhy_RatherThanThatNothingIsNeeded()
+    {
+        // Plan item 1.41: with no unit there is no layout to read through. The resolver used to supply
+        // one by guessing, and a guess that missed the app read as "this app stores no files".
+        var github = new Mock<IGitHubService>(MockBehavior.Strict);
+        var unbound = new BoundUnitLayout(
+            new RepositoryLayout("backend/src", "backend/src", null, ["backend/src"], []),
+            BoundLayoutSource.Unbound,
+            null,
+            "Two apps could be this target: 'api-one' (server), 'api-two' (server). Choose which one it deploys.");
+
+        var (provisioner, project, target, provisioning) = Create(github, bound: unbound);
+        var outcome = await provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.False(outcome.Needed);
+        Assert.NotNull(outcome.Message);
+        Assert.Contains("DeployAt could not tell which app this target is", outcome.Message);
+        Assert.Contains("Choose which one it deploys", outcome.Message);
+        Assert.Contains("needs storage", outcome.Message);
+        github.VerifyNoOtherCalls();
+        provisioning.Verify(p => p.ProvisionAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     /// <summary>backend/src holds only directories; the API's files live one level down.</summary>
     private static Mock<IGitHubService> MonorepoRepository()
     {
@@ -282,7 +306,7 @@ public class ObjectStorageAutoProvisionerTests
                 if (bound is not null)
                     return bound;
                 var layout = await resolver.ResolveAsync(token, "tester", "yemenConnect", gitRef, "backend/src", ct);
-                return new BoundUnitLayout(layout, BoundLayoutSource.Resolver, null, "no unit in this test");
+                return new BoundUnitLayout(layout, BoundLayoutSource.Detection, null, "no unit in this test");
             });
         return source.Object;
     }

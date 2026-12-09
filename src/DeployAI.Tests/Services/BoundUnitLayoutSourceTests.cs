@@ -26,15 +26,6 @@ public class BoundUnitLayoutSourceTests
     private const string Token = "gh-token";
 
     private readonly Mock<IDetectionService> _detection = new(MockBehavior.Strict);
-    private readonly Mock<IRepositoryLayoutResolver> _resolver = new(MockBehavior.Strict);
-    private readonly RepositoryLayout _resolverLayout = new("backend", "backend", null, ["backend", ""], ["backend"]);
-
-    public BoundUnitLayoutSourceTests()
-    {
-        _resolver
-            .Setup(r => r.ResolveAsync(Token, "acme", "shop", Sha, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(_resolverLayout);
-    }
 
     // ---- the detected unit ----------------------------------------------------------------------
 
@@ -54,9 +45,6 @@ public class BoundUnitLayoutSourceTests
         Assert.Equal("src/Api/Api.csproj", bound.Layout.EntryProjectPath);
         Assert.Equal(["src/Api", "src", ""], bound.Layout.SearchPath);
         Assert.False(bound.Layout.IsInconclusive);
-        _resolver.Verify(r => r.ResolveAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()),
-            Times.Never);
     }
 
     [Fact]
@@ -117,11 +105,13 @@ public class BoundUnitLayoutSourceTests
         Assert.Equal("server", bound.Layout.BuildRoot);
     }
 
-    // ---- no unit: the resolver, and why ---------------------------------------------------------
+    // ---- no unit: an explicit "could not tell", never the resolver (plan item 1.41) ------------
 
     [Fact]
-    public async Task AnAmbiguousRepository_FallsBackToTheResolver_AtTheConfiguredDirectory_WithBindsReason()
+    public async Task AnAmbiguousRepository_IsUnbound_Inconclusive_AtTheConfiguredDirectory_WithBindsReason()
     {
+        // Two .NET servers and a target that names neither. The resolver's one-level descent used to
+        // answer this with its own guess, and a guess read as "no requirement" when it missed.
         var (project, target) = Server("""{"role":"server","rootDirectory":"backend","serviceDirectory":"backend/svc"}""");
         Detects(
             Dotnet("api-one", DetectedValue<string>.Detected("api-one", 0.9, Evidence())),
@@ -129,15 +119,18 @@ public class BoundUnitLayoutSourceTests
 
         var bound = await Source().ResolveAsync(project, target, Sha, Token, CancellationToken.None);
 
-        Assert.Equal(BoundLayoutSource.Resolver, bound.Source);
+        Assert.Equal(BoundLayoutSource.Unbound, bound.Source);
         Assert.Null(bound.Unit);
-        Assert.Same(_resolverLayout, bound.Layout);
+        Assert.True(bound.Layout.IsInconclusive);
+        Assert.Empty(bound.Layout.DirectoriesRead);
+        Assert.Equal("backend/svc", bound.Layout.ProjectDirectory);
+        Assert.Equal(["backend/svc"], bound.Layout.SearchPath);
+        Assert.Null(bound.Layout.EntryProjectPath);
         Assert.Contains("Choose which one it deploys", bound.FallbackReason);
-        _resolver.Verify(r => r.ResolveAsync(Token, "acme", "shop", Sha, "backend/svc", It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
-    public async Task AComposeTargetWithNoUnit_FallsBackAtTheComposeServerDirectory()
+    public async Task AComposeTargetWithNoUnit_IsUnboundAtTheComposeServerDirectory()
     {
         var (project, target) = Server(
             """{"role":"website","rootDirectory":"client","composeFileLocation":"docker-compose.yml","composeServerDirectory":"server"}""");
@@ -145,12 +138,13 @@ public class BoundUnitLayoutSourceTests
 
         var bound = await Source().ResolveAsync(project, target, Sha, Token, CancellationToken.None);
 
-        Assert.Equal(BoundLayoutSource.Resolver, bound.Source);
-        _resolver.Verify(r => r.ResolveAsync(Token, "acme", "shop", Sha, "server", It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(BoundLayoutSource.Unbound, bound.Source);
+        Assert.True(bound.Layout.IsInconclusive);
+        Assert.Equal("server", bound.Layout.ProjectDirectory);
     }
 
     [Fact]
-    public async Task DetectionThatThrows_FallsBackToTheResolver_AndTheReasonCarriesTheMessage()
+    public async Task DetectionThatThrows_IsUnbound_AndTheReasonCarriesTheMessage()
     {
         var (project, target) = Server("""{"role":"server","rootDirectory":"backend"}""");
         _detection.Setup(d => d.DetectAsync(project, Sha, It.IsAny<CancellationToken>()))
@@ -158,13 +152,13 @@ public class BoundUnitLayoutSourceTests
 
         var bound = await Source().ResolveAsync(project, target, Sha, Token, CancellationToken.None);
 
-        Assert.Equal(BoundLayoutSource.Resolver, bound.Source);
+        Assert.Equal(BoundLayoutSource.Unbound, bound.Source);
+        Assert.True(bound.Layout.IsInconclusive);
         Assert.Contains("snapshot store exploded", bound.FallbackReason);
-        _resolver.Verify(r => r.ResolveAsync(Token, "acme", "shop", Sha, "backend", It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
-    public async Task Cancellation_IsNotSwallowedAsAFallback()
+    public async Task Cancellation_IsNotSwallowedAsUnbound()
     {
         var (project, target) = Server("""{"role":"server","rootDirectory":"backend"}""");
         _detection.Setup(d => d.DetectAsync(project, Sha, It.IsAny<CancellationToken>()))
@@ -175,7 +169,7 @@ public class BoundUnitLayoutSourceTests
     }
 
     [Fact]
-    public async Task AnUnreadableRepository_FallsBackToTheResolver_WithDetectionsReason()
+    public async Task AnUnreadableRepository_IsUnbound_WithDetectionsReason()
     {
         var (project, target) = Server("""{"role":"server","rootDirectory":"backend"}""");
         _detection.Setup(d => d.DetectAsync(project, Sha, It.IsAny<CancellationToken>()))
@@ -183,9 +177,23 @@ public class BoundUnitLayoutSourceTests
 
         var bound = await Source().ResolveAsync(project, target, Sha, Token, CancellationToken.None);
 
-        Assert.Equal(BoundLayoutSource.Resolver, bound.Source);
+        Assert.Equal(BoundLayoutSource.Unbound, bound.Source);
+        Assert.True(bound.Layout.IsInconclusive);
+        Assert.Equal("backend", bound.Layout.ProjectDirectory);
         Assert.Equal("Could not read the repository at main: rate limited", bound.FallbackReason);
-        _resolver.Verify(r => r.ResolveAsync(Token, "acme", "shop", Sha, "backend", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ATargetWithNoConfiguredDirectory_IsUnboundAtTheRepositoryRoot()
+    {
+        var (project, target) = Server("""{"role":"server"}""");
+        Detects();
+
+        var bound = await Source().ResolveAsync(project, target, Sha, Token, CancellationToken.None);
+
+        Assert.Equal(BoundLayoutSource.Unbound, bound.Source);
+        Assert.Equal("", bound.Layout.ProjectDirectory);
+        Assert.Equal([""], bound.Layout.SearchPath);
     }
 
     // ---- read-only ------------------------------------------------------------------------------
@@ -209,7 +217,7 @@ public class BoundUnitLayoutSourceTests
     // ---- plumbing -------------------------------------------------------------------------------
 
     private BoundUnitLayoutSource Source() =>
-        new(_detection.Object, _resolver.Object, NullLogger<BoundUnitLayoutSource>.Instance);
+        new(_detection.Object, NullLogger<BoundUnitLayoutSource>.Instance);
 
     private void Detects(params DeployableUnit[] deployables) =>
         _detection.Setup(d => d.DetectAsync(It.IsAny<Project>(), Sha, It.IsAny<CancellationToken>()))

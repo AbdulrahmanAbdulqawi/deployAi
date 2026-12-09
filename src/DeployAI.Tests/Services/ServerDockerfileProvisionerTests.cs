@@ -19,102 +19,11 @@ public class ServerDockerfileProvisionerTests
     private const string Repo = "yemenConnect";
     private const string Branch = "main";
 
-    [Fact]
-    public async Task EnsureDockerfileAsync_FindsTheEntryProjectOneLevelDown()
-    {
-        // yemenConnect's shape, and the reason this method exists: backend/src holds four project
-        // directories and no csproj of its own. ListAllContentsAsync reads one level despite its
-        // name, so the search found nothing, returned null, and the Dockerfile was silently never
-        // regenerated -- a fix to the generator could not reach the app it was written for.
-        var github = new Mock<IGitHubService>();
-        StubDirectory(github, "backend/src",
-            Dir("backend/src/YemenHub.Api"),
-            Dir("backend/src/YemenHub.Modules"),
-            Dir("backend/src/YemenHub.Persistence"));
 
-        StubDirectory(github, "backend/src/YemenHub.Api", File("backend/src/YemenHub.Api/YemenHub.Api.csproj"));
-        StubDirectory(github, "backend/src/YemenHub.Modules", File("backend/src/YemenHub.Modules/YemenHub.Modules.csproj"));
-        StubDirectory(github, "backend/src/YemenHub.Persistence", File("backend/src/YemenHub.Persistence/YemenHub.Persistence.csproj"));
 
-        StubFile(github, "backend/src/YemenHub.Api/YemenHub.Api.csproj",
-            """<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>""");
-        StubFile(github, "backend/src/YemenHub.Modules/YemenHub.Modules.csproj",
-            """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>""");
-        StubFile(github, "backend/src/YemenHub.Persistence/YemenHub.Persistence.csproj",
-            """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>""");
-
-        string? written = null;
-        github.Setup(g => g.UpsertFileAsync(
-                It.IsAny<string>(), Owner, Repo, It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), Branch, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .Callback((string _, string _, string _, string _, string content,
-                       string _, string _, string? _, CancellationToken _) => written = content)
-            .ReturnsAsync("sha");
-
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "backend/src", "backend/src", CancellationToken.None);
-
-        Assert.NotNull(result);
-        Assert.NotNull(written);
-
-        // The web project, not the first csproj it happened to see -- building YemenHub.Modules
-        // would produce an image with no entry point.
-        Assert.Contains("YemenHub.Api/YemenHub.Api.csproj", written);
-        Assert.DoesNotContain("YemenHub.Modules.csproj", written);
-    }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_ReturnsNullAndSaysSo_WhenThereIsNoEntryProject()
-    {
-        // A server that is not .NET at all. Returning null is correct -- but it used to be silent,
-        // which is indistinguishable from "never ran" when you are reading logs to find out why a
-        // generated file did not change.
-        var github = new Mock<IGitHubService>();
-        StubDirectory(github, "services/api", Dir("services/api/src"));
-        StubDirectory(github, "services/api/src", File("services/api/src/index.ts"));
-
-        var logger = new CountingLogger<ServerDockerfileProvisioner>();
-        var provisioner = new ServerDockerfileProvisioner(
-            github.Object, new RepositoryLayoutResolver(github.Object), new FrontendBuildDetector(), logger);
-
-        var result = await provisioner.EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "services/api", "services/api", CancellationToken.None);
-
-        Assert.Null(result);
-        Assert.Equal(1, logger.Warnings);
-
-        github.Verify(g => g.UpsertFileAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
-            It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Fact]
-    public async Task EnsureDockerfileAsync_StillPrefersACsprojSittingDirectlyInTheServiceDirectory()
-    {
-        // The single-project shape, which already worked and must keep working: no descent needed.
-        var github = new Mock<IGitHubService>();
-        StubDirectory(github, "api", File("api/My.Api.csproj"));
-        StubFile(github, "api/My.Api.csproj",
-            """<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>""");
-
-        string? written = null;
-        github.Setup(g => g.UpsertFileAsync(
-                It.IsAny<string>(), Owner, Repo, It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), Branch, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
-            .Callback((string _, string _, string _, string _, string content,
-                       string _, string _, string? _, CancellationToken _) => written = content)
-            .ReturnsAsync("sha");
-
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
-
-        Assert.NotNull(result);
-        Assert.Contains("My.Api.csproj", written);
-    }
-
-    [Fact]
-    public async Task EnsureDockerfileAsync_WritesNothingWhenTheFileIsAlreadyWhatItWouldGenerate()
+    public async Task EnsureDockerfileForUnitAsync_WritesNothingWhenTheFileIsAlreadyWhatItWouldGenerate()
     {
         // Four consecutive deploys of one app appended four commits to the user's own history that
         // changed nothing, all sharing one message. Generation is deterministic, so a redeploy of an
@@ -131,8 +40,7 @@ public class ServerDockerfileProvisionerTests
                 It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new GitHubFileMetadata(generated, "sha-1"));
 
-        var result = await Create(second).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(second);
 
         // Still reports where the build context is -- doing nothing is not the same as failing.
         Assert.NotNull(result);
@@ -147,7 +55,7 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_CommitsWhenTheGeneratedContentHasChanged()
+    public async Task EnsureDockerfileForUnitAsync_CommitsWhenTheGeneratedContentHasChanged()
     {
         // The other half: a real change must still reach the repository, and must not claim to be
         // adding a file that is already there.
@@ -166,15 +74,14 @@ public class ServerDockerfileProvisionerTests
                        string commitMessage, string _, string? _, CancellationToken _) => message = commitMessage)
             .ReturnsAsync("sha-2");
 
-        await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        await EnsureApiAsync(github);
 
         Assert.NotNull(message);
         Assert.StartsWith("Update Dockerfile", message);
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_ComparesAgainstDecodedContent()
+    public async Task EnsureDockerfileForUnitAsync_ComparesAgainstDecodedContent()
     {
         // The reason the guard never fired: GetFileMetadataAsync already decodes, and the comparison
         // decoded it a second time, threw FormatException on plain text, swallowed it, and answered
@@ -217,79 +124,8 @@ public class ServerDockerfileProvisionerTests
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
-    [Fact]
-    public async Task EnsureDockerfileAsync_KeepsAUsersOwnDockerfileAndBuildsFromIt()
-    {
-        // The provisioner upserted whenever the content differed and never asked who wrote the file,
-        // so a hand-written Dockerfile was replaced on the next deploy of the server and an
-        // "Update Dockerfile ... (generated by DeployAt)" commit landed on the user's branch.
-        var github = SingleProject();
-        github.Setup(g => g.GetFileMetadataAsync(
-                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new GitHubFileMetadata(GeneratedDockerfileTests.UserDockerfile, "sha-user"));
-        CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
 
-        github.Verify(g => g.UpsertFileAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
-            It.IsAny<CancellationToken>()), Times.Never);
-
-        // Not a null: the deploy still builds from a Dockerfile, the user's, at the same place, on
-        // the port it declares -- and the user is told DeployAt left it alone.
-        Assert.NotNull(result);
-        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
-        Assert.Equal("api", result.BaseDirectory);
-        Assert.Equal("/Dockerfile", result.DockerfileLocation);
-        Assert.Equal(5005, result.ExposedPort);
-        Assert.Contains("Using your Dockerfile at api/Dockerfile; DeployAt did not change it", result.Notice);
-    }
-
-    [Fact]
-    public async Task EnsureDockerfileAsync_AUsersOwnDockerfileDeclaresThePortItExposes()
-    {
-        // ExposedPort alone cannot say whether the port was read or guessed: with no EXPOSE it falls
-        // back to the generator's 8080. A caller that must not overwrite a port it already has with a
-        // guess needs to know which, so the port the file actually declares is carried on its own.
-        var github = SingleProject();
-        github.Setup(g => g.GetFileMetadataAsync(
-                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new GitHubFileMetadata(UserApiDockerfile("EXPOSE 5000"), "sha-user"));
-
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
-
-        Assert.NotNull(result);
-        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
-        Assert.Equal(5000, result.DeclaredPort);
-        Assert.Equal(5000, result.ExposedPort);
-    }
-
-    [Fact]
-    public async Task EnsureDockerfileAsync_AUsersOwnDockerfilesPortIsReadAtTheCommitTheDeployBuilds()
-    {
-        // DD-1. A user's Dockerfile is never written, so the deploy is not re-pinned and Coolify
-        // builds the commit it was pinned to. Branch HEAD's EXPOSE can be one that commit does not
-        // have: routing to it is a healthy container behind a 502. Whose file it is stays a question
-        // about the branch, where any write would land.
-        var github = SingleProject();
-        github.Setup(g => g.GetFileMetadataAsync(
-                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new GitHubFileMetadata(UserApiDockerfile("EXPOSE 5000"), "sha-head"));
-        github.Setup(g => g.GetFileMetadataAsync(
-                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", "abc123", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new GitHubFileMetadata(UserApiDockerfile("EXPOSE 4000"), "sha-pinned"));
-
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None, deployedCommitSha: "abc123");
-
-        Assert.NotNull(result);
-        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
-        Assert.Equal(4000, result.DeclaredPort);
-        Assert.Equal(4000, result.ExposedPort);
-    }
 
     [Fact]
     public async Task EnsureSsrWebsiteDockerfileAsync_AUsersOwnDockerfilesPortIsReadAtTheReadRef()
@@ -316,43 +152,20 @@ public class ServerDockerfileProvisionerTests
         Assert.Equal(4100, result.DeclaredPort);
     }
 
-    [Fact]
-    public async Task EnsureDockerfileAsync_AUsersOwnDockerfileWithNoExposeDeclaresNoPort()
-    {
-        var github = SingleProject();
-        github.Setup(g => g.GetFileMetadataAsync(
-                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new GitHubFileMetadata(UserApiDockerfile(string.Empty), "sha-user"));
-
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
-
-        Assert.NotNull(result);
-        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
-        Assert.Null(result.DeclaredPort);
-    }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_DeployAtsOwnDockerfileDeclaresNoUserPort()
+    public async Task EnsureDockerfileForUnitAsync_DeployAtsOwnDockerfileDeclaresNoUserPort()
     {
         var github = SingleProject();
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.NotNull(result);
         Assert.Equal(DockerfileProvisionOutcome.Created, result.Outcome);
         Assert.Null(result.DeclaredPort);
     }
 
-    private static string UserApiDockerfile(string exposeLine) => $"""
-        FROM mcr.microsoft.com/dotnet/aspnet:8.0
-        WORKDIR /app
-        COPY publish/ .
-        {exposeLine}
-        ENTRYPOINT ["dotnet", "My.Api.dll"]
-        """;
 
     [Fact]
     public async Task EnsureSsrWebsiteDockerfileAsync_ReadsTheAppAtTheReadRef_AndWritesToTheBranch()
@@ -406,7 +219,7 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_RegeneratesAFileThatCarriesTheMarker()
+    public async Task EnsureDockerfileForUnitAsync_RegeneratesAFileThatCarriesTheMarker()
     {
         var github = SingleProject();
         github.Setup(g => g.GetFileMetadataAsync(
@@ -414,8 +227,7 @@ public class ServerDockerfileProvisionerTests
             .ReturnsAsync(new GitHubFileMetadata(GeneratedDockerfile.Marker + "\nFROM scratch\n", "sha-1"));
         var written = CaptureUpsert(github, out _, out var message, out var sha);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.NotNull(result);
         Assert.Equal(DockerfileProvisionOutcome.Updated, result.Outcome);
@@ -427,13 +239,12 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_CreatesAMarkedFileWhenThereIsNone()
+    public async Task EnsureDockerfileForUnitAsync_CreatesAMarkedFileWhenThereIsNone()
     {
         var github = SingleProject();
         var written = CaptureUpsert(github, out var path, out var message, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.NotNull(result);
         Assert.Equal(DockerfileProvisionOutcome.Created, result.Outcome);
@@ -443,22 +254,21 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_ReturnsTheCommitThatWroteTheFile()
+    public async Task EnsureDockerfileForUnitAsync_ReturnsTheCommitThatWroteTheFile()
     {
         // A Coolify deploy is pinned to one commit. The Dockerfile is written after that commit was
         // chosen, so the deploy has to learn which commit holds it, or it builds the one before.
         var github = SingleProject();
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.NotNull(result);
         Assert.Equal("sha", result.CommitSha);
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_RegeneratesAndMarksTheOldGeneratorsUnmarkedOutput()
+    public async Task EnsureDockerfileForUnitAsync_RegeneratesAndMarksTheOldGeneratorsUnmarkedOutput()
     {
         // Every app deployed before the marker existed has DeployAt's Dockerfile without it. Treating
         // those as the user's would freeze them at whatever the generator wrote that day -- the
@@ -469,8 +279,7 @@ public class ServerDockerfileProvisionerTests
             .ReturnsAsync(new GitHubFileMetadata(GeneratedDockerfileTests.LegacyDotnetDockerfile, "sha-1"));
         var written = CaptureUpsert(github, out _, out var message, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.NotNull(result);
         Assert.Equal(DockerfileProvisionOutcome.Updated, result.Outcome);
@@ -558,7 +367,7 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_TheUpdateCommitNamesTheInstructionsThatChanged()
+    public async Task EnsureDockerfileForUnitAsync_TheUpdateCommitNamesTheInstructionsThatChanged()
     {
         // A generator change reaches every existing app as one commit in its history. "Update
         // Dockerfile (generated by DeployAt)" alone tells the person reading it nothing about what
@@ -573,8 +382,7 @@ public class ServerDockerfileProvisionerTests
             .ReturnsAsync(new GitHubFileMetadata(previous, "sha-1"));
         CaptureUpsert(github, out _, out var message, out _);
 
-        await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        await EnsureApiAsync(github);
 
         Assert.StartsWith("Update Dockerfile for Coolify deployment (generated by DeployAt)", message.Value);
         Assert.Contains("+ && apt-get install -y --no-install-recommends libgssapi-krb5-2 curl \\", message.Value);
@@ -602,7 +410,7 @@ public class ServerDockerfileProvisionerTests
         """;
 
     [Fact]
-    public async Task EnsureDockerfileAsync_ReportsTheGeneratedHealthEndpoint_WhenTheRepositoryHasIt()
+    public async Task EnsureDockerfileForUnitAsync_ReportsTheGeneratedHealthEndpoint_WhenTheRepositoryHasIt()
     {
         // Read at the commit that wrote the Dockerfile ("sha" here): the deploy is pinned to it, so
         // it is the source the image is built from.
@@ -610,8 +418,7 @@ public class ServerDockerfileProvisionerTests
         StubFileAt(github, "api/Controllers/HealthController.cs", "sha", GeneratedHealthController);
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None, deployedCommitSha: "trigger-sha");
+        var result = await EnsureApiAsync(github, "trigger-sha");
 
         Assert.NotNull(result);
         Assert.Equal("/api/v1/health", result.HealthCheckPath);
@@ -619,35 +426,29 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_FindsTheHealthEndpointBesideTheEntryProjectOfAModularMonolith()
+    public async Task EnsureDockerfileForUnitAsync_FindsTheHealthEndpointBesideTheEntryProjectOfAModularMonolith()
     {
         // The setup PR writes Controllers/ beside the web project, which in a modular monolith is
         // one level below the build root the target is configured at.
         var github = new Mock<IGitHubService>();
-        StubDirectory(github, "backend", Dir("backend/Shop.Api"), Dir("backend/Shop.Domain"));
-        StubDirectory(github, "backend/Shop.Api", File("backend/Shop.Api/Shop.Api.csproj"));
-        StubDirectory(github, "backend/Shop.Domain", File("backend/Shop.Domain/Shop.Domain.csproj"));
-        StubFile(github, "backend/Shop.Api/Shop.Api.csproj", WebCsproj);
-        StubFile(github, "backend/Shop.Domain/Shop.Domain.csproj",
-            """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>""");
         StubFileAt(github, "backend/Shop.Api/Controllers/HealthController.cs", "sha", GeneratedHealthController);
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "backend", "backend", CancellationToken.None);
+        var (unit, snapshot) = Detected(ModularMonolith(), "backend/Shop.Api");
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
 
         Assert.NotNull(result);
         Assert.Equal("/api/v1/health", result.HealthCheckPath);
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_KnowsNoHealthPath_WhenTheRepositoryHasNoHealthEndpoint()
+    public async Task EnsureDockerfileForUnitAsync_KnowsNoHealthPath_WhenTheRepositoryHasNoHealthEndpoint()
     {
         var github = SingleProject();
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.NotNull(result);
         Assert.Null(result.HealthCheckPath);
@@ -655,7 +456,7 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_KnowsNoHealthPath_WhenTheHealthControllerRequiresSignIn()
+    public async Task EnsureDockerfileForUnitAsync_KnowsNoHealthPath_WhenTheHealthControllerRequiresSignIn()
     {
         // Coolify passes 2xx and 3xx only. A 401 from the check is a deploy that never goes live.
         var github = SingleProject();
@@ -663,8 +464,7 @@ public class ServerDockerfileProvisionerTests
             GeneratedHealthController.Replace("[ApiController]", "[ApiController]\n[Authorize]"));
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.NotNull(result);
         Assert.Null(result.HealthCheckPath);
@@ -674,30 +474,25 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_DoesNotGateOnAHealthControllerAtTheBuildRootOutsideTheEntryProject()
+    public async Task EnsureDockerfileForUnitAsync_DoesNotGateOnAHealthControllerAtTheBuildRootOutsideTheEntryProject()
     {
         // A modular monolith keeps only the .sln at the build root; an SDK-style csproj one level
         // down does not compile a controller sitting there, so the route would answer 404 and every
         // release would fail its check with the old version still serving.
         var github = new Mock<IGitHubService>();
-        StubDirectory(github, "backend", Dir("backend/Shop.Api"), Dir("backend/Shop.Domain"));
-        StubDirectory(github, "backend/Shop.Api", File("backend/Shop.Api/Shop.Api.csproj"));
-        StubDirectory(github, "backend/Shop.Domain", File("backend/Shop.Domain/Shop.Domain.csproj"));
-        StubFile(github, "backend/Shop.Api/Shop.Api.csproj", WebCsproj);
-        StubFile(github, "backend/Shop.Domain/Shop.Domain.csproj",
-            """<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>""");
         StubFileAnyRef(github, "backend/Controllers/HealthController.cs", GeneratedHealthController);
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "backend", "backend", CancellationToken.None);
+        var (unit, snapshot) = Detected(ModularMonolith(), "backend/Shop.Api");
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
 
         Assert.NotNull(result);
         Assert.Null(result.HealthCheckPath);
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_ReadsTheHealthEndpointAtTheCommitTheDeployBuilds()
+    public async Task EnsureDockerfileForUnitAsync_ReadsTheHealthEndpointAtTheCommitTheDeployBuilds()
     {
         // The deploy is pinned to the commit chosen at trigger time. Branch HEAD can be ahead of it:
         // gating on an endpoint that arrived after the pinned commit fails a release on a 404.
@@ -709,8 +504,7 @@ public class ServerDockerfileProvisionerTests
             .ReturnsAsync(new GitHubFileMetadata(dockerfile, "sha-1"));
         StubFile(github, "api/Controllers/HealthController.cs", GeneratedHealthController);
 
-        var atHeadOnly = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None, deployedCommitSha: "trigger-sha");
+        var atHeadOnly = await EnsureApiAsync(github, "trigger-sha");
 
         Assert.NotNull(atHeadOnly);
         Assert.Equal(DockerfileProvisionOutcome.Unchanged, atHeadOnly.Outcome);
@@ -718,14 +512,13 @@ public class ServerDockerfileProvisionerTests
 
         StubFileAt(github, "api/Controllers/HealthController.cs", "trigger-sha", GeneratedHealthController);
 
-        var atThePinnedCommit = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None, deployedCommitSha: "trigger-sha");
+        var atThePinnedCommit = await EnsureApiAsync(github, "trigger-sha");
 
         Assert.Equal("/api/v1/health", atThePinnedCommit?.HealthCheckPath);
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_DoesNotGate_WhenTheRouteIsOnlyMentionedInAComment()
+    public async Task EnsureDockerfileForUnitAsync_DoesNotGate_WhenTheRouteIsOnlyMentionedInAComment()
     {
         var github = SingleProject();
         StubFileAt(github, "api/Controllers/HealthController.cs", "sha",
@@ -733,8 +526,7 @@ public class ServerDockerfileProvisionerTests
                 .Replace("[Route(\"api/v1/health\")]", "// Was [Route(\"api/v1/health\")]\n[Route(\"api/v1/healthz\")]"));
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.NotNull(result);
         Assert.Null(result.HealthCheckPath);
@@ -748,7 +540,7 @@ public class ServerDockerfileProvisionerTests
     [InlineData("api/Program.cs", "app.MapControllers().RequireAuthorization();", "Program.cs")]
     [InlineData("api/appsettings.json", """{ "AllowedHosts": "shop.example.com" }""", "AllowedHosts")]
     [InlineData("api/appsettings.Production.json", """{ "AllowedHosts": "shop.example.com;www.shop.example.com" }""", "AllowedHosts")]
-    public async Task EnsureDockerfileAsync_DoesNotGate_WhenTheAppWouldRefuseTheCheck(
+    public async Task EnsureDockerfileForUnitAsync_DoesNotGate_WhenTheAppWouldRefuseTheCheck(
         string file, string content, string named)
     {
         // Each of these turns the check's anonymous GET to 127.0.0.1 into a 401 or a 400, outside the
@@ -758,8 +550,7 @@ public class ServerDockerfileProvisionerTests
         StubFileAt(github, file, "sha", content);
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.NotNull(result);
         Assert.Null(result.HealthCheckPath);
@@ -771,21 +562,20 @@ public class ServerDockerfileProvisionerTests
     [InlineData("api/Program.cs", "app.MapControllers();")]
     [InlineData("api/appsettings.json", """{ "AllowedHosts": "*" }""")]
     [InlineData("api/appsettings.json", "{ // comments are allowed here\n  \"AllowedHosts\": \"shop.example.com;127.0.0.1\", }")]
-    public async Task EnsureDockerfileAsync_StillGates_WhenTheAppAdmitsTheCheck(string file, string content)
+    public async Task EnsureDockerfileForUnitAsync_StillGates_WhenTheAppAdmitsTheCheck(string file, string content)
     {
         var github = SingleProject();
         StubFileAt(github, "api/Controllers/HealthController.cs", "sha", GeneratedHealthController);
         StubFileAt(github, file, "sha", content);
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.Equal("/api/v1/health", result?.HealthCheckPath);
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_AnAllowAnonymousControllerIsReachableDespiteAFallbackPolicy()
+    public async Task EnsureDockerfileForUnitAsync_AnAllowAnonymousControllerIsReachableDespiteAFallbackPolicy()
     {
         var github = SingleProject();
         StubFileAt(github, "api/Controllers/HealthController.cs", "sha",
@@ -794,33 +584,14 @@ public class ServerDockerfileProvisionerTests
             "builder.Services.AddAuthorization(o => o.FallbackPolicy = policy);");
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.Equal("/api/v1/health", result?.HealthCheckPath);
     }
 
-    [Fact]
-    public async Task EnsureDockerfileAsync_KnowsNoHealthPath_ForAUsersOwnDockerfile()
-    {
-        // The endpoint exists, but DeployAt did not build the image: it cannot know the image has
-        // curl or wget, and without either Coolify fails every deploy.
-        var github = SingleProject();
-        StubFile(github, "api/Controllers/HealthController.cs", GeneratedHealthController);
-        github.Setup(g => g.GetFileMetadataAsync(
-                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new GitHubFileMetadata(GeneratedDockerfileTests.UserDockerfile, "sha-user"));
-
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
-
-        Assert.NotNull(result);
-        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
-        Assert.Null(result.HealthCheckPath);
-    }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_StillReturnsTheBuild_WhenTheHealthEndpointCannotBeRead()
+    public async Task EnsureDockerfileForUnitAsync_StillReturnsTheBuild_WhenTheHealthEndpointCannotBeRead()
     {
         // Advisory on top of advisory: the Dockerfile was already committed, and losing that result
         // (and the commit the deploy must be pinned to) over a failed read of one more file would
@@ -831,8 +602,7 @@ public class ServerDockerfileProvisionerTests
             .ThrowsAsync(new HttpRequestException("GitHub is having a moment"));
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.NotNull(result);
         Assert.Equal("sha", result.CommitSha);
@@ -843,7 +613,7 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
-    public async Task EnsureDockerfileAsync_ReportsUnreadable_WhenTheAppsSettingsCannotBeRead()
+    public async Task EnsureDockerfileForUnitAsync_ReportsUnreadable_WhenTheAppsSettingsCannotBeRead()
     {
         var github = SingleProject();
         StubFileAt(github, "api/Controllers/HealthController.cs", "sha", GeneratedHealthController);
@@ -852,8 +622,7 @@ public class ServerDockerfileProvisionerTests
             .ThrowsAsync(new HttpRequestException("rate limited"));
         CaptureUpsert(github, out _);
 
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        var result = await EnsureApiAsync(github);
 
         Assert.Null(result?.HealthCheckPath);
         Assert.Equal(HealthEndpointStatus.Unreadable, result?.HealthEndpoint);
@@ -916,65 +685,34 @@ public class ServerDockerfileProvisionerTests
         return github;
     }
 
+    /// <summary>The single web project at <c>api/</c>, detected at <paramref name="pinnedSha"/>, provisioned.</summary>
+    private static Task<ServerDockerfileResult?> EnsureApiAsync(Mock<IGitHubService> github, string pinnedSha = PinnedSha)
+    {
+        var (unit, snapshot) = Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(pinnedSha)
+            .File("api/My.Api.csproj", WebCsproj)
+            .Build(), "api");
+        return Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+    }
+
+    /// <summary>A modular monolith: the API references its domain project, so the build root is <c>backend/</c>.</summary>
+    private static RepositorySnapshot ModularMonolith() => SnapshotFixture.Repo($"{Owner}/{Repo}")
+        .At(PinnedSha)
+        .File("backend/Shop.Api/Shop.Api.csproj", Web(@"..\Shop.Domain\Shop.Domain.csproj"))
+        .File("backend/Shop.Domain/Shop.Domain.csproj", Lib())
+        .Build();
+
     /// <summary>Runs the generator once against an empty repository and returns what it wrote.</summary>
     private static async Task<string> GenerateOnceAsync(Mock<IGitHubService> github)
     {
         var written = CaptureUpsert(github, out _);
-        await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "api", "api", CancellationToken.None);
+        await EnsureApiAsync(github);
         Assert.NotNull(written.Value);
         return written.Value!;
     }
 
-    [Fact]
-    public async Task EnsureSsrWebsiteDockerfileAsync_FindsTheFrontendOneLevelDown()
-    {
-        // The website half of the same gap. This read only the configured directory, so a target
-        // pointed at "apps" with the Next.js app in "apps/web" found no package.json, returned null,
-        // and the site stayed on Nixpacks -- which bakes the source's localhost API URL into the
-        // bundle. The generated Dockerfile exists to stop exactly that, and could not reach it.
-        var github = new Mock<IGitHubService>();
-        StubDirectory(github, "apps", Dir("apps/web"));
-        StubDirectory(github, "apps/web", File("apps/web/package.json"));
-        StubFile(github, "apps/web/package.json",
-            """{ "name": "web", "dependencies": { "next": "15.0.0" }, "scripts": { "build": "next build" } }""");
 
-        var written = CaptureUpsert(github, out var path);
-
-        var result = await Create(github).EnsureSsrWebsiteDockerfileAsync(
-            "token", Owner, Repo, Branch, "apps", "next", ["NEXT_PUBLIC_API_URL"],
-            null, null, null, "dist", CancellationToken.None);
-
-        Assert.NotNull(result);
-
-        // The build context has to be the directory the package.json is in, or the image installs
-        // from a directory with no manifest.
-        Assert.Equal("apps/web", result.BaseDirectory);
-        Assert.Equal("apps/web/Dockerfile", path.Value);
-        Assert.Contains("NEXT_PUBLIC_API_URL", written.Value);
-    }
-
-    [Fact]
-    public async Task EnsureSsrWebsiteDockerfileAsync_RefusesToBuildADifferentAppFoundNearby()
-    {
-        // Descending without evidence is worse than not descending. A website target pointed at a
-        // directory holding both halves would otherwise take whichever manifest was listed first --
-        // here the API's -- and build the backend as the website.
-        var github = new Mock<IGitHubService>();
-        StubDirectory(github, "", Dir("server"), Dir("client"));
-        StubDirectory(github, "server", File("server/package.json"));
-        StubFile(github, "server/package.json",
-            """{ "name": "api", "dependencies": { "express": "4.19.0" } }""");
-
-        var result = await Create(github).EnsureSsrWebsiteDockerfileAsync(
-            "token", Owner, Repo, Branch, string.Empty, "next", [], null, null, null, "dist", CancellationToken.None);
-
-        Assert.Null(result);
-        github.Verify(g => g.UpsertFileAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
-            It.IsAny<CancellationToken>()), Times.Never);
-    }
 
     [Fact]
     public async Task EnsureSsrWebsiteDockerfileAsync_TrustsTheDirectoryTheUserChose()
@@ -996,21 +734,54 @@ public class ServerDockerfileProvisionerTests
         Assert.NotNull(written.Value);
     }
 
-    [Fact]
-    public async Task EnsureSsrWebsiteDockerfileAsync_SaysItCouldNotRead_RatherThanNothingToDo()
-    {
-        // Leaving a site on Nixpacks because the repository could not be read is a different fact
-        // from leaving it there because the app is not Node, and they used to log identically.
-        var github = new Mock<IGitHubService>();
-        var logger = new CountingLogger<ServerDockerfileProvisioner>();
-        var provisioner = new ServerDockerfileProvisioner(
-            github.Object, new RepositoryLayoutResolver(github.Object), new FrontendBuildDetector(), logger);
 
-        var result = await provisioner.EnsureSsrWebsiteDockerfileAsync(
-            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None);
+    // Plan item 1.41: the website generator is handed the bound unit's app directory and builds that
+    // directory. It no longer asks the layout resolver where the app is, and never descends from it.
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_ReadsTheAppDirectoryItIsGiven_AndListsNothing()
+    {
+        var github = new Mock<IGitHubService>();
+        StubFileAt(github, "apps/web/package.json", "abc123",
+            """{ "name": "web", "dependencies": { "next": "15.0.0" }, "scripts": { "build": "next build" } }""");
+        var written = CaptureUpsert(github, out var path);
+
+        var result = await Create(github).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None,
+            readRef: "abc123");
+
+        Assert.NotNull(result);
+        Assert.Equal("apps/web", result.BaseDirectory);
+        Assert.Equal("apps/web/Dockerfile", path.Value);
+        Assert.NotNull(written.Value);
+        github.Verify(g => g.ListAllContentsAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_NeverDescendsBelowTheDirectoryItIsGiven()
+    {
+        // The descent was the resolver's guess, checked only by asking whether the package.json it
+        // landed on looked like the configured framework. The caller now hands over the unit's own
+        // directory; with no package.json there, there is nothing to build -- and nothing is guessed.
+        var github = new Mock<IGitHubService>();
+        StubDirectory(github, "apps", Dir("apps/web"));
+        StubDirectory(github, "apps/web", File("apps/web/package.json"));
+        StubFile(github, "apps/web/package.json",
+            """{ "name": "web", "dependencies": { "next": "15.0.0" }, "scripts": { "build": "next build" } }""");
+        CaptureUpsert(github, out _);
+
+        var result = await Create(github).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps", "next", [], null, null, null, "dist", CancellationToken.None);
 
         Assert.Null(result);
-        Assert.Equal(1, logger.Warnings);
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), Owner, Repo, "apps/web/package.json", It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        github.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // Plan item 1.16: the .NET server's Dockerfile is generated from the deployable unit detection
@@ -1055,24 +826,6 @@ public class ServerDockerfileProvisionerTests
         Assert.Contains("exec dotnet Api.dll", written.Value);
     }
 
-    [Fact]
-    public async Task EnsureDockerfileAsync_D7_TheLegacyPathBuildsTheConfiguredFolder_WhichCannotSeeShared()
-    {
-        // Why 1.16 exists, pinned: the same repository through the configured folders writes the
-        // Dockerfile inside src/Api, so `COPY . .` never brings shared/Lib into the build.
-        var github = new Mock<IGitHubService>();
-        var written = CaptureUpsert(github, out var path);
-        StubDirectory(github, "src/Api", File("src/Api/Api.csproj"));
-        StubFile(github, "src/Api/Api.csproj", Web(@"..\..\shared\Lib\Lib.csproj"));
-
-        var result = await Create(github).EnsureDockerfileAsync(
-            "token", Owner, Repo, Branch, "src/Api", "src/Api", CancellationToken.None);
-
-        Assert.NotNull(result);
-        Assert.Equal("src/Api", result.BaseDirectory);
-        Assert.Equal("src/Api/Dockerfile", path.Value);
-        Assert.Contains("RUN dotnet publish Api.csproj ", written.Value);
-    }
 
     [Fact]
     public async Task EnsureDockerfileForUnitAsync_D6_PublishesTheAppProject_NotTheTestProjectBesideIt()
@@ -1249,8 +1002,7 @@ public class ServerDockerfileProvisionerTests
             .Path("src/Api/Api.csproj")
             .Build();
         var logger = new CountingLogger<ServerDockerfileProvisioner>();
-        var provisioner = new ServerDockerfileProvisioner(
-            github.Object, new RepositoryLayoutResolver(github.Object), new FrontendBuildDetector(), logger);
+        var provisioner = new ServerDockerfileProvisioner(github.Object, logger);
 
         string? declined = null;
         var result = await provisioner.EnsureDockerfileForUnitAsync(
@@ -1417,13 +1169,8 @@ public class ServerDockerfileProvisionerTests
         return content;
     }
 
-    /// <summary>The real resolver over the same mocked GitHub service: these tests exist to prove the
-    /// monorepo descent picks the web project, so stubbing it would remove what they check.</summary>
     private static ServerDockerfileProvisioner Create(Mock<IGitHubService> github) =>
-        new(github.Object,
-            new RepositoryLayoutResolver(github.Object),
-            new FrontendBuildDetector(),
-            NullLogger<ServerDockerfileProvisioner>.Instance);
+        new(github.Object, NullLogger<ServerDockerfileProvisioner>.Instance);
 
     private static GitHubContentItem Dir(string path) =>
         new(System.IO.Path.GetFileName(path), path, "dir");

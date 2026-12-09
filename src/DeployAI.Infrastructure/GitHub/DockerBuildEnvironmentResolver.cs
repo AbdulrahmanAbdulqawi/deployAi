@@ -4,51 +4,13 @@ namespace DeployAI.Infrastructure.GitHub;
 
 public static class DockerBuildEnvironmentResolver
 {
-    public static IReadOnlyDictionary<string, string> Resolve(
-        string? dockerfileContent,
-        string serviceDirectory,
-        string? configuredDockerfilePath = null)
-    {
-        var normalizedServiceDirectory = string.IsNullOrWhiteSpace(serviceDirectory)
-            ? string.Empty
-            : serviceDirectory.Trim().Trim('/');
-
-        var layout = DockerfileBuildAnalyzer.ResolveDockerBuildLayout(dockerfileContent, normalizedServiceDirectory);
-        var entries = new Dictionary<string, string>
-        {
-            ["rootDirectory"] = layout.RootDirectory,
-            ["dockerUsesRepositoryRoot"] = string.Equals(layout.RootDirectory, ".", StringComparison.Ordinal)
-                ? "true"
-                : "false"
-        };
-
-        if (!string.IsNullOrEmpty(normalizedServiceDirectory))
-        {
-            entries["serviceDirectory"] = normalizedServiceDirectory;
-        }
-
-        if (string.Equals(layout.RootDirectory, ".", StringComparison.Ordinal))
-        {
-            entries["dockerfilePath"] = layout.DockerfilePath;
-        }
-        else if (!string.IsNullOrWhiteSpace(configuredDockerfilePath) &&
-                 !configuredDockerfilePath.Contains('/', StringComparison.Ordinal))
-        {
-            entries["dockerfilePath"] = configuredDockerfilePath.Trim().Trim('/');
-        }
-        else
-        {
-            entries["dockerfilePath"] = layout.DockerfilePath;
-        }
-
-        return entries;
-    }
-
     /// <summary>
-    /// The same entries <see cref="Resolve"/> produces, taken from the unit detection bound to the
-    /// target instead of re-guessed from the Dockerfile's COPY lines (plan item 1.29). <c>null</c>
-    /// when the unit does not build from a Dockerfile, or its build context or Dockerfile is not
-    /// settled; the caller then falls back to <see cref="Resolve"/>.
+    /// The Railway Docker build keys (<c>rootDirectory</c>, <c>dockerUsesRepositoryRoot</c>,
+    /// <c>serviceDirectory</c>, <c>dockerfilePath</c>) taken from the unit detection bound to the
+    /// target (plan item 1.29). <c>null</c> when the unit does not build from a Dockerfile, or its
+    /// build context or Dockerfile is not settled; the caller then keeps the target's stored paths.
+    /// The heuristic over the Dockerfile's COPY lines that used to be the fallback is gone (plan item
+    /// 1.41): it was the source of D12's wrong context below.
     /// </summary>
     /// <remarks>
     /// D12: <c>apps/api/Dockerfile</c> with <c>COPY apps/api/package.json ./</c> names paths from the

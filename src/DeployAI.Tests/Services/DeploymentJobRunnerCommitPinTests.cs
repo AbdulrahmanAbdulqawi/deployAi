@@ -4,6 +4,7 @@ using System.Text.Json;
 using DeployAI.Api.Hubs;
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -124,10 +125,13 @@ public class DeploymentJobRunnerCommitPinTests
         // regeneration exists to end.
         var coolify = new FakeCoolify(deploymentStatus: "finished");
         await using var harness = await Harness.CreateAsync(coolify, commitSha: "trigger-sha");
+        harness.Detection
+            .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(DeploymentJobRunnerBuildConfigSyncTests.DotnetUnitAtApi());
         harness.Dockerfiles
-            .Setup(p => p.EnsureDockerfileAsync(
+            .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Updated, CommitSha: "dockerfile-sha"));
 

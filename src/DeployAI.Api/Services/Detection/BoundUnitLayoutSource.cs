@@ -11,15 +11,24 @@ public enum BoundLayoutSource
     /// <summary>The deployable detection bound the target to, at the pinned ref.</summary>
     Detection,
 
-    /// <summary><see cref="IRepositoryLayoutResolver"/>'s one-level descent: detection had no unit to give.</summary>
-    Resolver,
+    /// <summary>
+    /// Detection had no unit to give -- it could not read the repository, threw, or could not tell which
+    /// app the target is. The layout is <see cref="RepositoryLayout.Unread"/> at the configured
+    /// directory: inconclusive, so every reader says it could not look, with
+    /// <see cref="BoundUnitLayout.FallbackReason"/> saying why.
+    /// </summary>
+    /// <remarks>
+    /// Was <c>Resolver</c> until plan item 1.41: the layout resolver's one-level descent answered
+    /// instead, and a descent that missed the app read as "no requirement".
+    /// </remarks>
+    Unbound,
 }
 
 /// <summary>The layout a deploy-time file reader reads a target's files through.</summary>
 /// <param name="Layout">The layout, in the shape the existing readers already take.</param>
-/// <param name="Source">Whether it came from detection or from the resolver fallback.</param>
+/// <param name="Source">Whether detection bound a unit, or could not tell which app this is.</param>
 /// <param name="Unit">The bound unit, when <paramref name="Source"/> is <see cref="BoundLayoutSource.Detection"/>.</param>
-/// <param name="FallbackReason">Why detection gave no unit, in words a user can read.</param>
+/// <param name="FallbackReason">Why detection gave no unit, in words a user can read; null for a bound unit.</param>
 public sealed record BoundUnitLayout(RepositoryLayout Layout, BoundLayoutSource Source, DeployableUnit? Unit, string? FallbackReason);
 
 /// <summary>
@@ -47,21 +56,20 @@ public interface IBoundUnitLayoutSource
 /// hands that to the readers as a <see cref="RepositoryLayout"/> so their reading code does not change.
 /// </para>
 /// <para>
-/// The resolver is a fallback only when there is no unit at all: detection could not read the
-/// repository, threw, or could not tell which app the target is. A bound unit is never second-guessed
-/// by the resolver's convention.
+/// With no unit at all -- detection could not read the repository, threw, or could not tell which app
+/// the target is -- the answer is an explicit "could not tell": an unread, inconclusive layout and the
+/// reason (plan item 1.41). The resolver used to be the fallback here, and the same descent that missed
+/// a nested API turned "could not tell" back into "no requirement".
 /// </para>
 /// </remarks>
 public sealed class BoundUnitLayoutSource : IBoundUnitLayoutSource
 {
     private readonly IDetectionService _detection;
-    private readonly IRepositoryLayoutResolver _resolver;
     private readonly ILogger<BoundUnitLayoutSource> _logger;
 
-    public BoundUnitLayoutSource(IDetectionService detection, IRepositoryLayoutResolver resolver, ILogger<BoundUnitLayoutSource> logger)
+    public BoundUnitLayoutSource(IDetectionService detection, ILogger<BoundUnitLayoutSource> logger)
     {
         _detection = detection;
-        _resolver = resolver;
         _logger = logger;
     }
 
@@ -94,19 +102,15 @@ public sealed class BoundUnitLayoutSource : IBoundUnitLayoutSource
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "Detection failed for deploy target {TargetId} at {Ref}; reading through the layout resolver", target.Id, gitRef);
+            _logger.LogWarning(ex, "Detection failed for deploy target {TargetId} at {Ref}; its files are not read", target.Id, gitRef);
             reason = $"Detection failed: {ex.Message}";
         }
 
-        var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length != 2)
-            throw new InvalidOperationException($"The project's repository '{project.GitHubRepoFullName}' is not an owner/name pair.");
-
         _logger.LogInformation(
-            "Deploy target {TargetId} has no detected unit at {Ref} ({Reason}); reading through the layout resolver",
+            "Deploy target {TargetId} has no detected unit at {Ref} ({Reason}); its files are not read",
             target.Id, gitRef, reason);
-        var layout = await _resolver.ResolveAsync(githubToken, parts[0], parts[1], gitRef, ConfiguredDirectory(stored), ct);
-        return new BoundUnitLayout(layout, BoundLayoutSource.Resolver, null, reason);
+        return new BoundUnitLayout(
+            RepositoryLayout.Unread(ConfiguredDirectory(stored), reason), BoundLayoutSource.Unbound, null, reason);
     }
 
     /// <summary>
@@ -129,7 +133,7 @@ public sealed class BoundUnitLayoutSource : IBoundUnitLayoutSource
         return copy;
     }
 
-    /// <summary>The directory each reader passed the resolver before this source existed.</summary>
+    /// <summary>Where the target says its server code is: what an unread layout names.</summary>
     private static string? ConfiguredDirectory(DeployTargetConfig stored) =>
         stored.IsComposeTarget ? stored.ComposeServerDirectory : stored.ServiceDirectory ?? stored.RootDirectory;
 

@@ -24,6 +24,30 @@ public sealed record RepositoryLayout(
     /// empty-but-trustworthy result: it means the scan was blind, not that the repo is bare.
     /// </summary>
     public bool IsInconclusive => DirectoriesRead.Count == 0;
+
+    /// <summary>
+    /// A layout nobody read: <paramref name="configuredDirectory"/> is where the target says the app
+    /// is, and nothing was listed there, so <see cref="IsInconclusive"/> is true and every reader
+    /// reports "could not look" rather than "found nothing".
+    /// </summary>
+    /// <remarks>
+    /// What a deploy-time reader gets when detection bound no unit to its target (plan item 1.41).
+    /// The resolver's one-level descent used to answer instead, and a descent that missed the app
+    /// came back as a confident "no requirement".
+    /// </remarks>
+    /// <param name="configuredDirectory">The target's configured directory; null or blank is the
+    /// repository root.</param>
+    /// <param name="reason">Why nothing was read, kept as <see cref="UnreadReason"/>; required, so an
+    /// unread layout is never made without one.</param>
+    public static RepositoryLayout Unread(string? configuredDirectory, string reason)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        var directory = configuredDirectory?.Trim().Trim('/') ?? string.Empty;
+        return new RepositoryLayout(directory, directory, null, [directory], []) { UnreadReason = reason };
+    }
+
+    /// <summary>For a layout made by <see cref="Unread"/>, why nothing was read; null otherwise.</summary>
+    public string? UnreadReason { get; init; }
 }
 
 /// <summary>A file found through a layout, with the path it was actually found at.</summary>

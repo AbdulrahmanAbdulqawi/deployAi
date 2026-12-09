@@ -37,12 +37,16 @@ public interface ISsrWebsiteBuildProvisioner
     /// <param name="deployedCommitSha">The commit the deployment is pinned to. The app is read there
     /// (DD-1), since that is what Coolify builds; the Dockerfile is still written to
     /// <paramref name="branch"/>. Null reads at the branch head.</param>
+    /// <param name="declined">Given the deploy-log line when no website unit is bound to the target, so
+    /// no Dockerfile is generated and the site keeps its current build pack (plan item 1.41). Not
+    /// called for a site whose configured framework inlines nothing, which never gets one anyway.</param>
     Task<ServerDockerfileResult?> EnsureAsync(
         Project project,
         DeployTarget websiteTarget,
         string branch,
         CancellationToken cancellationToken,
-        string? deployedCommitSha = null);
+        string? deployedCommitSha = null,
+        Action<string>? declined = null);
 }
 
 public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
@@ -78,7 +82,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         DeployTarget websiteTarget,
         string branch,
         CancellationToken cancellationToken,
-        string? deployedCommitSha = null)
+        string? deployedCommitSha = null,
+        Action<string>? declined = null)
     {
         var config = DeployTargetConfig.Parse(websiteTarget.ConfigJson);
 
@@ -106,12 +111,28 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         // Plan item 1.17 (DD-2): where the app is and what it is come from the unit detection bound
         // this target to, at the commit Coolify builds. A job that already detected pays nothing; the
         // service memoises per (project, ref).
-        var unit = await DetectWebsiteUnitAsync(
+        var (unit, unbound) = await DetectWebsiteUnitAsync(
             project, websiteTarget, deployedCommitSha ?? branch, cancellationToken);
 
         // Detection may have just stored the target's binding on the entity. Everything written below
         // is written from this config, so it is read again rather than putting back the one from before.
         config = DeployTargetConfig.Parse(websiteTarget.ConfigJson);
+        if (unit is null)
+        {
+            // Plan item 1.41: no unit, no Dockerfile. The configured directory used to be the fallback,
+            // read by a generator that descended from it and guessed which package.json was the site --
+            // the guess 1.17 retired for the bound case, still taken whenever detection could not say.
+            // A site that inlines nothing would not have got one anyway, so it gets no line either.
+            if (config.Framework is null || SsrFrontendFrameworks.Inlines(config.Framework))
+            {
+                declined?.Invoke(
+                    $"No Dockerfile was generated: DeployAt could not tell which app this target is ({unbound}). "
+                    + "The site builds with its current settings.");
+            }
+
+            return null;
+        }
+
         var build = ResolveBuild(config, unit);
 
         if (!SsrFrontendFrameworks.Inlines(build.Framework))
@@ -233,15 +254,15 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         string? WorkspaceNotice);
 
     /// <summary>
-    /// The website unit detection bound this target to, or null — with the reason logged once — when
-    /// there is none to build from: the repository could not be read, the run was inconclusive, the
-    /// bound unit is not a website, or its framework is not one detection could stand behind.
+    /// The website unit detection bound this target to, or null and the reason when there is none to
+    /// build from: the repository could not be read, the run was inconclusive, the bound unit is not a
+    /// website, or neither it nor the target names a framework.
     /// </summary>
     /// <remarks>
-    /// Advisory like everything around it: a detection that throws leaves the build on the path it
-    /// took before detection existed, rather than costing a deploy that path would have finished.
+    /// Advisory like everything around it: a detection that throws leaves the site on its current
+    /// build pack, rather than costing a deploy that build would have finished.
     /// </remarks>
-    private async Task<DeployableUnit?> DetectWebsiteUnitAsync(
+    private async Task<(DeployableUnit? Unit, string? Reason)> DetectWebsiteUnitAsync(
         Project project,
         DeployTarget websiteTarget,
         string gitRef,
@@ -256,9 +277,9 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         {
             _logger.LogWarning(
                 ex,
-                "Detection failed for website target {TargetId} at {Ref}; building from the configured directory.",
+                "Detection failed for website target {TargetId} at {Ref}; leaving its build pack as it is.",
                 websiteTarget.Id, gitRef);
-            return null;
+            return (null, $"detection failed: {ex.Message}");
         }
 
         var reason = detection switch
@@ -268,7 +289,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
                 + string.Join("; ", detection.Result.InconclusiveReasons),
             { Unit: null } => detection.Reason ?? "no detected app is bound to this target",
             { Unit.Role: not UnitRole.Website } => $"the bound app at '{detection.Unit.AppRoot}' is a {detection.Unit.Role}, not a website",
-            { Unit.Framework.Status: not (DetectionStatus.Detected or DetectionStatus.UserSet) } =>
+            { Unit.Framework.Status: not (DetectionStatus.Detected or DetectionStatus.UserSet) }
+                when string.IsNullOrWhiteSpace(DeployTargetConfig.Parse(websiteTarget.ConfigJson).Framework) =>
                 $"the framework of '{detection.Unit.AppRoot}' was not detected ({detection.Unit.Framework.Reason})",
             _ => null,
         };
@@ -276,33 +298,20 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         if (reason is not null)
         {
             _logger.LogInformation(
-                "Website target {TargetId} builds from its configured directory at {Ref}: {Reason}.",
+                "Website target {TargetId} keeps its current build at {Ref}: {Reason}.",
                 websiteTarget.Id, gitRef, reason);
-            return null;
+            return (null, reason);
         }
 
-        return detection.Unit;
+        return (detection.Unit, null);
     }
 
     /// <summary>
     /// The configured value wherever the target has one — it is what the user chose, or what they
-    /// accepted — else the unit's. With no unit, exactly what the target says, as before detection.
+    /// accepted — else the unit's. The directory is always the unit's.
     /// </summary>
-    private static WebsiteBuild ResolveBuild(DeployTargetConfig config, DeployableUnit? unit)
+    private static WebsiteBuild ResolveBuild(DeployTargetConfig config, DeployableUnit unit)
     {
-        var configuredDirectory = config.ServiceDirectory ?? config.RootDirectory ?? string.Empty;
-        if (unit is null)
-        {
-            return new WebsiteBuild(
-                configuredDirectory,
-                config.Framework,
-                config.BuildCommand,
-                config.StartCommand,
-                config.InstallCommand,
-                config.OutputDirectory,
-                WorkspaceNotice: null);
-        }
-
         // The app root, not the configured directory. A Next.js app at apps/web under a target the scan
         // configured at apps was found only by the generator descending from apps and then guessing
         // whether the package.json it landed on was the configured framework; a wrong guess left the

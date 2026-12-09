@@ -587,13 +587,6 @@ public class DeploymentOrchestratorTests
                 It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
             .ReturnsAsync(result);
 
-    private static void SetUpLegacyDockerfile(DeploymentJobRunnerBuildConfigSyncTests.Harness harness, ServerDockerfileResult result) =>
-        harness.Dockerfiles
-            .Setup(p => p.EnsureDockerfileAsync(
-                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()))
-            .ReturnsAsync(result);
-
     [Fact]
     public async Task RunAsync_ABoundDotnetUnit_IsBuiltFromItsDetectedContext_NotTheConfiguredFolder()
     {
@@ -610,9 +603,6 @@ public class DeploymentOrchestratorTests
             It.IsAny<string>(), "tester", "demo", "main",
             It.Is<DeployableUnit>(u => u.ManifestPath == "backend/src/YemenHub.Api/YemenHub.Api.csproj"),
             snapshot, It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()), Times.Once);
-        harness.Dockerfiles.Verify(p => p.EnsureDockerfileAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()), Times.Never);
 
         var sync = DeploymentJobRunnerBuildConfigSyncTests.LastBuildConfigBeforeDeploy(coolify);
         Assert.Equal("dockerfile", sync.GetProperty("build_pack").GetString());
@@ -641,32 +631,42 @@ public class DeploymentOrchestratorTests
             It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.Is<string>(r => r != "abc123"), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // Plan item 1.41: no unit, or a unit the bound path declines, generates no Dockerfile. The configured
+    // folders used to be the fallback, through the layout resolver's one-level descent (that generator is
+    // gone from IServerDockerfileProvisioner); now the target keeps building with its current settings
+    // and the deploy log says why, in one line.
+
+    private static void AssertTheBuildKeptItsCurrentSettings(FakeCoolify coolify)
+    {
+        var sync = DeploymentJobRunnerBuildConfigSyncTests.LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("/backend/src/YemenHub.Api", sync.GetProperty("base_directory").GetString());
+        Assert.False(sync.TryGetProperty("dockerfile_location", out _));
+    }
+
     [Fact]
-    public async Task RunAsync_WhenDetectionCouldNotReadTheRepository_UsesTheConfiguredFolders_AndSaysWhy()
+    public async Task RunAsync_WhenDetectionCouldNotReadTheRepository_GeneratesNoDockerfile_AndSaysWhy()
     {
         var coolify = new FakeCoolify(deploymentStatus: "finished");
         await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, ServerAtItsOwnFolder);
         DetectionAnswers(harness, new TargetDetection(null, null, null, "Could not read the repository at abc123: GitHub returned 502", false));
-        SetUpLegacyDockerfile(harness, new ServerDockerfileResult(
-            "backend/src/YemenHub.Api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
-        harness.Dockerfiles.Verify(p => p.EnsureDockerfileAsync(
-            It.IsAny<string>(), "tester", "demo", "main",
-            "backend/src/YemenHub.Api", "backend/src/YemenHub.Api", It.IsAny<CancellationToken>(), "abc123"), Times.Once);
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()), Times.Never);
 
-        Assert.Single(await harness.LogLinesAsync(), l => l ==
-            "Detection could not decide this server's project (Could not read the repository at abc123: GitHub returned 502); using the configured folders.");
-        Assert.Equal("/backend/src/YemenHub.Api",
-            DeploymentJobRunnerBuildConfigSyncTests.LastBuildConfigBeforeDeploy(coolify).GetProperty("base_directory").GetString());
+        var lines = await harness.LogLinesAsync();
+        Assert.Single(lines, l => l ==
+            "No Dockerfile was generated: DeployAt could not tell which app this target is "
+            + "(Could not read the repository at abc123: GitHub returned 502). The app builds with its current settings.");
+        Assert.DoesNotContain(lines, l => l.Contains("configured folders", StringComparison.Ordinal));
+        // Advisory: the deploy is still queued (the helper fails when it was not).
+        AssertTheBuildKeptItsCurrentSettings(coolify);
     }
 
     [Fact]
-    public async Task RunAsync_WhenTheBoundUnitsBuildContextIsInconclusive_UsesTheConfiguredFolders_AndSaysWhy()
+    public async Task RunAsync_WhenTheBoundUnitsBuildContextIsInconclusive_GeneratesNoDockerfile_AndSaysWhy()
     {
         var coolify = new FakeCoolify(deploymentStatus: "finished");
         await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, ServerAtItsOwnFolder);
@@ -677,19 +677,15 @@ public class DeploymentOrchestratorTests
                 BuildContext = DetectedValue<string>.Inconclusive("part of backend/ could not be listed")
             }
         }));
-        SetUpLegacyDockerfile(harness, new ServerDockerfileResult(
-            "backend/src/YemenHub.Api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
-        harness.Dockerfiles.Verify(p => p.EnsureDockerfileAsync(
-            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(), It.IsAny<string?>()), Times.Once);
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()), Times.Never);
         Assert.Single(await harness.LogLinesAsync(), l => l ==
-            "Detection could not decide this server's project (part of backend/ could not be listed); using the configured folders.");
+            "No Dockerfile was generated: DeployAt could not tell which app this target is "
+            + "(part of backend/ could not be listed). The app builds with its current settings.");
     }
 
     [Fact]
@@ -716,10 +712,11 @@ public class DeploymentOrchestratorTests
     }
 
     [Fact]
-    public async Task RunAsync_WhenTheBoundPathDeclines_UsesTheConfiguredFolders_AndTheDeployLogSaysWhy()
+    public async Task RunAsync_WhenTheBoundPathDeclines_GeneratesNoDockerfile_AndTheDeployLogSaysWhy()
     {
         // Review finding on 1.16: a null from the bound path left "Building X from Y because ..." as
-        // the last word in the user's log, and the build where it was.
+        // the last word in the user's log. It is still followed by why -- and now by nothing else: the
+        // configured folders are no longer a second guess.
         var coolify = new FakeCoolify(deploymentStatus: "finished");
         await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, ServerAtItsOwnFolder);
         DetectionAnswers(harness, Bound(YemenHubShape(), "backend/src/YemenHub.Api"));
@@ -730,19 +727,13 @@ public class DeploymentOrchestratorTests
             .Callback<string, string, string, string, DeployableUnit, RepositorySnapshot, CancellationToken, Action<string>?>(
                 (_, _, _, _, _, _, _, declined) => declined?.Invoke("the snapshot holds no text for it"))
             .ReturnsAsync((ServerDockerfileResult?)null);
-        SetUpLegacyDockerfile(harness, new ServerDockerfileResult(
-            "backend/src/YemenHub.Api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
-        harness.Dockerfiles.Verify(p => p.EnsureDockerfileAsync(
-            It.IsAny<string>(), "tester", "demo", "main",
-            "backend/src/YemenHub.Api", "backend/src/YemenHub.Api", It.IsAny<CancellationToken>(), "abc123"), Times.Once);
         Assert.Single(await harness.LogLinesAsync(), l => l ==
-            "DeployAt could not build backend/src/YemenHub.Api/YemenHub.Api.csproj from the detected project "
-            + "(the snapshot holds no text for it); using the configured folders.");
-        Assert.Equal("/backend/src/YemenHub.Api",
-            DeploymentJobRunnerBuildConfigSyncTests.LastBuildConfigBeforeDeploy(coolify).GetProperty("base_directory").GetString());
+            "No Dockerfile was generated: DeployAt could not build backend/src/YemenHub.Api/YemenHub.Api.csproj "
+            + "from the detected project (the snapshot holds no text for it). The app builds with its current settings.");
+        AssertTheBuildKeptItsCurrentSettings(coolify);
     }
 
     [Fact]
@@ -752,12 +743,10 @@ public class DeploymentOrchestratorTests
         await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, ServerAtItsOwnFolder);
         var bound = Bound(YemenHubShape(), "backend/src/YemenHub.Api");
         DetectionAnswers(harness, bound with { Snapshot = null });
-        SetUpLegacyDockerfile(harness, new ServerDockerfileResult(
-            "backend/src/YemenHub.Api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
-        var line = Assert.Single(await harness.LogLinesAsync(), l => l.StartsWith("Detection could not decide", StringComparison.Ordinal));
+        var line = Assert.Single(await harness.LogLinesAsync(), l => l.StartsWith("No Dockerfile was generated", StringComparison.Ordinal));
         Assert.DoesNotContain("no deployable unit was bound", line);
         Assert.Contains("could not be read at the commit", line);
     }

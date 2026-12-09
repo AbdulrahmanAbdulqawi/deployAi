@@ -205,8 +205,6 @@ public class SsrWebsiteBuildProvisionerTests
 
         var realDockerfiles = new ServerDockerfileProvisioner(
             github.Object,
-            new RepositoryLayoutResolver(github.Object),
-            new FrontendBuildDetector(),
             NullLogger<ServerDockerfileProvisioner>.Instance);
         var (harness, project, target) = CreateSwitchable(
             """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
@@ -330,11 +328,14 @@ public class SsrWebsiteBuildProvisionerTests
         Assert.Contains("NEXT_PUBLIC_API_URL", harness.BuildTimeEnvKeys);
     }
 
+    // ---- Plan item 1.41: no bound website unit, no generated Dockerfile -----------------------------
+
     [Fact]
-    public async Task EnsureAsync_AnInconclusiveDetectionKeepsTheConfiguredDirectory()
+    public async Task EnsureAsync_AnInconclusiveDetection_GeneratesNothing_AndSaysWhy()
     {
-        // Detection that could not see enough is not an answer to build from; the legacy path, with
-        // the directory the user configured, is.
+        // Detection that could not see enough is not an answer to build from. The configured directory
+        // used to be, through the layout resolver's descent and a guess at whether the package.json it
+        // landed on was this site's; now the site keeps its current build and the deploy log says why.
         var detection = FakeDetection.Inconclusive(NextUnit("apps/web"));
         var (harness, project, target) = Create(
             storedKeys: null,
@@ -342,15 +343,20 @@ public class SsrWebsiteBuildProvisionerTests
             configJson: """{"role":"website","framework":"next","rootDirectory":"apps"}""",
             detection: detection);
 
-        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None, deployedCommitSha: "abc123");
+        string? declined = null;
+        var result = await harness.Provisioner.EnsureAsync(
+            project, target, "main", CancellationToken.None, deployedCommitSha: "abc123", declined: line => declined = line);
 
-        Assert.True(harness.Called);
-        Assert.Equal("apps", harness.AppDirectory);
-        Assert.Equal("abc123", harness.ReadRef);
+        Assert.Null(result);
+        Assert.False(harness.Called, "No Dockerfile may be generated for a site detection could not bind.");
+        Assert.NotNull(declined);
+        Assert.StartsWith("No Dockerfile was generated: DeployAt could not tell which app this target is (", declined);
+        Assert.Contains("the tree listing was cut short", declined);
+        Assert.EndsWith("The site builds with its current settings.", declined);
     }
 
     [Fact]
-    public async Task EnsureAsync_NoUnitKeepsTheConfiguredDirectory()
+    public async Task EnsureAsync_NoUnit_GeneratesNothing_AndSaysWhy()
     {
         var (harness, project, target) = Create(
             storedKeys: null,
@@ -358,14 +364,20 @@ public class SsrWebsiteBuildProvisionerTests
             configJson: """{"role":"website","framework":"next","rootDirectory":"apps"}""",
             detection: FakeDetection.NotRead());
 
-        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+        string? declined = null;
+        var result = await harness.Provisioner.EnsureAsync(
+            project, target, "main", CancellationToken.None, declined: line => declined = line);
 
-        Assert.True(harness.Called);
-        Assert.Equal("apps", harness.AppDirectory);
+        Assert.Null(result);
+        Assert.False(harness.Called);
+        Assert.Equal(
+            "No Dockerfile was generated: DeployAt could not tell which app this target is "
+            + "(the repository could not be read in this test). The site builds with its current settings.",
+            declined);
     }
 
     [Fact]
-    public async Task EnsureAsync_AServerUnitIsNotTakenForTheWebsite()
+    public async Task EnsureAsync_AServerUnitIsNotTakenForTheWebsite_AndNothingIsGenerated()
     {
         var server = NextUnit("api") with { Role = UnitRole.Server };
         var (harness, project, target) = Create(
@@ -374,9 +386,29 @@ public class SsrWebsiteBuildProvisionerTests
             configJson: """{"role":"website","framework":"next","rootDirectory":"apps"}""",
             detection: FakeDetection.For(server));
 
-        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+        string? declined = null;
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None, declined: line => declined = line);
 
-        Assert.Equal("apps", harness.AppDirectory);
+        Assert.False(harness.Called);
+        Assert.Contains("the bound app at 'api' is a Server, not a website", declined);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_NoUnitForASiteThatInlinesNothing_SaysNothing()
+    {
+        // A static HTML site never gets a generated Dockerfile; saying none was generated for it would
+        // be a line on every deploy that tells the user nothing.
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "html",
+            configJson: """{"role":"website","framework":"html","rootDirectory":"site"}""",
+            detection: FakeDetection.NotRead());
+
+        string? declined = null;
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None, declined: line => declined = line);
+
+        Assert.False(harness.Called);
+        Assert.Null(declined);
     }
 
     [Fact]
@@ -531,10 +563,10 @@ public class SsrWebsiteBuildProvisionerTests
         Assert.Equal("apps/web", DeployTargetConfig.Parse(target.ConfigJson).DetectionUnitPath);
     }
 
-    private static DetectedValue<string> Detected(string value) =>
+    internal static DetectedValue<string> Detected(string value) =>
         DetectedValue<string>.Detected(value, 0.9, new Evidence("package.json", "test", "test", EvidenceTiers.OwnManifest));
 
-    private static DeployableUnit NextUnit(string appRoot) => new(
+    internal static DeployableUnit NextUnit(string appRoot) => new(
         appRoot,
         UnitRole.Website,
         Detected("next"),
@@ -568,7 +600,7 @@ public class SsrWebsiteBuildProvisionerTests
     /// <summary>
     /// <see cref="IDetectionService"/> answering with one unit, recording each ref it was asked at.
     /// </summary>
-    private sealed class FakeDetection : IDetectionService
+    internal sealed class FakeDetection : IDetectionService
     {
         private readonly DeployableUnit? _unit;
         private readonly bool _inconclusive;
@@ -590,6 +622,15 @@ public class SsrWebsiteBuildProvisionerTests
 
         public static FakeDetection NotRead() => new(null, false, false);
 
+        /// <summary>
+        /// A Next.js website unit at whatever directory the target is configured at: what detection
+        /// answers for the ordinary repository these tests describe, so a test about something else
+        /// reaches the generator (plan item 1.41 builds only a bound unit).
+        /// </summary>
+        public static FakeDetection AtTheConfiguredDirectory() => new(null, false, false) { _atConfigured = true };
+
+        private bool _atConfigured;
+
         public Task<ProjectDetection> DetectAsync(Project project, string gitRef, CancellationToken ct) =>
             throw new NotSupportedException("The website build asks for its target's unit.");
 
@@ -599,22 +640,29 @@ public class SsrWebsiteBuildProvisionerTests
         public Task<TargetDetection> DetectForTargetAsync(Project project, DeployTarget target, string gitRef, CancellationToken ct)
         {
             Refs.Add(gitRef);
-            if (_unit is null)
+            var unit = _unit;
+            if (unit is null && _atConfigured)
+            {
+                var configured = DeployTargetConfig.Parse(target.ConfigJson);
+                unit = NextUnit(configured.ServiceDirectory ?? configured.RootDirectory ?? string.Empty);
+            }
+
+            if (unit is null)
                 return Task.FromResult(new TargetDetection(null, null, null, "the repository could not be read in this test", false));
 
             var result = new DetectionResult(
-                gitRef, 1, [], [], [_unit], [], [], _inconclusive,
+                gitRef, 1, [], [], [unit], [], [], _inconclusive,
                 _inconclusive ? ["the tree listing was cut short"] : []);
 
             if (_storesBinding)
             {
                 // What DetectionService does: the binding is written to the entity the caller holds.
                 var config = DeployTargetConfig.Parse(target.ConfigJson);
-                config.DetectionUnitPath = _unit.AppRoot;
+                config.DetectionUnitPath = unit.AppRoot;
                 target.ConfigJson = config.ToJson();
             }
 
-            return Task.FromResult(new TargetDetection(null, result, _unit, null, _storesBinding));
+            return Task.FromResult(new TargetDetection(null, result, unit, null, _storesBinding));
         }
     }
 
@@ -708,7 +756,7 @@ public class SsrWebsiteBuildProvisionerTests
             new DeployAI.Providers.Coolify.CoolifyProvider(new HttpClient()),
             Mock.Of<IProviderCredentialTokenService>(),
             encryption.Object,
-            harness.Detection = detection ?? FakeDetection.NotRead(),
+            harness.Detection = detection ?? FakeDetection.AtTheConfiguredDirectory(),
             NullLogger<SsrWebsiteBuildProvisioner>.Instance);
 
         return (harness, project, target);
@@ -842,7 +890,7 @@ public class SsrWebsiteBuildProvisionerTests
             harness.Provider,
             tokens.Object,
             encryption.Object,
-            harness.Detection = detection ?? FakeDetection.NotRead(),
+            harness.Detection = detection ?? FakeDetection.AtTheConfiguredDirectory(),
             NullLogger<SsrWebsiteBuildProvisioner>.Instance);
 
         return (harness, project, target);

@@ -117,20 +117,6 @@ public class RailwayDatabaseProvisioningServiceTests
     }
 
     [Fact]
-    public async Task DetectRequirements_WhenTheSourceFallsBackToTheResolver_StillReadsAlongItsLayout()
-    {
-        // No unit (detection could not read the repository, or could not tell which app this is): the
-        // resolver's layout is what there is, and the scan reads along its search path as before.
-        var github = Monorepo("""{ "ConnectionStrings": { "Redis": "localhost:6379" } }""");
-        var (service, project, target) = Build(github, serviceDirectory: "backend/src", bind: _ => null);
-
-        var profile = await service.DetectRequirementsAsync(project, target, Branch, CancellationToken.None);
-
-        Assert.False(profile.IsInconclusive);
-        Assert.True(profile.RequiresRedis);
-    }
-
-    [Fact]
     public async Task DetectRequirements_ForAComposeTarget_ReadsTheServerDirectoryNotTheWebsites()
     {
         // Mirqab's shape: one compose target carries the website's own rootDirectory ("client")
@@ -215,6 +201,44 @@ public class RailwayDatabaseProvisioningServiceTests
 
         Assert.NotNull(note);
         Assert.Contains("Could not read", note);
+    }
+
+    /// <summary>What <see cref="BoundUnitLayoutSource"/> hands back when detection gave no unit (plan item 1.41).</summary>
+    private static BoundUnitLayout Unbound(string directory) => new(
+        new RepositoryLayout(directory, directory, null, [directory], []),
+        BoundLayoutSource.Unbound,
+        null,
+        "Two apps could be this target: 'api-one' (server), 'api-two' (server). Choose which one it deploys.");
+
+    [Fact]
+    public async Task DetectRequirements_AnUnboundTarget_IsInconclusive_AndReadsNothing()
+    {
+        // The resolver used to supply a layout here by guessing; a guess that missed the app read as
+        // "needs no database", and the app failed at its first query.
+        var github = new Mock<IGitHubService>(MockBehavior.Strict);
+        var (service, project, target) = Build(github, serviceDirectory: "backend/src", bind: _ => Unbound("backend/src"));
+
+        var profile = await service.DetectRequirementsAsync(project, target, Branch, CancellationToken.None);
+
+        Assert.True(profile.IsInconclusive);
+        Assert.False(profile.RequiresPostgres);
+        Assert.False(profile.RequiresRedis);
+        github.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task EnsureFromRepo_AnUnboundTarget_SaysItCannotTell_AndWhy_RatherThanNothing()
+    {
+        var github = new Mock<IGitHubService>(MockBehavior.Strict);
+        var (service, project, target) = Build(github, serviceDirectory: "backend/src", bind: _ => Unbound("backend/src"));
+
+        var note = await service.EnsureFromRepoAsync(project, target, Branch, CancellationToken.None);
+
+        Assert.NotNull(note);
+        Assert.Contains("DeployAt could not tell which app this target is", note);
+        Assert.Contains("Choose which one it deploys", note);
+        Assert.Contains("needs a database", note);
+        github.VerifyNoOtherCalls();
     }
 
     [Fact]
@@ -475,7 +499,7 @@ public class RailwayDatabaseProvisioningServiceTests
             .Returns(async (Project _, DeployTarget t, string gitRef, string token, CancellationToken ct) =>
                 bind?.Invoke(t) ?? new BoundUnitLayout(
                     await resolver.ResolveAsync(token, Owner, Repo, gitRef, FallbackDirectory(t), ct),
-                    BoundLayoutSource.Resolver, null, "no unit in this test"));
+                    BoundLayoutSource.Detection, null, "no unit in this test"));
 
         var service = new RailwayDatabaseProvisioningService(
             db,

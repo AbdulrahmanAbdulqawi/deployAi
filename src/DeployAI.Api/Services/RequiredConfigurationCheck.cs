@@ -155,11 +155,18 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
         var bound = await _boundLayout.ResolveAsync(project, serverTarget, gitRef, token, cancellationToken);
         var layout = bound.Layout;
         capture.ReadThrough(bound);
-        if (bound is { Source: BoundLayoutSource.Resolver, FallbackReason: { } fallback })
+
+        // No unit, no layout to read (plan item 1.41): said with detection's reason, never answered by a
+        // guess at where the app is. The stored blind reason stays short and free of the raw reason --
+        // it can be an exception message, and the sweep shows that text to the user.
+        if (bound is { Source: BoundLayoutSource.Unbound } && layout.IsInconclusive)
         {
+            var why = bound.FallbackReason ?? "detection bound no app to this target";
             _logger.LogInformation(
-                "Configuration check for target {TargetId} at {Ref} read through the layout resolver: {Reason}",
-                serverTarget.Id, gitRef, fallback);
+                "Configuration check for target {TargetId} at {Ref} has no detected unit to read: {Reason}",
+                serverTarget.Id, gitRef, why);
+            capture.Blind($"could not read {project.GitHubRepoFullName}@{gitRef}: no detected app is bound to this target");
+            return Unknown($"DeployAt could not tell which app this target is ({why})");
         }
 
         if (layout.IsInconclusive)
@@ -442,17 +449,18 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
         }
 
         /// <summary>
-        /// Where the files were read from: the detected unit, or the resolver fallback. A blind answer
-        /// from the fallback and a blind answer from a bound unit are different problems to chase.
+        /// Where the files were read from: the detected unit, or nowhere because no unit was bound. A
+        /// blind answer for want of a unit and a blind answer from a bound unit are different problems
+        /// to chase.
         /// </summary>
         /// <remarks>
-        /// Only the source and the path. The fallback's reason is logged where it is known, not stored:
+        /// Only the source and the path. The unbound reason is logged where it is known, not stored:
         /// it can be a raw exception message, and the sweep shows this text to the user.
         /// </remarks>
         public void ReadThrough(BoundUnitLayout bound) =>
             _readVia = bound.Source == BoundLayoutSource.Detection && bound.Unit is { } unit
                 ? $"read through the detected unit at '{RepositoryPathLabel(unit.AppRoot)}'"
-                : $"read through the layout resolver at '{RepositoryPathLabel(bound.Layout.ProjectDirectory)}'";
+                : $"no detected unit; the target is configured at '{RepositoryPathLabel(bound.Layout.ProjectDirectory)}'";
 
         private static string RepositoryPathLabel(string path) => string.IsNullOrEmpty(path) ? "/" : path;
 

@@ -111,10 +111,20 @@ public sealed class ObjectStorageAutoProvisioner : IObjectStorageAutoProvisioner
         // The unit detection bound this target to, at the pinned ref (plan item 1.25), rather than
         // this caller's own idea of where to look. A scan that does not reach the app's directory
         // comes back empty, and empty reads as "stores no files" -- which is how a monorepo API's
-        // uploads went into its container. The resolver is only the source's fallback now.
+        // uploads went into its container. With no unit there is no layout to read at all (plan 1.41).
         var bound = await _boundLayout.ResolveAsync(project, serverTarget, gitRef, token, cancellationToken);
         var layout = bound.Layout;
         var serviceDir = layout.ProjectDirectory;
+
+        if (bound is { Source: BoundLayoutSource.Unbound } && layout.IsInconclusive)
+        {
+            var why = bound.FallbackReason ?? "detection bound no app to this target";
+            _logger.LogWarning(
+                "No detected unit for {Repo}@{Ref} ({Reason}), so whether it stores files is unknown.",
+                project.GitHubRepoFullName, gitRef, why);
+            return new ObjectStorageAutoOutcome(false,
+                $"DeployAt could not tell which app this target is ({why}), so it cannot tell whether it needs storage.");
+        }
 
         // A scan that could list nothing is not a scan that found nothing. Saying so beats reporting
         // "this app stores no files" about a repository nobody could see.

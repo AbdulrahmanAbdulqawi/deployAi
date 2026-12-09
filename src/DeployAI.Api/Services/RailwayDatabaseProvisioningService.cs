@@ -124,8 +124,10 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
         // string, and the symptom arrives later as a 500 from a route nobody connected to this.
         if (profile.IsInconclusive)
         {
-            return "Could not read this app's files, so whether it needs a database is unknown. "
-                + "If it does, no database was provisioned and it will fail at its first query.";
+            var what = profile.InconclusiveReason is { } why
+                ? $"DeployAt could not tell which app this target is ({why}), so it cannot tell whether it needs a database."
+                : "Could not read this app's files, so whether it needs a database is unknown.";
+            return what + " If it does, no database was provisioned and it will fail at its first query.";
         }
 
         if (!profile.RequiresPostgres && !profile.RequiresRedis)
@@ -171,9 +173,15 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
         if (layout.IsInconclusive)
         {
             _logger.LogWarning(
-                "DB-PROVISION: could not read {Repo}@{Ref} under '{Path}' ({Source}); database requirements are unknown.",
-                project.GitHubRepoFullName, gitRef, layout.ProjectDirectory, bound.Source);
-            return new DatabaseRequirementProfile(false, false, [], IsInconclusive: true);
+                "DB-PROVISION: could not read {Repo}@{Ref} under '{Path}' ({Source}: {Reason}); database requirements are unknown.",
+                project.GitHubRepoFullName, gitRef, layout.ProjectDirectory, bound.Source, bound.FallbackReason);
+
+            // No unit (plan item 1.41): the reason goes to the deploy log, not a guess at where the app is.
+            return new DatabaseRequirementProfile(
+                false, false, [], IsInconclusive: true,
+                InconclusiveReason: bound.Source == BoundLayoutSource.Unbound
+                    ? bound.FallbackReason ?? "detection bound no app to this target"
+                    : null);
         }
 
         var dockerCompose =

@@ -22,30 +22,18 @@ namespace DeployAI.Api.Services;
 /// </summary>
 public interface IServerDockerfileProvisioner
 {
-    /// <param name="deployedCommitSha">The commit the deploy is pinned to, when there is one. What is
-    /// read to decide the release's health check is read there (or at the Dockerfile's own commit when
-    /// this call writes one), not at branch HEAD, which can be ahead of what Coolify builds.</param>
-    Task<ServerDockerfileResult?> EnsureDockerfileAsync(
-        string githubToken,
-        string owner,
-        string repo,
-        string branch,
-        string rootDirectory,
-        string? serviceDirectory,
-        CancellationToken cancellationToken,
-        string? deployedCommitSha = null);
-
     /// <summary>
-    /// <see cref="EnsureDockerfileAsync"/> for a server detection has already bound (plan item 1.16):
-    /// where the project is, which project file it publishes and what the build sees are the unit's
-    /// answers at <paramref name="snapshot"/>'s commit, so nothing about the layout is asked of GitHub.
+    /// The Dockerfile for a .NET server detection has bound (plan item 1.16): where the project is,
+    /// which project file it publishes and what the build sees are the unit's answers at
+    /// <paramref name="snapshot"/>'s commit, so nothing about the layout is asked of GitHub.
     /// </summary>
     /// <remarks>
-    /// The legacy method builds the configured folder. An API referencing <c>../../shared/Lib</c>
-    /// (D7) got a build context that could not see <c>shared/</c> and failed restore, and a test
-    /// project beside the app could be published instead of it (D6). The unit's build context is the
-    /// lowest directory holding the app and everything it references (DD-3), and its manifest path
-    /// names the exact project.
+    /// The only way in since plan item 1.41. The legacy method built the configured folder, found
+    /// through the layout resolver: an API referencing <c>../../shared/Lib</c> (D7) got a build
+    /// context that could not see <c>shared/</c> and failed restore, and a test project beside the app
+    /// could be published instead of it (D6). The unit's build context is the lowest directory holding
+    /// the app and everything it references (DD-3), and its manifest path names the exact project. With
+    /// no unit, the caller generates nothing and says why.
     /// <para>
     /// For a user's own Dockerfile nothing is read or written: detection already read it at the
     /// pinned commit. Returns null for a unit that is not .NET, and for one DeployAt cannot build
@@ -74,11 +62,20 @@ public interface IServerDockerfileProvisioner
     /// framework inlines at build time (NEXT_PUBLIC_*) never reach the bundle and it keeps the
     /// source's localhost fallback. Owning the Dockerfile is what lets them be passed as build args.
     /// </summary>
-    /// <param name="framework">What the target is configured as. Used only to confirm a package.json
-    /// found somewhere other than the configured directory really belongs to this website — a repo
-    /// root holding both a backend and a frontend must not have its API's manifest picked up.</param>
-    /// <param name="readRef">The commit the deploy is pinned to, when there is one. The layout, the
-    /// package.json and the lockfile the Dockerfile is generated from are read there rather than at
+    /// <remarks>
+    /// Takes the bound unit's app directory and the framework the caller resolved for it, plus the
+    /// commit to read at, rather than the unit itself (plan item 1.41): the caller merges the unit with
+    /// what the target records (the user's own commands and output win), and that merged answer is what
+    /// is built. Nothing here asks where the app is. It used to: the layout resolver descended from the
+    /// configured directory and a framework check guessed whether the package.json it landed on was
+    /// this site's, and a wrong guess built the API as the website.
+    /// </remarks>
+    /// <param name="appDirectory">The bound website unit's app root, repository-relative. The image is
+    /// built from exactly this directory; a package.json anywhere else is not looked for.</param>
+    /// <param name="framework">The unit's framework, or the one the target records. Not consulted to
+    /// find the app -- the caller already decided which app this is.</param>
+    /// <param name="readRef">The commit the deploy is pinned to, when there is one. The package.json
+    /// and the lockfile the Dockerfile is generated from are read there rather than at
     /// <paramref name="branch"/>'s HEAD, which can be ahead of what Coolify builds. Who owns the
     /// existing Dockerfile, and the write, stay on <paramref name="branch"/>: that is where the commit
     /// lands. Null reads at <paramref name="branch"/>.</param>
@@ -177,104 +174,14 @@ public enum DockerfileProvisionOutcome
 public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
 {
     private readonly IGitHubService _gitHubService;
-    private readonly IRepositoryLayoutResolver _layoutResolver;
-    private readonly IFrontendBuildDetector _frontendDetector;
     private readonly ILogger<ServerDockerfileProvisioner> _logger;
 
     public ServerDockerfileProvisioner(
         IGitHubService gitHubService,
-        IRepositoryLayoutResolver layoutResolver,
-        IFrontendBuildDetector frontendDetector,
         ILogger<ServerDockerfileProvisioner> logger)
     {
         _gitHubService = gitHubService;
-        _layoutResolver = layoutResolver;
-        _frontendDetector = frontendDetector;
         _logger = logger;
-    }
-
-    public async Task<ServerDockerfileResult?> EnsureDockerfileAsync(
-        string githubToken,
-        string owner,
-        string repo,
-        string branch,
-        string rootDirectory,
-        string? serviceDirectory,
-        CancellationToken cancellationToken,
-        string? deployedCommitSha = null)
-    {
-        var buildRoot = Normalize(rootDirectory);
-        var serviceDir = Normalize(serviceDirectory ?? rootDirectory);
-
-        // The shared resolver finds the entry project, descending a level when the service directory
-        // holds projects rather than being one -- the modular monolith this generator exists for. It
-        // judges a csproj by its SDK attribute, so the entry point is the web project and not
-        // whichever library happened to sort first.
-        var layout = await _layoutResolver.ResolveAsync(
-            githubToken, owner, repo, branch, serviceDir, cancellationToken);
-
-        var csprojPath = layout.EntryProjectPath is { } path &&
-                         path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase)
-            ? path
-            : null;
-
-        if (csprojPath is null)
-        {
-            // Never silent: returning null here means the app deploys on whatever build pack it
-            // already had, and the reason has to be visible or it looks like nothing was attempted.
-            _logger.LogWarning(
-                "No entry .csproj found under {ServiceDirectory} in {Owner}/{Repo}@{Branch}; "
-                + "leaving the existing build configuration alone.",
-                serviceDir,
-                owner,
-                repo,
-                branch);
-            return null;
-        }
-
-        // The project directory is wherever the csproj actually is, which is not necessarily the
-        // directory we were told to look in -- and the publish path is built relative to the build
-        // root, so a stale value here publishes "YemenHub.Api.csproj" instead of
-        // "YemenHub.Api/YemenHub.Api.csproj" and the build fails to find the project.
-        serviceDir = layout.ProjectDirectory;
-
-        var csprojContent = await _gitHubService.GetFileContentAsync(
-            githubToken, owner, repo, csprojPath, branch, cancellationToken);
-
-        var csprojName = csprojPath[(csprojPath.LastIndexOf('/') + 1)..];
-        var dockerfileContent = DotnetServerDockerfile.Build(buildRoot, serviceDir, csprojContent, csprojName);
-
-        var result = await WriteUnlessUserOwnedAsync(
-            githubToken,
-            owner,
-            repo,
-            branch,
-            buildRoot,
-            dockerfileContent,
-            DotnetServerDockerfile.ContainerPort,
-            nodeMajor: null,
-            purpose: "for Coolify deployment",
-            cancellationToken,
-            builtRef: deployedCommitSha);
-
-        // Only DeployAt's image is known to carry curl for the check; a user's image may have none.
-        if (result.Outcome == DockerfileProvisionOutcome.UserOwned)
-        {
-            return result;
-        }
-
-        // Read at the commit the deploy builds: the Dockerfile's own when this call wrote one (the
-        // deploy adopts it), otherwise the one the deployment was pinned to at trigger time. Branch
-        // HEAD can be ahead of either, and an endpoint that exists only there is a 404 to the check.
-        var (status, detail) = await FindGeneratedHealthEndpointAsync(
-            githubToken, owner, repo, result.CommitSha ?? deployedCommitSha ?? branch, serviceDir, cancellationToken);
-
-        return result with
-        {
-            HealthCheckPath = status == HealthEndpointStatus.Found ? GeneratedHealthEndpoint.Path : null,
-            HealthEndpoint = status,
-            HealthEndpointDetail = detail
-        };
     }
 
     public async Task<ServerDockerfileResult?> EnsureDockerfileForUnitAsync(
@@ -575,61 +482,28 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         CancellationToken cancellationToken,
         string? readRef = null)
     {
-        var configured = Normalize(appDirectory);
+        var appDir = Normalize(appDirectory);
 
         // What the app is made of is read where the deploy builds: the pinned commit, not branch
         // HEAD. A push between trigger and build moved HEAD ahead, and the Dockerfile was generated
         // from a package.json (its Node engine, its lockfile, its start script) the build never saw.
         var sourceRef = string.IsNullOrWhiteSpace(readRef) ? branch : readRef;
 
-        // The same resolver the server side uses. This read only the configured directory, so a
-        // frontend one level down -- a repo whose website target points at "apps" and whose Next.js
-        // app is "apps/web" -- found no package.json, returned null, and the site silently stayed on
-        // Nixpacks. That is precisely the failure this generator exists to prevent, arriving through
-        // the scan instead of the generator.
-        var layout = await _layoutResolver.ResolveAsync(
-            githubToken, owner, repo, sourceRef, configured, cancellationToken);
-
-        if (layout.IsInconclusive)
-        {
-            // Never silent: leaving the site on Nixpacks because nobody could read the repository is
-            // a different fact from leaving it there because it is not a Node app.
-            _logger.LogWarning(
-                "Could not read {Owner}/{Repo}@{Branch} under '{Directory}', so the website stays on "
-                + "its current build pack; whether it needs a generated Dockerfile is unknown.",
-                owner, repo, sourceRef, configured);
-            return null;
-        }
-
-        // The build context is the directory holding the package.json the image installs.
-        var appDir = layout.ProjectDirectory;
+        // The build context is the directory holding the package.json the image installs: the bound
+        // unit's own. Nothing is listed and nothing is descended into -- detection already said where
+        // the app is, and a second answer here is how a target at "apps" once built "apps/web" on a
+        // guess, or a repository's API in place of its website.
         var packageJsonPath = string.IsNullOrEmpty(appDir) ? "package.json" : $"{appDir}/package.json";
         var packageJson = await _gitHubService.GetFileContentAsync(
             githubToken, owner, repo, packageJsonPath, sourceRef, cancellationToken);
         if (string.IsNullOrWhiteSpace(packageJson))
         {
-            // Not a Node app. Correct to do nothing, and worth saying where it looked -- "no
-            // package.json" without a path is unactionable when the answer is a wrong directory.
+            // Not a Node app at the unit's directory, or not readable there. Correct to do nothing,
+            // and worth saying where it looked -- "no package.json" without a path is unactionable.
             _logger.LogInformation(
-                "No package.json under [{SearchPath}] in {Owner}/{Repo}@{Branch}; "
+                "No package.json at {Path} in {Owner}/{Repo}@{Ref} for the bound {Framework} site; "
                 + "leaving the website on its current build pack.",
-                string.Join(", ", layout.SearchPath.Select(p => string.IsNullOrEmpty(p) ? "<repo root>" : p)),
-                owner, repo, sourceRef);
-            return null;
-        }
-
-        // Descending is only safe with evidence. A website target pointed at a directory that holds
-        // both an API and a frontend would otherwise take whichever manifest was listed first and
-        // build the wrong half -- worse than the Nixpacks build it replaced. Staying put needs no
-        // check: that directory is what the user chose.
-        if (!string.Equals(appDir, configured, StringComparison.OrdinalIgnoreCase) &&
-            !IsTheConfiguredFramework(packageJson, framework))
-        {
-            _logger.LogInformation(
-                "The package.json found at '{Found}' is not the {Framework} app this target deploys; "
-                + "leaving the website on its current build pack.",
-                appDir,
-                framework ?? "configured");
+                packageJsonPath, owner, repo, sourceRef, framework ?? "website");
             return null;
         }
 
@@ -825,31 +699,6 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
     }
 
     /// <summary>
-    /// Whether a manifest found away from the configured directory is the framework this target
-    /// deploys, judged by the dependencies it declares rather than by where it sits.
-    /// </summary>
-    /// <remarks>
-    /// Deliberately strict: an unrecognised manifest is treated as "not it". Doing nothing leaves
-    /// the site on the build pack it already had, which is the behaviour this method has always had
-    /// for a directory with no package.json — building the wrong application would be new damage.
-    /// </remarks>
-    private bool IsTheConfiguredFramework(string packageJson, string? framework)
-    {
-        if (string.IsNullOrWhiteSpace(framework))
-        {
-            return false;
-        }
-
-        var detected = _frontendDetector.Detect(string.Empty, null, packageJson).Framework;
-        return detected is not null &&
-               (string.Equals(detected, framework, StringComparison.OrdinalIgnoreCase) ||
-                // "nextjs" and "next" name the same framework; the config carries whichever the
-                // wizard wrote, the detector always answers with its own spelling.
-                string.Equals($"{detected}js", framework, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(detected, $"{framework}js", StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>
     /// Whether the file already in the repository is byte-for-byte what would be written, ignoring
     /// only line-ending style.
     /// </summary>
@@ -904,11 +753,6 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             desired.Replace("\r\n", "\n").TrimEnd(),
             StringComparison.Ordinal);
 
-    /// <summary>
-    /// Looks in each immediate subdirectory for a csproj, and returns the one that is a web project.
-    /// A modular monolith puts its entry project beside the libraries it references, and only the
-    /// entry uses the Web SDK -- picking the first csproj found would build a class library.
-    /// </summary>
     private static string Normalize(string? path) =>
         path?.Trim().Replace('\\', '/').Trim('/') ?? string.Empty;
 }
