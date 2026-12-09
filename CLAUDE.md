@@ -465,8 +465,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~Coolify always built HEAD of the branch chosen at creation~~ — closed (plan 0.3); every Coolify
   deploy PATCHes `git_branch` + `git_commit_sha` just before `/deploy` and resets the commit to `HEAD`
   in a `finally`, and a restore pins the old deployment's SHA (`CommitPinReleaseJob` releases it).
-  Still open: two separate deployments of one app are not serialised, so they can race on its pin;
-  and restoring a deployment recorded before this change pins the commit the scan read, which may
+  Overlapping deployments of one app are now serialised by a run gate (plan 2.2), but a restore
+  still pins and deploys without passing it, so a restore during a deploy can race on the pin; and
+  restoring a deployment recorded before this change pins the commit the scan read, which may
   predate the Dockerfile Coolify actually built then. Unverified against a live Coolify.
 - ~~"Change how this deploys" replaced a target's stored config wholesale, and a folder pick set the
   root of every target on the same provider~~ — closed; the save is merged through

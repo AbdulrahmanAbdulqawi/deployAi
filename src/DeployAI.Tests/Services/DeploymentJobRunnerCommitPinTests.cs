@@ -143,6 +143,175 @@ public class DeploymentJobRunnerCommitPinTests
         Assert.Equal("dockerfile-sha", await harness.DeploymentCommitAsync());
     }
 
+    private const string WaitingLinePrefix = "Waiting for the deploy of this app that started at ";
+
+    [Fact]
+    public async Task TwoDeploysOfOneAppStartedTogetherRunOneAfterTheOtherSoNeitherBuildsTheOthersCommit()
+    {
+        // Coolify's pin is one persistent field per application. Two deploys of one app running at
+        // once interleave pin(A), pin(B), deploy(A) -- and A builds B's commit, then B's release
+        // unpins A mid-build. The second deploy has to wait for the first to finish entirely.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        var firstHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            commitSha: "sha-a",
+            holdFirstDeploy: async () =>
+            {
+                firstHeld.SetResult();
+                await releaseFirst.Task;
+            });
+        var second = await harness.AddDeploymentAsync("sha-b");
+        var time = new ManualTimeProvider();
+        var runnerA = harness.NewRunner(time);
+        var runnerB = harness.NewRunner(time);
+
+        var first = Task.Run(() => runnerA.RunAsync(harness.DeploymentTargetId, CancellationToken.None));
+        await firstHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var secondRun = Task.Run(() => runnerB.RunAsync(second, CancellationToken.None));
+        var secondWaited = await time.WaitForTimerAsync(TimeSpan.FromSeconds(5));
+
+        releaseFirst.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+        time.Advance(new DeployRunGateOptions().PollInterval);
+        await secondRun.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(secondWaited, "The second deploy never waited. Requests: " + coolify.Describe());
+        var calls = coolify.Requests
+            .Where(r => r.IsPatch || (r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy")))
+            .Select(r => r.IsPatch
+                ? JsonDocument.Parse(r.Body!).RootElement.GetProperty("git_commit_sha").GetString() switch
+                {
+                    "HEAD" => "Release",
+                    var sha => $"Pin({sha})"
+                }
+                : "Deploy")
+            .ToList();
+        Assert.Equal(
+            ["Pin(sha-a)", "Deploy", "Release", "Pin(sha-b)", "Deploy", "Release"],
+            calls);
+
+        var secondLog = await harness.LogOfAsync(second);
+        var waiting = Assert.Single(secondLog, l => l.StartsWith(WaitingLinePrefix, StringComparison.Ordinal));
+        Assert.Contains($"(deployment {harness.DeploymentId.ToString()[..8]})", waiting);
+        Assert.Contains("two deploys of one app at once would build over each other", waiting);
+        Assert.Equal(DeploymentStatuses.Success, await harness.StatusOfAsync(harness.DeploymentTargetId));
+        Assert.Equal(DeploymentStatuses.Success, await harness.StatusOfAsync(second));
+    }
+
+    [Fact]
+    public async Task ADeployCancelledWhileWaitingForAnotherDeployOfItsAppNeverPinsOrDeploys()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, commitSha: "sha-a", quietLogs: true);
+        var second = await harness.AddDeploymentAsync("sha-b");
+        var time = new ManualTimeProvider();
+        await harness.MarkRunningAsync(harness.DeploymentTargetId, time.GetUtcNow());
+        var runner = harness.NewRunner(time);
+
+        var run = Task.Run(() => runner.RunAsync(second, CancellationToken.None));
+        var waited = await time.WaitForTimerAsync(TimeSpan.FromSeconds(5));
+        await harness.SetStatusAsync(second, DeploymentStatuses.Cancelled);
+        time.Advance(new DeployRunGateOptions().PollInterval);
+        await run.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(waited, "The deploy never waited. Requests: " + coolify.Describe());
+        Assert.DoesNotContain(coolify.Requests, r => r.IsPatch);
+        Assert.DoesNotContain(coolify.Requests, r => r.Path.EndsWith("/deploy"));
+        Assert.Equal(DeploymentStatuses.Cancelled, await harness.StatusOfAsync(second));
+    }
+
+    [Fact]
+    public async Task ADeployThatWaitedPastTheLimitForAnotherDeployOfItsAppFailsWithoutPinning()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, commitSha: "sha-a", quietLogs: true);
+        var second = await harness.AddDeploymentAsync("sha-b");
+        var time = new ManualTimeProvider { AutoAdvance = true };
+        await harness.MarkRunningAsync(harness.DeploymentTargetId, time.GetUtcNow());
+        var options = new DeployRunGateOptions { PollInterval = TimeSpan.FromSeconds(15), MaxWait = TimeSpan.FromMinutes(2) };
+        var runner = harness.NewRunner(time, options);
+
+        await runner.RunAsync(second, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.DoesNotContain(coolify.Requests, r => r.IsPatch);
+        Assert.DoesNotContain(coolify.Requests, r => r.Path.EndsWith("/deploy"));
+        Assert.Equal(DeploymentStatuses.Failed, await harness.StatusOfAsync(second));
+        Assert.Equal(DeploymentStatuses.Failed, await harness.DeploymentStatusOfTargetAsync(second));
+        var log = await harness.LogOfAsync(second);
+        Assert.Single(log, l => l.StartsWith(WaitingLinePrefix, StringComparison.Ordinal));
+        Assert.Contains(
+            "Another deploy of this app was still running after 2 minutes, so this one did not start. Deploy again once it finishes.",
+            log);
+    }
+
+    [Fact]
+    public async Task ASecondWorkerRunningADeployAlreadyInFlightNeitherPinsNorDeploysAgain()
+    {
+        // Hangfire re-dispatches a job that outlives its invisibility timeout while the first worker
+        // is still running it. The second copy claimed the target too and pinned, deployed and
+        // released the same app beside the first: one copy's release reset the commit to HEAD while
+        // the other was mid-build.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        var firstHeld = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            commitSha: "sha-a",
+            holdFirstDeploy: async () =>
+            {
+                firstHeld.SetResult();
+                await releaseFirst.Task;
+            });
+        var time = new ManualTimeProvider();
+        var first = Task.Run(() => harness.NewRunner(time).RunAsync(harness.DeploymentTargetId, CancellationToken.None));
+        await firstHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var requestsWhileHeld = coolify.Requests.Count;
+
+        await harness.NewRunner(time).RunAsync(harness.DeploymentTargetId, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+        var duplicateRequests = coolify.Requests.Skip(requestsWhileHeld).ToList();
+
+        releaseFirst.SetResult();
+        await first.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.True(
+            duplicateRequests.Count == 0,
+            "The second copy talked to Coolify: " + string.Join(" | ", duplicateRequests.Select(r => $"{r.Method} {r.Path} {r.Body}")));
+        Assert.Single(coolify.Requests, r => r.IsPatch && r.Body!.Contains("\"git_branch\""));
+        Assert.Single(coolify.Requests, r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+        Assert.Equal(DeploymentStatuses.Success, await harness.StatusOfAsync(harness.DeploymentTargetId));
+    }
+
+    [Fact]
+    public async Task TwoCopiesOfOneWaitingDeployTellTheUserItIsWaitingOnce()
+    {
+        // A deploy waits up to MaxWait inside its job, long enough for Hangfire to hand the same job
+        // to a second worker; the user should still read one waiting line, not one per copy.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, commitSha: "sha-a", quietLogs: true);
+        var second = await harness.AddDeploymentAsync("sha-b");
+        var firstClock = new ManualTimeProvider();
+        await harness.MarkRunningAsync(harness.DeploymentTargetId, firstClock.GetUtcNow());
+        var secondClock = new ManualTimeProvider();
+
+        var copyOne = Task.Run(() => harness.NewRunner(firstClock).RunAsync(second, CancellationToken.None));
+        Assert.True(await firstClock.WaitForTimerAsync(TimeSpan.FromSeconds(5)), "The first copy never waited.");
+        var copyTwo = Task.Run(() => harness.NewRunner(secondClock).RunAsync(second, CancellationToken.None));
+        Assert.True(await secondClock.WaitForTimerAsync(TimeSpan.FromSeconds(5)), "The second copy never waited.");
+
+        await harness.SetStatusAsync(second, DeploymentStatuses.Cancelled);
+        firstClock.Advance(new DeployRunGateOptions().PollInterval);
+        await copyOne.WaitAsync(TimeSpan.FromSeconds(10));
+        secondClock.Advance(new DeployRunGateOptions().PollInterval);
+        await copyTwo.WaitAsync(TimeSpan.FromSeconds(10));
+
+        var log = await harness.LogOfAsync(second);
+        Assert.Single(log, l => l.StartsWith(WaitingLinePrefix, StringComparison.Ordinal));
+        Assert.DoesNotContain(coolify.Requests, r => r.IsPatch);
+    }
+
     private static void AssertReleasesToHead(RecordedRequest request)
     {
         var body = JsonDocument.Parse(request.Body!).RootElement;
@@ -206,14 +375,26 @@ public class DeploymentJobRunnerCommitPinTests
     /// stream waits out several silent polls before it believes a "failed" flag; that wait is the
     /// provider's concern and is covered there, and it is not what these tests are about.
     /// </summary>
-    private sealed class QuietLogsCoolify(CoolifyProvider inner) : IDeploymentProvider, IProviderCommitPinning
+    private sealed class QuietLogsCoolify(CoolifyProvider inner, Func<Task>? holdFirstDeploy = null) : IDeploymentProvider, IProviderCommitPinning
     {
+        private Func<Task>? _hold = holdFirstDeploy;
+
         public string ProviderName => inner.ProviderName;
         public string DisplayName => inner.DisplayName;
         public string ApiStyle => inner.ApiStyle;
 
-        public Task<DeploymentResponse> TriggerDeploymentAsync(ProviderCredentials credentials, string providerProjectId, string branch, IReadOnlyDictionary<string, string> environment, CancellationToken cancellationToken) =>
-            inner.TriggerDeploymentAsync(credentials, providerProjectId, branch, environment, cancellationToken);
+        public async Task<DeploymentResponse> TriggerDeploymentAsync(ProviderCredentials credentials, string providerProjectId, string branch, IReadOnlyDictionary<string, string> environment, CancellationToken cancellationToken)
+        {
+            // The first deploy can be held mid-flight (pinned, not yet queued), so a second deploy
+            // of the same app can be started while the first is still running.
+            var hold = Interlocked.Exchange(ref _hold, null);
+            if (hold is not null)
+            {
+                await hold();
+            }
+
+            return await inner.TriggerDeploymentAsync(credentials, providerProjectId, branch, environment, cancellationToken);
+        }
 
         public Task<DeploymentStatus> GetStatusAsync(ProviderCredentials credentials, string deploymentId, CancellationToken cancellationToken) =>
             inner.GetStatusAsync(credentials, deploymentId, cancellationToken);
@@ -254,6 +435,91 @@ public class DeploymentJobRunnerCommitPinTests
         public DeployAIDbContext Db { get; }
         public DeploymentJobRunner Runner { get; private set; } = null!;
         public Guid DeploymentTargetId { get; private set; }
+        public Guid DeployTargetId { get; private set; }
+        private Func<DeployAIDbContext, IDeployTargetRunGate?, TimeProvider, DeployRunGateOptions, DeploymentJobRunner> _build = null!;
+        private readonly List<DeployAIDbContext> _runnerContexts = [];
+
+        /// <summary>
+        /// Another job runner, as a second Hangfire worker would have: its own DbContext over the
+        /// same database, and the real run gate unless a test supplies one.
+        /// </summary>
+        public DeploymentJobRunner NewRunner(TimeProvider time, DeployRunGateOptions? options = null, IDeployTargetRunGate? gate = null)
+        {
+            var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>().UseSqlite(_connection).Options);
+            _runnerContexts.Add(db);
+            return _build(db, gate, time, options ?? new DeployRunGateOptions());
+        }
+
+        /// <summary>A second deployment of the same app, with its own commit, waiting to run.</summary>
+        public async Task<Guid> AddDeploymentAsync(string commitSha)
+        {
+            var projectId = (await Db.Deployments.AsNoTracking().SingleAsync(d => d.Id == DeploymentId)).ProjectId;
+            var deploymentId = Guid.NewGuid();
+            var targetId = Guid.NewGuid();
+            Db.Deployments.Add(new Deployment
+            {
+                Id = deploymentId,
+                ProjectId = projectId,
+                Branch = "main",
+                GitCommitSha = commitSha,
+                CreatedAt = DateTimeOffset.UtcNow,
+                Targets =
+                [
+                    new DeploymentTarget
+                    {
+                        Id = targetId,
+                        DeploymentId = deploymentId,
+                        DeployTargetId = DeployTargetId,
+                        ProviderName = ProviderNameValues.Coolify
+                    }
+                ]
+            });
+            await Db.SaveChangesAsync();
+            Db.ChangeTracker.Clear();
+            return targetId;
+        }
+
+        /// <summary>Marks a deployment target as running, as another worker's claim would have.</summary>
+        public async Task MarkRunningAsync(Guid deploymentTargetId, DateTimeOffset startedAt)
+        {
+            var target = await Db.DeploymentTargets.SingleAsync(t => t.Id == deploymentTargetId);
+            target.Status = DeploymentStatuses.InProgress;
+            target.StartedAt = startedAt;
+            await Db.SaveChangesAsync();
+            Db.ChangeTracker.Clear();
+        }
+
+        public async Task SetStatusAsync(Guid deploymentTargetId, string status)
+        {
+            var target = await Db.DeploymentTargets.SingleAsync(t => t.Id == deploymentTargetId);
+            target.Status = status;
+            await Db.SaveChangesAsync();
+            Db.ChangeTracker.Clear();
+        }
+
+        public async Task<string> StatusOfAsync(Guid deploymentTargetId)
+        {
+            Db.ChangeTracker.Clear();
+            return (await Db.DeploymentTargets.SingleAsync(t => t.Id == deploymentTargetId)).Status;
+        }
+
+        public async Task<string> DeploymentStatusOfTargetAsync(Guid deploymentTargetId)
+        {
+            Db.ChangeTracker.Clear();
+            var target = await Db.DeploymentTargets.Include(t => t.Deployment).SingleAsync(t => t.Id == deploymentTargetId);
+            return target.Deployment.Status;
+        }
+
+        /// <summary>The deploy log the user reads for this target, in order.</summary>
+        public async Task<List<string>> LogOfAsync(Guid deploymentTargetId)
+        {
+            Db.ChangeTracker.Clear();
+            return await Db.DeploymentLogs
+                .Where(l => l.DeploymentTargetId == deploymentTargetId)
+                .OrderBy(l => l.Sequence)
+                .Select(l => l.Line)
+                .ToListAsync();
+        }
         public Guid DeploymentId { get; private set; }
         public Mock<IGitHubService> GitHub { get; } = new();
 
@@ -277,7 +543,8 @@ public class DeploymentJobRunnerCommitPinTests
             FakeCoolify coolify,
             string branch = "main",
             string? commitSha = "abc123",
-            bool quietLogs = false)
+            bool quietLogs = false,
+            Func<Task>? holdFirstDeploy = null)
         {
             var connection = new SqliteConnection("DataSource=:memory:");
             connection.Open();
@@ -355,7 +622,9 @@ public class DeploymentJobRunnerCommitPinTests
             db.ChangeTracker.Clear();
 
             var realProvider = new CoolifyProvider(coolify.Handler.ToHttpClient());
-            IDeploymentProvider provider = quietLogs ? new QuietLogsCoolify(realProvider) : realProvider;
+            IDeploymentProvider provider = quietLogs || holdFirstDeploy is not null
+                ? new QuietLogsCoolify(realProvider, holdFirstDeploy)
+                : realProvider;
             var providers = new Mock<IProviderFactory>();
             providers.Setup(f => f.GetProvider(ProviderNameValues.Coolify)).Returns(provider);
 
@@ -389,8 +658,8 @@ public class DeploymentJobRunnerCommitPinTests
 
             var hub = new Mock<IHubContext<DeploymentHub>> { DefaultValue = DefaultValue.Mock };
 
-            harness.Runner = new DeploymentJobRunner(
-                db,
+            harness._build = (runnerDb, gate, time, options) => new DeploymentJobRunner(
+                runnerDb,
                 providers.Object,
                 encryption.Object,
                 tokens.Object,
@@ -409,7 +678,17 @@ public class DeploymentJobRunnerCommitPinTests
                 hub.Object,
                 Microsoft.Extensions.Options.Options.Create(new AnthropicOptions()),
                 new Mock<IDeploymentNotificationService>().Object,
+                gate ?? new DeployTargetRunGate(
+                    runnerDb,
+                    time,
+                    Microsoft.Extensions.Options.Options.Create(options),
+                    NullLogger<DeployTargetRunGate>.Instance),
+                Microsoft.Extensions.Options.Options.Create(options),
+                time,
                 NullLogger<DeploymentJobRunner>.Instance);
+            harness.Runner = harness._build(db, null, TimeProvider.System, new DeployRunGateOptions());
+            harness.DeployTargetId = deployTargetId;
+
 
             return harness;
         }
@@ -428,6 +707,11 @@ public class DeploymentJobRunnerCommitPinTests
 
         public async ValueTask DisposeAsync()
         {
+            foreach (var context in _runnerContexts)
+            {
+                await context.DisposeAsync();
+            }
+
             await Db.DisposeAsync();
             await _connection.DisposeAsync();
         }

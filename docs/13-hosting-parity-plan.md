@@ -239,7 +239,8 @@ first in the plan.
    - The website path (`SsrWebsiteBuildProvisioner`) has the same shape.
 2. **Coolify always builds branch HEAD of the branch chosen at creation.** *Fixed by doc 14 plan 0.3:
    deploys and restores now pin `git_branch` + `git_commit_sha` and reset the commit afterwards.
-   Overlapping deployments of one app are not yet serialised.*
+   Overlapping deployments of one app are serialised per app by doc 14 plan 2.2's run gate; a
+   restore does not pass the gate yet.*
    - `TriggerDeploymentAsync` sends `{uuid, force}` and ignores the branch and commit.
    - `git_branch` is never patched after creation.
    - Consequences:

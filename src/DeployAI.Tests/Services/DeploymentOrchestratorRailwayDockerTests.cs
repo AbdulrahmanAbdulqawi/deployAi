@@ -323,6 +323,9 @@ public class DeploymentOrchestratorRailwayDockerTests
                 hub.Object,
                 Microsoft.Extensions.Options.Options.Create(new AnthropicOptions()),
                 new Mock<IDeploymentNotificationService>().Object,
+                PassThroughRunGate.Instance,
+                Microsoft.Extensions.Options.Options.Create(new DeployRunGateOptions()),
+                TimeProvider.System,
                 NullLogger<DeploymentJobRunner>.Instance);
 
             return harness;

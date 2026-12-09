@@ -147,6 +147,10 @@ builder.Services.AddSingleton<IProviderHealthService, ProviderHealthService>();
 builder.Services.AddHttpClient();
 builder.Services.AddScoped<IDeploymentOrchestrator, DeploymentOrchestrator>();
 builder.Services.AddScoped<DeploymentJobRunner>();
+// One running deploy per app: two overlapping deploys of one Coolify app raced on its single pinned
+// commit. TimeProvider.System is registered below.
+builder.Services.Configure<DeployRunGateOptions>(builder.Configuration.GetSection(DeployRunGateOptions.SectionName));
+builder.Services.AddScoped<IDeployTargetRunGate, DeployTargetRunGate>();
 builder.Services.AddScoped<CommitPinReleaseJob>();
 // Domains advance on a schedule of their own rather than only during a deploy: DNS appears when
 // the user's provider gets round to it, and a certificate is issued a minute or two after that.
@@ -219,8 +223,9 @@ if (builder.Environment.IsEnvironment("Testing"))
 else
 {
     builder.Services.AddHangfire(config =>
-        config.UsePostgreSqlStorage(options =>
-            options.UseNpgsqlConnection(builder.Configuration.GetConnectionString("Default"))));
+        config.UsePostgreSqlStorage(
+            options => options.UseNpgsqlConnection(builder.Configuration.GetConnectionString("Default")),
+            HangfireStorageOptionsFactory.Create()));
     builder.Services.AddHangfireServer();
 }
 

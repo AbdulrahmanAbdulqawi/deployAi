@@ -339,6 +339,9 @@ public sealed class DeploymentJobRunner
     private readonly IHubContext<DeploymentHub> _hub;
     private readonly DeployAI.Infrastructure.Options.AnthropicOptions _anthropicOptions;
     private readonly IDeploymentNotificationService _deploymentNotifications;
+    private readonly IDeployTargetRunGate _runGate;
+    private readonly DeployRunGateOptions _runGateOptions;
+    private readonly TimeProvider _time;
     private readonly ILogger<DeploymentJobRunner> _logger;
 
     public DeploymentJobRunner(
@@ -361,6 +364,9 @@ public sealed class DeploymentJobRunner
         IHubContext<DeploymentHub> hub,
         Microsoft.Extensions.Options.IOptions<DeployAI.Infrastructure.Options.AnthropicOptions> anthropicOptions,
         IDeploymentNotificationService deploymentNotifications,
+        IDeployTargetRunGate runGate,
+        Microsoft.Extensions.Options.IOptions<DeployRunGateOptions> runGateOptions,
+        TimeProvider time,
         ILogger<DeploymentJobRunner> logger)
     {
         _db = db;
@@ -382,6 +388,9 @@ public sealed class DeploymentJobRunner
         _hub = hub;
         _anthropicOptions = anthropicOptions.Value;
         _deploymentNotifications = deploymentNotifications;
+        _runGate = runGate;
+        _runGateOptions = runGateOptions.Value;
+        _time = time;
         _logger = logger;
     }
 
@@ -427,8 +436,13 @@ public sealed class DeploymentJobRunner
             return;
         }
 
+        if (!await WaitForRunGateAsync(target, deployment, cancellationToken))
+        {
+            return;
+        }
+
         target.Status = DeploymentStatuses.InProgress;
-        target.StartedAt = DateTimeOffset.UtcNow;
+        target.StartedAt ??= _time.GetUtcNow();
         deployment.Status = DeploymentStatuses.InProgress;
         deployment.StartedAt ??= DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(cancellationToken);
@@ -885,8 +899,13 @@ public sealed class DeploymentJobRunner
             //
             // One deployment's targets run one after another (TriggerAsync chains them with
             // ContinueJobWith), so two targets of this deployment never race on one app's pin. Two
-            // separate deployments of the same project started close together can still overlap;
-            // serialising those per app is a separate piece of work (doc 14, overlapping deploys).
+            // separate deployments of one app started close together used to overlap here: the
+            // second's pin replaced the first's before the first was queued, so the first built the
+            // second's commit, and the first's release then unpinned the second mid-build. They are
+            // now serialised per app by the run gate at the top of RunAsync (WaitForRunGateAsync),
+            // so by this point no other deployment of this app is between its pin and its release.
+            // Not covered: a restore (DeploymentRestoreService.RedeployPinnedAsync) pins and deploys
+            // without passing the gate, so a restore started during a deploy can still race on it.
             var commitPinning = provider as IProviderCommitPinning;
             var pinAttempted = false;
             DeploymentStatus status;
@@ -1095,6 +1114,102 @@ public sealed class DeploymentJobRunner
         await PersistDeploymentTargetStateAsync(target, cancellationToken);
         await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
         await FinalizeDeploymentAsync(deployment.Id, cancellationToken);
+    }
+
+    private const string RunGateWaitingLinePrefix = "Waiting for the deploy of this app that started at ";
+
+    /// <summary>
+    /// Waits until no other deployment of this target's app is running, then claims it. Returns
+    /// false when the target must not run: cancelled while waiting, or still blocked after
+    /// <see cref="DeployRunGateOptions.MaxWait"/> (then it is marked failed and the deployment
+    /// finalized).
+    /// </summary>
+    /// <remarks>
+    /// Two deploys of one Coolify app at once race on the app's single pinned commit, and two new
+    /// containers could each run the app's migrations (doc 14, DD-14). The wait happens here, inside
+    /// the Hangfire job, blocking its worker, rather than by rescheduling the job: TriggerAsync chains
+    /// one deployment's targets with ContinueJobWith, and a job that returned early to retry later
+    /// would count as finished and let the next target of the chain start out of order.
+    /// Waiting is never silent: the first time this target is blocked, the deploy log says on what.
+    /// <para>
+    /// The cost, accepted for now: each waiting deploy holds a Hangfire worker for up to MaxWait, so a
+    /// burst of deploys of one app can occupy workers other apps' deploys and the recurring jobs
+    /// need; and a run left in_progress by a worker that died blocks its app's later deploys until
+    /// StaleAfter, each failing after MaxWait, where before they would have started.
+    /// </para>
+    /// </remarks>
+    private async Task<bool> WaitForRunGateAsync(
+        DeploymentTarget target,
+        Deployment deployment,
+        CancellationToken cancellationToken)
+    {
+        var waitStarted = _time.GetUtcNow();
+        var toldUser = false;
+        while (true)
+        {
+            var currentStatus = await _db.DeploymentTargets
+                .AsNoTracking()
+                .Where(t => t.Id == target.Id)
+                .Select(t => t.Status)
+                .FirstAsync(cancellationToken);
+            if (currentStatus == DeploymentStatuses.Cancelled)
+            {
+                return false;
+            }
+
+            var claim = await _runGate.ClaimAsync(target.Id, cancellationToken);
+            if (claim.Claimed)
+            {
+                await _db.Entry(target).ReloadAsync(cancellationToken);
+                return true;
+            }
+
+            if (claim.BlockingDeploymentId is null)
+            {
+                // Not claimable and nothing in the way: the target was cancelled between the two
+                // reads above, or another copy of this job already started or finished it. Either
+                // way it is not this run's to touch.
+                return false;
+            }
+
+            if (!toldUser)
+            {
+                toldUser = true;
+                // Once per target, not per run of this method: Hangfire can run this job on a second
+                // worker while the first is still waiting here, and the user should read one line.
+                var alreadyTold = await _db.DeploymentLogs
+                    .AsNoTracking()
+                    .AnyAsync(l => l.DeploymentTargetId == target.Id && l.Line.StartsWith(RunGateWaitingLinePrefix), cancellationToken);
+                if (!alreadyTold)
+                {
+                    await LogAsync(
+                        target,
+                        deployment.Id,
+                        $"{RunGateWaitingLinePrefix}{claim.BlockingStartedAt:u} " +
+                        $"(deployment {claim.BlockingDeploymentId.Value.ToString()[..8]}) to finish: two deploys " +
+                        "of one app at once would build over each other.",
+                        cancellationToken);
+                }
+            }
+
+            if (_time.GetUtcNow() - waitStarted >= _runGateOptions.MaxWait)
+            {
+                target.Status = DeploymentStatuses.Failed;
+                target.CompletedAt = _time.GetUtcNow();
+                await LogAsync(
+                    target,
+                    deployment.Id,
+                    $"Another deploy of this app was still running after {(int)_runGateOptions.MaxWait.TotalMinutes} minutes, " +
+                    "so this one did not start. Deploy again once it finishes.",
+                    cancellationToken);
+                await PersistDeploymentTargetStateAsync(target, cancellationToken);
+                await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
+                await FinalizeDeploymentAsync(deployment.Id, cancellationToken);
+                return false;
+            }
+
+            await Task.Delay(_runGateOptions.PollInterval, _time, cancellationToken);
+        }
     }
 
     /// <summary>
