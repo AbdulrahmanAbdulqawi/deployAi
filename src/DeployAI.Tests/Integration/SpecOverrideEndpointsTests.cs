@@ -10,7 +10,9 @@ using DeployAI.Infrastructure.Auth;
 using DeployAI.Tests.Detection;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 
@@ -35,6 +37,39 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
             services.RemoveAll<IDetectionService>();
             services.AddScoped<IDetectionService, FakeDetection>();
         }));
+    }
+
+    /// <summary>
+    /// Two first saves of one field at once used to answer 500 to the loser: both looked, both found
+    /// nothing, both inserted, and the unique index refused the second (plan item 1.30). InMemory does
+    /// not enforce unique indexes, so this host runs on SQLite, and both inserts are held until both
+    /// requests have reached them so the race happens on every run rather than now and then.
+    /// </summary>
+    [Fact]
+    public async Task TwoSimultaneousFirstSaves_OfOneField_BothSucceed_AndLeaveOneRow()
+    {
+        var connectionString = $"Data Source=file:specrace{Guid.NewGuid():N}?mode=memory&cache=shared";
+        await using var keepAlive = new SqliteConnection(connectionString);
+        await keepAlive.OpenAsync();
+        var rendezvous = new InsertRendezvous();
+        await using var app = _app.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<DbContextOptions<DeployAIDbContext>>();
+            services.AddDbContext<DeployAIDbContext>(o => o.UseSqlite(connectionString).AddInterceptors(rendezvous));
+        }));
+        using (var scope = app.Services.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<DeployAIDbContext>().Database.EnsureCreatedAsync();
+        var (client, projectId, _) = await SeedAsync(app);
+
+        var puts = await Task.WhenAll(
+            client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides", new { unitPath = "api", field = "port", value = "8080" }),
+            client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides", new { unitPath = "api", field = "port", value = "9090" }));
+
+        Assert.All(puts, p => Assert.Equal(HttpStatusCode.OK, p.StatusCode));
+        using var scope2 = app.Services.CreateScope();
+        var row = Assert.Single(await scope2.ServiceProvider.GetRequiredService<DeployAIDbContext>()
+            .SpecOverrides.AsNoTracking().Where(o => o.ProjectId == projectId).ToListAsync());
+        Assert.Contains(row.Value, new[] { "8080", "9090" });
     }
 
     [Fact]
@@ -127,11 +162,13 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
         Assert.Equal("unit_not_found", body.RootElement.GetProperty("error").GetProperty("code").GetString());
     }
 
-    private async Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync()
+    private Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync() => SeedAsync(_app);
+
+    private static async Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync(WebApplicationFactory<Program> app)
     {
         var userId = Guid.NewGuid();
         var projectId = Guid.NewGuid();
-        using (var scope = _app.Services.CreateScope())
+        using (var scope = app.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
             db.Users.Add(new User
@@ -157,15 +194,41 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
         }
 
         string accessToken;
-        using (var scope = _app.Services.CreateScope())
+        using (var scope = app.Services.CreateScope())
         {
             accessToken = scope.ServiceProvider.GetRequiredService<IJwtTokenService>()
                 .CreateTokenPair(userId, $"user-{userId:N}").AccessToken;
         }
 
-        var client = _app.CreateClient();
+        var client = app.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         return (client, projectId, userId);
+    }
+
+    /// <summary>
+    /// Holds the first two spec-override inserts until both have arrived, so two requests that each
+    /// looked and found nothing are guaranteed to insert together. Later saves pass straight through.
+    /// </summary>
+    private sealed class InsertRendezvous : SaveChangesInterceptor
+    {
+        private readonly TaskCompletionSource _both = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _arrived;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            var inserting = eventData.Context!.ChangeTracker.Entries<ProjectSpecOverride>().Any(e => e.State == EntityState.Added);
+            if (inserting)
+            {
+                var arrived = Interlocked.Increment(ref _arrived);
+                if (arrived == 2)
+                    _both.TrySetResult();
+                if (arrived <= 2)
+                    await _both.Task.WaitAsync(TimeSpan.FromSeconds(10), cancellationToken);
+            }
+
+            return result;
+        }
     }
 
     /// <summary>

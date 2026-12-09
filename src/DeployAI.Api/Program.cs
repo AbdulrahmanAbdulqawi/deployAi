@@ -204,16 +204,24 @@ builder.Services.AddAuthorization();
 
 if (builder.Environment.IsEnvironment("Testing"))
 {
-    builder.Services.AddHangfire(config => config.UseMemoryStorage());
+    // Hangfire's configuration is process-static, and the test suite runs many hosts in one
+    // process. AddHangfire points the global log provider at each host's own ILoggerFactory, so once
+    // any host was disposed the next one to build a BackgroundJobClient threw
+    // ObjectDisposedException, and an unrelated settings save answered 500 about once in 30 parallel
+    // runs (plan item 1.30). A log provider that belongs to no host cannot be disposed under another.
+    // No server either: a job enqueued by one test must not run inside whichever host happens to own
+    // the static storage and activator, and no test relies on a job actually running.
+    builder.Services.AddHangfire(config => config
+        .UseMemoryStorage()
+        .UseLogProvider(new NoHangfireLogging()));
 }
 else
 {
     builder.Services.AddHangfire(config =>
         config.UsePostgreSqlStorage(options =>
             options.UseNpgsqlConnection(builder.Configuration.GetConnectionString("Default"))));
+    builder.Services.AddHangfireServer();
 }
-
-builder.Services.AddHangfireServer();
 
 builder.Services.AddCors(options =>
 {
@@ -311,3 +319,11 @@ static void EnsureDatabaseExists(string connectionString)
 }
 
 public partial class Program;
+
+/// <summary>Hangfire logging for the Testing environment: owned by no host, so no host's disposal breaks it.</summary>
+internal sealed class NoHangfireLogging : Hangfire.Logging.ILogProvider, Hangfire.Logging.ILog
+{
+    public Hangfire.Logging.ILog GetLogger(string name) => this;
+
+    public bool Log(Hangfire.Logging.LogLevel logLevel, Func<string>? messageFunc, Exception? exception = null) => false;
+}

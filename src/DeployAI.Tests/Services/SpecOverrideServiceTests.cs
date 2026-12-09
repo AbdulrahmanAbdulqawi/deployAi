@@ -6,6 +6,7 @@ using DeployAI.Data.Entities;
 using DeployAI.Tests.Detection;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Moq;
 
 namespace DeployAI.Tests.Services;
@@ -174,6 +175,42 @@ public sealed class SpecOverrideServiceTests : IDisposable
         Assert.Equal("9090", port.Value);
         Assert.Equal("user-2", port.SetBy);
         Assert.Equal("node main.js", Assert.Single(rows, r => r.Field == SpecOverrideFields.StartCommand).Value);
+    }
+
+    /// <summary>
+    /// Two first saves of the same field: both looked, both found nothing, both inserted, and the
+    /// loser hit the unique index and answered 500 (plan item 1.30, the open finding of 1.24). The
+    /// competing row is committed through another context between this save's look and its insert.
+    /// </summary>
+    [Fact]
+    public async Task AFirstSaveThatLosesTheRaceToInsert_BecomesAnUpdate_AndTheLastWriterWins()
+    {
+        var race = new CompetingInsert(_connection, _project.Id, "api", SpecOverrideFields.Port, "9090", "user-1");
+        await using var racingDb = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
+            .UseSqlite(_connection).AddInterceptors(race).Options);
+
+        var item = await new SpecOverrideService(racingDb, _detection.Object, new FixedTime(Now))
+            .SetAsync(_project, "api", SpecOverrideFields.Port, "8080", "user-2", null, CancellationToken.None);
+
+        Assert.True(race.Fired);
+        var row = Assert.Single(await _db.SpecOverrides.AsNoTracking().ToListAsync());
+        Assert.Equal("8080", row.Value);
+        Assert.Equal("user-2", row.SetBy);
+        Assert.Equal(PortFingerprint(), row.EvidenceFingerprint);
+        Assert.Equal("8080", item.Value);
+    }
+
+    [Fact]
+    public async Task AFailedInsert_ThatNoCompetingRowExplains_IsRethrown()
+    {
+        await using var failingDb = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
+            .UseSqlite(_connection).AddInterceptors(new FailingInsert()).Options);
+
+        await Assert.ThrowsAsync<DbUpdateException>(() =>
+            new SpecOverrideService(failingDb, _detection.Object, new FixedTime(Now))
+                .SetAsync(_project, "api", SpecOverrideFields.Port, "8080", "user-2", null, CancellationToken.None));
+
+        Assert.Empty(await _db.SpecOverrides.AsNoTracking().ToListAsync());
     }
 
     [Theory]
@@ -444,6 +481,47 @@ public sealed class SpecOverrideServiceTests : IDisposable
             Service().DeleteAsync(_project, "api", SpecOverrideFields.Port, CancellationToken.None));
 
         Assert.Equal("override_not_found", ex.ErrorCode);
+    }
+
+    /// <summary>Commits the competing writer's row the first time this context is about to insert one.</summary>
+    private sealed class CompetingInsert(
+        SqliteConnection connection, Guid projectId, string unit, string field, string value, string setBy)
+        : SaveChangesInterceptor
+    {
+        public bool Fired { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (!Fired && eventData.Context!.ChangeTracker.Entries<ProjectSpecOverride>().Any(e => e.State == EntityState.Added))
+            {
+                Fired = true;
+                await using var other = new DeployAIDbContext(
+                    new DbContextOptionsBuilder<DeployAIDbContext>().UseSqlite(connection).Options);
+                other.SpecOverrides.Add(new ProjectSpecOverride
+                {
+                    Id = Guid.NewGuid(),
+                    ProjectId = projectId,
+                    UnitPath = unit,
+                    Field = field,
+                    Value = value,
+                    EvidenceFingerprint = "other",
+                    SetBy = setBy,
+                    SetAt = Now,
+                });
+                await other.SaveChangesAsync(cancellationToken);
+            }
+
+            return result;
+        }
+    }
+
+    /// <summary>Fails every save the way a database would, with no competing row to explain it.</summary>
+    private sealed class FailingInsert : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+            throw new DbUpdateException("constraint failed");
     }
 
     private sealed class FixedTime(DateTimeOffset now) : TimeProvider

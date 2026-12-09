@@ -92,8 +92,9 @@ public interface ISpecOverrideService
 /// it. "Could not look" is reported as unavailable, never as an answer.
 /// </para>
 /// <para>
-/// Not handled: two concurrent PUTs creating the same (project, unit, field) both insert, and the second
-/// fails on the unique index as a 500. Rare, and the retry succeeds as an update.
+/// Two concurrent PUTs creating the same (project, unit, field) both insert, and the second fails on
+/// the unique index. That loser becomes an update of the winner's row (last writer wins) rather than
+/// the 500 it used to be; see <see cref="SetAsync"/>.
 /// </para>
 /// </remarks>
 public sealed class SpecOverrideService : ISpecOverrideService
@@ -161,19 +162,35 @@ public sealed class SpecOverrideService : ISpecOverrideService
         var evidence = deployable is null ? Array.Empty<Evidence>() : DetectionOverrides.EvidenceFor(deployable, field);
         var fingerprint = EvidenceFingerprint.Compute(evidence);
 
-        var row = await _db.SpecOverrides
-            .FirstOrDefaultAsync(o => o.ProjectId == project.Id && o.UnitPath == unit && o.Field == field, ct);
+        var row = await FindAsync(project.Id, unit, field, ct);
+        var inserting = row is null;
         if (row is null)
         {
             row = new ProjectSpecOverride { Id = Guid.NewGuid(), ProjectId = project.Id, UnitPath = unit, Field = field };
             _db.SpecOverrides.Add(row);
         }
 
-        row.Value = value;
-        row.EvidenceFingerprint = fingerprint;
-        row.SetBy = setBy;
-        row.SetAt = _time.GetUtcNow();
-        await _db.SaveChangesAsync(ct);
+        Write(row, value, fingerprint, setBy);
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateException) when (inserting)
+        {
+            // Two first saves of one field (a double click, two tabs) both looked, both found nothing
+            // and both inserted; the unique index refused the second, and the user got a 500 for a
+            // choice that was valid (plan item 1.30). The other writer's row is there now, so this
+            // save becomes an update of it: last writer wins, exactly as two sequential saves would.
+            // Retried once; a failure no competing row explains is not this race and is rethrown.
+            _db.Entry(row).State = EntityState.Detached;
+            var winner = await FindAsync(project.Id, unit, field, ct);
+            if (winner is null)
+                throw;
+
+            row = winner;
+            Write(row, value, fingerprint, setBy);
+            await _db.SaveChangesAsync(ct);
+        }
 
         // Whether it takes effect is the next detection's answer (a list, a deploy), not this one's: the
         // detection above was taken before the choice existed.
@@ -198,6 +215,17 @@ public sealed class SpecOverrideService : ISpecOverrideService
 
         _db.SpecOverrides.Remove(row);
         await _db.SaveChangesAsync(ct);
+    }
+
+    private Task<ProjectSpecOverride?> FindAsync(Guid projectId, string unit, string field, CancellationToken ct) =>
+        _db.SpecOverrides.FirstOrDefaultAsync(o => o.ProjectId == projectId && o.UnitPath == unit && o.Field == field, ct);
+
+    private void Write(ProjectSpecOverride row, string value, string fingerprint, string setBy)
+    {
+        row.Value = value;
+        row.EvidenceFingerprint = fingerprint;
+        row.SetBy = setBy;
+        row.SetAt = _time.GetUtcNow();
     }
 
     private static SpecOverrideItem Read(ProjectSpecOverride row, ProjectDetection detection)
