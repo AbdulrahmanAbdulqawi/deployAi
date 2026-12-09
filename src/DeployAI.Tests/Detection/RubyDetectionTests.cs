@@ -288,37 +288,27 @@ public class RubyDetectionTests
     // ---- Coolify boundary -------------------------------------------------------------------------
 
     /// <remarks>
-    /// The builder is settled here by hand. Detection defaults Nixpacks for every ecosystem (no Dockerfile
-    /// seen), and <see cref="CoolifyUnitBuild.From"/> declines any builder that is not Detected or UserSet —
-    /// so, as of this item, no detected Nixpacks unit of any ecosystem reaches the 2.5 wrapper on Coolify.
-    /// That gap is recorded in the 2.11 report rather than widened here; this pins what the Rails unit
-    /// carries into the sync once its build is settled.
+    /// Detection defaults Nixpacks for every ecosystem when it sees no Dockerfile, and
+    /// <see cref="CoolifyUnitBuild.From"/> builds only from a Detected or UserSet builder, so this unit
+    /// yields no unit build. Plan item 2.19: the release wrapper keys off the build pack the config sync
+    /// resolves instead, so the Defaulted unit's start is still wrapped to migrate first.
     /// </remarks>
     [Fact]
     public void ARailsUnit_OnCoolify_BuildsWithNixpacks_AndItsStartRunsTheMigrationFirst()
     {
         var result = Detect(DetectionCorpus.Get("ruby-rails").Tree());
-        var detected = Assert.Single(result.Deployables);
-        var unit = detected with
-        {
-            Build = detected.Build with
-            {
-                Builder = DetectedValue<Builder>.Detected(Builder.Nixpacks, 1, (detected.Build.Builder.Evidence ?? []).ToArray()),
-            },
-        };
+        var unit = Assert.Single(result.Deployables);
+        var config = new DeployTargetConfig { Role = "server", RootDirectory = "" };
 
-        var build = CoolifyUnitBuild.From(unit, new DeployTargetConfig { Role = "server", RootDirectory = "" }, out var why, result.CommitSha);
+        Assert.Equal(DetectionStatus.Defaulted, unit.Build.Builder.Status);
+        Assert.Null(CoolifyUnitBuild.From(unit, config, out _, result.CommitSha));
 
-        Assert.Null(why);
-        Assert.NotNull(build);
-        Assert.Equal(CoolifyBuildPackValues.Nixpacks, build!.BuildPack);
-        Assert.Equal("/", build.BaseDirectory);
-        Assert.Equal(ReleaseCommandWrapper.Wrap(RailsMigrate, RailsStart), build.StartCommand);
-        Assert.True(CoolifyCommandRules.IsAccepted(build.StartCommand!));
+        var (start, sentence) = CoolifyUnitBuild.NixpacksReleaseStart(unit, config);
+
+        Assert.Equal(ReleaseCommandWrapper.Wrap(RailsMigrate, RailsStart), start);
+        Assert.True(CoolifyCommandRules.IsAccepted(start!));
+        Assert.Contains(RailsMigrate, sentence);
         Assert.Equal("bundle exec rails assets:precompile", unit.Build.BuildCommand.Value);
-        // A defaulted install or asset build is Nixpacks' own; the sync sends only what detection settled.
-        Assert.Null(build.InstallCommand);
-        Assert.Contains(RailsMigrate, build.LogLine);
     }
 
     /// <summary>The corpus pins builder and port only as far as its record goes; the rest is pinned here.</summary>

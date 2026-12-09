@@ -3,6 +3,7 @@ using DeployAI.Api.Hubs;
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
@@ -880,8 +881,220 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             line.StartsWith("Health-gated release:", StringComparison.Ordinal) && line.Contains("curl or wget"));
     }
 
+    // Plan item 2.19. Every detector Defaults its Nixpacks builder, and CoolifyUnitBuild.From builds
+    // only from a Detected or UserSet one, so no Rails, Laravel, Prisma, Django or Alembic release ever
+    // reached 2.5's wrapper on Coolify: the sync sent the stored start unwrapped and the new container
+    // met an unmigrated database. The wrapper now keys off the pack the sync itself resolves.
+
+    private const string PrismaMigrate = "npx prisma migrate deploy";
+    private const string NodeStart = "npm run start";
+
+    private static readonly Evidence PrismaEvidence =
+        new("api/package.json", "prisma is a dependency with a migrations folder", "node", EvidenceTiers.OwnManifest);
+
+    private static DeployableUnit DefaultedNixpacksNodeUnit(DetectedValue<string>? release, DetectedValue<string>? start = null)
+    {
+        DetectedValue<string> Str(string value) => DetectedValue<string>.Detected(value, 0.95, PrismaEvidence);
+        DetectedValue<string> NotHere() => DetectedValue<string>.NotApplicable("not used in this test");
+        return new DeployableUnit(
+            "api",
+            UnitRole.Server,
+            Str("express"),
+            DetectedValue<string>.Defaulted("20", "current LTS"),
+            new DetectedBuild(
+                DetectedValue<Builder>.Defaulted(Builder.Nixpacks, "no Dockerfile was found, so Nixpacks builds it"),
+                Str("api"),
+                Str("api"),
+                NotHere(),
+                NotHere(),
+                NotHere(),
+                NotHere()),
+            new DetectedRun(
+                start ?? Str(NodeStart),
+                DetectedValue<int>.Detected(3000, 0.9, PrismaEvidence),
+                NotHere(),
+                release),
+            0.95,
+            "api/package.json");
+    }
+
+    private static DetectedValue<string> DetectedPrismaRelease() =>
+        DetectedValue<string>.Detected(PrismaMigrate, 0.95, PrismaEvidence);
+
+    private static string? StringOrNull(JsonElement sync, string property) =>
+        sync.TryGetProperty(property, out var value) ? value.GetString() : null;
+
+    [Fact]
+    public async Task ADefaultedNixpacksRailsUnit_IsStartedBehindItsMigration()
+    {
+        var snapshot = DeployAI.Tests.Detection.Corpus.DetectionCorpus.Get("ruby-rails").Tree().Build();
+        var unit = Assert.Single(new DeployAI.Infrastructure.Detection.DetectionPipeline().Detect(snapshot, []).Deployables);
+        Assert.Equal(DetectionStatus.Defaulted, unit.Build.Builder.Status);
+
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, """{"role":"server","rootDirectory":"","framework":"rails"}""");
+        BindUnitAt(harness, unit, snapshot);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal(
+            ReleaseCommandWrapper.Wrap("bundle exec rails db:migrate", "bundle exec rails server -b 0.0.0.0"),
+            StringOrNull(sync, "start_command"));
+        Assert.Equal("nixpacks", StringOrNull(sync, "build_pack"));
+        // Only the start moves: the base directory, install and build stay what the target sends.
+        Assert.Null(StringOrNull(sync, "base_directory"));
+        Assert.Null(StringOrNull(sync, "install_command"));
+        Assert.Null(StringOrNull(sync, "build_command"));
+
+        Assert.Single(await harness.LogLinesAsync(), line =>
+            line.StartsWith("Coolify builds this app with Nixpacks, the build pack it is already on", StringComparison.Ordinal) &&
+            line.Contains("Before the new version starts it runs bundle exec rails db:migrate", StringComparison.Ordinal));
+
+        // Per deploy (DD-7): the wrapped command is never written back to the target.
+        Assert.Null((await harness.StoredConfigAsync()).StartCommand);
+    }
+
+    [Fact]
+    public async Task ADefaultedNixpacksNodeUnitWithAPrismaRelease_IsStartedBehindIt()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtApi);
+        BindUnit(harness, DefaultedNixpacksNodeUnit(DetectedPrismaRelease()));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("nixpacks", StringOrNull(sync, "build_pack"));
+        Assert.Equal("/api", StringOrNull(sync, "base_directory"));
+        Assert.Equal(ReleaseCommandWrapper.Wrap(PrismaMigrate, NodeStart), StringOrNull(sync, "start_command"));
+        Assert.Single(await harness.LogLinesAsync(), line =>
+            line == "Coolify builds this app with Nixpacks, the build pack it is already on (detected at abc123)."
+                    + $" Before the new version starts it runs {PrismaMigrate} (prisma is a dependency with a migrations folder);"
+                    + " if that fails, the new version does not start.");
+    }
+
+    [Fact]
+    public async Task TheConfiguredStartCommand_IsTheOneWrapped()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"server","rootDirectory":"api","framework":"node","startCommand":"node dist/main.js"}""");
+        BindUnit(harness, DefaultedNixpacksNodeUnit(DetectedPrismaRelease()));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal(
+            ReleaseCommandWrapper.Wrap(PrismaMigrate, "node dist/main.js"),
+            StringOrNull(LastBuildConfigBeforeDeploy(coolify), "start_command"));
+        Assert.Equal("node dist/main.js", (await harness.StoredConfigAsync()).StartCommand);
+    }
+
+    [Fact]
+    public async Task AStaticTarget_IsNotGivenAWrappedStart()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"server","rootDirectory":"api","framework":"node","outputDirectory":"dist"}""");
+        BindUnit(harness, DefaultedNixpacksNodeUnit(DetectedPrismaRelease()));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("static", StringOrNull(sync, "build_pack"));
+        Assert.Null(StringOrNull(sync, "start_command"));
+        Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.Contains("with Nixpacks, the build pack", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ARecordedDockerfileBuild_IsNotGivenAWrappedStart()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"server","rootDirectory":"api","framework":"node","buildContextDirectory":"api","dockerfilePath":"/Dockerfile"}""");
+        BindUnit(harness, DefaultedNixpacksNodeUnit(DetectedPrismaRelease()));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("dockerfile", StringOrNull(sync, "build_pack"));
+        Assert.Null(StringOrNull(sync, "start_command"));
+        Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.Contains("with Nixpacks, the build pack", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AComposeTarget_IsNotGivenAWrappedStart()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"server","rootDirectory":"api","framework":"node","composeFileLocation":"docker-compose.coolify.yml"}""");
+        BindUnit(harness, DefaultedNixpacksNodeUnit(DetectedPrismaRelease()));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("dockercompose", StringOrNull(sync, "build_pack"));
+        Assert.Null(StringOrNull(sync, "start_command"));
+        Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.Contains("with Nixpacks, the build pack", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("inconclusive")]
+    [InlineData("absent")]
+    public async Task AReleaseThatIsNotSettled_SendsTheSameRequestAsWhenDetectionThrows(string release)
+    {
+        var unsettled = release == "inconclusive"
+            ? DetectedValue<string>.Inconclusive("two migration tools were found and neither is clearly the one this app runs")
+            : null;
+
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using (var harness = await Harness.CreateAsync(coolify, NodeServerAtApi))
+        {
+            BindUnit(harness, DefaultedNixpacksNodeUnit(unsettled));
+            await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+            Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.Contains("with Nixpacks, the build pack", StringComparison.Ordinal));
+        }
+
+        var unread = new FakeCoolify(deploymentStatus: "finished");
+        await using (var harness = await Harness.CreateAsync(unread, NodeServerAtApi))
+        {
+            harness.Detection
+                .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new HttpRequestException("GitHub returned 502"));
+            await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+        }
+
+        var sent = LastBuildConfigBeforeDeploy(coolify);
+        var before = LastBuildConfigBeforeDeploy(unread);
+        Assert.Equal(StringOrNull(before, "build_pack"), StringOrNull(sent, "build_pack"));
+        Assert.Equal(StringOrNull(before, "base_directory"), StringOrNull(sent, "base_directory"));
+        Assert.Equal(StringOrNull(before, "start_command"), StringOrNull(sent, "start_command"));
+        Assert.Null(StringOrNull(sent, "start_command"));
+    }
+
+    [Fact]
+    public async Task AReleaseWithNoStartCommandAnywhere_IsNotRun_AndTheDeployLogSaysSo()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtApi);
+        BindUnit(harness, DefaultedNixpacksNodeUnit(
+            DetectedPrismaRelease(),
+            start: DetectedValue<string>.Inconclusive("package.json has no start script")));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Null(StringOrNull(LastBuildConfigBeforeDeploy(coolify), "start_command"));
+        Assert.Single(await harness.LogLinesAsync(), line =>
+            line.StartsWith("Coolify builds this app with Nixpacks, the build pack it is already on", StringComparison.Ordinal) &&
+            line.Contains($"The release command {PrismaMigrate} is not run: DeployAt knows no start command", StringComparison.Ordinal));
+    }
+
     /// <summary>
-    /// The config sync's body: the last application PATCH carrying a build pack before the deploy
+    /// The config sync's body:the last application PATCH carrying a build pack before the deploy
     /// was queued. The SSR provisioner's own switch also carries one, earlier; the sync is what
     /// Coolify holds when it builds.
     /// </summary>

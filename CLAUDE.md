@@ -418,8 +418,8 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - Outside .NET, migrations run automatically only where release command detection settled — Prisma,
   Django, Alembic, Laravel's artisan, Rails — and only on a Coolify Nixpacks app (plans 2.4, 2.5, 2.8,
   2.11) or a Railway server, where it goes out as the service's `preDeployCommand` every deploy (2.12);
-  neither is verified live. On Coolify the release reaches 2.5's wrapper only once the builder is settled,
-  and every detector defaults it (found in 2.11), so in practice none runs there yet. Compose apps and
+  neither is verified live. On Coolify the wrapper keys off the build pack the config sync resolves, so a
+  Defaulted-Nixpacks unit is wrapped (2.19, assumed default, owner may overturn). Compose apps and
   Dockerfile-built non-.NET apps on Coolify still meet an empty database.
 - A provisioned Coolify database is reachable from outside only after a human turns on Coolify's public access; `data-info` now answers for it (`6a67d38`), but DeployAI never turns that on.
 

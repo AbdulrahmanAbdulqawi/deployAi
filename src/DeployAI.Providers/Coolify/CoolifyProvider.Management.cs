@@ -21,14 +21,7 @@ public sealed partial class CoolifyProvider
         CancellationToken cancellationToken)
     {
         var session = CoolifyApiSupport.ParseSession(credentials);
-        var buildPack = CoolifyApiSupport.ResolveBuildPack(
-            request.CoolifyBuildPack,
-            request.DockerfilePath,
-            request.Framework,
-            request.OutputDirectory,
-            request.BuildCommand,
-            request.ComposeFileLocation,
-            request.BuildContextDirectory);
+        var buildPack = CoolifySyncBuildPack.Resolve(request);
 
         var body = new Dictionary<string, object?>
         {

@@ -9,6 +9,7 @@ using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
 using DeployAI.Infrastructure.GitHub;
+using DeployAI.Providers.Coolify;
 using Hangfire;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -868,6 +869,40 @@ public sealed class DeploymentJobRunner
                         deployment.Id,
                         await NextSequenceAsync(target.Id, cancellationToken),
                         unitBuild.LogLine,
+                        cancellationToken);
+                }
+
+                // Plan item 2.19 (assumed default, owner may overturn). Every detector Defaults its
+                // Nixpacks builder, and CoolifyUnitBuild.From builds only from a Detected or UserSet
+                // one, so a Rails, Laravel, Prisma, Django or Alembic unit produced no unit build and
+                // its release command never reached 2.5's wrapper: the new container started on an
+                // unmigrated database. The wrapper keys off the pack this very request resolves to, not
+                // off detection's confidence in the builder. Only the start moves; pack, base
+                // directory and commands stay as the target sends them, and the wrapped command is
+                // never written to ConfigJson (DD-7).
+                if (unitBuild is null &&
+                    !targetConfig.IsComposeTarget &&
+                    unitDetection?.Unit is { } releaseUnit &&
+                    CoolifyUnitBuild.SettledRelease(releaseUnit) is not null &&
+                    string.Equals(CoolifySyncBuildPack.Resolve(syncRequest), CoolifyBuildPackValues.Nixpacks, StringComparison.OrdinalIgnoreCase))
+                {
+                    var (wrappedStart, releaseSentence) = CoolifyUnitBuild.NixpacksReleaseStart(releaseUnit, targetConfig);
+                    if (wrappedStart is not null)
+                    {
+                        syncRequest = syncRequest with { StartCommand = wrappedStart };
+                    }
+
+                    var detectedAt = unitDetection.Result?.CommitSha ?? deployment.GitCommitSha;
+                    var atSuffix = string.IsNullOrWhiteSpace(detectedAt)
+                        ? string.Empty
+                        : $" (detected at {ShortSha(detectedAt)})";
+
+                    // Said even when nothing is wrapped, so "no start command known" reaches the user.
+                    await PersistAndBroadcastLogAsync(
+                        target,
+                        deployment.Id,
+                        await NextSequenceAsync(target.Id, cancellationToken),
+                        $"Coolify builds this app with Nixpacks, the build pack it is already on{atSuffix}." + releaseSentence,
                         cancellationToken);
                 }
 

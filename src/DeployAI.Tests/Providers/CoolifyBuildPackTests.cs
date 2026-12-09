@@ -5,6 +5,48 @@ namespace DeployAI.Tests.Providers;
 
 public class CoolifyBuildPackTests
 {
+    /// <summary>
+    /// Plan item 2.19: the orchestrator decides whether to wrap a start command in a release step from
+    /// the pack the config sync will send, so both must read the same answer off the same request.
+    /// </summary>
+    [Theory]
+    [InlineData("compose", "dockercompose", null, "dotnet", null, null, "docker-compose.yml", null)]
+    [InlineData("recorded Dockerfile", "dockerfile", "static", "node", "dist", null, null, "api")]
+    [InlineData("explicit pack", "static", "static", "node", null, "npm run build", null, null)]
+    [InlineData("docker framework", "dockerfile", null, "docker", null, null, null, null)]
+    [InlineData("static", "static", null, "html", "dist", null, null, null)]
+    [InlineData("SSR with output", "nixpacks", null, "next", ".next", null, null, null)]
+    [InlineData("plain", "nixpacks", null, "rails", null, null, null, null)]
+    public void SyncBuildPack_AgreesWithTheFieldFormResolver(
+        string because,
+        string expected,
+        string? explicitPack,
+        string? framework,
+        string? outputDirectory,
+        string? buildCommand,
+        string? composeFileLocation,
+        string? buildContextDirectory)
+    {
+        var dockerfilePath = buildContextDirectory is null ? null : "/Dockerfile";
+        var request = new UpdateProviderApplicationConfigRequest(
+            framework,
+            RootDirectory: "api",
+            OutputDirectory: outputDirectory,
+            BuildCommand: buildCommand,
+            DockerfilePath: dockerfilePath,
+            CoolifyBuildPack: explicitPack,
+            ComposeFileLocation: composeFileLocation,
+            BuildContextDirectory: buildContextDirectory);
+
+        var resolved = CoolifySyncBuildPack.Resolve(request);
+
+        Assert.True(expected == resolved, $"{because}: expected {expected}, got {resolved}");
+        Assert.Equal(
+            CoolifyApiSupport.ResolveBuildPack(
+                explicitPack, dockerfilePath, framework, outputDirectory, buildCommand, composeFileLocation, buildContextDirectory),
+            resolved);
+    }
+
     [Theory]
     [InlineData("nixpacks", CoolifyBuildPack.Nixpacks)]
     [InlineData("static", CoolifyBuildPack.Static)]

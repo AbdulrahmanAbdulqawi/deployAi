@@ -198,48 +198,9 @@ public sealed record CoolifyUnitBuild(
                    + $"from {DisplayDirectory(baseDirectory)}{suffix}." + NotTheConfiguredFolder(config, baseDirectory);
         var startCommand = FromUnit(unit.Run.StartCommand, config.StartCommand);
 
-        // Plan item 2.5 (DD-10): Coolify's pre_deployment_command runs in the OLD container, so a
-        // repository's release command (a Procfile's release:, prisma migrate deploy) never ran
-        // against the code being deployed. The start command is the only hook a Nixpacks build gives
-        // DeployAt, so the migration becomes the first thing the new container does. The wrapped
-        // command goes out for this deploy only and is never written back to the target (DD-7); the
-        // configured start, when there is one, is what gets wrapped.
-        if (SettledRelease(unit) is { } release)
-        {
-            var effectiveStart = !string.IsNullOrWhiteSpace(config.StartCommand)
-                ? config.StartCommand
-                : IsSettled(unit.Run.StartCommand) && !string.IsNullOrWhiteSpace(unit.Run.StartCommand.Value)
-                    ? unit.Run.StartCommand.Value
-                    : null;
-
-            if (effectiveStart is null)
-            {
-                line += $" The release command {release.Value} is not run: DeployAt knows no start command to run it before."
-                        + " Set a start command for this app to have it run on every deploy.";
-            }
-            else if (ReleaseCommandWrapper.AlreadyRuns(effectiveStart, release.Value!))
-            {
-                // Found it already wired: say so, so it never reads like "no release command found".
-                line += $" Your start command already runs {release.Value}, so DeployAt leaves it as it is.";
-            }
-            else if (ReleaseCommandWrapper.Wrap(release.Value!, effectiveStart) is var wrapped
-                     && CoolifyCommandRules.IsAccepted(wrapped))
-            {
-                startCommand = wrapped;
-                line += $" Before the new version starts it runs {release.Value} ({ReleaseBecause(release)});"
-                        + " if that fails, the new version does not start.";
-            }
-            else
-            {
-                // A single quote in either command can only be carried into the wrapper's quoted
-                // string as '\'', and Coolify's API refuses any backslash in start_command (422). Sending
-                // it would turn a start command Coolify accepted into one that fails every deploy, so
-                // the start goes out unwrapped and the log says why the release did not run.
-                line += $" The release command {release.Value} is not run: running it before the start command"
-                        + " needs quoting Coolify does not accept in a start command (a single quote in either command,"
-                        + " or a command too long). Run it at the start of your own start command to have it run on every deploy.";
-            }
-        }
+        var (wrapped, sentence) = NixpacksReleaseStart(unit, config);
+        startCommand = wrapped ?? startCommand;
+        line += sentence;
 
         why = null;
         return new CoolifyUnitBuild(
@@ -252,6 +213,69 @@ public sealed record CoolifyUnitBuild(
             startCommand,
             null,
             line);
+    }
+
+    /// <summary>
+    /// For a Nixpacks build, the start command wrapped to run the unit's settled release command first,
+    /// and the deploy-log sentence saying what happened to the release: wrapped, not run for want of a
+    /// start command, already run by the start, or not run because Coolify would refuse the quoting.
+    /// </summary>
+    /// <returns>
+    /// The wrapped start, or <c>null</c> when nothing is wrapped; the sentence (with a leading space), or
+    /// <c>null</c> when the unit has no settled release command.
+    /// </returns>
+    /// <remarks>
+    /// Shared by <see cref="FromNixpacks"/> and, since plan item 2.19, by the orchestrator for a unit whose
+    /// Nixpacks builder is only Defaulted but which the config sync still sends to Nixpacks.
+    /// </remarks>
+    internal static (string? StartCommand, string? LogSentence) NixpacksReleaseStart(DeployableUnit unit, DeployTargetConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(unit);
+        ArgumentNullException.ThrowIfNull(config);
+
+        // Plan item 2.5 (DD-10): Coolify's pre_deployment_command runs in the OLD container, so a
+        // repository's release command (a Procfile's release:, prisma migrate deploy) never ran
+        // against the code being deployed. The start command is the only hook a Nixpacks build gives
+        // DeployAt, so the migration becomes the first thing the new container does. The wrapped
+        // command goes out for this deploy only and is never written back to the target (DD-7); the
+        // configured start, when there is one, is what gets wrapped.
+        if (SettledRelease(unit) is not { } release)
+        {
+            return (null, null);
+        }
+
+        var effectiveStart = !string.IsNullOrWhiteSpace(config.StartCommand)
+            ? config.StartCommand
+            : IsSettled(unit.Run.StartCommand) && !string.IsNullOrWhiteSpace(unit.Run.StartCommand.Value)
+                ? unit.Run.StartCommand.Value
+                : null;
+
+        if (effectiveStart is null)
+        {
+            return (null, $" The release command {release.Value} is not run: DeployAt knows no start command to run it before."
+                          + " Set a start command for this app to have it run on every deploy.");
+        }
+
+        if (ReleaseCommandWrapper.AlreadyRuns(effectiveStart, release.Value!))
+        {
+            // Found it already wired: say so, so it never reads like "no release command found".
+            return (null, $" Your start command already runs {release.Value}, so DeployAt leaves it as it is.");
+        }
+
+        if (ReleaseCommandWrapper.Wrap(release.Value!, effectiveStart) is var wrapped
+            && CoolifyCommandRules.IsAccepted(wrapped))
+        {
+            return (wrapped, $" Before the new version starts it runs {release.Value} ({ReleaseBecause(release)});"
+                             + " if that fails, the new version does not start.");
+        }
+
+        // A single quote in either command can only be carried into the wrapper's quoted string as
+        // '\'', and Coolify's API refuses any backslash in start_command (422). Sending it would turn a
+        // start command Coolify accepted into one that fails every deploy, so the start goes out
+        // unwrapped and the log says why the release did not run.
+        return (null, $" The release command {release.Value} is not run: running it before the start command"
+                      + " needs quoting Coolify does not accept in a start command (a single quote in either command,"
+                      + " or a command too long). Run it at the start of your own start command to have it run on every deploy.");
     }
 
     /// <summary>The unit's release command when detection or the user settled one; otherwise <c>null</c>.</summary>

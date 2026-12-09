@@ -45,14 +45,17 @@ update, so a trigger that fails in between leaves a record a later clear could a
 Coolify path there is no check that the start command already runs the migration, so such an app
 runs it twice.
 
-**Found blocked in plan 2.11 (2026-12-09).** The Coolify half above does not run in practice yet.
-`CoolifyUnitBuild.From` acts only on a builder that is Detected or user-set, and every detector (Node
-server, Python, Go, Rust, PHP, Ruby, Java) reports Nixpacks as Defaulted, with no override field that
-could settle it. So no detected release command — Prisma, Django, Alembic, Laravel, Rails — reaches
-2.5's wrapper on Coolify; the boundary tests settle the builder by hand. Closing it means either
-treating a Defaulted Nixpacks builder as settled (detection saw no Dockerfile at the commit) or having
-detectors mark Nixpacks Detected; both change the Coolify sync for every Nixpacks app, so it needs a
-decision and its own plan item with orchestrator integration tests.
+**Unblocked by plan 2.19 (2026-12-09; assumed default, owner may overturn).** Plan 2.11 found the
+Coolify half above never ran: every detector reports Nixpacks as Defaulted, and
+`CoolifyUnitBuild.From` acts only on a Detected or user-set builder, so no Prisma, Django, Alembic,
+Laravel or Rails release reached 2.5's wrapper. The wrapper now keys off the build pack the config
+sync resolves for this deploy (`CoolifySyncBuildPack.Resolve`, the same answer the provider sends),
+not off detection's confidence in the builder: when that pack is `nixpacks` and the bound unit has a
+settled release command, the start command is wrapped and the deploy log says so — or says why not
+(no start command known, already run by the start, quoting Coolify refuses). Nothing else the sync
+sends changes. Still open: the health gate and 2.7's `NIXPACKS_APT_PKGS` curl step still key on a
+unit build's pack, so a Defaulted-Nixpacks app is not health-gated; compose apps and a user's own
+Dockerfile on Coolify still get no release step; and none of it has run against a live Coolify.
 
 ## A provisioned Coolify database is reachable from outside only if a human makes it public
 
