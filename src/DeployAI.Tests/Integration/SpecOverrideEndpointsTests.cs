@@ -55,7 +55,8 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
         await using var app = _app.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
         {
             services.RemoveAll<DbContextOptions<DeployAIDbContext>>();
-            services.AddDbContext<DeployAIDbContext>(o => o.UseSqlite(connectionString).AddInterceptors(rendezvous));
+            services.AddDbContext<DeployAIDbContext>(o => DeployAIWebApplicationFactory.IgnoreOneProviderPerHost(
+                o.UseSqlite(connectionString).AddInterceptors(rendezvous)));
         }));
         using (var scope = app.Services.CreateScope())
             await scope.ServiceProvider.GetRequiredService<DeployAIDbContext>().Database.EnsureCreatedAsync();

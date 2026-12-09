@@ -5,6 +5,7 @@ using Hangfire;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -121,7 +122,16 @@ public class DeployAIWebApplicationFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll(typeof(DbContextOptions<DeployAIDbContext>));
             services.AddDbContext<DeployAIDbContext>(options =>
-                options.UseInMemoryDatabase(_databaseName, _databaseRoot));
+                IgnoreOneProviderPerHost(options.UseInMemoryDatabase(_databaseName, _databaseRoot)));
         });
     }
+
+    /// <summary>
+    /// Every test host builds its own EF internal service provider (its own database root and logger
+    /// factory), and EF throws on the 21st one in a process. Plan 2.1 added the 21st host and the full
+    /// suite went red on whichever integration test happened to build it — passing alone, failing
+    /// together. A provider per host is the isolation 1.30 asked for, so the warning is noise here.
+    /// </summary>
+    internal static DbContextOptionsBuilder IgnoreOneProviderPerHost(DbContextOptionsBuilder options) =>
+        options.ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning));
 }

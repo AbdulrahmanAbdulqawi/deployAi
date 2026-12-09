@@ -94,7 +94,8 @@ public sealed class RailwayOAuthWebApplicationFactory : WebApplicationFactory<Pr
         {
             services.RemoveAll(typeof(DbContextOptions<DeployAIDbContext>));
             services.AddDbContext<DeployAIDbContext>(options =>
-                options.UseInMemoryDatabase(_databaseName));
+                DeployAIWebApplicationFactory.IgnoreOneProviderPerHost(
+                    options.UseInMemoryDatabase(_databaseName)));
 
             services.RemoveAll<IRailwayOAuthService>();
             services.AddSingleton<IRailwayOAuthService, FakeRailwayOAuthService>();
