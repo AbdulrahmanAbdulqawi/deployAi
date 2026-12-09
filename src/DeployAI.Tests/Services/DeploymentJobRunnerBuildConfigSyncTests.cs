@@ -53,7 +53,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 "apps", It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             // What the real generator answers for this layout: the package.json, and so the build
             // context, is one level below the configured directory.
             .ReturnsAsync(new ServerDockerfileResult("apps/web", "/Dockerfile", 3000, DockerfileProvisionOutcome.Created));
@@ -79,7 +79,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult("apps/web", "/Dockerfile", 3000, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -103,7 +103,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -133,7 +133,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -172,7 +172,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "", "/Dockerfile", 8080, DockerfileProvisionOutcome.Created, CommitSha: "def456"));
         SetUpRepositoryFile(harness, "api/Dockerfile", "def456", "FROM mcr.microsoft.com/dotnet/aspnet:8.0\nEXPOSE 5000\n");
@@ -207,7 +207,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "", "/Dockerfile", 3000, DockerfileProvisionOutcome.UserOwned,
                 Notice: "Using your Dockerfile at Dockerfile; DeployAt did not change it.",
@@ -291,7 +291,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult("web", "/Dockerfile", 3000, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -300,7 +300,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "main",
             It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
             It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-            "abc123", It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()), Times.Once);
+            "abc123", It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()), Times.Once);
     }
 
     // Doc 14 DD-9 through the real runner: the provisioner's answer about the image reaches the
@@ -317,7 +317,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged, HealthCheckPath: "/api/v1/health"));
 
@@ -348,7 +348,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -357,7 +357,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "main",
             It.IsAny<DeployableUnit>(), It.Is<RepositorySnapshot>(s => s.CommitSha == "abc123"),
-            It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()), Times.Once);
+            It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()), Times.Once);
     }
 
     [Fact]
@@ -373,7 +373,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ThrowsAsync(new HttpRequestException("GitHub returned 502"));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -397,7 +397,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "web", "/Dockerfile", 3000, DockerfileProvisionOutcome.Created, HealthCheckPath: "/"));
 
@@ -421,7 +421,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "web", "/Dockerfile", 4000, DockerfileProvisionOutcome.UserOwned,
                 Notice: "Using your Dockerfile at web/Dockerfile; DeployAt did not change it."));
@@ -582,7 +582,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(new ServerDockerfileResult("api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Unchanged));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);

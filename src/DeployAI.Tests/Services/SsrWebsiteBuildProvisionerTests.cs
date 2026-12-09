@@ -292,6 +292,35 @@ public class SsrWebsiteBuildProvisionerTests
     }
 
     [Fact]
+    public async Task EnsureAsync_HandsTheGeneratorTheDockerfilePathTheTargetLastRecorded()
+    {
+        // Plan item 2.15: a website whose base directory moves (here from the repository root to
+        // apps/web) leaves DeployAt's old Dockerfile behind unless the generator is told where it was.
+        var detection = FakeDetection.For(NextUnit("apps/web"));
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps","buildContextDirectory":"/","dockerfilePath":"/Dockerfile"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None, deployedCommitSha: "abc123");
+
+        Assert.Equal("Dockerfile", harness.PreviousDockerfilePath);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_HandsTheGeneratorNoPreviousPath_WhenNoBuildWasRecorded()
+    {
+        var detection = FakeDetection.For(NextUnit("apps/web"));
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            detection: detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None, deployedCommitSha: "abc123");
+
+        Assert.True(harness.Called);
+        Assert.Null(harness.PreviousDockerfilePath);
+    }
+
+    [Fact]
     public async Task EnsureAsync_TakesTheFrameworkFromTheUnit_WhenTheTargetRecordsNone()
     {
         // With no framework on the target, SsrFrontendFrameworks.Inlines(null) said no, and a Vite
@@ -980,7 +1009,7 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .Callback(harness.Capture)
             .ReturnsAsync((ServerDockerfileResult?)null);
 
@@ -1078,7 +1107,7 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .Callback(harness.Capture)
             // The build runs where the generator was told the app is, as the real one resolves it
             // when it finds a package.json there. NodeMajor is what the real generator resolves from
@@ -1087,7 +1116,7 @@ public class SsrWebsiteBuildProvisionerTests
             // real provisioner answers for one (plan item 2.10).
             .Returns((string _, string _, string _, string _, string appDirectory, string? _,
                       IReadOnlyList<string> _, string? _, string? _, string? _, string? _, CancellationToken _, string? _,
-                      string? _, string? _, string? workspaceRoot) =>
+                      string? _, string? _, string? workspaceRoot, string? _, IReadOnlyCollection<string>? _) =>
                 Task.FromResult<ServerDockerfileResult?>(workspaceRoot is null
                     ? new ServerDockerfileResult(appDirectory, "/Dockerfile", 3000, DockerfileProvisionOutcome.Updated, NodeMajor: 22)
                     : new ServerDockerfileResult(
@@ -1156,15 +1185,20 @@ public class SsrWebsiteBuildProvisionerTests
         public string? PackageManager { get; set; }
         public string? LockfileName { get; set; }
         public string? WorkspaceRootDirectory { get; set; }
+        public string? PreviousDockerfilePath { get; set; }
+        public IReadOnlyCollection<string>? OtherUnitsDockerfilePaths { get; set; }
 
         /// <summary>Everything the provisioner handed the Dockerfile generator.</summary>
         public void Capture(
             string githubToken, string owner, string repo, string branch, string appDirectory, string? framework,
             IReadOnlyList<string> keys, string? buildCommand, string? startCommand, string? installCommand,
             string? outputDirectory, CancellationToken cancellationToken, string? readRef,
-            string? packageManager, string? lockfileName, string? workspaceRootDirectory)
+            string? packageManager, string? lockfileName, string? workspaceRootDirectory,
+            string? previousDockerfilePath, IReadOnlyCollection<string>? otherUnitsDockerfilePaths)
         {
             Called = true;
+            PreviousDockerfilePath = previousDockerfilePath;
+            OtherUnitsDockerfilePaths = otherUnitsDockerfilePaths;
             WorkspaceRootDirectory = workspaceRootDirectory;
             PackageManager = packageManager;
             LockfileName = lockfileName;

@@ -587,7 +587,7 @@ public class DeploymentOrchestratorTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
             .ReturnsAsync(result);
 
     [Fact]
@@ -605,7 +605,7 @@ public class DeploymentOrchestratorTests
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), "tester", "demo", "main",
             It.Is<DeployableUnit>(u => u.ManifestPath == "backend/src/YemenHub.Api/YemenHub.Api.csproj"),
-            snapshot, It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()), Times.Once);
+            snapshot, It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()), Times.Once);
 
         var sync = DeploymentJobRunnerBuildConfigSyncTests.LastBuildConfigBeforeDeploy(coolify);
         Assert.Equal("dockerfile", sync.GetProperty("build_pack").GetString());
@@ -657,7 +657,7 @@ public class DeploymentOrchestratorTests
 
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()), Times.Never);
+            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()), Times.Never);
 
         var lines = await harness.LogLinesAsync();
         Assert.Single(lines, l => l ==
@@ -685,7 +685,7 @@ public class DeploymentOrchestratorTests
 
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()), Times.Never);
+            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()), Times.Never);
         Assert.Single(await harness.LogLinesAsync(), l => l ==
             "No Dockerfile was generated: DeployAt could not tell which app this target is "
             + "(part of backend/ could not be listed). The app builds with its current settings.");
@@ -715,6 +715,48 @@ public class DeploymentOrchestratorTests
     }
 
     [Fact]
+    public async Task RunAsync_PassesTheRecordedDockerfilePathToTheProvisioner_AndLogsItsRemoval()
+    {
+        // Plan item 2.15: the provisioner can delete DeployAt's Dockerfile at the old context only if
+        // it is told where that was -- which only the target's stored config knows.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            """{"role":"server","rootDirectory":"backend/src/YemenHub.Api","framework":"dotnet","serviceDirectory":"backend/src/YemenHub.Api","dockerfilePath":"/Dockerfile","buildContextDirectory":"/backend/src/YemenHub.Api","ExposedPort":"8080"}""");
+        DetectionAnswers(harness, Bound(YemenHubShape(), "backend/src/YemenHub.Api"));
+        SetUpUnitDockerfile(harness, new ServerDockerfileResult(
+            "backend/src", "/Dockerfile", 8080, DockerfileProvisionOutcome.Created, CommitSha: "def456",
+            RemovedDockerfilePath: "backend/src/YemenHub.Api/Dockerfile"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(),
+            "backend/src/YemenHub.Api/Dockerfile", It.IsAny<IReadOnlyCollection<string>?>()), Times.Once);
+        var moved = Assert.Single(await harness.LogLinesAsync(), l => l.Contains("moved", StringComparison.Ordinal));
+        Assert.Contains("removed its old Dockerfile at backend/src/YemenHub.Api/Dockerfile", moved);
+        Assert.DoesNotContain("left in place", moved);
+    }
+
+    [Fact]
+    public async Task RunAsync_WithNoRecordedBuildContext_PassesNoPreviousDockerfilePath()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, ServerAtItsOwnFolder);
+        DetectionAnswers(harness, Bound(YemenHubShape(), "backend/src/YemenHub.Api"));
+        SetUpUnitDockerfile(harness, new ServerDockerfileResult(
+            "backend/src", "/Dockerfile", 8080, DockerfileProvisionOutcome.Created, CommitSha: "def456"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(),
+            (string?)null, It.IsAny<IReadOnlyCollection<string>?>()), Times.Once);
+    }
+
+    [Fact]
     public async Task RunAsync_WhenTheBoundPathDeclines_GeneratesNoDockerfile_AndTheDeployLogSaysWhy()
     {
         // Review finding on 1.16: a null from the bound path left "Building X from Y because ..." as
@@ -726,9 +768,9 @@ public class DeploymentOrchestratorTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
-            .Callback<string, string, string, string, DeployableUnit, RepositorySnapshot, CancellationToken, Action<string>?>(
-                (_, _, _, _, _, _, _, declined) => declined?.Invoke("the snapshot holds no text for it"))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
+            .Callback<string, string, string, string, DeployableUnit, RepositorySnapshot, CancellationToken, Action<string>?, string?, IReadOnlyCollection<string>?>(
+                (_, _, _, _, _, _, _, declined, _, _) => declined?.Invoke("the snapshot holds no text for it"))
             .ReturnsAsync((ServerDockerfileResult?)null);
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);

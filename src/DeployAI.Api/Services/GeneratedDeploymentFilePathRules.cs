@@ -44,6 +44,32 @@ internal static class GeneratedDeploymentFilePathRules
         return AllowedExtensions.Any(ext => normalized.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// Whether DeployAt may delete the file at <paramref name="path"/>, given what it holds now: only a
+    /// file named exactly <c>Dockerfile</c> that DeployAt generated -- carrying
+    /// <see cref="DeployAI.Core.Deployments.Generation.GeneratedDockerfile.Marker"/>, or the old
+    /// generators' unmarked output.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 2.15 gave DeployAt its first deletion in a user's repository: the Dockerfile it left
+    /// behind when a build context moved. A deletion is the one write a user cannot see in the file
+    /// afterwards, so the rule is narrower than <see cref="IsAllowedPath"/>: no other file name, and
+    /// never a Dockerfile someone wrote, whatever the caller believes about it.
+    /// </remarks>
+    internal static bool IsAllowedDeletion(string path, string? currentContent)
+    {
+        var normalized = Normalize(path);
+        if (string.IsNullOrEmpty(normalized) ||
+            !string.Equals(Path.GetFileName(normalized), "Dockerfile", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        return DeployAI.Core.Deployments.Generation.GeneratedDockerfile.Classify(currentContent) is
+            DeployAI.Core.Deployments.Generation.DockerfileOwnership.DeployAt or
+            DeployAI.Core.Deployments.Generation.DockerfileOwnership.DeployAtLegacy;
+    }
+
     private static string? Normalize(string path)
     {
         var normalized = path.Replace('\\', '/').TrimStart('/');

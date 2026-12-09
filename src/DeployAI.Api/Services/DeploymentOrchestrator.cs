@@ -1326,9 +1326,13 @@ public sealed class DeploymentJobRunner
 
         await LogAsync(target, deployment.Id, DescribeBoundBuild(unit), cancellationToken);
         string? declined = null;
+        // Where the target last built from (plan item 2.15): only the stored config knows, and without
+        // it DeployAt's Dockerfile at the old context is left behind for good when the context moves.
         var result = await _serverDockerfileProvisioner.EnsureDockerfileForUnitAsync(
             githubToken, parts[0], parts[1], deployment.Branch, unit, snapshot, cancellationToken,
-            reason => declined = reason);
+            reason => declined = reason,
+            previousDockerfilePath: GeneratedDockerfileMove.PreviousPath(config),
+            otherUnitsDockerfilePaths: GeneratedDockerfileMove.OtherUnitsDockerfiles(detection.Result, unit));
 
         // A bound path that declines must not leave the user's log at "Building X from Y" with nothing
         // after it. It no longer falls back to the configured folders either (plan item 1.41).
@@ -1343,11 +1347,12 @@ public sealed class DeploymentJobRunner
             return null;
         }
 
-        // A context that moved leaves DeployAt's Dockerfile at the old one in the repository: nothing
-        // builds it any more, and nothing deletes it yet. Said once, on the deploy that moved it, so
-        // a user who finds two generated Dockerfiles can tell which one Coolify builds.
-        if (result is not null &&
-            config.BuildContextDirectory is not null &&
+        // A context that moved used to leave DeployAt's Dockerfile at the old one in the repository,
+        // where nothing built it and the user could not tell which of two generated files Coolify used.
+        // Since plan item 2.15 the provisioner deletes it in the commit that writes the new one; the
+        // line says which happened. A file it kept (the user's, another app's, unreadable) stays named.
+        var builds = InDirectory(RepositoryPath.Normalize(result.BaseDirectory) ?? string.Empty, result.DockerfileLocation.TrimStart('/'));
+        if (config.BuildContextDirectory is not null &&
             RepositoryPath.Normalize(config.BuildContextDirectory) is { } previous &&
             RepositoryPath.Normalize(result.BaseDirectory) is { } chosen &&
             !string.Equals(previous, chosen, StringComparison.Ordinal))
@@ -1356,8 +1361,18 @@ public sealed class DeploymentJobRunner
                 target,
                 deployment.Id,
                 $"The build context moved from {DisplayDirectory(previous)} to {DisplayDirectory(chosen)}. "
-                + $"Any Dockerfile DeployAt generated at {InDirectory(previous, "Dockerfile")} is left in place and no longer built; "
-                + $"Coolify now builds {InDirectory(chosen, result.DockerfileLocation.TrimStart('/'))}.",
+                + (result.RemovedDockerfilePath is { } removed
+                    ? $"DeployAt removed its old Dockerfile at {removed} in the same commit; "
+                    : $"Any Dockerfile DeployAt generated at {InDirectory(previous, "Dockerfile")} is left in place and no longer built; ")
+                + $"Coolify now builds {builds}.",
+                cancellationToken);
+        }
+        else if (result.RemovedDockerfilePath is { } removed)
+        {
+            await LogAsync(
+                target,
+                deployment.Id,
+                $"DeployAt removed its old Dockerfile at {removed}, which the build no longer uses; Coolify builds {builds}.",
                 cancellationToken);
         }
 

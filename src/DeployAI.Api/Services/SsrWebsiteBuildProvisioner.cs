@@ -108,6 +108,10 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             return null;
         }
 
+        // Where the site last built from, taken before anything below can rewrite the config (plan item
+        // 2.15): a base directory that moves would otherwise leave DeployAt's Dockerfile behind there.
+        var previousDockerfilePath = GeneratedDockerfileMove.PreviousPath(config);
+
         // Plan item 1.17 (DD-2): where the app is and what it is come from the unit detection bound
         // this target to, at the commit Coolify builds. A job that already detected pays nothing; the
         // service memoises per (project, ref).
@@ -170,7 +174,9 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             readRef: deployedCommitSha,
             packageManager: build.PackageManager,
             lockfileName: build.LockfileName,
-            workspaceRootDirectory: build.WorkspaceRoot);
+            workspaceRootDirectory: build.WorkspaceRoot,
+            previousDockerfilePath: previousDockerfilePath,
+            otherUnitsDockerfilePaths: GeneratedDockerfileMove.OtherUnitsDockerfiles(detected, unit));
 
         if (provisioned is null)
         {
@@ -228,6 +234,19 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             {
                 Notice = $"{provisioned.Notice} Traffic is routed to port {config.ExposedPort}; "
                          + "if your image listens elsewhere, add an EXPOSE line with that port."
+            };
+        }
+
+        // Plan item 2.15: said in the user's deploy log, because a file vanishing from their repository
+        // is the one change they cannot find by reading the file.
+        if (provisioned.RemovedDockerfilePath is { } removed)
+        {
+            var movedNotice =
+                $"DeployAt removed its old Dockerfile at {removed}, which the build no longer uses; the site now builds from "
+                + $"{(provisioned.BaseDirectory.Length == 0 ? "the repository root" : provisioned.BaseDirectory)}.";
+            provisioned = provisioned with
+            {
+                Notice = string.IsNullOrWhiteSpace(provisioned.Notice) ? movedNotice : $"{provisioned.Notice} {movedNotice}"
             };
         }
 

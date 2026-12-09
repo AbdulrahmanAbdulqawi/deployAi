@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Detection;
@@ -46,6 +47,13 @@ public interface IServerDockerfileProvisioner
     /// build still sees the whole context.
     /// </para>
     /// </remarks>
+    /// <param name="previousDockerfilePath">The repository path the target last built its Dockerfile
+    /// from (<see cref="GeneratedDockerfileMove.PreviousPath"/>), or null. When it differs from where
+    /// the Dockerfile is written now and the file there is DeployAt's, it is deleted in the same commit
+    /// (plan item 2.15); a file DeployAt did not write is never deleted.</param>
+    /// <param name="otherUnitsDockerfilePaths">Dockerfiles detection gave to other apps
+    /// (<see cref="GeneratedDockerfileMove.OtherUnitsDockerfiles"/>): the previous path is never
+    /// deleted when it is one of them.</param>
     Task<ServerDockerfileResult?> EnsureDockerfileForUnitAsync(
         string githubToken,
         string owner,
@@ -54,7 +62,9 @@ public interface IServerDockerfileProvisioner
         DeployableUnit unit,
         RepositorySnapshot snapshot,
         CancellationToken cancellationToken,
-        Action<string>? declined = null);
+        Action<string>? declined = null,
+        string? previousDockerfilePath = null,
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null);
 
     /// <summary>
     /// Same idea for a server-rendered frontend, for a different reason: Coolify's Nixpacks build
@@ -90,6 +100,10 @@ public interface IServerDockerfileProvisioner
     /// built with that root as its context, from the Dockerfile still written at
     /// <c>&lt;appDirectory&gt;/Dockerfile</c>; <paramref name="buildCommand"/> runs at the root and must
     /// already be filtered to this member. Null builds the app directory alone, as before.</param>
+    /// <param name="previousDockerfilePath">As for <see cref="EnsureDockerfileForUnitAsync"/>: where the
+    /// target last built from, so DeployAt's Dockerfile there is deleted when the site's base
+    /// directory moved.</param>
+    /// <param name="otherUnitsDockerfilePaths">Dockerfiles detection gave to other apps; never deleted.</param>
     Task<ServerDockerfileResult?> EnsureSsrWebsiteDockerfileAsync(
         string githubToken,
         string owner,
@@ -106,7 +120,9 @@ public interface IServerDockerfileProvisioner
         string? readRef = null,
         string? packageManager = null,
         string? lockfileName = null,
-        string? workspaceRootDirectory = null);
+        string? workspaceRootDirectory = null,
+        string? previousDockerfilePath = null,
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null);
 }
 
 /// <summary>The build directory (Coolify base directory) and the Dockerfile path relative to it.</summary>
@@ -119,8 +135,11 @@ public interface IServerDockerfileProvisioner
 /// runtimes where the question does not arise.</param>
 /// <param name="Notice">A sentence for the deploy log the user reads, when there is something they
 /// need to know; null otherwise.</param>
-/// <param name="CommitSha">The commit that wrote the file, when this call wrote one; null when
-/// nothing was committed.</param>
+/// <param name="CommitSha">The commit that wrote the file, or that removed DeployAt's old one, when
+/// this call committed; null when nothing was committed.</param>
+/// <param name="RemovedDockerfilePath">DeployAt's Dockerfile at the target's previous location, deleted
+/// by <paramref name="CommitSha"/> because the build no longer uses it (plan item 2.15); null when
+/// nothing was deleted.</param>
 /// <param name="HealthCheckPath">A path the built app is known to answer on, inside an image DeployAt
 /// knows can run an HTTP check against it; null when DeployAt knows none.</param>
 /// <param name="HealthEndpoint">Why <paramref name="HealthCheckPath"/> is or is not set.</param>
@@ -143,7 +162,8 @@ public sealed record ServerDockerfileResult(
     string? HealthCheckPath = null,
     HealthEndpointStatus HealthEndpoint = HealthEndpointStatus.NotChecked,
     string? HealthEndpointDetail = null,
-    int? DeclaredPort = null);
+    int? DeclaredPort = null,
+    string? RemovedDockerfilePath = null);
 
 /// <summary>What DeployAt learned about a path the built app answers its health check on.</summary>
 /// <remarks>
@@ -185,6 +205,56 @@ public enum DockerfileProvisionOutcome
     UserOwned
 }
 
+/// <summary>
+/// What the provisioner needs from a caller to delete DeployAt's Dockerfile when it moves (plan item
+/// 2.15): where the target last built from, and which Dockerfiles detection gave to other apps.
+/// </summary>
+public static class GeneratedDockerfileMove
+{
+    /// <summary>
+    /// The repository path of the Dockerfile <paramref name="config"/> last recorded
+    /// (<see cref="DeployTargetConfig.RecordDockerfileBuild"/>); null when no Dockerfile build was
+    /// recorded, so nothing can be said to have moved.
+    /// </summary>
+    /// <remarks>
+    /// Only the recorded pair counts. A move made before 2.15 was never recorded anywhere, so its
+    /// leftover is not found from here.
+    /// </remarks>
+    public static string? PreviousPath(DeployTargetConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        if (config.BuildContextDirectory is null || string.IsNullOrWhiteSpace(config.DockerfilePath))
+        {
+            return null;
+        }
+
+        var path = RepositoryPath.Combine(config.BuildContextDirectory.Trim('/'), config.DockerfilePath.Trim());
+        return string.IsNullOrEmpty(path) ? null : path;
+    }
+
+    /// <summary>
+    /// The Dockerfile paths <paramref name="result"/> gave to deployables other than
+    /// <paramref name="unit"/>: a file one of them builds from is never this target's leftover.
+    /// </summary>
+    public static IReadOnlyCollection<string> OtherUnitsDockerfiles(DetectionResult? result, DeployableUnit unit)
+    {
+        ArgumentNullException.ThrowIfNull(unit);
+        if (result is null)
+        {
+            return [];
+        }
+
+        return result.Deployables
+            .Where(d => !(string.Equals(d.AppRoot, unit.AppRoot, StringComparison.Ordinal) &&
+                          string.Equals(d.ManifestPath, unit.ManifestPath, StringComparison.Ordinal)))
+            .Select(d => RepositoryPath.Normalize(d.Build.DockerfilePath.Value))
+            .Where(path => !string.IsNullOrEmpty(path))
+            .Select(path => path!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+}
+
 public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
 {
     private readonly IGitHubService _gitHubService;
@@ -206,7 +276,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         DeployableUnit unit,
         RepositorySnapshot snapshot,
         CancellationToken cancellationToken,
-        Action<string>? declined = null)
+        Action<string>? declined = null,
+        string? previousDockerfilePath = null,
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null)
     {
         ArgumentNullException.ThrowIfNull(unit);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -265,7 +337,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             purpose: "for Coolify deployment",
             cancellationToken,
             builtRef: snapshot.CommitSha,
-            dockerfileLocation: location);
+            dockerfileLocation: location,
+            previousDockerfilePath: previousDockerfilePath,
+            otherUnitsDockerfilePaths: otherUnitsDockerfilePaths);
 
         if (result.Outcome == DockerfileProvisionOutcome.UserOwned)
         {
@@ -497,7 +571,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         string? readRef = null,
         string? packageManager = null,
         string? lockfileName = null,
-        string? workspaceRootDirectory = null)
+        string? workspaceRootDirectory = null,
+        string? previousDockerfilePath = null,
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null)
     {
         var appDir = Normalize(appDirectory);
 
@@ -557,7 +633,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             return await EnsureWorkspaceMemberDockerfileAsync(
                 githubToken, owner, repo, branch, sourceRef, appDir, Normalize(workspaceRootDirectory), packageJson,
                 buildTimeEnvKeys, buildCommand, startCommand, outputDirectory,
-                packageManager ?? PackageManagerNames.Npm, lockfileName, cancellationToken);
+                packageManager ?? PackageManagerNames.Npm, lockfileName, cancellationToken,
+                previousDockerfilePath, otherUnitsDockerfilePaths);
         }
 
         var dockerfileContent = SsrFrontendDockerfile.Build(
@@ -582,7 +659,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             SsrFrontendDockerfile.ResolveNodeMajorOrDefault(packageJson),
             purpose: "for the website build",
             cancellationToken,
-            builtRef: sourceRef);
+            builtRef: sourceRef,
+            previousDockerfilePath: previousDockerfilePath,
+            otherUnitsDockerfilePaths: otherUnitsDockerfilePaths);
 
         // The site root: the static image serves index.html there and a server-rendered app renders
         // or redirects it, and Coolify passes 2xx and 3xx. Both runtime stages are alpine, whose busybox
@@ -616,7 +695,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         string? outputDirectory,
         string packageManager,
         string? lockfileName,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? previousDockerfilePath,
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths)
     {
         var appRelative = rootDir.Length == 0
             ? appDir
@@ -662,7 +743,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             purpose: "for the website build",
             cancellationToken,
             builtRef: sourceRef,
-            dockerfileLocation: $"{appRelative}/Dockerfile");
+            dockerfileLocation: $"{appRelative}/Dockerfile",
+            previousDockerfilePath: previousDockerfilePath,
+            otherUnitsDockerfilePaths: otherUnitsDockerfilePaths);
 
         return result.Outcome == DockerfileProvisionOutcome.UserOwned
             ? result with { BaseDirectory = appDir, DockerfileLocation = "/Dockerfile" }
@@ -727,7 +810,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         string purpose,
         CancellationToken cancellationToken,
         string? builtRef = null,
-        string dockerfileLocation = "Dockerfile")
+        string dockerfileLocation = "Dockerfile",
+        string? previousDockerfilePath = null,
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null)
     {
         var dockerfilePath = string.IsNullOrEmpty(buildDirectory) ? dockerfileLocation : $"{buildDirectory}/{dockerfileLocation}";
         var coolifyLocation = "/" + dockerfileLocation;
@@ -764,12 +849,36 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         // can lack it, which would turn DeployAt's file into the user's on the next read.
         var dockerfileContent = GeneratedDockerfile.WithMarker(generatedContent);
 
+        var orphan = await FindOrphanedDockerfileAsync(
+            githubToken, owner, repo, branch, dockerfilePath, previousDockerfilePath, otherUnitsDockerfilePaths,
+            cancellationToken);
+
         // Unchanged means no commit. Without this every redeploy appended a commit to the user's
         // history that changed nothing.
         if (existing is not null && ContentMatches(existing.Content, dockerfileContent))
         {
+            if (orphan is null)
+            {
+                return new ServerDockerfileResult(
+                    buildDirectory, coolifyLocation, generatedPort, DockerfileProvisionOutcome.Unchanged, nodeMajor);
+            }
+
+            // The new file is current but DeployAt's old one is still there: a deploy that moved it
+            // stopped between the two, or the old file came back. Cleaned up now, because a fix that
+            // only runs on the deploy that made the move never reaches a repository that already moved.
+            var removal = await _gitHubService.CommitChangesAsync(
+                githubToken,
+                owner,
+                repo,
+                branch,
+                $"Remove DeployAt's old Dockerfile at {orphan.Value.Path}; the build uses {dockerfilePath}",
+                [],
+                [orphan.Value.Path],
+                cancellationToken);
+
             return new ServerDockerfileResult(
-                buildDirectory, coolifyLocation, generatedPort, DockerfileProvisionOutcome.Unchanged, nodeMajor);
+                buildDirectory, coolifyLocation, generatedPort, DockerfileProvisionOutcome.Unchanged, nodeMajor,
+                CommitSha: removal, RemovedDockerfilePath: orphan.Value.Path);
         }
 
         // The message names what changed. A legacy file is also gaining the marker -- the line a
@@ -789,6 +898,36 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         if (existing is not null)
         {
             message += DescribeChangedInstructions(existing.Content, dockerfileContent);
+        }
+
+        if (orphan is { } moved)
+        {
+            // One commit writes the new file and deletes the old one. Two commits would leave one in
+            // the user's history holding both generated Dockerfiles, and the deploy is pinned to a
+            // single commit -- the one that has the new file and not the old.
+            var moveMessage =
+                $"Move Dockerfile {purpose} from {moved.Path} to {dockerfilePath} (generated by DeployAt)"
+                + $"\n\nRemoved {moved.Path}: DeployAt generated it, and the build now runs from {DisplayDirectory(buildDirectory)}."
+                + DescribeChangedInstructions(existing?.Content ?? moved.Content, dockerfileContent);
+
+            var moveSha = await _gitHubService.CommitChangesAsync(
+                githubToken,
+                owner,
+                repo,
+                branch,
+                moveMessage,
+                [(dockerfilePath, dockerfileContent)],
+                [moved.Path],
+                cancellationToken);
+
+            return new ServerDockerfileResult(
+                buildDirectory,
+                coolifyLocation,
+                generatedPort,
+                existing is null ? DockerfileProvisionOutcome.Created : DockerfileProvisionOutcome.Updated,
+                nodeMajor,
+                CommitSha: moveSha,
+                RemovedDockerfilePath: moved.Path);
         }
 
         // The commit is returned because a Coolify deploy is pinned to one commit, chosen before
@@ -812,6 +951,70 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             existing is null ? DockerfileProvisionOutcome.Created : DockerfileProvisionOutcome.Updated,
             nodeMajor,
             CommitSha: commitSha);
+    }
+
+    /// <summary>
+    /// DeployAt's Dockerfile at <paramref name="previousDockerfilePath"/>, when the build no longer uses
+    /// it and it may be deleted; null when there is nothing to remove.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 2.15. A build context that moved (a .NET server widened to the repository root, a
+    /// website whose base directory changed) used to leave DeployAt's file at the old place: nothing
+    /// built it, the user could not tell which of two generated Dockerfiles Coolify used, and detection
+    /// read the marked leftover as that directory's own. Read at the branch head, where the commit
+    /// lands. Kept when it is the user's (whatever the caller believes), when detection gave that
+    /// path to another app, or when it could not be read -- "could not look" is not "safe to delete".
+    /// </remarks>
+    private async Task<(string Path, string Content)?> FindOrphanedDockerfileAsync(
+        string githubToken,
+        string owner,
+        string repo,
+        string branch,
+        string dockerfilePath,
+        string? previousDockerfilePath,
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths,
+        CancellationToken cancellationToken)
+    {
+        var previous = RepositoryPath.Normalize(previousDockerfilePath);
+        if (string.IsNullOrEmpty(previous) ||
+            string.Equals(previous, RepositoryPath.Normalize(dockerfilePath), StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (otherUnitsDockerfilePaths?.Any(path =>
+                string.Equals(RepositoryPath.Normalize(path), previous, StringComparison.Ordinal)) == true)
+        {
+            _logger.LogInformation(
+                "Left {OldPath} in place: detection gave it to another app in {Owner}/{Repo}.", previous, owner, repo);
+            return null;
+        }
+
+        GitHubFileMetadata? old;
+        try
+        {
+            old = await _gitHubService.GetFileMetadataAsync(
+                githubToken, owner, repo, previous, branch, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                ex, "Left {OldPath} in place: it could not be read on {Owner}/{Repo}@{Branch}.", previous, owner, repo, branch);
+            return null;
+        }
+
+        if (old is null || GeneratedDockerfile.Classify(old.Content) == DockerfileOwnership.Absent)
+        {
+            return null;
+        }
+
+        if (!GeneratedDeploymentFilePathRules.IsAllowedDeletion(previous, old.Content))
+        {
+            _logger.LogInformation("Left {OldPath} in place: DeployAt did not write it.", previous);
+            return null;
+        }
+
+        return (previous, old.Content);
     }
 
     /// <summary>

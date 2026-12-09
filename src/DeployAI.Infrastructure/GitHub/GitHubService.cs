@@ -59,9 +59,22 @@ public sealed record GitHubTreeBlob(
     [property: JsonPropertyName("type")] string Type,
     [property: JsonPropertyName("content")] string Content);
 
+/// <summary>
+/// A tree entry that removes <paramref name="Path"/> from the base tree. GitHub deletes a path only
+/// when its <c>sha</c> is an explicit <c>null</c> and no <c>content</c> is sent; an entry with
+/// content writes the file instead.
+/// </summary>
+public sealed record GitHubTreeDeletion(
+    [property: JsonPropertyName("path")] string Path,
+    [property: JsonPropertyName("mode")] string Mode,
+    [property: JsonPropertyName("type")] string Type,
+    [property: JsonPropertyName("sha"), JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Sha);
+
+/// <param name="Tree">Each entry a <see cref="GitHubTreeBlob"/> or a <see cref="GitHubTreeDeletion"/>;
+/// typed <c>object</c> so each serializes as its own shape.</param>
 public sealed record GitHubTreeRequest(
     [property: JsonPropertyName("base_tree")] string BaseTree,
-    [property: JsonPropertyName("tree")] IReadOnlyList<GitHubTreeBlob> Tree);
+    [property: JsonPropertyName("tree")] IReadOnlyList<object> Tree);
 
 public sealed record GitHubTreeResponse(
     [property: JsonPropertyName("sha")] string Sha);
@@ -141,6 +154,26 @@ public interface IGitHubService
         string branch,
         string commitMessage,
         IReadOnlyList<(string Path, string Content)> files,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// One commit on <paramref name="branch"/> that writes <paramref name="files"/> and deletes
+    /// <paramref name="deletions"/>; returns the new commit's sha. With nothing to write or delete,
+    /// returns the branch head and commits nothing.
+    /// </summary>
+    /// <remarks>
+    /// A separate method rather than an optional parameter on <see cref="CommitFilesAsync"/>: Moq
+    /// setups are expression trees, which cannot omit an optional argument, so widening that
+    /// signature would break every existing setup of it.
+    /// </remarks>
+    Task<string?> CommitChangesAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string branch,
+        string commitMessage,
+        IReadOnlyList<(string Path, string Content)> files,
+        IReadOnlyList<string> deletions,
         CancellationToken cancellationToken);
     Task<GitHubPullRequestResponse?> CreatePullRequestAsync(
         string accessToken,
@@ -492,16 +525,27 @@ public sealed class GitHubService : IGitHubService
         return payload?.Object.Sha;
     }
 
-    public async Task<string?> CommitFilesAsync(
+    public Task<string?> CommitFilesAsync(
         string accessToken,
         string owner,
         string repo,
         string branch,
         string commitMessage,
         IReadOnlyList<(string Path, string Content)> files,
+        CancellationToken cancellationToken) =>
+        CommitChangesAsync(accessToken, owner, repo, branch, commitMessage, files, [], cancellationToken);
+
+    public async Task<string?> CommitChangesAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string branch,
+        string commitMessage,
+        IReadOnlyList<(string Path, string Content)> files,
+        IReadOnlyList<string> deletions,
         CancellationToken cancellationToken)
     {
-        if (files.Count == 0)
+        if (files.Count == 0 && deletions.Count == 0)
         {
             return await GetBranchHeadShaAsync(accessToken, owner, repo, branch, cancellationToken);
         }
@@ -531,7 +575,8 @@ public sealed class GitHubService : IGitHubService
         }
 
         var treeBlobs = files
-            .Select(file => new GitHubTreeBlob(file.Path.Replace('\\', '/').TrimStart('/'), "100644", "blob", file.Content))
+            .Select(file => (object)new GitHubTreeBlob(file.Path.Replace('\\', '/').TrimStart('/'), "100644", "blob", file.Content))
+            .Concat(deletions.Select(path => (object)new GitHubTreeDeletion(path.Replace('\\', '/').TrimStart('/'), "100644", "blob", null)))
             .ToArray();
 
         var treeUrl = $"https://api.github.com/repos/{owner}/{repo}/git/trees";
