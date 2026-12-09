@@ -1,5 +1,6 @@
 using DeployAI.Api.Services;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 
 namespace DeployAI.Tests.Services;
 
@@ -289,5 +290,200 @@ public class DeploymentFailureAnalyzerEsbuildTests
         var result = analyzer.Analyze("coolify", logs);
 
         Assert.Equal(DeploymentFailureCategory.CodeBuild, result.Category);
+    }
+}
+
+/// <summary>
+/// Release failure reasons (plan item 2.1, doc 14 section 2.4). The category says who can fix a
+/// failure; the reason says what happened. Every analysis carries one, so the Phase 2 failure
+/// statuses never have to re-read the log to find out.
+/// </summary>
+public class DeploymentFailureAnalyzerReleaseReasonTests
+{
+    private static readonly string[] HealthCheckRollbackLines =
+    [
+        "Rolling update started.",
+        "Waiting for healthcheck to pass on the new container.",
+        "Healthcheck status: \"unhealthy\"",
+        "New container is not healthy, rolling back to the old container.",
+        "Deployment failed. Removing the new version of your application."
+    ];
+
+    [Fact]
+    public void Analyze_CoolifyHealthCheckRollback_ReasonIsNeverHealthy_AndTheSummaryIsKept()
+    {
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", HealthCheckRollbackLines);
+
+        Assert.Equal(ReleaseFailureReason.NeverHealthy, result.Reason);
+        Assert.Equal(DeploymentFailureCategory.Unknown, result.Category);
+        Assert.Contains("never became healthy", result.Summary);
+        Assert.False(result.CanRequestClaudeFix);
+    }
+
+    [Fact]
+    public void Analyze_MigrationMarkerBehindTheHealthGate_IsMigrationFailed_AndTheOldVersionIsServing()
+    {
+        // The generated .NET entrypoint prints the marker and exits; with the health check on,
+        // Coolify then reports the new container unhealthy and keeps the old one. The migration is
+        // why -- "never healthy" alone would send the user looking at their HTTP handlers.
+        var logs = new List<string> { "Applying migration '20261201_AddEvents'.", ReleaseLogMarkers.MigrationFailed };
+        logs.AddRange(HealthCheckRollbackLines);
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.MigrationFailed, result.Reason);
+        Assert.Contains("database migrations failed, so it never started", result.Summary);
+        Assert.Contains("previous version is still serving", result.Summary);
+        Assert.False(result.CanRequestClaudeFix);
+    }
+
+    [Fact]
+    public void Analyze_MigrationMarkerWithoutTheHealthGate_DoesNotClaimTheOldVersionIsServing()
+    {
+        // Without the gate nothing kept the old container, so saying it is still serving would be
+        // a reassurance DeployAt has no grounds for.
+        var logs = new[] { "Starting container.", ReleaseLogMarkers.MigrationFailed, "Container exited with code 1." };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.MigrationFailed, result.Reason);
+        Assert.Contains("database migrations failed, so it did not start", result.Summary);
+        Assert.DoesNotContain("still serving", result.Summary);
+    }
+
+    [Fact]
+    public void Analyze_PortMismatchLine_WinsOverNeverHealthy()
+    {
+        // A container listening on the wrong port never answers its health check, so the rollback
+        // line is a symptom; the port line DeployAt wrote names the cause.
+        var logs = new List<string> { $"{ReleaseLogMarkers.PortMismatchPrefix} the app listens on 3000 but traffic is sent to 8080." };
+        logs.AddRange(HealthCheckRollbackLines);
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.PortMismatch, result.Reason);
+        Assert.Equal(DeploymentFailureCategory.Unknown, result.Category);
+        Assert.False(result.CanRequestClaudeFix);
+    }
+
+    [Fact]
+    public void Analyze_PortMismatchLine_WinsOverAMigrationMarker()
+    {
+        var logs = new[]
+        {
+            ReleaseLogMarkers.MigrationFailed,
+            $"{ReleaseLogMarkers.PortMismatchPrefix} the app listens on 3000 but traffic is sent to 8080."
+        };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.PortMismatch, result.Reason);
+    }
+
+    [Theory]
+    [InlineData("State.OOMKilled: true")]
+    [InlineData("Container exited with code 137")]
+    [InlineData("process finished with exit code 137")]
+    [InlineData("FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory")]
+    [InlineData("Killed")]
+    public void Analyze_OutOfMemory_IsOomKilled_AndNamesMemory(string line)
+    {
+        var logs = new[] { "Running npm run build", line };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.OomKilled, result.Reason);
+        Assert.Equal(DeploymentFailureCategory.Infrastructure, result.Category);
+        Assert.Contains("memory", result.Summary, StringComparison.OrdinalIgnoreCase);
+        Assert.False(result.CanRequestClaudeFix);
+    }
+
+    [Fact]
+    public void Analyze_KilledInsideASentence_IsNotOutOfMemory()
+    {
+        // Only a bare "Killed" line is the kernel's OOM signature; the word inside a sentence is not.
+        var logs = new[] { "Killed 3 stale worker processes before starting." };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.NotNull(result.Reason);
+        Assert.NotEqual(ReleaseFailureReason.OomKilled, result.Reason);
+    }
+
+    [Fact]
+    public void Analyze_TypeScriptError_ReasonIsCodeBuild_AndTheFixFlowStaysAvailable()
+    {
+        var logs = new[]
+        {
+            "Running npm run build",
+            "src/app/app.component.ts:12:5 - error TS2304: Cannot find name 'foo'.",
+            "Build failed."
+        };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.CodeBuild, result.Reason);
+        Assert.Equal(DeploymentFailureCategory.CodeBuild, result.Category);
+        Assert.True(result.CanRequestClaudeFix);
+    }
+
+    [Fact]
+    public void Analyze_FailedToSolveAlone_IsImageBuild_WithTheCategoryUnchanged()
+    {
+        var logs = new[]
+        {
+            "#8 [build 3/6] RUN apt-get install -y nonexistent-package",
+            "ERROR: failed to solve: process \"/bin/sh -c apt-get install -y nonexistent-package\" did not complete successfully"
+        };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.ImageBuild, result.Reason);
+        // The category and the fix flow are as before this item: a Dockerfile is in the repository.
+        Assert.Equal(DeploymentFailureCategory.CodeBuild, result.Category);
+        Assert.True(result.CanRequestClaudeFix);
+    }
+
+    [Fact]
+    public void Analyze_Unauthorized_IsProviderError()
+    {
+        var logs = new[] { "Request to provider failed: 401 Unauthorized" };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("vercel", logs);
+
+        Assert.Equal(ReleaseFailureReason.ProviderError, result.Reason);
+        Assert.Equal(DeploymentFailureCategory.Infrastructure, result.Category);
+        Assert.False(result.CanRequestClaudeFix);
+    }
+
+    [Fact]
+    public void Analyze_NoLogs_IsInconclusive()
+    {
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", []);
+
+        Assert.Equal(ReleaseFailureReason.Inconclusive, result.Reason);
+        Assert.Equal(DeploymentFailureCategory.Unknown, result.Category);
+    }
+
+    [Fact]
+    public void Analyze_NothingRecognisable_IsInconclusive()
+    {
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", ["Deployment started.", "Deployment stopped."]);
+
+        Assert.Equal(ReleaseFailureReason.Inconclusive, result.Reason);
+    }
+
+    [Theory]
+    [InlineData("Something went wrong while publishing")]
+    [InlineData("Railway BuildImage: Failed to build an image. Please check the build logs for more details.")]
+    [InlineData("Error: Environment Variable \"API\" references Secret \"api\", which does not exist.")]
+    [InlineData("Build failed.")]
+    [InlineData("dockerfile invalid: unknown instruction")]
+    public void Analyze_EveryPathReturnsAReason(string line)
+    {
+        var analyzer = new DeploymentFailureAnalyzer();
+
+        Assert.NotNull(analyzer.Analyze("coolify", [line]).Reason);
+        Assert.NotNull(analyzer.AnalyzeForFix("coolify", [line]).Reason);
     }
 }

@@ -44,6 +44,20 @@ public static class DotnetServerDockerfile
         // and never rewrite theirs. The lines after it must not repeat the pre-marker header
         // (GeneratedDockerfile's legacy fingerprint), or deleting the marker would not hand the file
         // over: the old header would still claim it.
+        //
+        // The ENTRYPOINT is the release step of doc 14 DD-10: migrations, then the app, and a failed
+        // migration prints ReleaseLogMarkers.MigrationFailed and exits non-zero, so the analyzer can
+        // say "its migrations failed" rather than "it never became healthy". The marker is spliced
+        // into a single-quoted shell string inside a JSON array, which is why it holds no quotes.
+        //
+        // DD-10's lock: two new containers must not migrate one database at once. EF Core 9 and later
+        // take a database-level migration lock inside the `migrations bundle` executable. EF Core 8
+        // takes none at all -- for an EF 8 app the only guarantee is that one new container per app
+        // starts at a time: Coolify runs a single container per application, and plan item 2.2
+        // serialises an app's deployments. Two deploys racing before 2.2 can migrate concurrently.
+        //
+        // Changing this text gives every existing .NET app exactly one regenerated-Dockerfile commit
+        // on its next deploy; ServerDockerfileProvisioner's message lists the changed ENTRYPOINT.
         return $$"""
             {{GeneratedDockerfile.Marker}}
             # The build context is this directory so the sibling projects the API references are
@@ -80,8 +94,9 @@ public static class DotnetServerDockerfile
             EXPOSE {{ContainerPort}}
             # Migrations run before the app, and a failure stops the container rather than letting it
             # serve against a half-built schema -- a running app with a broken database looks healthy
-            # from every angle except the responses.
-            ENTRYPOINT ["/bin/sh", "-c", "if [ -x ./{{MigrationBundleName}} ]; then ./{{MigrationBundleName}} || exit 1; fi; exec dotnet {{assemblyName}}.dll"]
+            # from every angle except the responses. The failure prints a line DeployAt reads back, so
+            # the deploy says "its migrations failed" instead of "it never became healthy".
+            ENTRYPOINT ["/bin/sh", "-c", "if [ -x ./{{MigrationBundleName}} ]; then ./{{MigrationBundleName}} || { echo '{{ReleaseLogMarkers.MigrationFailed}}' >&2; exit 1; }; fi; exec dotnet {{assemblyName}}.dll"]
             """;
     }
 

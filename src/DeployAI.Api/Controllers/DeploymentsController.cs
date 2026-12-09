@@ -497,6 +497,8 @@ public sealed class DeploymentsController : ControllerBase
                                 DeploymentFailureCategory.Infrastructure => "infrastructure",
                                 _ => "unknown"
                             },
+                            // Null for an analysis stored before reasons existed (plan item 2.1).
+                            reason = ReleaseFailureReasonValues.ToValue(analysis.Reason),
                             summary = analysis.Summary,
                             errorExcerpt = analysis.ErrorExcerpt,
                             referencedFiles = analysis.ReferencedFiles,

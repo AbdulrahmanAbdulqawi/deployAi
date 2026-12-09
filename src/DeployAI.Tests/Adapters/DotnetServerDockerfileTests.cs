@@ -1,4 +1,5 @@
 using DeployAI.Infrastructure.Adapters;
+using DeployAI.Core.Deployments.Generation;
 
 namespace DeployAI.Tests.Adapters;
 
@@ -93,10 +94,11 @@ public class DotnetServerDockerfileTests
             csprojContent: "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
             csprojFileName: "My.Api.csproj");
 
-        Assert.Contains($"./{DotnetServerDockerfile.MigrationBundleName} || exit 1", dockerfile);
+        Assert.Contains($"./{DotnetServerDockerfile.MigrationBundleName} || {{", dockerfile);
+        Assert.Contains("exit 1; }", dockerfile);
 
         // And the app is only reached after that gate.
-        var gateAt = dockerfile.IndexOf("|| exit 1", StringComparison.Ordinal);
+        var gateAt = dockerfile.IndexOf("exit 1", StringComparison.Ordinal);
         var appAt = dockerfile.IndexOf("exec dotnet My.Api.dll", StringComparison.Ordinal);
         Assert.True(gateAt < appAt, "the app must start only after migrations have succeeded");
     }
@@ -158,5 +160,56 @@ public class DotnetServerDockerfileTests
             DeployAI.Core.Deployments.Generation.GeneratedDockerfile.Marker + "\n",
             first.Replace("\r\n", "\n"));
         Assert.Contains("curl", first);
+    }
+
+    [Fact]
+    public void Build_PrintsTheReleaseMarkerAndExitsWhenMigrationsFail()
+    {
+        // Plan item 2.1 / DD-10. A container that exits on a failed migration looks, from the
+        // deploy log, exactly like one that never answered its health check -- and that sends the
+        // user to their HTTP handlers. The marker is how the analyzer names the real cause.
+        var dockerfile = DotnetServerDockerfile.Build(
+            buildRootDirectory: "api",
+            serviceDirectory: "api",
+            csprojContent: "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
+            csprojFileName: "My.Api.csproj");
+
+        var entrypoint = dockerfile.Replace("\r\n", "\n").Split('\n')
+            .Single(line => line.StartsWith("ENTRYPOINT ", StringComparison.Ordinal));
+
+        // Still exec form, and still valid JSON once the marker is inside it: a Dockerfile whose
+        // array does not parse falls back to shell form and the whole line becomes the command.
+        var argv = System.Text.Json.JsonSerializer.Deserialize<string[]>(entrypoint["ENTRYPOINT ".Length..]);
+        Assert.NotNull(argv);
+        Assert.Equal(["/bin/sh", "-c"], argv![..2]);
+        var script = argv[2];
+
+        var bundle = DotnetServerDockerfile.MigrationBundleName;
+        Assert.Contains(
+            $"./{bundle} || {{ echo '{ReleaseLogMarkers.MigrationFailed}' >&2; exit 1; }}",
+            script);
+        Assert.StartsWith($"if [ -x ./{bundle} ]; then", script);
+        Assert.EndsWith("exec dotnet My.Api.dll", script);
+        Assert.True(
+            script.IndexOf(ReleaseLogMarkers.MigrationFailed, StringComparison.Ordinal)
+            < script.IndexOf("exec dotnet", StringComparison.Ordinal));
+
+        // The marker must not break out of the single-quoted shell string it is printed from.
+        Assert.DoesNotContain('\'', ReleaseLogMarkers.MigrationFailed);
+        Assert.DoesNotContain('"', ReleaseLogMarkers.MigrationFailed);
+    }
+
+    [Fact]
+    public void Build_WithTheReleaseMarker_IsStillDeployAtsOwnFile()
+    {
+        var dockerfile = DotnetServerDockerfile.Build(
+            buildRootDirectory: "backend/src",
+            serviceDirectory: "backend/src/YemenHub.Api",
+            csprojContent: "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>",
+            csprojFileName: "YemenHub.Api.csproj");
+
+        Assert.StartsWith(GeneratedDockerfile.Marker + "\n", dockerfile.Replace("\r\n", "\n"));
+        Assert.Equal(DockerfileOwnership.DeployAt, GeneratedDockerfile.Classify(dockerfile));
+        Assert.Contains("exec dotnet YemenHub.Api.dll", dockerfile);
     }
 }

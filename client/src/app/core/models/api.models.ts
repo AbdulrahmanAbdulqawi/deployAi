@@ -658,8 +658,27 @@ export interface DeploymentSummary {
   }[];
 }
 
+/**
+ * Why a release did not end up serving (doc 14 section 2.4). Values match the API's snake_case
+ * strings (`ReleaseFailureReasonValues`). `EarlyExit` and `CrashLoop` are not produced yet.
+ */
+export enum ReleaseFailureReason {
+  CodeBuild = 'code_build',
+  ImageBuild = 'image_build',
+  MigrationFailed = 'migration_failed',
+  NeverHealthy = 'never_healthy',
+  PortMismatch = 'port_mismatch',
+  OomKilled = 'oom_killed',
+  EarlyExit = 'early_exit',
+  CrashLoop = 'crash_loop',
+  ProviderError = 'provider_error',
+  Inconclusive = 'inconclusive',
+}
+
 export interface DeploymentFailureAnalysis {
   category: 'code_build' | 'infrastructure' | 'unknown';
+  /** Null for an analysis stored before reasons existed. */
+  reason?: ReleaseFailureReason | null;
   summary: string;
   errorExcerpt?: string;
   referencedFiles: string[];

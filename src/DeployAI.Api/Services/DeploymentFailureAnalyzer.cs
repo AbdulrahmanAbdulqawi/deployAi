@@ -1,9 +1,21 @@
 using System.Text.RegularExpressions;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 
 namespace DeployAI.Api.Services;
 
 /// <summary>Pattern-matches build/deploy log lines against known compiler/build-tool error markers (tsc, Angular, MSBuild, NuGet, etc.) to classify a failure as CodeBuild vs. Infrastructure and extract referenced file paths.</summary>
+/// <remarks>
+/// Every analysis also carries a <see cref="ReleaseFailureReason"/> (plan item 2.1). The first match
+/// wins, in this order: DeployAt's port-mismatch line, DeployAt's migration-failed marker, Coolify's
+/// never-healthy line, an out-of-memory signature, a provider/credential failure, a code build
+/// error, an image build error, and otherwise <see cref="ReleaseFailureReason.Inconclusive"/>. The
+/// order is cause before symptom: a wrong port or a failed migration is *why* the container never
+/// became healthy, and reporting the health check would send the user to the wrong place.
+/// <see cref="ReleaseFailureReason.EarlyExit"/> and <see cref="ReleaseFailureReason.CrashLoop"/>
+/// are never produced here: a deploy log cannot tell them apart, and Phase 4 reads them from
+/// <c>docker inspect</c> (exit code and restart count) instead.
+/// </remarks>
 public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
 {
     private const int MaxExcerptChars = 16384;
@@ -50,9 +62,18 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
         "Application bundle generation failed"
     ];
 
-    /// <summary>What Coolify writes when a rolling update's new container fails its health check
-    /// (docs/research/coolify-api.md section 4).</summary>
-    private const string CoolifyHealthCheckRollbackMarker = "New container is not healthy";
+    // A process killed by the kernel for memory: Docker's state flag, the 128+SIGKILL exit status,
+    // and Node's own message when its heap limit is hit mid-build. "Killed" counts only as a line on
+    // its own -- that is what a shell prints for a SIGKILLed child; inside a sentence it is just a word.
+    private static readonly string[] OutOfMemoryMarkers =
+    [
+        "OOMKilled",
+        "JavaScript heap out of memory"
+    ];
+
+    private static readonly Regex OutOfMemoryExitCodeRegex = new(
+        @"\bexit(?:ed with)? code 137\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly string[] DockerBuildMarkers =
     [
@@ -140,16 +161,61 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
                 "No build logs were captured for this deployment.",
                 null,
                 [],
-                false);
+                false,
+                Reason: ReleaseFailureReason.Inconclusive);
         }
 
         var joined = string.Join('\n', logLines);
+        var neverHealthy = joined.Contains(ReleaseLogMarkers.CoolifyNeverHealthy, StringComparison.OrdinalIgnoreCase);
 
-        // Checked first: Coolify reaches its health check only after the image built, so whatever
+        // DeployAt's own lines come first, because each names the cause of what Coolify reports
+        // next: a container on the wrong port, or one whose migrations failed, never answers its
+        // health check either, and "never became healthy" would point the user at their handlers.
+        var portLines = logLines
+            .Where(line => line.Contains(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal))
+            .ToList();
+        if (portLines.Count > 0)
+        {
+            return new DeploymentFailureAnalysis(
+                DeploymentFailureCategory.Unknown,
+                "The new version did not go live: the port the app listens on is not the port traffic "
+                + "is sent to, so nothing could reach it." + (neverHealthy
+                    ? " The previous version is still serving."
+                    : string.Empty),
+                BuildExcerpt(portLines, maxExcerptLines, maxExcerptChars),
+                [],
+                false,
+                Reason: ReleaseFailureReason.PortMismatch);
+        }
+
+        var migrationMarkerAt = IndexOfLine(logLines, ReleaseLogMarkers.MigrationFailed);
+        if (migrationMarkerAt >= 0)
+        {
+            // "Still serving" only when Coolify's health gate says it kept the old container. With
+            // the gate off, a container that exits on a failed migration has already replaced it.
+            var summary = neverHealthy
+                ? "The new version did not go live: its database migrations failed, so it never started; "
+                  + "the previous version is still serving."
+                : "The new version did not go live: its database migrations failed, so it did not start.";
+            summary += " The lines just before the release-command message in the log say which migration "
+                       + "failed and why.";
+            return new DeploymentFailureAnalysis(
+                DeploymentFailureCategory.Unknown,
+                summary,
+                BuildExcerpt(
+                    logLines.Take(migrationMarkerAt + 1).TakeLast(maxExcerptLines).ToList(),
+                    maxExcerptLines,
+                    maxExcerptChars),
+                [],
+                false,
+                Reason: ReleaseFailureReason.MigrationFailed);
+        }
+
+        // Before every build marker: Coolify reaches its health check only after the image built, so whatever
         // the build log said on the way is not why this failed. Doc 14 DD-9 -- with the check on,
         // a new container that never answers is removed and the old one keeps serving, and read as
         // a generic failure that was reported to the user as their app going down.
-        if (joined.Contains(CoolifyHealthCheckRollbackMarker, StringComparison.OrdinalIgnoreCase))
+        if (neverHealthy)
         {
             var healthLines = logLines
                 .Where(line => line.Contains("health", StringComparison.OrdinalIgnoreCase))
@@ -162,7 +228,25 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
                 BuildExcerpt(healthLines.Count > 0 ? healthLines : logLines.TakeLast(maxExcerptLines).ToList(),
                     maxExcerptLines, maxExcerptChars),
                 [],
-                false);
+                false,
+                Reason: ReleaseFailureReason.NeverHealthy);
+        }
+
+        // Before the build markers: a build killed for memory dies mid-step, often after printing
+        // something that looks like a compiler error, and no edit to the code makes it fit.
+        var memoryLines = logLines.Where(IsOutOfMemoryLine).ToList();
+        if (memoryLines.Count > 0)
+        {
+            return new DeploymentFailureAnalysis(
+                DeploymentFailureCategory.Infrastructure,
+                "The deployment ran out of memory: the process was killed because it used more memory "
+                + "than the server allows. A larger server, or a lower memory limit for the build or the "
+                + "app, fixes this; the code itself is not the problem.",
+                BuildExcerpt(memoryLines, maxExcerptLines, maxExcerptChars),
+                [],
+                false,
+                logLines.Count(IsErrorOrFailureLine),
+                ReleaseFailureReason.OomKilled);
         }
 
         var hardInfrastructureHit = HardInfrastructureMarkers.FirstOrDefault(marker =>
@@ -189,7 +273,8 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
                 infraExcerpt,
                 referencedFiles,
                 false,
-                errorCount);
+                errorCount,
+                ReleaseFailureReason.ProviderError);
         }
 
         // A recognized build marker OR any concrete error output means Claude can attempt a fix.
@@ -213,7 +298,13 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
                 excerpt,
                 fixFiles,
                 !string.IsNullOrWhiteSpace(excerpt),
-                errorCount);
+                errorCount,
+                // The image failed to build with nothing from a compiler in the log: the Dockerfile or
+                // its base image, not the app's code. Category and fix flow stay as they were -- the
+                // Dockerfile is in the repository, so it is still fixable there.
+                string.IsNullOrWhiteSpace(codeHit) && !string.IsNullOrWhiteSpace(dockerHit)
+                    ? ReleaseFailureReason.ImageBuild
+                    : ReleaseFailureReason.CodeBuild);
         }
 
         // Repo-fixable Vercel/config errors (e.g. an env var referencing a missing Secret). These
@@ -238,7 +329,8 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
                 configExcerpt,
                 configFiles,
                 !string.IsNullOrWhiteSpace(configExcerpt),
-                errorCount);
+                errorCount,
+                ReleaseFailureReason.CodeBuild);
         }
 
         // Only low-signal, generic failure messages were captured — surface the failure but do
@@ -259,7 +351,27 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
             fallbackExcerpt,
             referencedFiles,
             false,
-            errorCount);
+            errorCount,
+            ReleaseFailureReason.Inconclusive);
+    }
+
+    private static bool IsOutOfMemoryLine(string line) =>
+        !string.IsNullOrWhiteSpace(line) &&
+        (OutOfMemoryMarkers.Any(marker => line.Contains(marker, StringComparison.OrdinalIgnoreCase)) ||
+         OutOfMemoryExitCodeRegex.IsMatch(line) ||
+         string.Equals(line.Trim(), "Killed", StringComparison.Ordinal));
+
+    private static int IndexOfLine(IReadOnlyList<string> logLines, string marker)
+    {
+        for (var i = 0; i < logLines.Count; i++)
+        {
+            if (logLines[i].Contains(marker, StringComparison.Ordinal))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     internal static bool IsWarningLine(string line) =>
