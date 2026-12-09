@@ -1,5 +1,6 @@
 using DeployAI.Infrastructure.Adapters;
 using DeployAI.Core.Deployments.Generation;
+using DeployAI.Tests.Detection;
 
 namespace DeployAI.Tests.Adapters;
 
@@ -211,5 +212,133 @@ public class DotnetServerDockerfileTests
         Assert.StartsWith(GeneratedDockerfile.Marker + "\n", dockerfile.Replace("\r\n", "\n"));
         Assert.Equal(DockerfileOwnership.DeployAt, GeneratedDockerfile.Classify(dockerfile));
         Assert.Contains("exec dotnet YemenHub.Api.dll", dockerfile);
+    }
+    // Plan item 2.14. The output for a csproj with no SPA signal, pinned byte for byte before the
+    // Node lines were added: every existing .NET app regenerates this file on every deploy, so a
+    // stray change here is a commit in every one of their histories.
+    private const string PlainWebCsproj = """
+        <Project Sdk="Microsoft.NET.Sdk.Web">
+          <PropertyGroup>
+            <TargetFramework>net8.0</TargetFramework>
+          </PropertyGroup>
+          <ItemGroup>
+            <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="8.0.0" />
+          </ItemGroup>
+        </Project>
+        """;
+
+    private static string PinnedPlainWebDockerfile() => $$"""
+        {{GeneratedDockerfile.Marker}}
+        # The build context is this directory so the sibling projects the API references are
+        # all present; publish targets the API project by its relative path.
+        FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+        WORKDIR /src
+        COPY . .
+        RUN dotnet publish My.Api/My.Api.csproj -c Release -o /app
+
+        # A provisioned database starts empty, and nothing else in the pipeline creates its
+        # schema -- an app deployed against one runs and fails every query on a missing table.
+        # `migrations bundle` produces a standalone executable that applies them using the app's
+        # own configuration, so the runtime image needs no SDK. Best effort: a project with no
+        # DbContext or no migrations is not an error, it just has nothing to bundle.
+        RUN dotnet tool install --global dotnet-ef --version 8.* \
+         && export PATH="$PATH:/root/.dotnet/tools" \
+         && dotnet ef migrations bundle --startup-project My.Api/My.Api.csproj --configuration Release --force --output /app/deployai-migrate \
+         || echo "DeployAI: no EF migrations to bundle; the app will start without applying any."
+
+        FROM mcr.microsoft.com/dotnet/aspnet:8.0
+        # Npgsql loads GSSAPI when it opens a connection, and the ASP.NET runtime image does not
+        # ship it. Without this every Postgres query fails with "libgssapi_krb5.so.2: cannot open
+        # shared object file" -- from an app that started cleanly and looks healthy, because the
+        # failure is per-request rather than at boot.
+        # curl is for Coolify's health check, which runs inside this container and needs curl or
+        # wget; the runtime image ships neither, and with the check on and no client every new
+        # container is unhealthy, so every deploy would fail while the old version kept serving.
+        RUN apt-get update \
+         && apt-get install -y --no-install-recommends libgssapi-krb5-2 curl \
+         && rm -rf /var/lib/apt/lists/*
+        WORKDIR /app
+        COPY --from=build /app .
+        ENV ASPNETCORE_URLS=http://+:8080
+        EXPOSE 8080
+        # Migrations run before the app, and a failure stops the container rather than letting it
+        # serve against a half-built schema -- a running app with a broken database looks healthy
+        # from every angle except the responses. The failure prints a line DeployAt reads back, so
+        # the deploy says "its migrations failed" instead of "it never became healthy".
+        ENTRYPOINT ["/bin/sh", "-c", "if [ -x ./deployai-migrate ]; then ./deployai-migrate || { echo '{{ReleaseLogMarkers.MigrationFailed}}' >&2; exit 1; }; fi; exec dotnet My.Api.dll"]
+        """;
+
+    private static readonly string[] NodeLines =
+    [
+        "COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node",
+        "COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules",
+        "RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && node --version && npm --version",
+    ];
+
+    private static string BuildFor(string csproj) => DotnetServerDockerfile.Build(
+        buildRootDirectory: "src",
+        serviceDirectory: "src/My.Api",
+        csprojContent: csproj,
+        csprojFileName: "My.Api.csproj");
+
+    [Fact]
+    public void Build_PlainWebCsproj_IsByteIdenticalToThePinnedOutput()
+    {
+        Assert.Equal(
+            PinnedPlainWebDockerfile().Replace("\r\n", "\n"),
+            BuildFor(PlainWebCsproj).Replace("\r\n", "\n"));
+        Assert.DoesNotContain("node:", BuildFor(PlainWebCsproj), StringComparison.Ordinal);
+    }
+
+    public static TheoryData<string, string> SpaCsprojs() => new()
+    {
+        // Fixture 10, the SPA proxy template: SpaRoot plus the SpaProxy package.
+        { "spa-root", DotnetSpaClientMapperTests.SpaProxyCsproj() },
+        // The SpaProxy package alone, with no SpaRoot property.
+        { "spa-proxy-package", DotnetSpaClientMapperTests.SpaProxyCsproj(spaRoot: null) },
+        // A hand-written publish target that shells out to npm, no SPA template at all.
+        {
+            "exec-npm",
+            """
+            <Project Sdk="Microsoft.NET.Sdk.Web">
+              <PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup>
+              <Target Name="BuildClient" BeforeTargets="Publish">
+                <Exec WorkingDirectory="client" Command="NPM run build" />
+              </Target>
+            </Project>
+            """
+        },
+    };
+
+    [Theory]
+    [MemberData(nameof(SpaCsprojs))]
+    public void Build_CsprojThatBuildsASpa_PutsNodeInTheBuildStageBeforePublish(string _, string csproj)
+    {
+        // Fixture 10: dotnet publish runs the ClientApp build through npm, and the SDK image has no
+        // Node, so the generated image failed at publish.
+        var dockerfile = BuildFor(csproj).Replace("\r\n", "\n");
+        var lines = dockerfile.Split('\n');
+
+        var publishAt = Array.FindIndex(lines, l => l.StartsWith("RUN dotnet publish ", StringComparison.Ordinal));
+        var buildStageAt = Array.FindIndex(lines, l => l.StartsWith("FROM mcr.microsoft.com/dotnet/sdk:", StringComparison.Ordinal));
+        Assert.True(publishAt > 0);
+
+        var previous = buildStageAt;
+        foreach (var nodeLine in NodeLines)
+        {
+            var at = Array.IndexOf(lines, nodeLine);
+            Assert.True(at > previous, $"'{nodeLine}' must follow the build stage's FROM and the line before it");
+            Assert.True(at < publishAt, $"'{nodeLine}' must come before RUN dotnet publish");
+            previous = at;
+        }
+
+        // The runtime stage is unchanged: the SPA's built files are inside /app after publish.
+        static string RuntimeStage(string file) =>
+            file[file.IndexOf("FROM mcr.microsoft.com/dotnet/aspnet:", StringComparison.Ordinal)..];
+        Assert.Equal(RuntimeStage(PinnedPlainWebDockerfile().Replace("\r\n", "\n")), RuntimeStage(dockerfile));
+
+        Assert.StartsWith(GeneratedDockerfile.Marker + "\n", dockerfile);
+        Assert.Equal(DockerfileOwnership.DeployAt, GeneratedDockerfile.Classify(dockerfile));
+        Assert.Equal(dockerfile, BuildFor(csproj).Replace("\r\n", "\n"));
     }
 }

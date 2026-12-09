@@ -23,6 +23,13 @@ public static class DotnetServerDockerfile
     public const string MigrationBundleName = "deployai-migrate";
 
     /// <summary>
+    /// The Node major put into the build stage when the csproj builds a SPA during publish. Fixed
+    /// because the csproj declares no engine; reading the SPA's own <c>package.json</c> engines field
+    /// is open (plan item 2.14).
+    /// </summary>
+    public const int SpaBuildNodeMajor = 22;
+
+    /// <summary>
     /// <paramref name="buildRootDirectory"/> is the Docker build context (Coolify base directory).
     /// <paramref name="serviceDirectory"/> is where the entry csproj lives; when it is nested under
     /// the build root (a modular monolith), the publish path is made relative to the root.
@@ -39,6 +46,7 @@ public static class DotnetServerDockerfile
         var csprojPath = string.IsNullOrEmpty(relativeProjectDir)
             ? csprojFileName
             : $"{relativeProjectDir}/{csprojFileName}";
+        var nodeStep = BuildsSpaDuringPublish(csprojContent) ? SpaBuildNodeStep() : string.Empty;
 
         // The marker is the first line so the provisioner can tell this file from one the user wrote
         // and never rewrite theirs. The lines after it must not repeat the pre-marker header
@@ -65,7 +73,7 @@ public static class DotnetServerDockerfile
             FROM mcr.microsoft.com/dotnet/sdk:{{major}}.0 AS build
             WORKDIR /src
             COPY . .
-            RUN dotnet publish {{csprojPath}} -c Release -o /app
+            {{nodeStep}}RUN dotnet publish {{csprojPath}} -c Release -o /app
 
             # A provisioned database starts empty, and nothing else in the pipeline creates its
             # schema -- an app deployed against one runs and fails every query on a missing table.
@@ -98,6 +106,41 @@ public static class DotnetServerDockerfile
             # the deploy says "its migrations failed" instead of "it never became healthy".
             ENTRYPOINT ["/bin/sh", "-c", "if [ -x ./{{MigrationBundleName}} ]; then ./{{MigrationBundleName}} || { echo '{{ReleaseLogMarkers.MigrationFailed}}' >&2; exit 1; }; fi; exec dotnet {{assemblyName}}.dll"]
             """;
+    }
+
+    /// <summary>
+    /// True when <c>dotnet publish</c> will run npm: the csproj sets <c>SpaRoot</c> (the SPA
+    /// template's PublishRunWebpack target), references the SPA proxy, or has an <c>Exec</c> that
+    /// runs npm.
+    /// </summary>
+    public static bool BuildsSpaDuringPublish(string? csprojContent)
+    {
+        if (string.IsNullOrWhiteSpace(csprojContent))
+        {
+            return false;
+        }
+
+        return Regex.IsMatch(csprojContent, @"<SpaRoot>\s*[^<\s]", RegexOptions.IgnoreCase)
+            || csprojContent.Contains("Microsoft.AspNetCore.SpaProxy", StringComparison.OrdinalIgnoreCase)
+            || Regex.IsMatch(
+                csprojContent,
+                @"<Exec\b[^>]*\bCommand\s*=\s*(""[^""]*\bnpm\b[^""]*""|'[^']*\bnpm\b[^']*')",
+                RegexOptions.IgnoreCase);
+    }
+
+    // Fixture 10: dotnet publish runs the ClientApp build through npm, and the SDK image has no Node,
+    // so the image failed at publish. Node is copied from the official image rather than installed
+    // through apt so the version is the one named here, not whatever the SDK's distribution ships.
+    // Only a csproj that builds a SPA gets these lines: any other app's file must stay byte-identical,
+    // or every existing .NET app would get a regenerated-Dockerfile commit for nothing.
+    private static string SpaBuildNodeStep()
+    {
+        var image = $"node:{SpaBuildNodeMajor}-bookworm-slim";
+        return
+            "# fixture 10: dotnet publish runs the ClientApp build through npm, and the SDK image has no Node.\n" +
+            $"COPY --from={image} /usr/local/bin/node /usr/local/bin/node\n" +
+            $"COPY --from={image} /usr/local/lib/node_modules /usr/local/lib/node_modules\n" +
+            "RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx && node --version && npm --version\n";
     }
 
     /// <summary>Reads net8.0 / net10.0 from the csproj so the image tags match the code's runtime.</summary>
