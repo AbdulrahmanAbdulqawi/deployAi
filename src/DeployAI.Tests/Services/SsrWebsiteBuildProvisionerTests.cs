@@ -615,27 +615,152 @@ public class SsrWebsiteBuildProvisionerTests
         Assert.Equal("npm ci", harness.InstallCommand);
     }
 
-    [Fact]
-    public async Task EnsureAsync_AWorkspaceMember_StillGetsNpm_AndTheExistingNotice()
+    // ---- Plan item 2.10: a workspace member is built from its workspace root. ----
+
+    /// <summary>A Next.js member at <paramref name="appRoot"/> of a workspace at the repository root.</summary>
+    private static DeployableUnit Member(string appRoot, string build, string start = "pnpm run start")
     {
-        // The member's install runs at the workspace root, which an image of the app directory never
-        // sees; building it with the workspace's manager is the later workspace-context item.
-        var unit = WithCommands(NextUnit("apps/web"), "pnpm install --frozen-lockfile", "pnpm run build", "pnpm run start");
-        unit = unit with { Build = unit.Build with { BuildContext = Detected("") } };
+        var unit = WithCommands(NextUnit(appRoot), "pnpm install --frozen-lockfile", build, start);
+        return unit with { Build = unit.Build with { BuildContext = Detected("") } };
+    }
+
+    [Fact]
+    public async Task EnsureAsync_APnpmTurboMember_IsBuiltFromTheWorkspaceRoot()
+    {
+        // The member's install runs at the workspace root -- its lockfile, its pnpm-workspace.yaml, the
+        // workspace packages it imports -- which an image of apps/web alone never sees: a pnpm/Turbo
+        // site's build failed before it started. Detection already named the root and its manager.
         var (harness, project, target) = CreateSwitchable(
-            """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
+            detection: FakeDetection.For(
+                Member("apps/web", "turbo run build --filter=web"),
+                Workspace("", Detected(PackageManagerNames.Pnpm), "pnpm-lock.yaml")));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("apps/web", harness.AppDirectory);
+        Assert.Equal("", harness.WorkspaceRootDirectory);
+        Assert.Equal(PackageManagerNames.Pnpm, harness.PackageManager);
+        Assert.Equal("pnpm-lock.yaml", harness.LockfileName);
+        Assert.Equal("pnpm exec turbo run build --filter=web", harness.BuildCommand);
+        Assert.Equal("pnpm run start", harness.StartCommand);
+
+        // What Coolify was told, and what the config sync will keep telling it.
+        Assert.Contains("\"base_directory\":\"/\"", harness.LastConfigSyncBody);
+        Assert.Contains("\"dockerfile_location\":\"/apps/web/Dockerfile\"", harness.LastConfigSyncBody);
+        var config = DeployTargetConfig.Parse(target.ConfigJson);
+        Assert.Equal("/", config.BuildContextDirectory);
+        Assert.Equal("/apps/web/Dockerfile", config.DockerfilePath);
+
+        Assert.Contains(
+            "apps/web builds from the workspace at the repository root: pnpm installs there, "
+            + "then `pnpm exec turbo run build --filter=web` builds it.",
+            result.Notice);
+        Assert.DoesNotContain("still builds it from", result.Notice);
+    }
+
+    [Theory]
+    [InlineData(PackageManagerNames.Pnpm, "nx build web", "pnpm exec nx build web")]
+    [InlineData(PackageManagerNames.Npm, "turbo run build --filter=web", "npx --no-install turbo run build --filter=web")]
+    [InlineData(PackageManagerNames.Yarn, "turbo run build --filter=web", "yarn turbo run build --filter=web")]
+    [InlineData(PackageManagerNames.Bun, "turbo run build --filter=web", "bunx turbo run build --filter=web")]
+    [InlineData(PackageManagerNames.Pnpm, "pnpm run build", "pnpm --filter web run build")]
+    [InlineData(PackageManagerNames.Npm, "npm run build", "npm run build --workspace=apps/web")]
+    [InlineData(PackageManagerNames.Yarn, "yarn run build", "yarn workspace web run build")]
+    [InlineData(PackageManagerNames.YarnBerry, "yarn run build", "yarn workspace web run build")]
+    [InlineData(PackageManagerNames.Bun, "bun run build", "bun run --filter web build")]
+    [InlineData(PackageManagerNames.Pnpm, "pnpm --filter web build", "pnpm --filter web build")]
+    public async Task EnsureAsync_AMembersBuildCommand_RunsThroughTheWorkspacesManager(
+        string manager, string detected, string expected)
+    {
+        // A bare orchestrator is not on the image's PATH, and the member's own `run build` at the root
+        // would run the root's script -- so each is run the way the workspace's manager reaches it.
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
+            detection: FakeDetection.For(Member("apps/web", detected), Workspace("", Detected(manager), null)));
+
+        await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.Equal("", harness.WorkspaceRootDirectory);
+        Assert.Equal(expected, harness.BuildCommand);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AMembersConfiguredBuildCommand_Wins()
+    {
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web","buildCommand":"pnpm turbo build --filter=web..."}""",
+            detection: FakeDetection.For(
+                Member("apps/web", "turbo run build --filter=web"),
+                Workspace("", Detected(PackageManagerNames.Pnpm), "pnpm-lock.yaml")));
+
+        await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.Equal("", harness.WorkspaceRootDirectory);
+        Assert.Equal("pnpm turbo build --filter=web...", harness.BuildCommand);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AMemberWhoseManagerIsInconclusive_KeepsTheAppDirectoryImage_AndSaysWhy()
+    {
+        // "Could not look" is not "npm": a root install with a guessed manager is a different
+        // dependency tree from the one the lockfile records.
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
+            detection: FakeDetection.For(
+                Member("apps/web", "turbo run build --filter=web"),
+                Workspace("", DetectedValue<string>.Inconclusive("'package.json' could not be read"), null)));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Null(harness.WorkspaceRootDirectory);
+        Assert.Null(harness.BuildCommand);
+        Assert.Equal("apps/web", result.BaseDirectory);
+        Assert.Contains(
+            "apps/web installs from the workspace at the repository root; DeployAt still builds it from apps/web",
+            result.Notice);
+        Assert.Contains("could not tell which package manager", result.Notice);
+        Assert.Contains("'package.json' could not be read", result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AMemberWithNoNameToFilterBy_KeepsTheAppDirectoryImage_AndSaysWhy()
+    {
+        // `pnpm --filter <name>` needs the member's package name; without one there is no filtered
+        // form to write, and running `pnpm run build` at the root would build the root instead.
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
+            detection: FakeDetection.For(
+                Member("apps/web", "pnpm run build"),
+                Workspace("", Detected(PackageManagerNames.Pnpm), "pnpm-lock.yaml"),
+                unitName: null));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Null(harness.WorkspaceRootDirectory);
+        Assert.Equal("apps/web", result.BaseDirectory);
+        Assert.Contains("DeployAt still builds it from apps/web", result.Notice);
+        Assert.Contains("apps/web/package.json declares no name", result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AMemberWithNoBuildCommand_KeepsTheAppDirectoryImage_AndSaysWhy()
+    {
+        var unit = Member("apps/web", "unused");
+        unit = unit with { Build = unit.Build with { BuildCommand = DetectedValue<string>.Inconclusive("no build script") } };
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
             detection: FakeDetection.For(unit, Workspace("", Detected(PackageManagerNames.Pnpm), "pnpm-lock.yaml")));
 
         var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
 
         Assert.NotNull(result);
-        Assert.True(harness.PackageManager is null or PackageManagerNames.Npm, $"got {harness.PackageManager}");
-        Assert.Null(harness.LockfileName);
-        Assert.Null(harness.InstallCommand);
-        Assert.Null(harness.BuildCommand);
-        Assert.Contains(
-            "apps/web installs from the workspace at the repository root; DeployAt still builds it from apps/web",
-            result.Notice);
+        Assert.Null(harness.WorkspaceRootDirectory);
+        Assert.Contains("DeployAt still builds it from apps/web", result.Notice);
+        Assert.Contains("no build command", result.Notice);
     }
 
     [Fact]
@@ -716,8 +841,10 @@ public class SsrWebsiteBuildProvisionerTests
         /// The unit, recorded as a member of <paramref name="workspace"/> the way the mappers record it:
         /// a <see cref="Unit"/> for its manifest naming the workspace root it installs from.
         /// </summary>
-        public static FakeDetection For(DeployableUnit unit, WorkspaceRoot workspace) =>
-            new(unit, false, false) { _workspace = workspace };
+        public static FakeDetection For(DeployableUnit unit, WorkspaceRoot workspace, string? unitName = "web") =>
+            new(unit, false, false) { _workspace = workspace, _unitName = unitName };
+
+        private string? _unitName = "web";
 
         /// <summary>An inconclusive run that still names a unit, so only the inconclusive flag can refuse it.</summary>
         public static FakeDetection Inconclusive(DeployableUnit unit) => new(unit, true, false);
@@ -755,7 +882,7 @@ public class SsrWebsiteBuildProvisionerTests
             IReadOnlyList<WorkspaceRoot> workspaces = _workspace is null ? [] : [_workspace];
             IReadOnlyList<Unit> units = _workspace is null
                 ? []
-                : [new Unit(unit.AppRoot, "web", Ecosystem.Node, unit.ManifestPath ?? $"{unit.AppRoot}/package.json",
+                : [new Unit(unit.AppRoot, _unitName, Ecosystem.Node, unit.ManifestPath ?? $"{unit.AppRoot}/package.json",
                     _workspace.Path, UnitKind.Application, [], false, true)];
             var result = new DetectionResult(
                 gitRef, 1, workspaces, units, [unit], [], [], _inconclusive,
@@ -853,7 +980,7 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
             .Callback(harness.Capture)
             .ReturnsAsync((ServerDockerfileResult?)null);
 
@@ -951,15 +1078,22 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
             .Callback(harness.Capture)
             // The build runs where the generator was told the app is, as the real one resolves it
             // when it finds a package.json there. NodeMajor is what the real generator resolves from
             // package.json (engines, else its default) -- Mirqab declares no engines, so 22.
-            .ReturnsAsync((string _, string _, string _, string _, string appDirectory, string? _,
-                           IReadOnlyList<string> _, string? _, string? _, string? _, string? _, CancellationToken _, string? _,
-                           string? _, string? _) =>
-                new ServerDockerfileResult(appDirectory, "/Dockerfile", 3000, DockerfileProvisionOutcome.Updated, NodeMajor: 22));
+            // A workspace member is built from its root with the Dockerfile left beside the app, as the
+            // real provisioner answers for one (plan item 2.10).
+            .Returns((string _, string _, string _, string _, string appDirectory, string? _,
+                      IReadOnlyList<string> _, string? _, string? _, string? _, string? _, CancellationToken _, string? _,
+                      string? _, string? _, string? workspaceRoot) =>
+                Task.FromResult<ServerDockerfileResult?>(workspaceRoot is null
+                    ? new ServerDockerfileResult(appDirectory, "/Dockerfile", 3000, DockerfileProvisionOutcome.Updated, NodeMajor: 22)
+                    : new ServerDockerfileResult(
+                        workspaceRoot,
+                        "/" + (workspaceRoot.Length == 0 ? appDirectory : appDirectory[(workspaceRoot.Length + 1)..]) + "/Dockerfile",
+                        3000, DockerfileProvisionOutcome.Updated, NodeMajor: 22)));
 
         var coolify = new MockHttpMessageHandler();
         coolify.When(HttpMethod.Get, $"{CoolifyUrl}/api/v1/applications/app-uuid/envs")
@@ -1021,15 +1155,17 @@ public class SsrWebsiteBuildProvisionerTests
         public string? OutputDirectory { get; set; }
         public string? PackageManager { get; set; }
         public string? LockfileName { get; set; }
+        public string? WorkspaceRootDirectory { get; set; }
 
         /// <summary>Everything the provisioner handed the Dockerfile generator.</summary>
         public void Capture(
             string githubToken, string owner, string repo, string branch, string appDirectory, string? framework,
             IReadOnlyList<string> keys, string? buildCommand, string? startCommand, string? installCommand,
             string? outputDirectory, CancellationToken cancellationToken, string? readRef,
-            string? packageManager, string? lockfileName)
+            string? packageManager, string? lockfileName, string? workspaceRootDirectory)
         {
             Called = true;
+            WorkspaceRootDirectory = workspaceRootDirectory;
             PackageManager = packageManager;
             LockfileName = lockfileName;
             AppDirectory = appDirectory;

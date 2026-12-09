@@ -169,7 +169,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             cancellationToken,
             readRef: deployedCommitSha,
             packageManager: build.PackageManager,
-            lockfileName: build.LockfileName);
+            lockfileName: build.LockfileName,
+            workspaceRootDirectory: build.WorkspaceRoot);
 
         if (provisioned is null)
         {
@@ -245,12 +246,14 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
 
     /// <summary>What the website image is built from, and where each answer came from.</summary>
     /// <param name="PackageManager">The manager the image installs with, from detection; null when
-    /// detection did not say (or the unit is a workspace member), which keeps the npm image and its
-    /// lockfile probe.</param>
+    /// detection did not say (or a workspace member keeps the app-directory image), which keeps the
+    /// npm image and its lockfile probe.</param>
     /// <param name="LockfileName">The committed lockfile's file name beside the app; null when none.</param>
-    /// <param name="Notice">The deploy-log line about how the image differs from how the app installs
-    /// itself -- a workspace member built from its own directory, or a manager detection could not
-    /// name; null otherwise.</param>
+    /// <param name="Notice">The deploy-log line about how the image is built when it is not the plain
+    /// single-package image: a workspace member built from its workspace root, one still built from
+    /// its own directory and why, or a manager detection could not name; null otherwise.</param>
+    /// <param name="WorkspaceRoot">For a workspace member built from its workspace (plan item 2.10),
+    /// the root's directory, repository-relative; null when the image is of the app directory alone.</param>
     private sealed record WebsiteBuild(
         string AppDirectory,
         string? Framework,
@@ -260,7 +263,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         string? OutputDirectory,
         string? PackageManager,
         string? LockfileName,
-        string? Notice);
+        string? Notice,
+        string? WorkspaceRoot = null);
 
     /// <summary>
     /// The website unit detection bound this target to, or null and the reason when there is none to
@@ -332,31 +336,218 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         var framework = string.IsNullOrWhiteSpace(config.Framework) ? unit.Framework.Value : config.Framework;
 
         // A workspace member's install and build run at the workspace root (turbo/nx filters, a root
-        // lockfile); the image built here sees only the app directory, so the unit's commands would
-        // fail in it. Its build stays what it was, and the deploy log says so.
+        // lockfile), so an image of the app directory alone cannot build it. Built from the root when
+        // detection named the root's manager (plan item 2.10); otherwise its build stays what it was,
+        // and the deploy log says so and why.
         var buildContext = RepositoryPath.Normalize(unit.Build.BuildContext.Value);
         var isWorkspaceMember = unit.Build.BuildContext.Status != DetectionStatus.Inconclusive
                                 && buildContext is not null
                                 && !string.Equals(buildContext, appRoot, StringComparison.Ordinal);
+        var output = Configured(config.OutputDirectory) ?? AppRelativeOutput(unit, appRoot);
 
-        var (manager, lockfile, managerNotice) = isWorkspaceMember
-            ? (null, null, null)
-            : ResolvePackageManager(unit, appRoot, result);
+        if (isWorkspaceMember)
+        {
+            var (member, reason) = ResolveWorkspaceMember(config, unit, appRoot, result);
+            if (member is not null)
+            {
+                return new WebsiteBuild(
+                    appRoot,
+                    framework,
+                    member.BuildCommand,
+                    member.StartCommand,
+                    InstallCommand: null,
+                    output,
+                    member.Manager,
+                    member.Lockfile,
+                    $"{appRoot} builds from the workspace at {DisplayPath(member.Root)}: {member.Manager} installs there, "
+                    + $"then `{member.BuildCommand}` builds it.",
+                    member.Root);
+            }
+
+            var notice = $"{appRoot} installs from the workspace at {DisplayPath(buildContext!)}; DeployAt still builds it from {appRoot}.";
+            return new WebsiteBuild(
+                appRoot,
+                framework,
+                Configured(config.BuildCommand),
+                Configured(config.StartCommand),
+                Configured(config.InstallCommand),
+                output,
+                null,
+                null,
+                reason is null ? notice : $"{notice} {reason}");
+        }
+
+        var (manager, lockfile, managerNotice) = ResolvePackageManager(unit, appRoot, result);
         var commandManager = manager ?? PackageManagerNames.Npm;
 
         return new WebsiteBuild(
             appRoot,
             framework,
-            Configured(config.BuildCommand) ?? (isWorkspaceMember ? null : ManagerCommand(unit.Build.BuildCommand, commandManager)),
-            Configured(config.StartCommand) ?? (isWorkspaceMember ? null : ManagerCommand(unit.Run.StartCommand, commandManager)),
-            Configured(config.InstallCommand) ?? (isWorkspaceMember ? null : ManagerCommand(unit.Build.InstallCommand, commandManager)),
-            Configured(config.OutputDirectory) ?? AppRelativeOutput(unit, appRoot),
+            Configured(config.BuildCommand) ?? ManagerCommand(unit.Build.BuildCommand, commandManager),
+            Configured(config.StartCommand) ?? ManagerCommand(unit.Run.StartCommand, commandManager),
+            Configured(config.InstallCommand) ?? ManagerCommand(unit.Build.InstallCommand, commandManager),
+            output,
             manager,
             lockfile,
-            isWorkspaceMember
-                ? $"{appRoot} installs from the workspace at {DisplayPath(buildContext!)}; DeployAt still builds it from {appRoot}."
-                : managerNotice);
+            managerNotice);
     }
+
+    /// <summary>How a workspace member is built from its workspace root.</summary>
+    private sealed record WorkspaceMemberBuild(
+        string Root, string Manager, string? Lockfile, string BuildCommand, string StartCommand);
+
+    /// <summary>
+    /// The workspace-context build of a member (plan item 2.10), or null and -- when there is
+    /// something to tell the user -- the sentence saying why it keeps the app-directory image.
+    /// </summary>
+    /// <remarks>
+    /// A pnpm/Turbo or Nx member used to be built from its own directory, where neither its lockfile
+    /// nor the workspace packages it imports exist, so its build failed before it started. Everything
+    /// needed is already in detection: the root the member installs from, the root's manager and
+    /// lockfile, the member's package name and its build. Nothing is guessed: a manager detection could
+    /// not name, or a build command with no form that runs at the root, keeps the old image.
+    /// </remarks>
+    private static (WorkspaceMemberBuild? Build, string? Reason) ResolveWorkspaceMember(
+        DeployTargetConfig config, DeployableUnit unit, string appRoot, DetectionResult? result)
+    {
+        if (result is null)
+        {
+            return (null, null);
+        }
+
+        var member = FindUnit(unit, appRoot, result);
+        if (member?.WorkspaceRootPath is null)
+        {
+            return (null, null);
+        }
+
+        var rootPath = RepositoryPath.Normalize(member.WorkspaceRootPath);
+        var root = rootPath is null
+            ? null
+            : result.Workspaces.FirstOrDefault(w =>
+                w.Ecosystem == Ecosystem.Node
+                && string.Equals(RepositoryPath.Normalize(w.Path), rootPath, StringComparison.Ordinal));
+        if (root is null || rootPath is null || string.Equals(rootPath, appRoot, StringComparison.Ordinal))
+        {
+            return (null, null);
+        }
+
+        if (root.Manager.Status is not (DetectionStatus.Detected or DetectionStatus.Defaulted or DetectionStatus.UserSet)
+            || string.IsNullOrWhiteSpace(root.Manager.Value))
+        {
+            return (null,
+                $"DeployAt could not tell which package manager {DisplayPath(rootPath)} uses "
+                + $"({root.Manager.Reason ?? "detection did not say"}), so its image installs with npm.");
+        }
+
+        var manager = root.Manager.Value;
+        var appRelative = RepositoryPath.RelativeTo(appRoot, rootPath) ?? appRoot;
+        var (build, buildReason) = Configured(config.BuildCommand) is { } configured
+            ? (configured, null)
+            : MemberBuildCommand(unit.Build.BuildCommand, manager, member.Name, appRelative, member.ManifestPath);
+        if (build is null)
+        {
+            return (null, buildReason);
+        }
+
+        var runner = ManagerRunner(manager);
+        var start = Configured(config.StartCommand)
+                    ?? (Settled(unit.Run.StartCommand) is { } detected
+                        && (StartsWithCommand(detected, runner) || StartsWithCommand(detected, "npm"))
+                            ? detected
+                            : $"{runner} run start");
+
+        var lockfile = string.IsNullOrWhiteSpace(root.LockfilePath) ? null : RepositoryPath.FileName(root.LockfilePath);
+        return (new WorkspaceMemberBuild(rootPath, manager, lockfile, build, start), null);
+    }
+
+    /// <summary>
+    /// The member's build as it runs at the workspace root, or null and the reason there is none.
+    /// </summary>
+    /// <remarks>
+    /// Three shapes. A bare orchestrator (<c>turbo run build --filter=web</c>, <c>nx build web</c>) is
+    /// a devDependency, not on the image's PATH, so it runs through the manager. A plain
+    /// <c>&lt;runner&gt; run build</c> is the member's own script, and run at the root it would run the
+    /// root's -- so it becomes the manager's filtered form. Anything else already starting with the
+    /// manager is taken as already aimed at the member.
+    /// </remarks>
+    private static (string? Command, string? Reason) MemberBuildCommand(
+        DetectedValue<string> detected, string manager, string? unitName, string appRelative, string manifestPath)
+    {
+        if (Settled(detected) is not { } command)
+        {
+            return (null, $"Detection settled no build command for it ({detected.Reason ?? "it did not say"}).");
+        }
+
+        var first = command.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries)[0];
+        if (first is "turbo" or "nx")
+        {
+            var exec = manager switch
+            {
+                PackageManagerNames.Pnpm => "pnpm exec",
+                PackageManagerNames.Yarn or PackageManagerNames.YarnBerry => "yarn",
+                PackageManagerNames.Bun => "bunx",
+                _ => "npx --no-install",
+            };
+            return ($"{exec} {command}", null);
+        }
+
+        var runner = ManagerRunner(manager);
+        if (PlainRunBuild.IsMatch(command))
+        {
+            if (manager == PackageManagerNames.Npm)
+            {
+                return ($"npm run build --workspace={appRelative}", null);
+            }
+
+            if (string.IsNullOrWhiteSpace(unitName))
+            {
+                return (null,
+                    $"{manifestPath} declares no name, and {runner} can only build one workspace member by its name.");
+            }
+
+            return (manager switch
+            {
+                PackageManagerNames.Pnpm => $"pnpm --filter {unitName} run build",
+                PackageManagerNames.Bun => $"bun run --filter {unitName} build",
+                _ => $"yarn workspace {unitName} run build",
+            }, null);
+        }
+
+        if (StartsWithCommand(command, runner))
+        {
+            return (command, null);
+        }
+
+        return (null, $"`{command}` does not run through {runner}, so DeployAt cannot run it from the workspace root.");
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex PlainRunBuild =
+        new(@"^(npm|pnpm|yarn|bun) run build$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    private static string ManagerRunner(string manager) => manager switch
+    {
+        PackageManagerNames.Pnpm => "pnpm",
+        PackageManagerNames.Yarn or PackageManagerNames.YarnBerry => "yarn",
+        PackageManagerNames.Bun => "bun",
+        _ => "npm",
+    };
+
+    private static bool StartsWithCommand(string command, string executable) =>
+        command.StartsWith(executable + " ", StringComparison.Ordinal);
+
+    private static string? Settled(DetectedValue<string> value) =>
+        value.Status is DetectionStatus.Detected or DetectionStatus.UserSet or DetectionStatus.Defaulted
+        && !string.IsNullOrWhiteSpace(value.Value)
+            ? value.Value.Trim()
+            : null;
+
+    /// <summary>The detection <see cref="Unit"/> for the bound deployable: by manifest, else by app root.</summary>
+    private static Unit? FindUnit(DeployableUnit unit, string appRoot, DetectionResult result) =>
+        (unit.ManifestPath is null
+            ? null
+            : result.Units.FirstOrDefault(u => string.Equals(u.ManifestPath, unit.ManifestPath, StringComparison.Ordinal)))
+        ?? result.Units.FirstOrDefault(u => string.Equals(RepositoryPath.Normalize(u.AppRoot), appRoot, StringComparison.Ordinal));
 
     private static string? Configured(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
@@ -370,7 +561,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
     /// ones the app was tested with. Detection already read the manager and the lockfile at the commit
     /// being built. All three answers are null -- the npm image and its own lockfile probe, as before --
     /// when detection recorded no workspace for the unit, or the unit installs from a workspace root
-    /// elsewhere (the workspace-context image is later work). An inconclusive manager also keeps npm,
+    /// elsewhere (<see cref="ResolveWorkspaceMember"/> answers for those). An inconclusive manager also keeps npm,
     /// but not silently: "could not look" is not "npm", and the deploy log says which it was.
     /// </remarks>
     private static (string? Manager, string? Lockfile, string? Notice) ResolvePackageManager(
@@ -381,10 +572,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             return (null, null, null);
         }
 
-        var member = (unit.ManifestPath is null
-                         ? null
-                         : result.Units.FirstOrDefault(u => string.Equals(u.ManifestPath, unit.ManifestPath, StringComparison.Ordinal)))
-                     ?? result.Units.FirstOrDefault(u => string.Equals(RepositoryPath.Normalize(u.AppRoot), appRoot, StringComparison.Ordinal));
+        var member = FindUnit(unit, appRoot, result);
         var rootPath = RepositoryPath.Normalize(member?.WorkspaceRootPath);
         if (rootPath is null || !string.Equals(rootPath, appRoot, StringComparison.Ordinal))
         {

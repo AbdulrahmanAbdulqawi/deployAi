@@ -155,6 +155,98 @@ public static class SsrFrontendDockerfile
         return builder.ToString();
     }
 
+    /// <summary>
+    /// The image for a member of a Node workspace (pnpm, npm, yarn or bun workspaces, usually under
+    /// Turborepo or Nx), built with the workspace root as its context.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Build"/> installs from the app directory alone, which a member cannot do: its
+    /// lockfile, its <c>pnpm-workspace.yaml</c> and every <c>workspace:*</c> package it imports sit at
+    /// the root. The member's image used to be built from its own directory anyway, and a pnpm/Turbo
+    /// site failed before its build started (plan item 2.10). Here the whole workspace goes in, the
+    /// manager installs at the root with its lockfile, and the build runs there through the
+    /// workspace's own filter; the app then runs from its directory.
+    /// </remarks>
+    /// <param name="appPackageJsonContent">The member's package.json: its <c>engines.node</c>, and
+    /// whether its build output is a server or files.</param>
+    /// <param name="rootPackageJsonContent">The workspace root's package.json; its <c>engines.node</c>
+    /// is the answer when the member declares none.</param>
+    /// <param name="appDirectory">The member's directory relative to the workspace root.</param>
+    /// <param name="packageManager">The workspace's manager, one of <see cref="PackageManagerNames"/>'
+    /// Node values.</param>
+    /// <param name="lockfileName">The root's lockfile name; null when none is committed.</param>
+    /// <param name="buildCommand">Run at the workspace root, so already filtered to this member.</param>
+    /// <param name="startCommand">Run in the member's directory; the manager's <c>run start</c> when null.</param>
+    /// <param name="outputDirectory">The build output relative to the member's directory; served when
+    /// the member builds to files.</param>
+    public static string BuildWorkspaceMember(
+        string? appPackageJsonContent,
+        string? rootPackageJsonContent,
+        string appDirectory,
+        string packageManager,
+        string? lockfileName,
+        string buildCommand,
+        string? startCommand,
+        string? outputDirectory,
+        IReadOnlyList<string>? buildTimeEnvKeys = null)
+    {
+        var manager = NodeManager.For(packageManager);
+        var appDir = appDirectory.Trim().Replace('\\', '/').Trim('/');
+        var nodeMajor = ResolveNodeMajor(appPackageJsonContent)
+                        ?? ResolveNodeMajor(rootPackageJsonContent)
+                        ?? DefaultNodeMajor;
+        var start = string.IsNullOrWhiteSpace(startCommand) ? $"{manager.Runner} run start" : startCommand.Trim();
+
+        var builder = new StringBuilder();
+        builder.AppendLine(GeneratedDockerfile.Marker);
+        builder.AppendLine("# Built from the workspace root: the lockfile and the workspace packages this app");
+        builder.AppendLine("# imports live there. Public values a frontend inlines at build time are declared");
+        builder.AppendLine("# as build args below -- Coolify's Nixpacks build would never pass them.");
+        builder.AppendLine($"FROM node:{nodeMajor}-alpine AS build");
+        builder.AppendLine("WORKDIR /app");
+        AppendManagerSetup(builder, manager.Setup, nodeMajor);
+        // The whole tree before the install, for every manager: which manifests a workspace install
+        // reads depends on its member globs, and a COPY naming a missing path fails the build.
+        builder.AppendLine("COPY . .");
+        builder.AppendLine($"RUN {manager.DefaultInstall(!string.IsNullOrWhiteSpace(lockfileName))}");
+
+        foreach (var key in ResolvePublicKeys(buildTimeEnvKeys))
+        {
+            builder.AppendLine($"ARG {key}");
+            builder.AppendLine($"ENV {key}=${key}");
+        }
+
+        builder.AppendLine($"RUN {buildCommand.Trim()}");
+        builder.AppendLine();
+
+        if (!ShipsOwnServer(appPackageJsonContent) && !string.IsNullOrWhiteSpace(outputDirectory))
+        {
+            var output = outputDirectory.Trim().Replace('\\', '/').Trim('/');
+            AppendStaticRuntime(builder, appDir.Length == 0 ? output : $"{appDir}/{output}");
+            return builder.ToString();
+        }
+
+        builder.AppendLine($"FROM node:{nodeMajor}-alpine");
+        builder.AppendLine("WORKDIR /app");
+        builder.AppendLine("ENV NODE_ENV=production");
+        AppendManagerSetup(builder, RuntimeSetupFor(start, manager), nodeMajor);
+        // The workspace's node_modules (hoisted, or pnpm's symlinked store) is at the root, and the
+        // member's own links point into it: the tree is carried over whole.
+        builder.AppendLine("COPY --from=build /app ./");
+        builder.AppendLine(appDir.Length == 0 ? "WORKDIR /app" : $"WORKDIR /app/{appDir}");
+        if (RuntimeSetupFor(start, manager) == ManagerSetup.Corepack)
+        {
+            // Run once with the workspace's packageManager pin in reach, so the container does not
+            // fetch the manager on every start.
+            builder.AppendLine($"RUN {FirstToken(start)} --version");
+        }
+        builder.AppendLine($"ENV PORT={ContainerPort}");
+        builder.AppendLine($"EXPOSE {ContainerPort}");
+        builder.Append($"CMD {ToExecForm(start)}");
+
+        return builder.ToString();
+    }
+
     /// <summary>What an image has to add before a package manager can run in it.</summary>
     private enum ManagerSetup
     {

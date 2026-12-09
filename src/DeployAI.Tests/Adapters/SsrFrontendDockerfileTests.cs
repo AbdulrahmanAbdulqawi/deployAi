@@ -477,6 +477,169 @@ public class SsrFrontendDockerfileTests
         Assert.StartsWith(GeneratedDockerfile.Marker + "\n", Normalized(dockerfile), StringComparison.Ordinal);
     }
 
+    // ---- Plan item 2.10: a workspace member is built from its workspace root. ----
+
+    private const string TurboRootPackageJson = """
+        { "name": "mono", "private": true, "packageManager": "pnpm@9.12.0",
+          "engines": { "node": ">=20" }, "devDependencies": { "turbo": "2.3.0" } }
+        """;
+
+    private const string NextMemberPackageJson = """
+        { "name": "web", "scripts": { "build": "next build", "start": "next start" },
+          "dependencies": { "next": "15.0.0" } }
+        """;
+
+    [Fact]
+    public void BuildWorkspaceMember_PnpmTurboNextApp_InstallsAtTheRootAndRunsFromTheAppDirectory()
+    {
+        // A pnpm + Turborepo member cannot install from its own directory: its lockfile, its
+        // pnpm-workspace.yaml and every workspace:* package it imports live at the root. The image
+        // used to be built from apps/web alone and failed before the build started.
+        var dockerfile = Normalized(SsrFrontendDockerfile.BuildWorkspaceMember(
+            NextMemberPackageJson,
+            TurboRootPackageJson,
+            appDirectory: "apps/web",
+            packageManager: PackageManagerNames.Pnpm,
+            lockfileName: "pnpm-lock.yaml",
+            buildCommand: "pnpm exec turbo run build --filter=web",
+            startCommand: "pnpm run start",
+            outputDirectory: ".next",
+            buildTimeEnvKeys: ["NEXT_PUBLIC_API_URL", "DATABASE_URL"]));
+
+        Assert.StartsWith(GeneratedDockerfile.Marker + "\n", dockerfile, StringComparison.Ordinal);
+        // The member declares no engines; the root's >=20 is the workspace's answer.
+        Assert.Contains("FROM node:20-alpine AS build", dockerfile);
+        Assert.Contains("RUN corepack enable", dockerfile);
+        Assert.Contains("COPY . .", dockerfile);
+        Assert.Contains("RUN pnpm install --frozen-lockfile", dockerfile);
+        Assert.Contains("ARG NEXT_PUBLIC_API_URL", dockerfile);
+        Assert.DoesNotContain("DATABASE_URL", dockerfile);
+        Assert.Contains("RUN pnpm exec turbo run build --filter=web", dockerfile);
+        Assert.True(
+            dockerfile.IndexOf("COPY . .", StringComparison.Ordinal)
+            < dockerfile.IndexOf("RUN pnpm install", StringComparison.Ordinal),
+            "the whole workspace has to be in the image before the root install reads it");
+        Assert.True(
+            dockerfile.IndexOf("ARG NEXT_PUBLIC_API_URL", StringComparison.Ordinal)
+            < dockerfile.IndexOf("RUN pnpm exec turbo", StringComparison.Ordinal),
+            "public keys must be in the build's environment before it runs");
+
+        var runtime = RuntimeStage(dockerfile);
+        Assert.StartsWith("FROM node:20-alpine", runtime, StringComparison.Ordinal);
+        Assert.Contains("COPY --from=build /app ./", runtime);
+        Assert.Contains("WORKDIR /app/apps/web", runtime);
+        Assert.Contains("RUN pnpm --version", runtime);
+        Assert.Contains("EXPOSE 3000", runtime);
+        Assert.EndsWith("""CMD ["pnpm", "run", "start"]""", runtime, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BuildWorkspaceMember_NpmWorkspacesViteApp_ServesTheMembersOutput()
+    {
+        var dockerfile = Normalized(SsrFrontendDockerfile.BuildWorkspaceMember(
+            VitePackageJson,
+            """{ "name": "mono", "private": true, "workspaces": ["apps/*"] }""",
+            appDirectory: "apps/site",
+            packageManager: PackageManagerNames.Npm,
+            lockfileName: "package-lock.json",
+            buildCommand: "npm run build --workspace=apps/site",
+            startCommand: null,
+            outputDirectory: "dist",
+            buildTimeEnvKeys: ["VITE_API_URL"]));
+
+        Assert.Contains("FROM node:22-alpine AS build", dockerfile);
+        Assert.Contains("COPY . .", dockerfile);
+        Assert.Contains("RUN npm ci || npm install", dockerfile);
+        Assert.Contains("ARG VITE_API_URL", dockerfile);
+        Assert.Contains("RUN npm run build --workspace=apps/site", dockerfile);
+        Assert.Contains("FROM nginx:alpine", dockerfile);
+        Assert.Contains("COPY --from=build /app/apps/site/dist /usr/share/nginx/html", dockerfile);
+        Assert.DoesNotContain("corepack", dockerfile);
+    }
+
+    [Fact]
+    public void BuildWorkspaceMember_YarnBerry_CopiesTheTreeBeforeInstalling()
+    {
+        var dockerfile = Normalized(SsrFrontendDockerfile.BuildWorkspaceMember(
+            NextMemberPackageJson,
+            """{ "name": "mono", "private": true, "workspaces": ["apps/*"], "packageManager": "yarn@4.5.0" }""",
+            appDirectory: "apps/web",
+            packageManager: PackageManagerNames.YarnBerry,
+            lockfileName: "yarn.lock",
+            buildCommand: "yarn workspace web run build",
+            startCommand: "yarn run start",
+            outputDirectory: null));
+
+        Assert.Contains("RUN corepack enable", dockerfile);
+        Assert.True(
+            dockerfile.IndexOf("COPY . .", StringComparison.Ordinal) is >= 0 and var copy
+            && copy < dockerfile.IndexOf("RUN yarn install --immutable", StringComparison.Ordinal),
+            "Yarn Berry reads .yarnrc.yml and .yarn/ at install time");
+        Assert.Contains("RUN yarn workspace web run build", dockerfile);
+        Assert.Contains("WORKDIR /app/apps/web", RuntimeStage(dockerfile));
+        Assert.Contains("""CMD ["yarn", "run", "start"]""", dockerfile);
+    }
+
+    [Fact]
+    public void BuildWorkspaceMember_TheAppsOwnEngineWinsOverTheRoots()
+    {
+        var dockerfile = SsrFrontendDockerfile.BuildWorkspaceMember(
+            PackageJsonWithEngines,
+            TurboRootPackageJson,
+            appDirectory: "apps/web",
+            packageManager: PackageManagerNames.Pnpm,
+            lockfileName: "pnpm-lock.yaml",
+            buildCommand: "pnpm exec turbo run build --filter=web",
+            startCommand: null,
+            outputDirectory: null);
+
+        Assert.Contains("FROM node:22-alpine AS build", dockerfile);
+        Assert.Contains("""CMD ["pnpm", "run", "start"]""", dockerfile);
+    }
+
+    /// <summary>
+    /// A single-package pnpm app's image, pinned before plan item 2.10 added the workspace-member
+    /// generator beside it: an existing app must get no Dockerfile commit from that change.
+    /// </summary>
+    private const string PinnedPnpmNextDockerfileAfterMarker = """
+        # Coolify's Nixpacks build receives none of the app's environment, so public
+        # values a frontend inlines at build time are declared as build args below —
+        # without them the bundle keeps its source fallback (localhost).
+        FROM node:22-alpine AS build
+        WORKDIR /app
+        ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+        RUN corepack enable
+        COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* .npmrc* ./
+        RUN pnpm install --frozen-lockfile
+        COPY . .
+        ARG NEXT_PUBLIC_API_URL
+        ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+        RUN pnpm run build
+
+        FROM node:22-alpine
+        WORKDIR /app
+        ENV NODE_ENV=production
+        ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+        RUN corepack enable
+        COPY --from=build /app ./
+        RUN pnpm --version
+        ENV PORT=3000
+        EXPOSE 3000
+        CMD ["pnpm", "run", "start"]
+        """;
+
+    [Fact]
+    public void Build_Pnpm_SinglePackage_IsByteIdenticalToWhatWasGeneratedBefore()
+    {
+        var dockerfile = SsrFrontendDockerfile.Build(
+            PackageJsonWithEngines,
+            buildTimeEnvKeys: ["NEXT_PUBLIC_API_URL"],
+            packageManager: PackageManagerNames.Pnpm,
+            lockfileName: "pnpm-lock.yaml");
+
+        Assert.Equal(GeneratedDockerfile.Marker + "\n" + PinnedPnpmNextDockerfileAfterMarker, Normalized(dockerfile));
+    }
+
     /// <summary>Everything from the last FROM line on.</summary>
     private static string RuntimeStage(string dockerfile)
     {

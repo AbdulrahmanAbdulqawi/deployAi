@@ -350,6 +350,117 @@ public class ServerDockerfileProvisionerTests
         Assert.Contains("mark", message.Value, StringComparison.OrdinalIgnoreCase);
     }
 
+    // ---- Plan item 2.10: a workspace member's image is built from the workspace root. ----
+
+    private const string TurboRootPackageJson =
+        """{ "name": "mono", "private": true, "packageManager": "pnpm@9.12.0", "devDependencies": { "turbo": "2.3.0" } }""";
+
+    private const string NextMemberPackageJson =
+        """{ "name": "web", "scripts": { "build": "next build", "start": "next start" }, "dependencies": { "next": "15.0.0" } }""";
+
+    private static Mock<IGitHubService> TurboWorkspace()
+    {
+        var github = new Mock<IGitHubService>();
+        StubFile(github, "apps/web/package.json", NextMemberPackageJson);
+        StubFile(github, "package.json", TurboRootPackageJson);
+        return github;
+    }
+
+    private static Task<ServerDockerfileResult?> EnsureTurboMemberAsync(Mock<IGitHubService> github) =>
+        Create(github).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", ["NEXT_PUBLIC_API_URL"],
+            "pnpm exec turbo run build --filter=web", "pnpm run start", null, ".next", CancellationToken.None,
+            packageManager: PackageManagerNames.Pnpm, lockfileName: "pnpm-lock.yaml", workspaceRootDirectory: "");
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_AWorkspaceMember_IsBuiltFromTheRootWithItsDockerfileBesideTheApp()
+    {
+        // The Dockerfile stays where every existing member app already has it -- apps/web/Dockerfile --
+        // so nothing moves; only the context Coolify builds it in widens to the workspace root.
+        var github = TurboWorkspace();
+        var written = CaptureUpsert(github, out var path);
+
+        var result = await EnsureTurboMemberAsync(github);
+
+        Assert.NotNull(result);
+        Assert.Equal("apps/web/Dockerfile", path.Value);
+        Assert.Equal("", result.BaseDirectory);
+        Assert.Equal("/apps/web/Dockerfile", result.DockerfileLocation);
+        Assert.Equal(3000, result.ExposedPort);
+        Assert.Equal("/", result.HealthCheckPath);
+        Assert.Contains("RUN pnpm install --frozen-lockfile", written.Value);
+        Assert.Contains("RUN pnpm exec turbo run build --filter=web", written.Value);
+        Assert.Contains("WORKDIR /app/apps/web", written.Value);
+    }
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_AWorkspaceMember_KeepsAUsersOwnDockerfile()
+    {
+        // A Dockerfile the user wrote at apps/web was written for apps/web as its context; it is
+        // neither rewritten nor handed a different context to build in.
+        var github = TurboWorkspace();
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(UserNextDockerfile, "sha-user"));
+        CaptureUpsert(github, out _);
+
+        var result = await EnsureTurboMemberAsync(github);
+
+        github.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal("apps/web", result.BaseDirectory);
+        Assert.Equal("/Dockerfile", result.DockerfileLocation);
+        Assert.Contains("Using your Dockerfile at apps/web/Dockerfile; DeployAt did not change it", result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_AWorkspaceMember_CommitsNothingWhenUnchanged()
+    {
+        var first = TurboWorkspace();
+        var written = CaptureUpsert(first, out _);
+        await EnsureTurboMemberAsync(first);
+        Assert.NotNull(written.Value);
+
+        var second = TurboWorkspace();
+        second.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(written.Value!, "sha-1"));
+
+        var result = await EnsureTurboMemberAsync(second);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.Unchanged, result.Outcome);
+        Assert.Equal("/apps/web/Dockerfile", result.DockerfileLocation);
+        second.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_AnExistingMemberApp_GetsOneUpdateCommitNamingTheChange()
+    {
+        // The app-directory image this replaces is DeployAt's own file at the same path, so an existing
+        // member app gets exactly one "Update Dockerfile" commit whose body lists what changed.
+        var github = TurboWorkspace();
+        var appDirectoryImage = SsrFrontendDockerfile.Build(NextMemberPackageJson, buildTimeEnvKeys: ["NEXT_PUBLIC_API_URL"]);
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(appDirectoryImage, "sha-1"));
+        CaptureUpsert(github, out _, out var message, out _);
+
+        var result = await EnsureTurboMemberAsync(github);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.Updated, result.Outcome);
+        Assert.StartsWith("Update Dockerfile for the website build (generated by DeployAt)", message.Value);
+        Assert.Contains("+ RUN pnpm exec turbo run build --filter=web", message.Value);
+    }
+
     [Fact]
     public async Task EnsureSsrWebsiteDockerfileAsync_KeepsAUsersOwnDockerfileAndBuildsFromIt()
     {

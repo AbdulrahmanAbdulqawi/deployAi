@@ -85,6 +85,11 @@ public interface IServerDockerfileProvisioner
     /// the npm image and its <c>package-lock.json</c> probe, byte for byte what it was.</param>
     /// <param name="lockfileName">The committed lockfile's file name, or null when there is none.
     /// Read only when <paramref name="packageManager"/> is given.</param>
+    /// <param name="workspaceRootDirectory">For a workspace member (plan item 2.10), the workspace root
+    /// it installs from, repository-relative (<c>""</c> for the repository root). The image is then
+    /// built with that root as its context, from the Dockerfile still written at
+    /// <c>&lt;appDirectory&gt;/Dockerfile</c>; <paramref name="buildCommand"/> runs at the root and must
+    /// already be filtered to this member. Null builds the app directory alone, as before.</param>
     Task<ServerDockerfileResult?> EnsureSsrWebsiteDockerfileAsync(
         string githubToken,
         string owner,
@@ -100,7 +105,8 @@ public interface IServerDockerfileProvisioner
         CancellationToken cancellationToken,
         string? readRef = null,
         string? packageManager = null,
-        string? lockfileName = null);
+        string? lockfileName = null,
+        string? workspaceRootDirectory = null);
 }
 
 /// <summary>The build directory (Coolify base directory) and the Dockerfile path relative to it.</summary>
@@ -490,7 +496,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         CancellationToken cancellationToken,
         string? readRef = null,
         string? packageManager = null,
-        string? lockfileName = null)
+        string? lockfileName = null,
+        string? workspaceRootDirectory = null)
     {
         var appDir = Normalize(appDirectory);
 
@@ -545,6 +552,14 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             return null;
         }
 
+        if (workspaceRootDirectory is not null)
+        {
+            return await EnsureWorkspaceMemberDockerfileAsync(
+                githubToken, owner, repo, branch, sourceRef, appDir, Normalize(workspaceRootDirectory), packageJson,
+                buildTimeEnvKeys, buildCommand, startCommand, outputDirectory,
+                packageManager ?? PackageManagerNames.Npm, lockfileName, cancellationToken);
+        }
+
         var dockerfileContent = SsrFrontendDockerfile.Build(
             packageJson,
             hasLockfile,
@@ -574,6 +589,83 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         // wget runs the check. A user's own image is neither known to answer there nor to have wget.
         return result.Outcome == DockerfileProvisionOutcome.UserOwned
             ? result
+            : result with { HealthCheckPath = "/", HealthEndpoint = HealthEndpointStatus.Found };
+    }
+
+    /// <summary>
+    /// A workspace member's image (plan item 2.10): built with the workspace root as its context, from
+    /// the Dockerfile at <c>&lt;appDir&gt;/Dockerfile</c> -- where the app-directory image of every
+    /// existing member app already is, so nothing moves and the switch is one Dockerfile commit.
+    /// </summary>
+    /// <remarks>
+    /// A user's own Dockerfile there was written for the app directory as its context, so it keeps
+    /// that context: widening it to the root would change what its COPY lines see.
+    /// </remarks>
+    private async Task<ServerDockerfileResult?> EnsureWorkspaceMemberDockerfileAsync(
+        string githubToken,
+        string owner,
+        string repo,
+        string branch,
+        string sourceRef,
+        string appDir,
+        string rootDir,
+        string appPackageJson,
+        IReadOnlyList<string> buildTimeEnvKeys,
+        string? buildCommand,
+        string? startCommand,
+        string? outputDirectory,
+        string packageManager,
+        string? lockfileName,
+        CancellationToken cancellationToken)
+    {
+        var appRelative = rootDir.Length == 0
+            ? appDir
+            : appDir.StartsWith(rootDir + "/", StringComparison.Ordinal) ? appDir[(rootDir.Length + 1)..] : null;
+        if (string.IsNullOrEmpty(appRelative) || string.IsNullOrWhiteSpace(buildCommand))
+        {
+            // The caller decides membership from detection; this is the guard against a root that does
+            // not contain the app, or a member with nothing to run at the root.
+            _logger.LogWarning(
+                "{Owner}/{Repo}: {AppDir} is not a buildable member of the workspace at '{Root}'; "
+                + "leaving the website on its current build pack.",
+                owner, repo, appDir, rootDir);
+            return null;
+        }
+
+        var rootPackageJsonPath = rootDir.Length == 0 ? "package.json" : $"{rootDir}/package.json";
+        var rootPackageJson = await _gitHubService.GetFileContentAsync(
+            githubToken, owner, repo, rootPackageJsonPath, sourceRef, cancellationToken);
+
+        var dockerfileContent = SsrFrontendDockerfile.BuildWorkspaceMember(
+            appPackageJson,
+            rootPackageJson,
+            appRelative,
+            packageManager,
+            lockfileName,
+            buildCommand,
+            startCommand,
+            outputDirectory,
+            buildTimeEnvKeys);
+
+        var nodeMajor = SsrFrontendDockerfile.ResolveNodeMajor(appPackageJson)
+                        ?? SsrFrontendDockerfile.ResolveNodeMajorOrDefault(rootPackageJson);
+
+        var result = await WriteUnlessUserOwnedAsync(
+            githubToken,
+            owner,
+            repo,
+            branch,
+            rootDir,
+            dockerfileContent,
+            SsrFrontendDockerfile.ContainerPort,
+            nodeMajor,
+            purpose: "for the website build",
+            cancellationToken,
+            builtRef: sourceRef,
+            dockerfileLocation: $"{appRelative}/Dockerfile");
+
+        return result.Outcome == DockerfileProvisionOutcome.UserOwned
+            ? result with { BaseDirectory = appDir, DockerfileLocation = "/Dockerfile" }
             : result with { HealthCheckPath = "/", HealthEndpoint = HealthEndpointStatus.Found };
     }
 
