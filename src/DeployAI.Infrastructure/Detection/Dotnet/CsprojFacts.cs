@@ -50,6 +50,8 @@ public sealed record DotnetProjectReference(string Include, string? Path);
 /// <param name="ProjectReferences">Every <c>ProjectReference</c>, in file order.</param>
 /// <param name="AssemblyName">The assembly it builds: <c>AssemblyName</c>, else the file name.</param>
 /// <param name="TargetFrameworks">From <c>TargetFramework</c> or <c>TargetFrameworks</c>.</param>
+/// <param name="SpaRoot">The <c>SpaRoot</c> property as written (<c>ClientApp\</c>), when set.</param>
+/// <param name="PackageReferences">Every <c>PackageReference</c> it names, in file order.</param>
 /// <remarks>
 /// The type comes from what the file declares, never from a folder or file name. D6 in
 /// <c>docs/research/deployat-current-detection.md</c>: a directory holding <c>App.Tests.csproj</c> and
@@ -63,7 +65,9 @@ public sealed record CsprojFacts(
     IReadOnlyList<string> TestPackages,
     IReadOnlyList<DotnetProjectReference> ProjectReferences,
     string AssemblyName,
-    IReadOnlyList<string> TargetFrameworks)
+    IReadOnlyList<string> TargetFrameworks,
+    string? SpaRoot = null,
+    IReadOnlyList<string>? PackageReferences = null)
 {
     private const string WebSdk = "Microsoft.NET.Sdk.Web";
     private const string WorkerSdk = "Microsoft.NET.Sdk.Worker";
@@ -142,7 +146,8 @@ public sealed record CsprojFacts(
         var sdks = Sdks(root).ToList();
         var sdk = TypedSdks.FirstOrDefault(t => sdks.Contains(t, StringComparer.OrdinalIgnoreCase)) ?? sdks.FirstOrDefault();
 
-        var testPackages = Items(root, "PackageReference")
+        var packages = Items(root, "PackageReference").Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var testPackages = packages
             .Where(TestFrameworkPackages.Contains)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
@@ -162,7 +167,8 @@ public sealed record CsprojFacts(
             .Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToList();
 
-        return new CsprojFacts(projectPath, sdk, Property(root, "OutputType"), isTest, testPackages, references, assemblyName, frameworks);
+        return new CsprojFacts(projectPath, sdk, Property(root, "OutputType"), isTest, testPackages, references, assemblyName, frameworks,
+            Property(root, "SpaRoot"), packages);
     }
 
     private bool SdkIs(string name) => string.Equals(Sdk, name, StringComparison.OrdinalIgnoreCase);

@@ -5,7 +5,9 @@ using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection.Dotnet;
 using DeployAI.Infrastructure.Detection.Explicit;
 using DeployAI.Infrastructure.Detection.Frameworks;
+using DeployAI.Infrastructure.Detection.Go;
 using DeployAI.Infrastructure.Detection.Python;
+using DeployAI.Infrastructure.Detection.Rust;
 
 namespace DeployAI.Infrastructure.Detection;
 
@@ -57,8 +59,12 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// 3: Python units are detected, uv workspaces mapped and a root Procfile's processes bound to the
     /// unit each one names (plan item 1.37); a version-2 result called every Python unit undetectable,
     /// so it is stale.
+    /// 4: Go and Rust units are detected, <c>go.work</c> and Cargo workspaces mapped, and an ASP.NET SPA
+    /// template's <c>ClientApp</c> is part of its web project rather than a website of its own (plan item
+    /// 1.40); a version-3 result called every Go and Rust unit undetectable and made fixture 10 two
+    /// targets, so it is stale.
     /// </remarks>
-    public int Version => 3;
+    public int Version => 4;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -66,7 +72,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// pipeline and whatever reports undetectable units cannot disagree on which they are.
     /// </summary>
     public static IReadOnlySet<Ecosystem> DetectableEcosystems { get; } =
-        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Static };
+        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Static };
 
     /// <inheritdoc />
     public DetectionResult Detect(RepositorySnapshot snapshot, IReadOnlyList<SpecOverride> overrides)
@@ -165,6 +171,8 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             Ecosystem.Node => DetectNode(run, unit, context),
             Ecosystem.DotNet => DetectDotnet(run, unit, context),
             Ecosystem.Python => DetectPython(run, unit, context),
+            Ecosystem.Go => DetectGo(run, unit, context),
+            Ecosystem.Rust => DetectRust(run, unit, context),
             Ecosystem.Static => DetectStatic(unit),
             _ => null,
         };
@@ -378,6 +386,77 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
                 detection.Port,
                 DetectedValue<string>.NotApplicable("DeployAt knows no health endpoint for this Python app")),
             detection.Framework.Confidence,
+            unit.ManifestPath);
+    }
+
+    /// <summary>
+    /// A Go module (plan item 1.40). Its other binaries that are jobs or workers are recorded as declared
+    /// processes, not deployed (fixture 19); a module with no program is a library, and says so.
+    /// </summary>
+    private static DeployableUnit? DetectGo(Run run, Unit unit, ResolvedBuildContext context)
+    {
+        var detection = GoUnitDetector.Detect(unit, context.WorkingDirectory.Value ?? unit.AppRoot, run.Snapshot);
+        if (detection.NotDeployedKind is { } kind && detection.NotDeployedReason is { } reason)
+            run.NotDeployed[unit.ManifestPath] = (kind, reason);
+        run.Processes.AddRange(detection.Processes);
+        if (detection.Question is { } question)
+            Ask(run, question.Field, question.UnitPath, question.Candidates, question.Reason);
+        if (detection.Role is not { } role)
+            return null;
+
+        return CompiledServer(unit, context, role, detection.Framework, detection.RuntimeVersion,
+            detection.BuildCommand, detection.StartCommand, detection.Port, detection.Confidence,
+            "go build downloads the module's dependencies itself", "Go");
+    }
+
+    /// <summary>
+    /// A Rust crate (plan item 1.40). A binary with no web framework is a CLI or job and is recorded with
+    /// why (fixture 13), never deployed as a server.
+    /// </summary>
+    private static DeployableUnit? DetectRust(Run run, Unit unit, ResolvedBuildContext context)
+    {
+        var detection = RustUnitDetector.Detect(unit, run.Snapshot);
+        if (detection.Unread is { } unread)
+            run.Reasons.Add(unread);
+        if (detection.NotDeployedKind is { } kind && detection.NotDeployedReason is { } reason)
+            run.NotDeployed[unit.ManifestPath] = (kind, reason);
+        if (detection.Question is { } question)
+            Ask(run, question.Field, question.UnitPath, question.Candidates, question.Reason);
+        if (detection.Role is not { } role)
+            return null;
+
+        return CompiledServer(unit, context, role, detection.Framework, detection.RuntimeVersion,
+            detection.BuildCommand, detection.StartCommand, detection.Port, detection.Confidence,
+            "cargo build fetches the crate's dependencies itself", "Rust");
+    }
+
+    /// <summary>A Go or Rust server: one compiled binary, built by Nixpacks unless a Dockerfile says otherwise.</summary>
+    private static DeployableUnit CompiledServer(
+        Unit unit, ResolvedBuildContext context, UnitRole role, DetectedValue<string> framework, DetectedValue<string> runtime,
+        DetectedValue<string> build, DetectedValue<string> start, DetectedValue<int> port, double confidence,
+        string noInstall, string language)
+    {
+        var builder = DetectedValue<Builder>.Defaulted(Builder.Nixpacks,
+            $"no Dockerfile; Nixpacks builds {language} apps today, and Phase 2's builder ladder decides whether Railpack does instead",
+            framework.Evidence?.ToArray() ?? []);
+        return new DeployableUnit(
+            unit.AppRoot,
+            role,
+            framework,
+            runtime,
+            new DetectedBuild(
+                builder,
+                context.BuildContext,
+                context.WorkingDirectory,
+                DetectedValue<string>.NotApplicable(noInstall),
+                build,
+                DetectedValue<string>.NotApplicable($"a {language} server is one binary; there is no output directory to serve"),
+                DockerfilePathFor(builder)),
+            new DetectedRun(
+                start,
+                port,
+                DetectedValue<string>.NotApplicable($"DeployAt knows no health endpoint for this {language} app")),
+            confidence,
             unit.ManifestPath);
     }
 

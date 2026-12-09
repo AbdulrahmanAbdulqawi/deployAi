@@ -934,4 +934,72 @@ public class WorkspaceMapTests
         Assert.True(python > mappers.IndexOf(typeof(DeployAI.Infrastructure.Detection.Dotnet.DotnetWorkspaceMapper)));
         Assert.True(python < mappers.IndexOf(typeof(ManifestFallback)));
     }
+
+    /// <summary>
+    /// Plan item 1.40. The SPA mapper must run before the Node mapper and the fallback, or
+    /// <c>ClientApp/package.json</c> is claimed as a Node unit of its own first (fixture 10); the Go and
+    /// Cargo mappers must run before the fallback, or each workspace member is a workspace of itself.
+    /// </summary>
+    [Fact]
+    public void DefaultMappers_RunInTheOrderThatDecidesWhoClaimsEachManifest()
+    {
+        Assert.Equal(
+            [
+                typeof(DeployAI.Infrastructure.Detection.Dotnet.DotnetSpaClientMapper),
+                typeof(NodeWorkspaceMapper),
+                typeof(DeployAI.Infrastructure.Detection.Dotnet.DotnetWorkspaceMapper),
+                typeof(DeployAI.Infrastructure.Detection.Python.PythonWorkspaceMapper),
+                typeof(DeployAI.Infrastructure.Detection.Go.GoWorkspaceMapper),
+                typeof(DeployAI.Infrastructure.Detection.Rust.CargoWorkspaceMapper),
+                typeof(ManifestFallback),
+            ],
+            WorkspaceMap.DefaultMappers.Select(m => m.GetType()));
+    }
+
+    [Fact]
+    public void AGoWorkMember_IsClaimedByTheGoMapper_NotMadeAWorkspaceOfItsOwnByTheFallback()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("go.work", "go 1.22\n\nuse ./api\n")
+            .File("api/go.mod", "module github.com/acme/api\n\ngo 1.22\n")
+            .Path("api/main.go")
+            .Build();
+
+        var result = WorkspaceMap.Build(snapshot);
+
+        var api = Assert.Single(result.Units);
+        Assert.Equal("api", api.AppRoot);
+        Assert.Equal(RepositoryPath.Root, api.WorkspaceRootPath);
+        Assert.Equal([RepositoryPath.Root], result.Workspaces.Select(w => w.Path));
+    }
+
+    [Fact]
+    public void ACargoWorkspaceMember_IsClaimedByTheCargoMapper_NotMadeAWorkspaceOfItsOwnByTheFallback()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("Cargo.toml", "[workspace]\nmembers = [\"api\"]\n")
+            .File("api/Cargo.toml", "[package]\nname = \"api\"\nversion = \"0.1.0\"\n")
+            .Build();
+
+        var result = WorkspaceMap.Build(snapshot);
+
+        Assert.Equal(["", "api"], result.Units.Select(u => u.AppRoot));
+        Assert.All(result.Units, u => Assert.Equal(RepositoryPath.Root, u.WorkspaceRootPath));
+        Assert.Equal([RepositoryPath.Root], result.Workspaces.Select(w => w.Path));
+    }
+
+    [Fact]
+    public void ASpaProxyClientApp_IsClaimedBeforeTheNodeMapperAndTheFallback_AsOneUnit()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("Web/Web.csproj", DotnetSpaClientMapperTests.SpaProxyCsproj())
+            .File("Web/ClientApp/package.json", """{"name":"client","dependencies":{"@angular/core":"^17"}}""")
+            .Build();
+
+        var result = WorkspaceMap.Build(snapshot);
+
+        var client = Assert.Single(result.Units, u => u.AppRoot == "Web/ClientApp");
+        Assert.Equal(UnitKind.Library, client.Kind);
+        Assert.DoesNotContain(result.Workspaces, w => w.Path == "Web/ClientApp");
+    }
 }

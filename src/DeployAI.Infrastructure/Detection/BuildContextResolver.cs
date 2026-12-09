@@ -34,6 +34,10 @@ public sealed record ResolvedBuildContext(DetectedValue<string> BuildContext, De
 /// package is the lowest directory holding it and what it depends on (fixture 23: <c>client</c> and
 /// <c>server</c> each their own).
 /// </para>
+/// <para>
+/// Python, Go and Rust: a member of a declared workspace (uv, <c>go.work</c>, Cargo) builds from the
+/// workspace root; anything else from its own directory, as a default.
+/// </para>
 /// </remarks>
 public static class BuildContextResolver
 {
@@ -73,6 +77,15 @@ public static class BuildContextResolver
                 return new ResolvedBuildContext(
                     DetectedValue<string>.Detected(workspace.Path, 0.9, evidence),
                     DetectedValue<string>.Detected(unit.AppRoot, 0.9, evidence));
+            case Ecosystem.Go or Ecosystem.Rust when MemberWorkspaceOf(unit, map) is { } workspace:
+                // A go.work module or Cargo workspace member builds from the workspace root (plan item 1.40):
+                // go.work and Cargo.lock are there, and so are the sibling modules and crates it resolves
+                // imports to. Built from its own folder, neither exists and the build fails.
+                var memberEvidence = new Evidence(workspace.ManifestPath ?? workspace.Path,
+                    $"'{unit.AppRoot}' is a member of the {(unit.Ecosystem == Ecosystem.Go ? "go.work" : "Cargo")} workspace at {Label(workspace.Path)}, which builds its members together",
+                    Detector, EvidenceTiers.ExplicitConfig);
+                var root = DetectedValue<string>.Detected(workspace.Path, 0.9, memberEvidence);
+                return new ResolvedBuildContext(root, root);
             default:
                 var reason = $"DeployAI does not derive a build context for {unit.Ecosystem} units yet, so the app's own directory is used.";
                 return new ResolvedBuildContext(
@@ -174,9 +187,12 @@ public static class BuildContextResolver
     // ---- Node ------------------------------------------------------------------------------------
 
     /// <summary>The uv workspace <paramref name="unit"/> is a member of (not its root), or null.</summary>
-    private static WorkspaceRoot? PythonWorkspaceOf(Unit unit, WorkspaceMapResult map) =>
+    private static WorkspaceRoot? PythonWorkspaceOf(Unit unit, WorkspaceMapResult map) => MemberWorkspaceOf(unit, map);
+
+    /// <summary>The declared workspace of <paramref name="unit"/>'s ecosystem it is a member of (not its root), or null.</summary>
+    private static WorkspaceRoot? MemberWorkspaceOf(Unit unit, WorkspaceMapResult map) =>
         unit.WorkspaceRootPath is { } path && path != unit.AppRoot
-            ? map.Workspaces.FirstOrDefault(w => w.Ecosystem == Ecosystem.Python && w.Path == path && w.MemberGlobs.Count > 0)
+            ? map.Workspaces.FirstOrDefault(w => w.Ecosystem == unit.Ecosystem && w.Path == path && w.MemberGlobs.Count > 0)
             : null;
 
     private static ResolvedBuildContext ResolveNode(Unit unit, WorkspaceMapResult map)

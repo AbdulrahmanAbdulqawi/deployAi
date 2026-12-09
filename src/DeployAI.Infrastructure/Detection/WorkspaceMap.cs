@@ -1,7 +1,9 @@
 using System.Text.Json;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection.Dotnet;
+using DeployAI.Infrastructure.Detection.Go;
 using DeployAI.Infrastructure.Detection.Python;
+using DeployAI.Infrastructure.Detection.Rust;
 
 namespace DeployAI.Infrastructure.Detection;
 
@@ -59,13 +61,20 @@ public static class WorkspaceMap
     /// <see cref="ManifestFallback"/> is last and turns whatever is left into single-unit workspaces.
     /// The .NET mapper claims every project file, so the fallback's own .NET branch only sees project
     /// files when it runs without it. The uv mapper claims a uv workspace's root and members, so the
-    /// fallback never makes each member a workspace of its own directory (plan item 1.37).
+    /// fallback never makes each member a workspace of its own directory (plan item 1.37); the Go and
+    /// Cargo mappers do the same for <c>go.work</c> modules and Cargo workspace members (plan item 1.40).
+    /// The ASP.NET SPA mapper runs first of all: a <c>ClientApp/package.json</c> MSBuild builds inside a
+    /// web project must be claimed before the Node mapper or the fallback makes it a website of its own
+    /// (fixture 10, which was two targets).
     /// </summary>
     internal static IReadOnlyList<IWorkspaceMapper> DefaultMappers { get; } =
     [
+        new DotnetSpaClientMapper(),
         new NodeWorkspaceMapper(),
         new DotnetWorkspaceMapper(),
         new PythonWorkspaceMapper(),
+        new GoWorkspaceMapper(),
+        new CargoWorkspaceMapper(),
         new ManifestFallback(),
     ];
 
@@ -196,6 +205,36 @@ internal static class SnapshotManifests
         };
         var detail = string.IsNullOrWhiteSpace(recorded?.Detail) ? "" : $" ({recorded!.Detail})";
         return $"Could not read '{path}': {why}{detail}. The unit there is kept, but nothing in that file was used.";
+    }
+
+    /// <summary>
+    /// A local path a manifest writes relative to its own directory (<c>../shared</c>, <c>./api</c>,
+    /// <c>.</c>) as a repository directory: the root is <see cref="RepositoryPath.Root"/>, and null means it
+    /// is not local (absolute, a URL, a module path) or leaves the repository.
+    /// </summary>
+    public static string? ResolveLocalDirectory(string baseDirectory, string relative)
+    {
+        var path = relative.Trim().Trim('"');
+        if (path.Length == 0 || path[0] is '/' or '\\' || path.Contains(':'))
+            return null;
+        var segments = new List<string>(
+            (RepositoryPath.Normalize(baseDirectory) ?? "").Split('/', StringSplitOptions.RemoveEmptyEntries));
+        foreach (var segment in path.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (segment == ".")
+                continue;
+            if (segment == "..")
+            {
+                if (segments.Count == 0)
+                    return null;
+                segments.RemoveAt(segments.Count - 1);
+                continue;
+            }
+
+            segments.Add(segment);
+        }
+
+        return string.Join('/', segments);
     }
 
     /// <summary>

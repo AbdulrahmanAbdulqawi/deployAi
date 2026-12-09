@@ -547,21 +547,21 @@ public class DetectionPipelineTests
     [Fact]
     public void AnEcosystemDeployAtCannotDetectYet_SaysSo_InsteadOfFindingNothing()
     {
-        // Python was this test's ecosystem until plan item 1.37 detected it; Go is still undetectable.
+        // Python (1.37), then Go (1.40), were this test's ecosystem until detected; PHP is still undetectable.
         var result = Detect(SnapshotFixture.Repo("o/r")
-            .File("go.mod", "module github.com/acme/api\n\ngo 1.22\n")
+            .File("composer.json", """{"name":"acme/api","require":{"laravel/framework":"^11.0"}}""")
             .Build());
 
         Assert.Empty(result.Deployables);
         Assert.True(result.IsInconclusive);
-        Assert.Contains("found a Go app at the repository root; DeployAt cannot detect Go yet", result.InconclusiveReasons);
+        Assert.Contains("found a PHP app at the repository root; DeployAt cannot detect PHP yet", result.InconclusiveReasons);
     }
 
     [Fact]
-    public void DetectableEcosystems_IncludePython_AndNotGo()
+    public void DetectableEcosystems_IncludeGoAndRust_AndNotPhp()
     {
         Assert.Equal(
-            new[] { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Static }.Order(),
+            new[] { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Static }.Order(),
             DetectionPipeline.DetectableEcosystems.Order());
     }
 
@@ -1290,7 +1290,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(3, result.PipelineVersion);
+        Assert.Equal(4, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1385,7 +1385,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(3, pipeline.Version);
+        Assert.Equal(4, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 

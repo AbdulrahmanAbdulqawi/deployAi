@@ -180,9 +180,9 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
     }
 
     /// <summary>
-    /// A Vite site beside a Go API (a Flask API until plan item 1.37 taught detection Python). Detection
-    /// cannot read Go yet, so its plan would be the website alone; the classifier, which ranks Python and
-    /// Go servers, plans both. Until detection reads the
+    /// A Vite site beside a PHP API (Flask until plan item 1.37 taught detection Python, Go until 1.40). Detection
+    /// cannot read PHP yet, so its plan would be the website alone; the classifier, which ranks other
+    /// servers, plans both. Until detection reads the
     /// server, the classifier answers, and says why.
     /// </summary>
     [Fact]
@@ -199,7 +199,7 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         var detection = root.GetProperty("detection");
         Assert.Equal("legacy", detection.GetProperty("source").GetString());
         var reason = detection.GetProperty("fallbackReason").GetString();
-        Assert.Contains("Go", reason);
+        Assert.Contains("PHP", reason);
         Assert.Contains("api", reason);
     }
 
@@ -308,8 +308,8 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
                     var pyapi = SnapshotFixture.Repo($"{owner}/{repo}")
                         .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"devDependencies":{"vite":"^5"}}""")
                         .Path("web/package-lock.json")
-                        .File("api/go.mod", "module github.com/acme/api\n\ngo 1.22\n")
-                        .Path("api/main.go")
+                        .File("api/composer.json", """{"name":"acme/api","require":{"laravel/framework":"^11.0"}}""")
+                        .Path("api/artisan")
                         .Build();
                     var pyapiResult = Pipeline.Detect(pyapi, []);
                     return Task.FromResult(new ProjectDetection(pyapi, pyapiResult, null, pyapiResult));

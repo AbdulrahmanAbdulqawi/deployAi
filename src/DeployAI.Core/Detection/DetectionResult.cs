@@ -64,7 +64,11 @@ public sealed record DetectionResult(
 /// <param name="Name">The process's name in its file (<c>worker</c>, a Render service name).</param>
 /// <param name="Role">What it is: <see cref="UnitRole.Worker"/> or <see cref="UnitRole.Job"/>.</param>
 /// <param name="Command">The command it runs.</param>
-/// <param name="Evidence">The declaration it was read from, at the explicit-config tier.</param>
+/// <param name="Evidence">
+/// What it was read from: a declaration (a Procfile line, a Render service) at the explicit-config tier,
+/// or, for a Go binary whose role is inferred from its name (<c>cmd/migrate</c>), its <c>main.go</c> at
+/// the config-file-only tier.
+/// </param>
 public sealed record DeclaredProcess(
     string UnitPath,
     string Name,
