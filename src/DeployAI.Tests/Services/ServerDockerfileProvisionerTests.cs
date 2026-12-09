@@ -1001,6 +1001,122 @@ public class ServerDockerfileProvisionerTests
         .File("shared/Lib/Lib.csproj", Lib())
         .Build();
 
+    // Plan item 2.21: the Node major in a .NET SPA's build stage comes from the SPA's own
+    // package.json engines.node, else its .nvmrc or .node-version, read from the snapshot detection
+    // read -- never from GitHub. Fixture 10 shape: the SPA proxy template with ClientApp/.
+
+    private static SnapshotFixture SpaApp(string csproj) => SnapshotFixture.Repo($"{Owner}/{Repo}")
+        .At(PinnedSha)
+        .File("src/Shop.Web/Shop.Web.csproj", csproj)
+        .Path("src/Shop.Web/Program.cs");
+
+    private static string AngularPackage(string? engines) =>
+        "{ \"name\": \"shop-client\", \"scripts\": { \"build\": \"ng build\" }, "
+        + (engines is null ? "" : $"\"engines\": {{ \"node\": \"{engines}\" }}, ")
+        + "\"dependencies\": { \"@angular/core\": \"17.0.0\" } }";
+
+    private static async Task<(ServerDockerfileResult? Result, string? Written)> EnsureSpaAsync(SnapshotFixture fixture)
+    {
+        var github = new Mock<IGitHubService>();
+        var written = CaptureUpsert(github, out _);
+        var (unit, snapshot) = Detected(fixture.Build(), "src/Shop.Web");
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), Owner, Repo, It.Is<string>(p => p.Contains("ClientApp")), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        return (result, written.Value);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_SpaWhosePackageJsonAsksForNode20_BuildsItUnderNode20()
+    {
+        var (result, written) = await EnsureSpaAsync(SpaApp(DotnetSpaClientMapperTests.SpaProxyCsproj())
+            .File("src/Shop.Web/ClientApp/package.json", AngularPackage(">=20")));
+
+        Assert.NotNull(result);
+        Assert.Contains("COPY --from=node:20-bookworm-slim /usr/local/bin/node", written);
+        Assert.DoesNotContain("node:22", written, StringComparison.Ordinal);
+        Assert.Contains("The SPA build uses Node 20, from src/Shop.Web/ClientApp/package.json.", result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_SpaWithAnNvmrc_UsesItsMajor()
+    {
+        var (result, written) = await EnsureSpaAsync(SpaApp(DotnetSpaClientMapperTests.SpaProxyCsproj())
+            .File("src/Shop.Web/ClientApp/package.json", AngularPackage(null))
+            .File("src/Shop.Web/ClientApp/.nvmrc", "v18.19.0\n"));
+
+        Assert.NotNull(result);
+        Assert.Contains("COPY --from=node:18-bookworm-slim /usr/local/bin/node", written);
+        Assert.Contains("The SPA build uses Node 18, from src/Shop.Web/ClientApp/.nvmrc.", result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_SpaAskingForANodeWithNoImage_KeepsNode22AndSaysWhy()
+    {
+        var (result, written) = await EnsureSpaAsync(SpaApp(DotnetSpaClientMapperTests.SpaProxyCsproj())
+            .File("src/Shop.Web/ClientApp/package.json", AngularPackage("16.x")));
+
+        Assert.NotNull(result);
+        Assert.Contains("COPY --from=node:22-bookworm-slim /usr/local/bin/node", written);
+        Assert.Contains(
+            "The SPA build uses Node 22: src/Shop.Web/ClientApp/package.json asks for Node 16, which has no bookworm-slim image.",
+            result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_SpaDeclaringNothing_KeepsNode22AndSaysSo()
+    {
+        var (result, written) = await EnsureSpaAsync(SpaApp(DotnetSpaClientMapperTests.SpaProxyCsproj())
+            .File("src/Shop.Web/ClientApp/package.json", AngularPackage(null)));
+
+        Assert.NotNull(result);
+        Assert.Contains("COPY --from=node:22-bookworm-slim /usr/local/bin/node", written);
+        Assert.Contains("The SPA build uses Node 22: src/Shop.Web/ClientApp/package.json declares no engines.node.", result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_SpaWithAnLtsAliasNvmrc_KeepsNode22AndNamesTheAlias()
+    {
+        // lts/* resolves to a release only when nvm runs; it names no major DeployAt can pin.
+        var (result, written) = await EnsureSpaAsync(SpaApp(DotnetSpaClientMapperTests.SpaProxyCsproj())
+            .File("src/Shop.Web/ClientApp/package.json", AngularPackage(null))
+            .File("src/Shop.Web/ClientApp/.nvmrc", "lts/*\n"));
+
+        Assert.NotNull(result);
+        Assert.Contains("COPY --from=node:22-bookworm-slim /usr/local/bin/node", written);
+        Assert.Contains(
+            "The SPA build uses Node 22: src/Shop.Web/ClientApp/package.json declares no engines.node. "
+            + "src/Shop.Web/ClientApp/.nvmrc names 'lts/*', which is not a Node version number.",
+            result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_SpaPackageJsonListedButNotRead_SaysItCouldNotLook()
+    {
+        // "Could not look" is not "declares nothing": the line must not tell the user their file is empty.
+        var (result, written) = await EnsureSpaAsync(SpaApp(DotnetSpaClientMapperTests.SpaProxyCsproj())
+            .Path("src/Shop.Web/ClientApp/package.json")
+            .File("src/Shop.Web/ClientApp/.nvmrc", "20\n"));
+
+        Assert.NotNull(result);
+        Assert.Contains("COPY --from=node:22-bookworm-slim /usr/local/bin/node", written);
+        Assert.Contains("The SPA build uses Node 22: src/Shop.Web/ClientApp/package.json could not be read (FileNotRead).", result.Notice);
+        Assert.DoesNotContain("declares no", result.Notice, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_CsprojWithoutASpa_HasNoNodeStageAndNoLine()
+    {
+        var (result, written) = await EnsureSpaAsync(SpaApp(WebCsproj)
+            .File("src/Shop.Web/ClientApp/package.json", AngularPackage(">=20")));
+
+        Assert.NotNull(result);
+        Assert.DoesNotContain("node:", written, StringComparison.Ordinal);
+        Assert.DoesNotContain("SPA build", result.Notice ?? string.Empty, StringComparison.Ordinal);
+    }
+
     private static (DeployableUnit Unit, RepositorySnapshot Snapshot) Detected(RepositorySnapshot snapshot, string appRoot)
     {
         var result = new DetectionPipeline().Detect(snapshot, []);

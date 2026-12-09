@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
@@ -328,7 +329,10 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         }
 
         var fileName = manifestPath[(manifestPath.LastIndexOf('/') + 1)..];
-        var dockerfileContent = DotnetServerDockerfile.Build(buildRoot, projectDir, csproj.Text, fileName);
+        var (spaNodeMajor, spaNodeLine) = DotnetServerDockerfile.BuildsSpaDuringPublish(csproj.Text)
+            ? ResolveSpaNodeMajor(snapshot, buildRoot, DotnetServerDockerfile.SpaDirectory(projectDir, csproj.Text))
+            : (null, null);
+        var dockerfileContent = DotnetServerDockerfile.Build(buildRoot, projectDir, csproj.Text, fileName, spaNodeMajor);
 
         var result = await WriteUnlessUserOwnedAsync(
             githubToken,
@@ -365,6 +369,16 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             };
         }
 
+        if (spaNodeLine is not null)
+        {
+            // The notice is what reaches the deploy log on every deploy (LogDockerfileNoticeAsync), so
+            // the Node a SPA is built with is said where the user reads, not only in the server log.
+            result = result with
+            {
+                Notice = string.IsNullOrWhiteSpace(result.Notice) ? spaNodeLine : $"{result.Notice} {spaNodeLine}"
+            };
+        }
+
         var (status, detail) = await FindGeneratedHealthEndpointAsync(
             githubToken, owner, repo, result.CommitSha ?? snapshot.CommitSha, projectDir, cancellationToken);
 
@@ -374,6 +388,76 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             HealthEndpoint = status,
             HealthEndpointDetail = detail
         };
+    }
+
+    /// <summary>
+    /// The Node major a .NET SPA's build stage uses (plan item 2.21), and the deploy-log line saying
+    /// where it came from: <c>engines.node</c> in the SPA's <c>package.json</c>, else its
+    /// <c>.nvmrc</c> or <c>.node-version</c>, else <see cref="DotnetServerDockerfile.SpaBuildNodeMajor"/>.
+    /// Read from the snapshot detection read at the pinned commit, never from GitHub. A null major
+    /// means the generator's default; a null line means nothing to say (a SpaRoot outside the build
+    /// context, which the image cannot build from anyway, keeps today's behaviour).
+    /// </summary>
+    /// <remarks>
+    /// Fixture 10 shape: an Angular ClientApp that only builds under Node 20 failed inside a Node 22
+    /// stage, though its package.json said so. A file the snapshot listed but could not read stops the
+    /// walk with a could-not-read line: reading the next file instead would build under a Node the
+    /// unread one may contradict, and telling the user it "declares nothing" would be a false negative.
+    /// </remarks>
+    internal static (int? Major, string? Line) ResolveSpaNodeMajor(
+        RepositorySnapshot snapshot, string buildRoot, string? spaDir)
+    {
+        if (spaDir is null || !RepositoryPath.IsUnder(spaDir, buildRoot))
+        {
+            return (null, null);
+        }
+
+        var fallback = DotnetServerDockerfile.SpaBuildNodeMajor;
+        var packageJson = RepositoryPath.Combine(spaDir, "package.json")!;
+        string? unparsed = null;
+        foreach (var file in new[] { packageJson, RepositoryPath.Combine(spaDir, ".nvmrc")!, RepositoryPath.Combine(spaDir, ".node-version")! })
+        {
+            var state = snapshot.Lookup(file);
+            if (state == PathState.Absent)
+            {
+                continue;
+            }
+
+            if (!snapshot.TryReadText(file, out var text))
+            {
+                return (null, $"The SPA build uses Node {fallback}: {file} could not be read ({state}).");
+            }
+
+            var major = file == packageJson ? SsrFrontendDockerfile.ResolveNodeMajor(text) : ParseNodeVersionFile(text);
+            if (major is null)
+            {
+                if (file != packageJson && !string.IsNullOrWhiteSpace(text))
+                {
+                    var named = text.Trim().Split('\n', 2)[0].Trim();
+                    unparsed ??= $" {file} names '{(named.Length > 40 ? named[..40] + "..." : named)}', which is not a Node version number.";
+                }
+
+                continue;
+            }
+
+            return major is >= DotnetServerDockerfile.MinSpaNodeMajor and <= DotnetServerDockerfile.MaxSpaNodeMajor
+                ? (major, $"The SPA build uses Node {major}, from {file}.")
+                : (null, $"The SPA build uses Node {fallback}: {file} asks for Node {major}, which has no bookworm-slim image.");
+        }
+
+        return (null, $"The SPA build uses Node {fallback}: {packageJson} declares no engines.node.{unparsed}");
+    }
+
+    /// <summary>
+    /// The major in an <c>.nvmrc</c> or <c>.node-version</c>: its first line, a leading <c>v</c>
+    /// allowed (<c>v18.19.0</c>, <c>20</c>). Names such as <c>lts/*</c> or <c>node</c> resolve to a
+    /// release only at install time, so they give no major.
+    /// </summary>
+    private static int? ParseNodeVersionFile(string text)
+    {
+        var line = text.Split('\n', 2)[0].Trim();
+        var match = Regex.Match(line, @"^v?(\d+)(\.\d+){0,2}$", RegexOptions.IgnoreCase);
+        return match.Success && int.TryParse(match.Groups[1].Value, out var major) ? major : null;
     }
 
     /// <summary>

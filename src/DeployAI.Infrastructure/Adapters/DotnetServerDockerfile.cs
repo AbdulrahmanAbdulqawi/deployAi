@@ -1,5 +1,7 @@
 using System.Text.RegularExpressions;
 using DeployAI.Core.Deployments.Generation;
+using DeployAI.Core.Detection;
+using DeployAI.Infrastructure.Detection.Dotnet;
 
 namespace DeployAI.Infrastructure.Adapters;
 
@@ -23,11 +25,23 @@ public static class DotnetServerDockerfile
     public const string MigrationBundleName = "deployai-migrate";
 
     /// <summary>
-    /// The Node major put into the build stage when the csproj builds a SPA during publish. Fixed
-    /// because the csproj declares no engine; reading the SPA's own <c>package.json</c> engines field
-    /// is open (plan item 2.14).
+    /// The Node major put into the build stage when the csproj builds a SPA during publish and the
+    /// SPA declares none DeployAt can use. Since plan item 2.21 the provisioner reads the SPA's own
+    /// <c>package.json</c> engines field, else its <c>.nvmrc</c> or <c>.node-version</c>, and passes
+    /// that major to <see cref="Build"/>.
     /// </summary>
     public const int SpaBuildNodeMajor = 22;
+
+    /// <summary>
+    /// The lowest Node major whose <c>node:{major}-bookworm-slim</c> image is known to exist. A
+    /// declared major outside <see cref="MinSpaNodeMajor"/>..<see cref="MaxSpaNodeMajor"/> would name
+    /// an image the build cannot pull, so it gets <see cref="SpaBuildNodeMajor"/> instead of a deploy
+    /// that fails at <c>COPY --from</c>.
+    /// </summary>
+    public const int MinSpaNodeMajor = 18;
+
+    /// <summary>The highest Node major with a known bookworm-slim image; see <see cref="MinSpaNodeMajor"/>.</summary>
+    public const int MaxSpaNodeMajor = 25;
 
     /// <summary>
     /// <paramref name="buildRootDirectory"/> is the Docker build context (Coolify base directory).
@@ -38,7 +52,8 @@ public static class DotnetServerDockerfile
         string buildRootDirectory,
         string serviceDirectory,
         string? csprojContent,
-        string csprojFileName)
+        string csprojFileName,
+        int? spaNodeMajor = null)
     {
         var major = ResolveTargetFrameworkMajor(csprojContent) ?? 8;
         var assemblyName = Path.GetFileNameWithoutExtension(csprojFileName);
@@ -46,7 +61,9 @@ public static class DotnetServerDockerfile
         var csprojPath = string.IsNullOrEmpty(relativeProjectDir)
             ? csprojFileName
             : $"{relativeProjectDir}/{csprojFileName}";
-        var nodeStep = BuildsSpaDuringPublish(csprojContent) ? SpaBuildNodeStep() : string.Empty;
+        var nodeStep = BuildsSpaDuringPublish(csprojContent)
+            ? SpaBuildNodeStep(spaNodeMajor ?? SpaBuildNodeMajor)
+            : string.Empty;
 
         // The marker is the first line so the provisioner can tell this file from one the user wrote
         // and never rewrite theirs. The lines after it must not repeat the pre-marker header
@@ -113,6 +130,30 @@ public static class DotnetServerDockerfile
     /// template's PublishRunWebpack target), references the SPA proxy, or has an <c>Exec</c> that
     /// runs npm.
     /// </summary>
+    /// <summary>
+    /// The repository path of the SPA a csproj builds during publish, by the rule
+    /// <c>DotnetSpaClientMapper</c> uses: its <c>SpaRoot</c> (<c>ClientApp\</c>, <c>..\client\</c>)
+    /// relative to <paramref name="projectDir"/>; else the template's <c>ClientApp</c> when the csproj
+    /// references the SPA proxy or runs npm in an <c>Exec</c>; else null. Also null when the
+    /// <c>SpaRoot</c> cannot be named as one repository path (it leaves the repository, or uses a
+    /// property whose value is not in the file): a guess there would read some other folder's Node.
+    /// </summary>
+    public static string? SpaDirectory(string projectDir, string? csprojContent)
+    {
+        if (string.IsNullOrWhiteSpace(csprojContent))
+        {
+            return null;
+        }
+
+        var spaRoot = Regex.Match(csprojContent, @"<SpaRoot>\s*([^<]*?)\s*</SpaRoot>", RegexOptions.IgnoreCase);
+        if (spaRoot.Success && spaRoot.Groups[1].Value.Length > 0)
+        {
+            return MsBuildPath.Resolve(projectDir, spaRoot.Groups[1].Value);
+        }
+
+        return BuildsSpaDuringPublish(csprojContent) ? RepositoryPath.Combine(projectDir, "ClientApp") : null;
+    }
+
     public static bool BuildsSpaDuringPublish(string? csprojContent)
     {
         if (string.IsNullOrWhiteSpace(csprojContent))
@@ -133,9 +174,9 @@ public static class DotnetServerDockerfile
     // through apt so the version is the one named here, not whatever the SDK's distribution ships.
     // Only a csproj that builds a SPA gets these lines: any other app's file must stay byte-identical,
     // or every existing .NET app would get a regenerated-Dockerfile commit for nothing.
-    private static string SpaBuildNodeStep()
+    private static string SpaBuildNodeStep(int nodeMajor)
     {
-        var image = $"node:{SpaBuildNodeMajor}-bookworm-slim";
+        var image = $"node:{nodeMajor}-bookworm-slim";
         return
             "# fixture 10: dotnet publish runs the ClientApp build through npm, and the SDK image has no Node.\n" +
             $"COPY --from={image} /usr/local/bin/node /usr/local/bin/node\n" +

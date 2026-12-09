@@ -341,4 +341,63 @@ public class DotnetServerDockerfileTests
         Assert.Equal(DockerfileOwnership.DeployAt, GeneratedDockerfile.Classify(dockerfile));
         Assert.Equal(dockerfile, BuildFor(csproj).Replace("\r\n", "\n"));
     }
+
+    // Plan item 2.21: the Node major comes from the SPA's own package.json or .nvmrc, read by the
+    // provisioner; the generator only puts the number it is handed into the image tag.
+
+    [Fact]
+    public void Build_WithASpaNodeMajor_UsesThatMajorsImage()
+    {
+        var dockerfile = DotnetServerDockerfile.Build(
+            "src", "src/My.Api", DotnetSpaClientMapperTests.SpaProxyCsproj(), "My.Api.csproj", spaNodeMajor: 20);
+
+        Assert.Contains("COPY --from=node:20-bookworm-slim /usr/local/bin/node /usr/local/bin/node", dockerfile);
+        Assert.Contains("COPY --from=node:20-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules", dockerfile);
+        Assert.DoesNotContain("node:22", dockerfile, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Build_WithNoSpaNodeMajor_IsByteIdenticalToTheOutputBeforeIt()
+    {
+        // Every SPA app that declares nothing keeps the file it already has: no regenerated commit.
+        var csproj = DotnetSpaClientMapperTests.SpaProxyCsproj();
+        var before = PinnedPlainWebDockerfile().Replace("\r\n", "\n").Replace(
+            "COPY . .\nRUN dotnet publish",
+            "COPY . .\n# fixture 10: dotnet publish runs the ClientApp build through npm, and the SDK image has no Node.\n"
+            + string.Join("\n", NodeLines) + "\nRUN dotnet publish");
+
+        Assert.Equal(before, BuildFor(csproj).Replace("\r\n", "\n"));
+        Assert.Equal(before, DotnetServerDockerfile.Build("src", "src/My.Api", csproj, "My.Api.csproj", spaNodeMajor: null).Replace("\r\n", "\n"));
+        // A plain csproj ignores a major it is handed: it has no Node stage to put it in.
+        Assert.Equal(
+            PinnedPlainWebDockerfile().Replace("\r\n", "\n"),
+            DotnetServerDockerfile.Build("src", "src/My.Api", PlainWebCsproj, "My.Api.csproj", spaNodeMajor: 20).Replace("\r\n", "\n"));
+    }
+
+    [Theory]
+    [InlineData("src/Shop.Web", @"ClientApp\", "src/Shop.Web/ClientApp")]
+    [InlineData("src/Shop.Web", @"..\client\", "src/client")]
+    [InlineData("Shop.Web", @"..\client\", "client")]
+    [InlineData("src/Shop.Web", null, "src/Shop.Web/ClientApp")]
+    [InlineData("", "ClientApp/", "ClientApp")]
+    public void SpaDirectory_FollowsSpaRoot_ElseTheTemplatesClientApp(string projectDir, string? spaRoot, string expected)
+    {
+        Assert.Equal(expected, DotnetServerDockerfile.SpaDirectory(projectDir, DotnetSpaClientMapperTests.SpaProxyCsproj(spaRoot)));
+    }
+
+    [Fact]
+    public void SpaDirectory_ExecNpmWithNoSpaRoot_IsClientApp()
+    {
+        var exec = (string)SpaCsprojs().Single(row => (string)row[0] == "exec-npm")[1];
+        Assert.Equal("api/ClientApp", DotnetServerDockerfile.SpaDirectory("api", exec));
+    }
+
+    [Fact]
+    public void SpaDirectory_NoSpa_IsNull()
+    {
+        Assert.Null(DotnetServerDockerfile.SpaDirectory("src/My.Api", PlainWebCsproj));
+        Assert.Null(DotnetServerDockerfile.SpaDirectory("src/My.Api", null));
+        // A SpaRoot that leaves the repository names no repository path.
+        Assert.Null(DotnetServerDockerfile.SpaDirectory("api", DotnetSpaClientMapperTests.SpaProxyCsproj(@"..\..\client\")));
+    }
 }
