@@ -1,5 +1,6 @@
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
 
 namespace DeployAI.Tests.Services;
@@ -28,7 +29,8 @@ public class CoolifyUnitBuildTests
         DetectedValue<string>? install = null,
         DetectedValue<string>? build = null,
         DetectedValue<string>? start = null,
-        DetectedValue<int>? port = null) =>
+        DetectedValue<int>? port = null,
+        DetectedValue<string>? release = null) =>
         new(
             appRoot,
             UnitRole.Server,
@@ -45,7 +47,8 @@ public class CoolifyUnitBuildTests
             new DetectedRun(
                 start ?? DetectedValue<string>.NotApplicable("not in this test"),
                 port ?? DetectedValue<int>.NotApplicable("not in this test"),
-                DetectedValue<string>.Defaulted("/", "site root")),
+                DetectedValue<string>.Defaulted("/", "site root"),
+                release),
             0.9,
             RepositoryPath.Combine(appRoot, "package.json"));
 
@@ -254,5 +257,221 @@ public class CoolifyUnitBuildTests
 
         Assert.Null(CoolifyUnitBuild.From(unit, Config(), out var why));
         Assert.NotNull(why);
+    }
+
+    // Plan item 2.5 (DD-10). Coolify's pre_deployment_command runs in the OLD container, so a
+    // migration declared by the repository (a Procfile's release:) either never ran or ran against
+    // code that was not the code being deployed. For a Nixpacks build the start command is the only
+    // hook DeployAt controls, so the release step becomes part of the new container's start.
+
+    private static readonly Evidence ProcfileRelease = new("Procfile", "Procfile release:", "test", EvidenceTiers.ExplicitConfig);
+
+    private static DetectedValue<string> DetectedRelease(string command) =>
+        DetectedValue<string>.Detected(command, 0.95, ProcfileRelease);
+
+    [Fact]
+    public void ANixpacksUnitWithADetectedReleaseCommandStartsWithItsMigrationFirst()
+    {
+        var unit = Unit(
+            Builder.Nixpacks,
+            start: Detected("node dist/index.js"),
+            release: DetectedRelease("npx prisma migrate deploy"));
+
+        var build = CoolifyUnitBuild.From(unit, Config(), out _);
+
+        Assert.StartsWith("sh -c 'npx prisma migrate deploy ||", build!.StartCommand);
+        Assert.Equal(
+            ReleaseCommandWrapper.Wrap("npx prisma migrate deploy", "node dist/index.js"),
+            build.StartCommand);
+        Assert.Contains("Before the new version starts it runs npx prisma migrate deploy", build.LogLine);
+        Assert.Contains("Procfile release:", build.LogLine);
+        Assert.Contains("if that fails, the new version does not start.", build.LogLine);
+    }
+
+    [Fact]
+    public void TheTargetsConfiguredStartCommandIsTheOneWrapped()
+    {
+        var unit = Unit(
+            Builder.Nixpacks,
+            start: Detected("node dist/index.js"),
+            release: DetectedRelease("npx prisma migrate deploy"));
+        var config = Config();
+        config.StartCommand = "npm run start:prod";
+
+        var build = CoolifyUnitBuild.From(unit, config, out _);
+
+        Assert.StartsWith("sh -c '", build!.StartCommand);
+        Assert.Equal(
+            ReleaseCommandWrapper.Wrap("npx prisma migrate deploy", "npm run start:prod"),
+            build.StartCommand);
+        // Per deploy only (DD-7): the stored target keeps the start command the user set.
+        Assert.Equal("npm run start:prod", config.StartCommand);
+    }
+
+    [Fact]
+    public void AReleaseCommandTheUserChoseIsRunToo()
+    {
+        var unit = Unit(
+            Builder.Nixpacks,
+            start: Detected("node dist/index.js"),
+            release: DetectedValue<string>.UserSet("npm run migrate", [], changedSinceChosen: false));
+
+        var build = CoolifyUnitBuild.From(unit, Config(), out _);
+
+        Assert.StartsWith("sh -c '", build!.StartCommand);
+        Assert.Equal(ReleaseCommandWrapper.Wrap("npm run migrate", "node dist/index.js"), build.StartCommand);
+        Assert.Contains("Before the new version starts it runs npm run migrate", build.LogLine);
+    }
+
+    public static TheoryData<string> UnsettledReleases => new() { "null", "notApplicable", "inconclusive", "defaulted" };
+
+    [Theory]
+    [MemberData(nameof(UnsettledReleases))]
+    public void AReleaseCommandThatIsNotSettledIsNotRun(string shape)
+    {
+        DetectedValue<string>? release = shape switch
+        {
+            "notApplicable" => DetectedValue<string>.NotApplicable("nothing in the repository declares a release command"),
+            "inconclusive" => DetectedValue<string>.Inconclusive("two files name different release commands"),
+            "defaulted" => DetectedValue<string>.Defaulted("npm run migrate", "a guess"),
+            _ => null,
+        };
+        var unit = Unit(Builder.Nixpacks, start: Detected("node dist/index.js"), release: release);
+
+        var build = CoolifyUnitBuild.From(unit, Config(), out _);
+
+        Assert.Equal("node dist/index.js", build!.StartCommand);
+        Assert.DoesNotContain("release", build.LogLine, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void WithNoStartCommandKnownTheReleaseIsNotRunAndTheLogSaysSo()
+    {
+        var unit = Unit(Builder.Nixpacks, release: DetectedRelease("npx prisma migrate deploy"));
+
+        var build = CoolifyUnitBuild.From(unit, Config(), out _);
+
+        Assert.Null(build!.StartCommand);
+        Assert.Contains(
+            "The release command npx prisma migrate deploy is not run: DeployAt knows no start command to run it before. "
+            + "Set a start command for this app to have it run on every deploy.",
+            build.LogLine);
+    }
+
+    [Fact]
+    public void AStartCommandThatAlreadyRunsTheReleaseIsNotWrappedAgain()
+    {
+        var unit = Unit(Builder.Nixpacks, release: DetectedRelease("npx prisma migrate deploy"));
+        var config = Config();
+        config.StartCommand = "npx prisma migrate deploy && node dist/index.js";
+
+        var build = CoolifyUnitBuild.From(unit, config, out _);
+
+        // The target's own start goes out as it is (the orchestrator falls back to it).
+        Assert.Null(build!.StartCommand);
+        Assert.DoesNotContain("Before the new version starts", build.LogLine);
+        Assert.DoesNotContain("is not run", build.LogLine);
+        // "Found it already wired" is said, so it never reads like "no release command found".
+        Assert.Contains(
+            "Your start command already runs npx prisma migrate deploy, so DeployAt leaves it as it is.",
+            build.LogLine);
+    }
+
+    [Fact]
+    public void AStartRunningADifferentCommandThatMerelyBeginsLikeTheReleaseIsStillWrapped()
+    {
+        var unit = Unit(Builder.Nixpacks, release: DetectedRelease("npm run migrate"));
+        var config = Config();
+        config.StartCommand = "npm run migrate:prod && node dist/index.js";
+
+        var build = CoolifyUnitBuild.From(unit, config, out _);
+
+        Assert.Equal(
+            ReleaseCommandWrapper.Wrap("npm run migrate", "npm run migrate:prod && node dist/index.js"),
+            build!.StartCommand);
+        Assert.Contains("Before the new version starts it runs npm run migrate", build.LogLine);
+    }
+
+    [Fact]
+    public void ACompoundStartIsWrappedWithoutExecSoAllOfItStillRuns()
+    {
+        // A Procfile `web: cd api && node server.js`: behind `exec`, this fails with
+        // `exec: cd: not found` on every deploy (review of plan item 2.5).
+        var unit = Unit(
+            Builder.Nixpacks,
+            start: Detected("cd api && node server.js"),
+            release: DetectedRelease("npx prisma migrate deploy"));
+
+        var build = CoolifyUnitBuild.From(unit, Config(), out _);
+
+        Assert.Equal(
+            $"sh -c 'npx prisma migrate deploy || {{ echo \"{ReleaseLogMarkers.MigrationFailed}\"; exit 1; }}; cd api && node server.js'",
+            build!.StartCommand);
+        Assert.True(DeployAI.Providers.Coolify.CoolifyCommandRules.IsAccepted(build.StartCommand!));
+    }
+
+    [Theory]
+    [InlineData("npx prisma migrate deploy", "node -e 'require(\"./dist\")'")]
+    [InlineData("echo 'migrating' && npm run migrate", "node dist/index.js")]
+    public void AQuoteCoolifyWouldRefuseLeavesTheStartUnwrappedAndTheLogSaysWhy(string release, string start)
+    {
+        // The '\'' escape puts a backslash outside quotes; Coolify's API refuses any backslash in
+        // start_command (SHELL_SAFE_COMMAND_PATTERN), so wrapping would turn an accepted start command
+        // into a 422 on every deploy and at creation.
+        var unit = Unit(Builder.Nixpacks, start: Detected(start), release: DetectedRelease(release));
+
+        var build = CoolifyUnitBuild.From(unit, Config(), out _);
+
+        Assert.Equal(start, build!.StartCommand);
+        Assert.DoesNotContain("Before the new version starts", build.LogLine);
+        Assert.Contains($"The release command {release} is not run:", build.LogLine);
+        Assert.Contains("Coolify does not accept in a start command", build.LogLine);
+    }
+
+    [Fact]
+    public void AQuoteInTheConfiguredStartLeavesTheConfiguredStartToTheOrchestrator()
+    {
+        var unit = Unit(Builder.Nixpacks, release: DetectedRelease("npm run migrate"));
+        var config = Config();
+        config.StartCommand = "node -e 'require(1)'";
+
+        var build = CoolifyUnitBuild.From(unit, config, out _);
+
+        Assert.Null(build!.StartCommand);
+        Assert.Contains("The release command npm run migrate is not run:", build.LogLine);
+    }
+
+    [Theory]
+    [InlineData("node dist/index.js")]
+    [InlineData("cd api && node server.js")]
+    [InlineData("bundle exec puma -C config/puma.rb")]
+    [InlineData("gunicorn app:app --bind 0.0.0.0:8000")]
+    public void EveryWrappedStartCommandIsOneCoolifyAccepts(string start)
+    {
+        var unit = Unit(Builder.Nixpacks, start: Detected(start), release: DetectedRelease("npx prisma migrate deploy"));
+
+        var build = CoolifyUnitBuild.From(unit, Config(), out _);
+
+        Assert.StartsWith("sh -c '", build!.StartCommand);
+        Assert.True(DeployAI.Providers.Coolify.CoolifyCommandRules.IsAccepted(build.StartCommand!), build.StartCommand);
+    }
+
+    [Fact]
+    public void AUsersDockerfileWithAReleaseCommandIsToldToRunItInTheEntrypoint()
+    {
+        var unit = Unit(
+            Builder.UserDockerfile,
+            context: Detected("apps/api"),
+            dockerfile: Detected("apps/api/Dockerfile"),
+            start: Detected("node dist/index.js"),
+            release: DetectedRelease("npx prisma migrate deploy"));
+
+        var build = CoolifyUnitBuild.From(unit, Config(), out _);
+
+        Assert.Null(build!.StartCommand);
+        Assert.Contains(
+            "Your Dockerfile builds this app, so DeployAt cannot run npx prisma migrate deploy before it starts; "
+            + "run it in your image's entrypoint.",
+            build.LogLine);
     }
 }

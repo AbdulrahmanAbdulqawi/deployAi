@@ -1,6 +1,8 @@
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
+using DeployAI.Providers.Coolify;
 
 namespace DeployAI.Api.Services.Detection;
 
@@ -28,7 +30,10 @@ namespace DeployAI.Api.Services.Detection;
 /// <param name="PublishDirectory">Coolify's <c>publish_directory</c>, for a static build.</param>
 /// <param name="InstallCommand">The unit's install command, only where the target has none.</param>
 /// <param name="BuildCommand">The unit's build command, only where the target has none.</param>
-/// <param name="StartCommand">The unit's start command, only where the target has none.</param>
+/// <param name="StartCommand">
+/// The unit's start command, only where the target has none; for a Nixpacks build with a settled release
+/// command, the effective start wrapped to run that release first (plan item 2.5), for this deploy only.
+/// </param>
 /// <param name="ExposedPort">The unit's port, only where the target has none recorded.</param>
 /// <param name="LogLine">The deploy-log line naming what is built, from where, and why.</param>
 public sealed record CoolifyUnitBuild(
@@ -130,6 +135,14 @@ public sealed record CoolifyUnitBuild(
         var line = $"Coolify builds {dockerfilePath} from {DisplayDirectory(contextPath)}, because {because}{suffix}."
                    + NotTheConfiguredFolder(config, contextPath);
 
+        // Plan item 2.5: the image's own entrypoint is the only place a release step can run before
+        // a user's Dockerfile build starts; DeployAt does not rewrite a Dockerfile it did not write.
+        if (SettledRelease(unit) is { } release)
+        {
+            line += $" Your Dockerfile builds this app, so DeployAt cannot run {release.Value} before it starts;"
+                    + " run it in your image's entrypoint.";
+        }
+
         why = null;
         return new CoolifyUnitBuild(
             Dockerfile, ToCoolify(contextPath), "/" + relative, null, null, null, null, port, line);
@@ -183,6 +196,51 @@ public sealed record CoolifyUnitBuild(
 
         var line = $"Coolify builds {DisplayDirectory(RepositoryPath.Normalize(unit.AppRoot) ?? unit.AppRoot)} with Nixpacks "
                    + $"from {DisplayDirectory(baseDirectory)}{suffix}." + NotTheConfiguredFolder(config, baseDirectory);
+        var startCommand = FromUnit(unit.Run.StartCommand, config.StartCommand);
+
+        // Plan item 2.5 (DD-10): Coolify's pre_deployment_command runs in the OLD container, so a
+        // repository's release command (a Procfile's release:, prisma migrate deploy) never ran
+        // against the code being deployed. The start command is the only hook a Nixpacks build gives
+        // DeployAt, so the migration becomes the first thing the new container does. The wrapped
+        // command goes out for this deploy only and is never written back to the target (DD-7); the
+        // configured start, when there is one, is what gets wrapped.
+        if (SettledRelease(unit) is { } release)
+        {
+            var effectiveStart = !string.IsNullOrWhiteSpace(config.StartCommand)
+                ? config.StartCommand
+                : IsSettled(unit.Run.StartCommand) && !string.IsNullOrWhiteSpace(unit.Run.StartCommand.Value)
+                    ? unit.Run.StartCommand.Value
+                    : null;
+
+            if (effectiveStart is null)
+            {
+                line += $" The release command {release.Value} is not run: DeployAt knows no start command to run it before."
+                        + " Set a start command for this app to have it run on every deploy.";
+            }
+            else if (ReleaseCommandWrapper.AlreadyRuns(effectiveStart, release.Value!))
+            {
+                // Found it already wired: say so, so it never reads like "no release command found".
+                line += $" Your start command already runs {release.Value}, so DeployAt leaves it as it is.";
+            }
+            else if (ReleaseCommandWrapper.Wrap(release.Value!, effectiveStart) is var wrapped
+                     && CoolifyCommandRules.IsAccepted(wrapped))
+            {
+                startCommand = wrapped;
+                line += $" Before the new version starts it runs {release.Value} ({ReleaseBecause(release)});"
+                        + " if that fails, the new version does not start.";
+            }
+            else
+            {
+                // A single quote in either command can only be carried into the wrapper's quoted
+                // string as '\'', and Coolify's API refuses any backslash in start_command (422). Sending
+                // it would turn a start command Coolify accepted into one that fails every deploy, so
+                // the start goes out unwrapped and the log says why the release did not run.
+                line += $" The release command {release.Value} is not run: running it before the start command"
+                        + " needs quoting Coolify does not accept in a start command (a single quote in either command,"
+                        + " or a command too long). Run it at the start of your own start command to have it run on every deploy.";
+            }
+        }
+
         why = null;
         return new CoolifyUnitBuild(
             Nixpacks,
@@ -191,10 +249,19 @@ public sealed record CoolifyUnitBuild(
             null,
             FromUnit(unit.Build.InstallCommand, config.InstallCommand),
             FromUnit(unit.Build.BuildCommand, config.BuildCommand),
-            FromUnit(unit.Run.StartCommand, config.StartCommand),
+            startCommand,
             null,
             line);
     }
+
+    /// <summary>The unit's release command when detection or the user settled one; otherwise <c>null</c>.</summary>
+    private static DetectedValue<string>? SettledRelease(DeployableUnit unit) =>
+        unit.Run.ReleaseCommand is { } release && IsSettled(release) && !string.IsNullOrWhiteSpace(release.Value)
+            ? release
+            : null;
+
+    private static string ReleaseBecause(DetectedValue<string> release) =>
+        release.Status == DetectionStatus.UserSet ? "you chose it" : Because(release);
 
     private static bool IsSettled<T>(DetectedValue<T> value) =>
         value.Status is DetectionStatus.Detected or DetectionStatus.UserSet;

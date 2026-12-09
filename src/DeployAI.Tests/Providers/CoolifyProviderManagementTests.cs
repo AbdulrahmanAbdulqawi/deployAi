@@ -796,6 +796,47 @@ public class CoolifyProviderManagementTests
     }
 
     [Fact]
+    public async Task UpdateApplicationConfigAsync_ANixpacksBuild_SendsTheMigrateThenStartCommandExactlyOnce()
+    {
+        // Plan item 2.5: the release step rides in start_command because Coolify's
+        // pre_deployment_command runs in the old container. The PATCH must carry the wrapped
+        // command byte for byte — JSON-escaped once, never wrapped or quoted a second time.
+        var wrapped = DeployAI.Core.Deployments.Generation.ReleaseCommandWrapper.Wrap(
+            "npx prisma migrate deploy", "cd api && node dist/index.js");
+        Assert.StartsWith("sh -c '", wrapped);
+        var (provider, body) = CaptureConfigSync("app-rel");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-rel",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "express",
+                RootDirectory: "/",
+                StartCommand: wrapped,
+                CoolifyBuildPack: "nixpacks"),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        var root = document.RootElement;
+        Assert.Equal("nixpacks", root.GetProperty("build_pack").GetString());
+        Assert.Equal(wrapped, root.GetProperty("start_command").GetString());
+        Assert.Equal(1, CountOccurrences(body(), "sh -c"));
+        // What reaches Coolify is a command its API validation accepts (MockHttp accepts anything).
+        Assert.True(CoolifyCommandRules.IsAccepted(root.GetProperty("start_command").GetString()!));
+    }
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        for (var at = text.IndexOf(value, StringComparison.Ordinal); at >= 0; at = text.IndexOf(value, at + value.Length, StringComparison.Ordinal))
+        {
+            count++;
+        }
+
+        return count;
+    }
+
+    [Fact]
     public async Task UpdateApplicationConfigAsync_ACompose_IsUnchangedByTheDockerfileRule()
     {
         // Compose wins over an explicit pack and over a recorded Dockerfile build, and carries none of
