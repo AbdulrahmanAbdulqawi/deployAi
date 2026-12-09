@@ -193,8 +193,8 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
     }
 
     /// <summary>
-    /// A Vite site beside an API detection cannot read (PHP until plan item 2.8, Ruby until 2.11, now a synthetic Java
-    /// unit). Detection cannot read it, and the classifier used to answer
+    /// A Vite site beside an API detection cannot read (PHP until plan item 2.8, Ruby until 2.11, Java until 2.13;
+    /// now a synthetic unit of no known ecosystem). Detection cannot read it, and the classifier used to answer
     /// instead; now detection's plan is the website, the API is listed as a server it cannot deploy,
     /// and one question asks whether to deploy the website alone.
     /// </summary>
@@ -221,7 +221,32 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         Assert.Equal("deploy", question.GetProperty("field").GetString());
         Assert.Equal("api", question.GetProperty("unitPath").GetString());
         Assert.Equal(["false"], question.GetProperty("candidates").EnumerateArray().Select(c => c.GetString()));
-        Assert.Contains("Java", question.GetProperty("reason").GetString());
+        Assert.Contains("unrecognised", question.GetProperty("reason").GetString());
+        VerifyTheRepositoryWasNeverListed();
+    }
+
+    /// <summary>
+    /// A Spring Boot app on Maven (plan item 2.13): one server part, from detection, named as what it is.
+    /// Before 2.13 pom.xml was never read and the same repository planned nothing.
+    /// </summary>
+    [Fact]
+    public async Task ASpringBootApp_IsOneJavaServerPart_FromDetection()
+    {
+        var client = await SignedInClientAsync();
+
+        var response = await client.GetAsync("/api/github/repos/acme/spring/deployment-plan");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var root = body.RootElement;
+        var detection = root.GetProperty("detection");
+        Assert.Equal("detection", detection.GetProperty("source").GetString());
+        Assert.Empty(detection.GetProperty("unsupported").EnumerateArray());
+        var server = Assert.Single(root.GetProperty("parts").EnumerateArray());
+        Assert.Equal("server", server.GetProperty("role").GetString());
+        Assert.Equal("spring-boot", server.GetProperty("framework").GetString());
+        Assert.Equal("", server.GetProperty("unitPath").GetString());
+        Assert.Contains("a Java server", root.GetProperty("plainSummary").GetString());
         VerifyTheRepositoryWasNeverListed();
     }
 
@@ -394,9 +419,22 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
                         .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"devDependencies":{"vite":"^5"}}""")
                         .Path("web/package-lock.json")
                         .Build();
-                    // No manifest the map reads is undetectable since Ruby (2.11): the API is synthetic.
-                    var pyapiResult = Pipeline.Detect(pyapi, []).WithUndetectableJavaApp("api");
+                    // No manifest the map reads is undetectable since Ruby (2.11) and Java (2.13): the API is synthetic.
+                    var pyapiResult = Pipeline.Detect(pyapi, []).WithUndetectableApp("api");
                     return Task.FromResult(new ProjectDetection(pyapi, pyapiResult, null, pyapiResult));
+                case "spring":
+                    var spring = SnapshotFixture.Repo($"{owner}/{repo}")
+                        .File("pom.xml", """
+                            <project>
+                              <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.3.0</version><relativePath/></parent>
+                              <artifactId>demo</artifactId>
+                              <dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies>
+                            </project>
+                            """)
+                        .Path("mvnw")
+                        .Build();
+                    var springResult = Pipeline.Detect(spring, []);
+                    return Task.FromResult(new ProjectDetection(spring, springResult, null, springResult));
                 case "rails":
                     var rails = SnapshotFixture.Repo($"{owner}/{repo}")
                         .File("Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\ngem 'pg'\n")

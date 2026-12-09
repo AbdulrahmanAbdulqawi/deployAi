@@ -508,9 +508,13 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   closed; the Dockerfile path and restart policy go on the service instance through
   `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
 - No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
-  non-.NET stacks outside Coolify Nixpacks builds and Railway servers (plans 2.5, 2.12); Java/Elixir are not detected at all (Python, Go and Rust are, since plan
-  1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8; Ruby — Rails and Rack — since 2.11, both unverified on a
-  live Coolify Nixpacks build; and an undetectable server is now a `deploy` question, 1.43). Every detector
+  non-.NET stacks outside Coolify Nixpacks builds and Railway servers (plans 2.5, 2.12); Elixir is not detected at all (Python, Go and Rust are, since plan
+  1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8; Ruby — Rails and Rack — since 2.11; Java — single-module
+  Spring Boot on Maven or Gradle — since 2.13, all three unverified on a live Coolify Nixpacks build; and an
+  undetectable server is now a `deploy` question, 1.43). A multi-module Maven or Gradle build is still open: its
+  parent is tooling and each module stays undecided ("cannot build one module … yet"), never deployed. Spring
+  Boot reads `SERVER_PORT`, not `PORT`, and Coolify refuses the `-Dserver.port=$PORT` start, so a Spring server
+  routes to 8080 and relies on Nixpacks' own start. Every detector
   defaults its Nixpacks builder, and `CoolifyUnitBuild.From` acts only on a Detected or user-set builder, so a
   detected release command (Rails, Laravel, Prisma, Django) does not yet reach 2.5's wrapper on Coolify.
   Doc 13's §3.2 matrix tracks each.

@@ -223,6 +223,8 @@ public static class DeploymentPlanShapes
         // Detection's PHP slugs (plan item 2.8).
         "php" or "laravel" or "symfony" => "a PHP server",
         "rails" or "rack" => "a Ruby server",
+        // Detection's Java slugs (plan item 2.13).
+        "spring-boot" or "java" => "a Java server",
         "docker" => "a containerized service",
         _ => "a server"
     };

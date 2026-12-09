@@ -1017,6 +1017,34 @@ public static class DetectionCorpus
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
 
+        new("java-spring-maven", "Spring Boot on Maven with the web starter and mvnw (plan item 2.13)",
+            () => Repo()
+                .File("pom.xml", """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <project xmlns="http://maven.apache.org/POM/4.0.0">
+                      <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId><version>3.3.0</version><relativePath/></parent>
+                      <groupId>com.example</groupId><artifactId>demo</artifactId>
+                      <properties><java.version>21</java.version></properties>
+                      <dependencies><dependency><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies>
+                    </project>
+                    """)
+                .Path("mvnw")
+                .Path(".mvn/wrapper/maven-wrapper.properties")
+                .Path("src/main/java/com/example/demo/DemoApplication.java")
+                .Path("src/main/resources/application.properties"),
+            new CorpusExpected
+            {
+                // Before 2.13 pom.xml was never read and this repository planned nothing. Nixpacks' Java
+                // provider builds it; builder (Nixpacks, Defaulted) and port (8080, Defaulted) are pinned in
+                // JavaDetectionTests, since this corpus records commands only.
+                Deployables =
+                [
+                    D("", UnitRole.Server, "spring-boot", "", "",
+                        Na(), Def("./mvnw -DskipTests package"), Def("java -jar target/*.jar"), null),
+                ],
+                PlanShape = DeploymentPlanKind.CoolifySingle,
+            }),
+
         new("35", "Procfile with web: and release:",
             () => Repo()
                 .File("package.json", """

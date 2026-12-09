@@ -545,6 +545,68 @@ public class WorkspaceMapTests
         Assert.Equal($"site/{manifest}", unit.ManifestPath);
     }
 
+    [Theory]
+    [InlineData("pom.xml", "maven")]
+    [InlineData("build.gradle", "gradle")]
+    [InlineData("build.gradle.kts", "gradle")]
+    public void JvmBuildFiles_AreJavaUnits_WithTheirBuildTool(string manifest, string manager)
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File($"api/{manifest}", manifest == "pom.xml" ? "<project><artifactId>api</artifactId></project>" : "plugins { id 'java' }\n")
+            .Build();
+
+        var map = WorkspaceMap.Build(snapshot);
+
+        var unit = Assert.Single(map.Units);
+        Assert.Equal(Ecosystem.Java, unit.Ecosystem);
+        Assert.Equal($"api/{manifest}", unit.ManifestPath);
+        Assert.Equal("api", unit.AppRoot);
+        Assert.Equal(manager, Assert.Single(map.Workspaces, w => w.Path == "api").Manager.Value);
+    }
+
+    [Fact]
+    public void APomAndAGradleBuildInOneDirectory_AreOneUnit_TheMavenOne()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("pom.xml", "<project><artifactId>demo</artifactId></project>")
+            .File("build.gradle", "plugins { id 'java' }\n")
+            .File("settings.gradle", "rootProject.name = 'demo'\n")
+            .Build();
+
+        var unit = Assert.Single(WorkspaceMap.Build(snapshot).Units);
+        Assert.Equal("pom.xml", unit.ManifestPath);
+        Assert.Equal(Ecosystem.Java, unit.Ecosystem);
+    }
+
+    [Fact]
+    public void APomsName_IsItsOwnArtifactId_NotItsParents()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("pom.xml", """
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <parent><groupId>org.springframework.boot</groupId><artifactId>spring-boot-starter-parent</artifactId></parent>
+                  <groupId>com.acme</groupId>
+                  <artifactId>shop-api</artifactId>
+                </project>
+                """)
+            .Build();
+
+        Assert.Equal("shop-api", Assert.Single(WorkspaceMap.Build(snapshot).Units).Name);
+    }
+
+    [Fact]
+    public void ASettingsGradleAlone_IsNeverAUnit_AndAStaticSiteBelowABuildFileIsNotASite()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("settings.gradle", "rootProject.name = 'demo'\n")
+            .File("tools/build.gradle", "plugins { id 'java' }\n")
+            .Path("tools/src/main/resources/static/index.html")
+            .Build();
+
+        var unit = Assert.Single(WorkspaceMap.Build(snapshot).Units);
+        Assert.Equal("tools/build.gradle", unit.ManifestPath);
+    }
+
     // ---- Absences that must say which absence they are -------------------------------------------
 
     [Fact]

@@ -18,6 +18,10 @@ namespace DeployAI.Infrastructure.Detection;
 /// unit.</item>
 /// <item><c>go.mod</c> → Go, <c>Cargo.toml</c> → Rust, <c>composer.json</c> → PHP, <c>Gemfile</c> →
 /// Ruby.</item>
+/// <item><c>pom.xml</c> → Java on Maven, <c>build.gradle</c> / <c>build.gradle.kts</c> → Java on Gradle (plan
+/// item 2.13): one unit per directory, Maven's manifest when both are there, the other build files claimed
+/// with it. <c>settings.gradle*</c> is always claimed and never a unit: it configures a build, it is not
+/// one.</item>
 /// <item>A directory with <c>index.html</c> and no manifest in it or above it → Static (fixture 22).
 /// The "or above it" is what keeps a Vite app's root <c>index.html</c> and an Angular app's
 /// <c>src/index.html</c> from becoming second units.</item>
@@ -29,6 +33,16 @@ namespace DeployAI.Infrastructure.Detection;
 internal sealed class ManifestFallback : IWorkspaceMapper
 {
     private static readonly string[] PythonManifests = ["pyproject.toml", "Pipfile", "requirements.txt"];
+
+    /// <summary>JVM build files, in the order one is chosen as a directory's unit manifest.</summary>
+    private static readonly (string File, string Manager)[] JvmBuildFiles =
+    [
+        ("pom.xml", PackageManagerNames.Maven),
+        ("build.gradle", PackageManagerNames.Gradle),
+        ("build.gradle.kts", PackageManagerNames.Gradle),
+    ];
+
+    private static readonly string[] GradleSettingsFiles = ["settings.gradle", "settings.gradle.kts"];
 
     private static readonly Dictionary<string, (Ecosystem Ecosystem, string Manager)> SingleFileManifests =
         new(StringComparer.Ordinal)
@@ -123,6 +137,27 @@ internal sealed class ManifestFallback : IWorkspaceMapper
                 claimedManifests.Add(f);
         }
 
+        foreach (var dir in known
+                     .Where(f => JvmBuildFiles.Any(b => b.File == RepositoryPath.FileName(f)) && !claimedManifests.Contains(f))
+                     .Select(f => RepositoryPath.Parent(f)!)
+                     .Distinct(StringComparer.Ordinal))
+        {
+            var files = JvmBuildFiles
+                .Select(b => (Path: RepositoryPath.Combine(dir, b.File)!, b.File, b.Manager))
+                .Where(b => knownSet.Contains(b.Path) && !claimedManifests.Contains(b.Path))
+                .ToList();
+            var primary = files[0];
+            workspaces.Add(SingleTool(dir, Ecosystem.Java, primary.Path, primary.Manager,
+                $"{primary.File} is {(primary.Manager == PackageManagerNames.Maven ? "Maven" : "Gradle")}'s build file"));
+            units.Add(NewUnit(snapshot, primary.Path, null, Ecosystem.Java, reasons, readName: true));
+            foreach (var file in files)
+                claimedManifests.Add(file.Path);
+        }
+
+        // A Gradle settings file is part of the build beside or above it; the Java detector reads it.
+        foreach (var settings in known.Where(f => GradleSettingsFiles.Contains(RepositoryPath.FileName(f))))
+            claimedManifests.Add(settings);
+
         // Shallowest first, so a site's nested about/index.html is part of it rather than a second site.
         foreach (var html in known
                      .Where(f => RepositoryPath.FileName(f) == "index.html")
@@ -148,7 +183,9 @@ internal sealed class ManifestFallback : IWorkspaceMapper
         || name.EndsWith(".csproj", StringComparison.Ordinal)
         || name.EndsWith(".fsproj", StringComparison.Ordinal)
         || PythonManifests.Contains(name)
-        || SingleFileManifests.ContainsKey(name);
+        || SingleFileManifests.ContainsKey(name)
+        || JvmBuildFiles.Any(b => b.File == name)
+        || GradleSettingsFiles.Contains(name);
 
     private static bool HasManifestAtOrAbove(string dir, HashSet<string> manifestDirs)
     {
@@ -200,6 +237,8 @@ internal sealed class ManifestFallback : IWorkspaceMapper
         "Cargo.toml" => TomlName(text, "package"),
         "pyproject.toml" => TomlName(text, "project") ?? TomlName(text, "tool.poetry"),
         "composer.json" => SnapshotManifests.ParseJsonObject(text) is { } json ? SnapshotManifests.StringProperty(json, "name") : null,
+        // The project's own artifactId, never the <parent>'s: spring-boot-starter-parent names every app.
+        "pom.xml" => Java.PomFile.Parse(text)?.ArtifactId,
         _ => null,
     };
 

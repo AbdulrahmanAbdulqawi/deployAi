@@ -6,6 +6,7 @@ using DeployAI.Infrastructure.Detection.Dotnet;
 using DeployAI.Infrastructure.Detection.Explicit;
 using DeployAI.Infrastructure.Detection.Frameworks;
 using DeployAI.Infrastructure.Detection.Go;
+using DeployAI.Infrastructure.Detection.Java;
 using DeployAI.Infrastructure.Detection.Php;
 using DeployAI.Infrastructure.Detection.Python;
 using DeployAI.Infrastructure.Detection.Ruby;
@@ -83,8 +84,12 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// and dropped the PHP app, so it is stale.
     /// 8: Ruby units are detected — Rails and Rack servers on Nixpacks, Rails' <c>rails db:migrate</c>
     /// release (plan item 2.11); a version-7 result reported every Ruby unit as undetectable, so it is stale.
+    /// 9: <c>pom.xml</c> and <c>build.gradle(.kts)</c> are read and Java units detected — single-module Spring
+    /// Boot servers on Nixpacks, multi-module builds left undecided with why (plan item 2.13); a version-8
+    /// result never saw a Java unit at all and reported a Spring Boot repository as nothing to deploy, so it
+    /// is stale.
     /// </remarks>
-    public int Version => 8;
+    public int Version => 9;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -92,7 +97,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// pipeline and whatever reports undetectable units cannot disagree on which they are.
     /// </summary>
     public static IReadOnlySet<Ecosystem> DetectableEcosystems { get; } =
-        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Ruby, Ecosystem.Static };
+        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Ruby, Ecosystem.Java, Ecosystem.Static };
 
     /// <inheritdoc />
     public DetectionResult Detect(RepositorySnapshot snapshot, IReadOnlyList<SpecOverride> overrides)
@@ -206,6 +211,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             Ecosystem.Rust => DetectRust(run, unit, context),
             Ecosystem.Php => DetectPhp(run, unit, context),
             Ecosystem.Ruby => DetectRuby(run, unit, context),
+            Ecosystem.Java => DetectJava(run, unit, context),
             Ecosystem.Static => DetectStatic(unit),
             _ => null,
         };
@@ -536,6 +542,44 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
                 DockerfilePathFor(builder)),
             new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath, detection.ReleaseCommand),
             detection.Framework.Confidence,
+            unit.ManifestPath);
+    }
+
+    /// <summary>
+    /// A <c>pom.xml</c> or <c>build.gradle(.kts)</c> unit (plan item 2.13): a single-module Spring Boot app
+    /// built by Nixpacks' Java provider. A module of a multi-module build is undecided with why, never
+    /// deployed from its own directory, which cannot build without its parent.
+    /// </summary>
+    private static DeployableUnit? DetectJava(Run run, Unit unit, ResolvedBuildContext context)
+    {
+        var detection = JavaUnitDetector.Detect(unit, run.Snapshot);
+        if (detection.Undecided is { } undecided)
+            run.Reasons.Add(undecided);
+        if (detection.NotDeployedKind is { } kind && detection.NotDeployedReason is { } reason)
+            run.NotDeployed[unit.ManifestPath] = (kind, reason);
+        if (detection.Question is { } question)
+            Ask(run, question.Field, question.UnitPath, question.Candidates, question.Reason);
+        if (detection.Role is not { } role)
+            return null;
+
+        var builder = DetectedValue<Builder>.Defaulted(Builder.Nixpacks,
+            "no Dockerfile; Nixpacks' Java provider builds the jar and starts it",
+            detection.Framework.Evidence?.ToArray() ?? []);
+        return new DeployableUnit(
+            unit.AppRoot,
+            role,
+            detection.Framework,
+            detection.RuntimeVersion,
+            new DetectedBuild(
+                builder,
+                context.BuildContext,
+                context.WorkingDirectory,
+                detection.InstallCommand,
+                detection.BuildCommand,
+                DetectedValue<string>.NotApplicable("a Java app runs the jar its build writes; there is no output directory to serve"),
+                DockerfilePathFor(builder)),
+            new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath, detection.ReleaseCommand),
+            detection.Confidence,
             unit.ManifestPath);
     }
 

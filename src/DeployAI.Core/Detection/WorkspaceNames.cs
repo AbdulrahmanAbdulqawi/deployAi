@@ -47,6 +47,12 @@ public static class PackageManagerNames
 
     /// <summary>Bundler.</summary>
     public const string Bundler = "bundler";
+
+    /// <summary>Maven (<c>pom.xml</c>).</summary>
+    public const string Maven = "maven";
+
+    /// <summary>Gradle (<c>build.gradle</c> or <c>build.gradle.kts</c>).</summary>
+    public const string Gradle = "gradle";
 }
 
 /// <summary>The values <see cref="WorkspaceRoot.Orchestrators"/> carries; wire values.</summary>

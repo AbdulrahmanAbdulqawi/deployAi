@@ -36,6 +36,9 @@ public static class ManifestSelector
         "pyproject.toml", "requirements.txt", "Pipfile", "manage.py", ".python-version", "go.mod", "go.work", "Cargo.toml",
         // .ruby-version pins the Ruby runtime when the Gemfile has no ruby directive.
         "composer.json", "Gemfile", ".ruby-version",
+        // JVM builds. settings.gradle* says whether a Gradle build is multi-project. `build`/`target` stay
+        // readable directories: excluding them would hide a source package someone named build.
+        "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
         // How the repository says it wants to be built and run
         "Procfile", "Dockerfile", "compose.yml", "compose.yaml", "render.yaml", "railway.json",
         "railway.toml", "vercel.json", "netlify.toml", "nixpacks.toml", "railpack.json", "app.json",

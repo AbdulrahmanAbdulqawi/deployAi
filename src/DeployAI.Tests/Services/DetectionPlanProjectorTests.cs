@@ -283,7 +283,7 @@ public class DetectionPlanProjectorTests
 
     /// <summary>
     /// An API detection cannot read beside a Vite site (Flask until plan item 1.37 taught detection Python, Go until 1.40,
-    /// PHP until 2.8, Ruby until 2.11; now a synthetic Java unit, since no manifest the map reads is undetectable). Detection
+    /// PHP until 2.8, Ruby until 2.11, Java until 2.13; now a synthetic unit of no known ecosystem, since no manifest the map reads is undetectable). Detection
     /// cannot read it, and said so only when it found nothing else; the first projection then answered a
     /// confident website-only plan with no reason, ambiguity or unsupported entry — "could not look"
     /// reported as "found nothing", for a server the classifier used to plan.
@@ -294,14 +294,14 @@ public class DetectionPlanProjectorTests
         var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
             .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18"},"devDependencies":{"vite":"^5"}}""")
             .Path("web/package-lock.json")
-            .Build(), []).WithUndetectableJavaApp("api");
+            .Build(), []).WithUndetectableApp("api");
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 
         Assert.Equal("low", projection.Plan.Confidence);
         var unsupported = Assert.Single(projection.Detection.Unsupported);
         Assert.Equal("api", unsupported.UnitPath);
         Assert.Equal("server", unsupported.Role);
-        Assert.Contains(projection.Detection.Reasons, r => r.Contains("Java") && r.Contains("api"));
+        Assert.Contains(projection.Detection.Reasons, r => r.Contains("unrecognised") && r.Contains("api"));
         Assert.True(DetectionPlanProjector.MissesAServerItCannotDetect(result));
     }
 
@@ -342,7 +342,7 @@ public class DetectionPlanProjectorTests
         var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
             .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18"},"devDependencies":{"vite":"^5"}}""")
             .Path("web/package-lock.json")
-            .Build(), []).WithUndetectableJavaApp("api");
+            .Build(), []).WithUndetectableApp("api");
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 
         Assert.Equal(PlanDetectionSource.Detection, projection.Detection.Source);
@@ -353,7 +353,7 @@ public class DetectionPlanProjectorTests
         Assert.Equal("api", question.UnitPath);
         Assert.Equal([SpecOverrideFields.DeployFalse], question.Candidates);
         Assert.Equal(
-            "found a Java app at api; DeployAt cannot detect Java yet. Deploy the website alone, or pick the server's folder if it is somewhere else.",
+            "found a unrecognised app at api; DeployAt cannot detect unrecognised yet. Deploy the website alone, or pick the server's folder if it is somewhere else.",
             question.Reason);
         Assert.Contains(projection.Detection.Unsupported, u => u.UnitPath == "api" && u.Role == "server");
     }
@@ -382,8 +382,8 @@ public class DetectionPlanProjectorTests
             .File("Shop.sln", Sln(@"src\Api\Api.csproj"))
             .File("src/Api/Api.csproj", Web())
             // A directory detection cannot read (PHP until plan item 2.8, Ruby until 2.11, which now reads a
-            // bare Gemfile as tooling): synthetic, since no manifest the map reads is undetectable any more.
-            .Build(), []).WithUndetectableJavaApp("tools");
+            // bare Gemfile as tooling, Java until 2.13): synthetic, since no manifest the map reads is undetectable any more.
+            .Build(), []).WithUndetectableApp("tools");
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 
         Assert.Equal("server", Assert.Single(projection.Plan.Parts).Role);
