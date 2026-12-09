@@ -18,7 +18,7 @@ before proposing one.
 | `src/DeployAI.Providers` | Provider implementations: Coolify, Railway, Vercel, and Hetzner object storage |
 | `src/DeployAI.Providers.Railway.GraphQL` | Strawberry Shake typed Railway client, generated at build time from committed `Operations/**/*.graphql` + `schema.graphql` |
 | `src/DeployAI.Data` | EF Core entities, `DeployAIDbContext`, migrations |
-| `src/DeployAI.Tests` | xUnit — about 170 test files, 2203 executed tests (2026-12-08) |
+| `src/DeployAI.Tests` | xUnit — about 170 test files, 2565 executed tests (2026-12-09) |
 | `client/` | Angular 18 SPA |
 | `docs/` | Planning docs (`00-README.md` is the index), `gaps/` narratives, the Coolify smoke test, the split-origin playbook |
 | `.claude/skills/` | `diagnose-coolify-deploy`, `verify-deploy`, `curate-project-knowledge` — invoke these rather than re-deriving what they encode |
@@ -480,8 +480,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   file checks both judge detection's compose file, with contexts resolved against it, and which falls
   back to the listing scan only when detection fails, 1.35 the build-profile, server-build-profile,
   database-requirements and env-schema scan endpoints, which fall back to today's code when detection
-  finds no single unit at the requested path); fix-build, Railway's docker path, the deployment-plan
-  layout and the remaining scan-time answers still re-derive. The Coolify Dockerfile
+  finds no single unit at the requested path, 1.28 the Claude fix-build plan, 1.29 Railway's Docker
+  build settings, 1.31 the deployment plan); `RepositoryClassifier` and the legacy discovery helpers
+  still re-derive as the fallback whenever detection fails or misses a server it cannot read. The Coolify Dockerfile
   build context is now persisted (`buildContextDirectory`) and the config sync sends it, so the
   provisioners' choice is no longer undone (D9, D11); the other re-derivations remain. Railway's
   `DetachAllDeployTargetChanges` no longer restores job-start values (plan item 1.6), and keys
