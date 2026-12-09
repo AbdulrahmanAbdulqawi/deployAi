@@ -1,0 +1,379 @@
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
+using DeployAI.Core.Providers;
+using DeployAI.Infrastructure.Detection;
+using DeployAI.Tests.Detection;
+using static DeployAI.Tests.Detection.DotnetWorkspaceMapperTests;
+
+namespace DeployAI.Tests.Services;
+
+/// <summary>
+/// The wizard's deployment plan answered from one <see cref="DetectionResult"/> (plan item 1.31)
+/// instead of <c>RepositoryClassifier</c>'s two discoveries.
+/// </summary>
+/// <remarks>
+/// The D-numbers are incidents in <c>docs/research/deployat-current-detection.md</c>, each a plan the
+/// classifier got wrong: D1 offered a Node server at the root of a .NET repository because a husky
+/// <c>package.json</c> sat there; D3 never found a server under <c>services/</c>; D4 deployed a Turborepo
+/// root's <c>turbo start</c> as a server; D17 published an Angular workspace's library; D18 called a
+/// NestJS API a Vite website because vitest pulled in <c>vite</c>. Each is pinned here at the level the
+/// wizard reads: which parts, which roles, which directories.
+/// </remarks>
+public class DetectionPlanProjectorTests
+{
+    private static readonly DetectionPipeline Pipeline = new();
+
+    private static readonly DatabaseRequirementProfile NoDatabase = new(false, false, []);
+
+    private static DeploymentPlanProjection Plan(RepositorySnapshot snapshot, DatabaseRequirementProfile? database = null, bool preferCoolify = true) =>
+        DetectionPlanProjector.Project(Pipeline.Detect(snapshot, []), database ?? NoDatabase, preferCoolify);
+
+    private static DeploymentPlanPart Part(DeploymentPlanProjection projection, string role) =>
+        Assert.Single(projection.Plan.Parts, p => p.Role == role);
+
+    [Fact]
+    public void D1_AHuskyRootBesideADotnetSolution_IsTheApiUnderSrc_NotANodeServerAtTheRoot()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("package.json", """
+                {"name":"myapp","private":true,"scripts":{"prepare":"husky install"},
+                 "devDependencies":{"husky":"^9","@commitlint/cli":"^19"}}
+                """)
+            .Path("package-lock.json")
+            .File("MyApp.sln", Sln(@"src\MyApp.Api\MyApp.Api.csproj"))
+            .File("src/MyApp.Api/MyApp.Api.csproj", Web())
+            .Build());
+
+        var server = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("server", server.Role);
+        Assert.Equal("dotnet", server.Framework);
+        Assert.Equal("src/MyApp.Api", server.ServiceDirectory);
+        Assert.Equal(ProviderNameValues.Coolify, server.ProviderName);
+        Assert.Equal("high", projection.Plan.Confidence);
+        Assert.Null(projection.Plan.ClarifyingQuestion);
+        Assert.Equal(DeploymentPlanKind.CoolifySingle, projection.Plan.PlanKind);
+
+        var detection = projection.DetectionFor(server);
+        Assert.NotNull(detection);
+        Assert.Equal("src/MyApp.Api", detection.UnitPath);
+        Assert.Contains("src/MyApp.Api/MyApp.Api.csproj", detection.Evidence["framework"]);
+        Assert.Equal(PlanDetectionSource.Detection, projection.Detection.Source);
+        Assert.Equal(SnapshotFixture.DefaultSha, projection.Detection.CommitSha);
+    }
+
+    [Fact]
+    public void D3_AWebsiteUnderAppsAndAnApiUnderServices_AreBothParts()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("apps/web/package.json", """{"name":"web","scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"14.2.0"}}""")
+            .Path("apps/web/package-lock.json")
+            .File("services/api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("services/api/package-lock.json")
+            .Build());
+
+        var website = Part(projection, "website");
+        Assert.Equal("apps/web", website.RootDirectory);
+        Assert.Equal("next", website.Framework);
+        var server = Part(projection, "server");
+        Assert.Equal("services/api", server.RootDirectory);
+        Assert.Equal("services/api", server.ServiceDirectory);
+        Assert.Equal("node", server.Framework);
+        Assert.Equal("services/api", projection.DetectionFor(server)!.UnitPath);
+        Assert.Equal("apps/web", projection.DetectionFor(website)!.UnitPath);
+        Assert.Equal(DeploymentPlanKind.CoolifyFullStack, projection.Plan.PlanKind);
+    }
+
+    [Fact]
+    public void D4_ATurboRootWithAStartScript_IsNoServer()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("package.json", """
+                {"name":"turbo-root","private":true,"workspaces":["apps/*"],
+                 "scripts":{"build":"turbo build","dev":"turbo dev","start":"turbo start"},
+                 "dependencies":{"express":"^4"}}
+                """)
+            .Path("yarn.lock")
+            .File("turbo.json", "{}")
+            .File("apps/web/package.json", """{"name":"web","scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"14.2.0"}}""")
+            .Build());
+
+        var website = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("website", website.Role);
+        Assert.Equal("apps/web", website.RootDirectory);
+        Assert.DoesNotContain(projection.Plan.Parts, p => p.Role == "server");
+    }
+
+    [Fact]
+    public void D18_ANestApiWithVitest_IsAServer_NotAWebsite()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("api/package.json", """
+                {"name":"api",
+                 "scripts":{"build":"nest build","start":"node dist/main","test":"vitest run"},
+                 "dependencies":{"@nestjs/core":"^10.0.0","@nestjs/common":"^10.0.0","@nestjs/platform-express":"^10.0.0"},
+                 "devDependencies":{"vite":"^5.0.0","vitest":"^1.6.0","@nestjs/cli":"^10.0.0"}}
+                """)
+            .Path("api/pnpm-lock.yaml")
+            .File("api/vitest.config.ts", "export default defineConfig({ test: { globals: true } })")
+            .Build());
+
+        var server = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("server", server.Role);
+        Assert.Equal("node", server.Framework);
+        Assert.Equal("pnpm run start", server.StartCommand);
+        Assert.Equal("pnpm run build", server.BuildCommand);
+        Assert.Contains("api/package.json", projection.DetectionFor(server)!.Evidence["startCommand"]);
+    }
+
+    [Fact]
+    public void D17_AnAngularWorkspaceWithALibraryFirst_PublishesTheApplication()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("package.json", """
+                {"name":"shop","scripts":{"build":"ng build","start":"ng serve"},
+                 "dependencies":{"@angular/core":"^18.0.0"},"devDependencies":{"@angular/cli":"^18.0.0"}}
+                """)
+            .Path("package-lock.json")
+            .File("angular.json", """
+                {"version":1,"projects":{
+                  "ui-kit":{"projectType":"library","root":"projects/ui-kit",
+                    "architect":{"build":{"builder":"@angular-devkit/build-angular:ng-packagr",
+                      "options":{"outputPath":"dist/ui-kit"}}}},
+                  "shop":{"projectType":"application","root":"",
+                    "architect":{"build":{"builder":"@angular-devkit/build-angular:application",
+                      "options":{"outputPath":"dist/shop"}}}}}}
+                """)
+            .Build());
+
+        var website = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("website", website.Role);
+        Assert.Equal("angular", website.Framework);
+        Assert.Equal("dist/shop/browser", website.OutputDirectory);
+        Assert.Contains("angular.json", projection.DetectionFor(website)!.Evidence["outputDirectory"]);
+    }
+
+    [Fact]
+    public void AWebsiteOutputDirectory_IsRelativeToItsRootDirectory_AsTheLegacyPartSaidIt()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18","react-dom":"^18"},"devDependencies":{"vite":"^5"}}""")
+            .File("web/vite.config.ts", "export default defineConfig({})")
+            .File("web/index.html", "<!doctype html>")
+            .Path("web/package-lock.json")
+            .Build());
+
+        var website = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("web", website.RootDirectory);
+        Assert.Equal("dist", website.OutputDirectory);
+        Assert.Equal("vite", website.Framework);
+    }
+
+    [Fact]
+    public void ADotnetApiWithLibraries_BuildsFromItsContext_WithTheApiAsServiceDirectory_AndTheWorkerIsUnsupported()
+    {
+        var projection = Plan(Fixture8());
+
+        var server = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("src", server.RootDirectory);
+        Assert.Equal("src/Api", server.ServiceDirectory);
+        Assert.Equal("src/Api", projection.DetectionFor(server)!.UnitPath);
+        Assert.Contains("src/Api/Api.csproj", projection.DetectionFor(server)!.Evidence["buildContext"]);
+        var unsupported = Assert.Single(projection.Detection.Unsupported);
+        Assert.Equal("src/Worker", unsupported.UnitPath);
+        Assert.Equal("worker", unsupported.Role);
+    }
+
+    [Fact]
+    public void ADatabaseRequirement_AddsTheDatabaseParts_AsTheClassifierDid()
+    {
+        var projection = Plan(Fixture9(), new DatabaseRequirementProfile(true, true, ["DefaultConnection"]));
+
+        Assert.Equal(["server", "database", "database"], projection.Plan.Parts.Select(p => p.Role));
+        Assert.Equal(["postgres", "redis"], projection.Plan.Parts.Where(p => p.Role == "database").Select(p => p.DatabaseEngine));
+        Assert.All(projection.Plan.Parts, p => Assert.Equal(ProviderNameValues.Coolify, p.ProviderName));
+        Assert.Contains("database", projection.Plan.PlainSummary);
+        Assert.Null(projection.DetectionFor(projection.Plan.Parts[1]));
+    }
+
+    [Fact]
+    public void WithoutCoolify_TheWebsiteGoesToVercel_TheServerToRailway_AndTheDatabaseToRailway()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("apps/web/package.json", """{"name":"web","scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"14.2.0"}}""")
+            .Path("apps/web/package-lock.json")
+            .File("services/api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("services/api/package-lock.json")
+            .Build(), new DatabaseRequirementProfile(true, false, []), preferCoolify: false);
+
+        Assert.Equal(ProviderNameValues.Vercel, Part(projection, "website").ProviderName);
+        Assert.Equal(ProviderNameValues.Railway, Part(projection, "server").ProviderName);
+        Assert.Equal(ProviderNameValues.Railway, Part(projection, "database").ProviderName);
+        Assert.Equal(DeploymentPlanKind.Default, projection.Plan.PlanKind);
+    }
+
+    [Fact]
+    public void AWebsiteAndAServerInOneDirectory_AreAClarifyingQuestion_WithOneOptionPerRole()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"site","scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"14.2.0"}}""")
+            .Path("package-lock.json")
+            .File("Api.csproj", Web())
+            .Build());
+
+        Assert.Empty(projection.Plan.Parts);
+        Assert.Equal("low", projection.Plan.Confidence);
+        var question = projection.Plan.ClarifyingQuestion;
+        Assert.NotNull(question);
+        Assert.Equal(["pages", "server"], question.Options.Select(o => o.Id));
+        var pages = Assert.Single(question.Options[0].ResolvesToParts);
+        Assert.Equal("website", pages.Role);
+        Assert.Equal("next", pages.Framework);
+        var server = Assert.Single(question.Options[1].ResolvesToParts);
+        Assert.Equal("server", server.Role);
+        Assert.Equal("dotnet", server.Framework);
+        Assert.Equal("", projection.DetectionFor(server)!.UnitPath);
+        Assert.NotEmpty(projection.Detection.Ambiguities);
+    }
+
+    [Fact]
+    public void ARoleQuestionOnOneUnit_IsAClarifyingQuestion_WhoseAnswersKeepTheOtherParts()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("web/package.json", """{"name":"web","scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"14.2.0"}}""")
+            .Path("web/package-lock.json")
+            .File("api/package.json", """
+                {"name":"api","scripts":{"start":"node src/index.js","test":"vitest run"},
+                 "dependencies":{"express":"^4"},"devDependencies":{"vitest":"^1.6.0","vite":"^5"}}
+                """)
+            .Path("api/package-lock.json")
+            .File("api/vite.config.ts", "export default defineConfig({ test: { environment: 'node' } })")
+            .Build());
+
+        Assert.Equal("low", projection.Plan.Confidence);
+        var question = projection.Plan.ClarifyingQuestion;
+        Assert.NotNull(question);
+        Assert.Equal(["pages", "server"], question.Options.Select(o => o.Id));
+
+        var asServer = question.Options.Single(o => o.Id == "server").ResolvesToParts;
+        Assert.Equal(["web", "api"], asServer.Select(p => p.RootDirectory));
+        Assert.Equal(["website", "server"], asServer.Select(p => p.Role));
+        Assert.Equal("node", asServer[1].Framework);
+
+        var asPages = question.Options.Single(o => o.Id == "pages").ResolvesToParts;
+        Assert.Contains(asPages, p => p.Role == "website" && p.RootDirectory == "api");
+        var ambiguity = Assert.Single(projection.Detection.Ambiguities, a => a.Field == SpecOverrideFields.Role);
+        Assert.Equal("api", ambiguity.UnitPath);
+    }
+
+    [Fact]
+    public void ARepositoryDetectionCouldNotFullyRead_IsLowConfidence_WithItsReasons()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"acme","private":true,"workspaces":["apps/*","packages/*"]}""")
+            .Path("package-lock.json")
+            .File("apps/web/package.json", """{"name":"web","scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"14.2.0"}}""")
+            .Truncated("packages")
+            .Build());
+
+        Assert.Equal("low", projection.Plan.Confidence);
+        Assert.True(projection.Detection.Inconclusive);
+        Assert.NotEmpty(projection.Detection.Reasons);
+    }
+
+    /// <summary>
+    /// A Flask API beside a Vite site. Detection cannot read Python yet, and said so only when it found
+    /// nothing else; the first projection then answered a confident website-only plan with no reason,
+    /// ambiguity or unsupported entry — "could not look" reported as "found nothing", for a server the
+    /// classifier used to plan.
+    /// </summary>
+    [Fact]
+    public void AnApiDetectionCannotRead_BesideAWebsite_IsListedAsAnUnsupportedServer_WithAReason_AndLowConfidence()
+    {
+        var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
+            .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18"},"devDependencies":{"vite":"^5"}}""")
+            .Path("web/package-lock.json")
+            .File("api/requirements.txt", "flask==3.0.0\n")
+            .File("api/app.py", "from flask import Flask\napp = Flask(__name__)\n")
+            .Build(), []);
+        var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
+
+        Assert.Equal("low", projection.Plan.Confidence);
+        var unsupported = Assert.Single(projection.Detection.Unsupported);
+        Assert.Equal("api", unsupported.UnitPath);
+        Assert.Equal("server", unsupported.Role);
+        Assert.Contains(projection.Detection.Reasons, r => r.Contains("Python") && r.Contains("api"));
+        // With no server of its own, the plan cannot be detection's: the service falls back to the classifier.
+        Assert.True(DetectionPlanProjector.MissesAServerItCannotDetect(result));
+    }
+
+    [Fact]
+    public void APythonDirectoryBesideADotnetApi_KeepsTheServer_AndListsWhatItCouldNotRead()
+    {
+        var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
+            .File("Shop.sln", Sln(@"src\Api\Api.csproj"))
+            .File("src/Api/Api.csproj", Web())
+            .File("tools/requirements.txt", "requests\n")
+            .Build(), []);
+        var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
+
+        Assert.Equal("server", Assert.Single(projection.Plan.Parts).Role);
+        Assert.Equal("low", projection.Plan.Confidence);
+        Assert.Contains(projection.Detection.Unsupported, u => u.UnitPath == "tools");
+        Assert.False(DetectionPlanProjector.MissesAServerItCannotDetect(result));
+    }
+
+    [Fact]
+    public void AUserDockerfileServer_IsTheDockerFramework_OnCoolify_WithItsDockerfileRelativeToItsRoot()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r")
+            .File("api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("api/package-lock.json")
+            .File("api/Dockerfile", "FROM node:20\nWORKDIR /app\nCOPY . .\nEXPOSE 4000\nCMD [\"node\",\"index.js\"]\n")
+            .Build(), preferCoolify: false);
+
+        var server = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("docker", server.Framework);
+        Assert.Equal("api", server.RootDirectory);
+        Assert.Equal("Dockerfile", server.DockerfilePath);
+        Assert.Equal(ProviderNameValues.Coolify, server.ProviderName);
+        Assert.Contains("api/Dockerfile", projection.DetectionFor(server)!.Evidence["port"]);
+    }
+
+    [Fact]
+    public void NothingToDeploy_IsTheLegacyLowConfidenceQuestion()
+    {
+        var projection = Plan(SnapshotFixture.Repo("o/r").File("README.md", "# hi").Build());
+
+        Assert.Empty(projection.Plan.Parts);
+        Assert.Equal("low", projection.Plan.Confidence);
+        Assert.NotNull(projection.Plan.ClarifyingQuestion);
+        Assert.Equal(["pages", "server"], projection.Plan.ClarifyingQuestion.Options.Select(o => o.Id));
+    }
+
+    [Theory]
+    [InlineData("next", UnitRole.Website, Builder.OwnedDockerfile, "next")]
+    [InlineData("nuxt", UnitRole.Website, Builder.Nixpacks, "nuxt")]
+    [InlineData("sveltekit", UnitRole.Website, Builder.OwnedDockerfile, "sveltekit")]
+    [InlineData("astro", UnitRole.Website, Builder.Nixpacks, "astro")]
+    [InlineData("angular", UnitRole.Website, Builder.OwnedDockerfile, "angular")]
+    [InlineData("vite", UnitRole.Website, Builder.OwnedDockerfile, "vite")]
+    [InlineData("react", UnitRole.Website, Builder.Nixpacks, "react")]
+    [InlineData("cra", UnitRole.Website, Builder.OwnedDockerfile, "react")]
+    [InlineData("static", UnitRole.Website, Builder.Static, null)]
+    [InlineData("blazor-wasm", UnitRole.Website, Builder.OwnedDockerfile, "blazor-wasm")]
+    [InlineData("nest", UnitRole.Server, Builder.Nixpacks, "node")]
+    [InlineData("node", UnitRole.Server, Builder.Nixpacks, "node")]
+    [InlineData("express", UnitRole.Server, Builder.Nixpacks, "node")]
+    [InlineData("fastify", UnitRole.Server, Builder.Nixpacks, "node")]
+    [InlineData("koa", UnitRole.Server, Builder.Nixpacks, "node")]
+    [InlineData("dotnet", UnitRole.Server, Builder.OwnedDockerfile, "dotnet")]
+    [InlineData("dotnet", UnitRole.Server, Builder.UserDockerfile, "docker")]
+    [InlineData("nest", UnitRole.Server, Builder.UserDockerfile, "docker")]
+    [InlineData("docker", UnitRole.Server, Builder.UserDockerfile, "docker")]
+    [InlineData("next", UnitRole.Website, Builder.UserDockerfile, "next")]
+    public void TheFrameworkSlug_MapsToTheValueTheClientAndTargetConfigExpect(string slug, UnitRole role, Builder builder, string? expected)
+    {
+        Assert.Equal(expected, DetectionPlanProjector.LegacyFramework(slug, role, builder));
+    }
+}

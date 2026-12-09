@@ -73,6 +73,45 @@ export interface DeploymentPlanPart {
   framework?: string;
   dockerfilePath?: string;
   databaseEngine?: string;
+  /**
+   * The detected unit this part deploys (its app root) — the key a target stores as
+   * `detectionUnitPath`. Null for a database part, or when the plan came from the legacy classifier.
+   */
+  unitPath?: string | null;
+  /** Per field (`framework`, `buildContext`, `outputDirectory`, `port`, `startCommand`), the files the value was read from. */
+  evidence?: Record<string, string[]> | null;
+}
+
+/** Where a deployment plan came from. Values match the API's JSON. */
+export enum DeploymentPlanSource {
+  Detection = 'detection',
+  Legacy = 'legacy',
+}
+
+/** A field detection could not decide alone, with the candidates. */
+export interface DeploymentPlanAmbiguity {
+  field: string;
+  unitPath: string;
+  candidates: string[];
+  reason: string;
+}
+
+/** A deployable detection found that the plan cannot deploy yet (a worker or a job). */
+export interface DeploymentPlanUnsupported {
+  unitPath: string;
+  role: string;
+}
+
+/** What detection said about the repository the plan was made from. */
+export interface DeploymentPlanDetection {
+  source: DeploymentPlanSource;
+  commitSha?: string | null;
+  inconclusive: boolean;
+  reasons: string[];
+  ambiguities: DeploymentPlanAmbiguity[];
+  unsupported: DeploymentPlanUnsupported[];
+  /** Why detection did not answer, when `source` is `legacy`. */
+  fallbackReason?: string | null;
 }
 
 export interface ClarifyingQuestionOption {
@@ -93,6 +132,7 @@ export interface DeploymentPlan {
   plainSummary: string;
   planKind?: DeploymentPlanKind;
   clarifyingQuestion?: ClarifyingQuestion;
+  detection?: DeploymentPlanDetection;
 }
 
 /** Where a domain came from, which decides who is responsible for its DNS. */

@@ -93,7 +93,11 @@ public sealed class RepositoryClassifier : IRepositoryClassifier
         return new DeploymentPlan(parts, "high", summary, PlanKind: planKind);
     }
 
-    private static DeploymentPlanKind ResolvePlanKind(
+    /// <summary>
+    /// The plan kind for <paramref name="parts"/>. Public so the detection projection (plan item 1.31)
+    /// chooses the same shape from the same parts rather than keeping its own copy of the rule.
+    /// </summary>
+    public static DeploymentPlanKind ResolvePlanKind(
         IReadOnlyList<DeploymentPlanPart> parts,
         bool hasWebsite,
         bool hasServer,
@@ -132,11 +136,20 @@ public sealed class RepositoryClassifier : IRepositoryClassifier
     private static DeploymentPlan BuildSameRootAmbiguousPlan(
         FrontendBuildProfile websiteProfile,
         ServerBuildProfile serverProfile,
-        bool preferCoolify)
-    {
-        var websitePart = ToWebsitePart(websiteProfile, preferCoolify);
-        var serverPart = ToServerPart(serverProfile, preferCoolify);
+        bool preferCoolify) =>
+        BuildRoleQuestionPlan(
+            [ToWebsitePart(websiteProfile, preferCoolify)],
+            [ToServerPart(serverProfile, preferCoolify)]);
 
+    /// <summary>
+    /// "Pages or a server?" for one app that could be either, answered by replacing the plan's parts
+    /// with <paramref name="asPages"/> or <paramref name="asServer"/>. Shared with the detection
+    /// projection (plan item 1.31) so the wizard reads one question whichever answered the scan.
+    /// </summary>
+    public static DeploymentPlan BuildRoleQuestionPlan(
+        IReadOnlyList<DeploymentPlanPart> asPages,
+        IReadOnlyList<DeploymentPlanPart> asServer)
+    {
         var question = new ClarifyingQuestion(
             "Does your app need to run code on a server, or is it just pages?",
             [
@@ -144,12 +157,12 @@ public sealed class RepositoryClassifier : IRepositoryClassifier
                     "pages",
                     "Just pages",
                     "Host the web experience without treating the whole repo as a backend service.",
-                    [websitePart]),
+                    asPages),
                 new ClarifyingQuestionOption(
                     "server",
                     "It needs a server",
                     "Run the backend or service code and keep it online.",
-                    [serverPart])
+                    asServer)
             ]);
 
         return new DeploymentPlan(
@@ -223,11 +236,19 @@ public sealed class RepositoryClassifier : IRepositoryClassifier
             DockerfilePath: profile.DockerfilePath);
 
     private static bool ShouldUseCoolifyForServer(ServerBuildProfile profile, bool preferCoolify) =>
-        preferCoolify ||
-        !string.IsNullOrWhiteSpace(profile.DockerfilePath) ||
-        string.Equals(profile.Framework, "docker", StringComparison.OrdinalIgnoreCase);
+        ShouldUseCoolifyForServer(profile.Framework, profile.DockerfilePath, preferCoolify);
 
-    private static DeploymentPlan BuildLowConfidencePlan(bool preferCoolify)
+    /// <summary>
+    /// Whether a server goes to Coolify: always by default, and on the legacy Vercel/Railway path still
+    /// whenever it builds from a Dockerfile.
+    /// </summary>
+    public static bool ShouldUseCoolifyForServer(string? framework, string? dockerfilePath, bool preferCoolify) =>
+        preferCoolify ||
+        !string.IsNullOrWhiteSpace(dockerfilePath) ||
+        string.Equals(framework, "docker", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The plan for a repository where nothing deployable was found: ask what it is.</summary>
+    public static DeploymentPlan BuildLowConfidencePlan(bool preferCoolify)
     {
         var websitePart = new DeploymentPlanPart(
             "website",
@@ -373,7 +394,42 @@ public sealed class RepositoryClassifier : IRepositoryClassifier
         DatabaseRequirementProfile databaseProfile,
         bool hasWebsite,
         bool hasServer,
-        bool preferCoolify = false)
+        bool preferCoolify = false) =>
+        BuildPlainSummary(
+            websiteProfile?.Framework,
+            serverProfile.Framework,
+            serverProfile.DockerfilePath,
+            databaseProfile,
+            hasWebsite,
+            hasWebsite && websiteProfile is not null,
+            hasServer,
+            preferCoolify);
+
+    /// <summary>
+    /// The plan's one-sentence summary from the frameworks alone, so the detection projection (plan
+    /// item 1.31) says the same thing the classifier said for the same app.
+    /// </summary>
+    public static string BuildPlainSummary(
+        string? websiteFramework,
+        string? serverFramework,
+        string? serverDockerfilePath,
+        DatabaseRequirementProfile databaseProfile,
+        bool hasWebsite,
+        bool hasServer,
+        bool preferCoolify) =>
+        BuildPlainSummary(
+            websiteFramework, serverFramework, serverDockerfilePath, databaseProfile,
+            hasWebsite, hasWebsite, hasServer, preferCoolify);
+
+    private static string BuildPlainSummary(
+        string? websiteFramework,
+        string? serverFramework,
+        string? serverDockerfilePath,
+        DatabaseRequirementProfile databaseProfile,
+        bool hasWebsite,
+        bool hasWebsiteProfile,
+        bool hasServer,
+        bool preferCoolify)
     {
         var needsDatabase = databaseProfile.RequiresPostgres || databaseProfile.RequiresRedis;
         var databaseNote = needsDatabase
@@ -382,31 +438,31 @@ public sealed class RepositoryClassifier : IRepositoryClassifier
 
         if (preferCoolify && hasWebsite && hasServer)
         {
-            var site = DescribeFrontend(websiteProfile?.Framework);
-            var api = DescribeServer(serverProfile.Framework);
+            var site = DescribeFrontend(websiteFramework);
+            var api = DescribeServer(serverFramework);
             return $"Looks like an app with {site} and {api}. We'll deploy everything to your Coolify server.{databaseNote}";
         }
 
-        if (preferCoolify && hasServer && ShouldUseCoolifyForServer(serverProfile, preferCoolify: true))
+        if (preferCoolify && hasServer && ShouldUseCoolifyForServer(serverFramework, serverDockerfilePath, preferCoolify: true))
         {
-            return $"Looks like {DescribeServer(serverProfile.Framework)}. We'll run it on your Coolify server.{databaseNote}";
+            return $"Looks like {DescribeServer(serverFramework)}. We'll run it on your Coolify server.{databaseNote}";
         }
 
         if (hasWebsite && hasServer)
         {
-            var site = DescribeFrontend(websiteProfile?.Framework);
-            var api = DescribeServer(serverProfile.Framework);
+            var site = DescribeFrontend(websiteFramework);
+            var api = DescribeServer(serverFramework);
             return $"Looks like an app with {site} and {api}. We'll put your site on fast global hosting and your server on a host that keeps it running.{databaseNote}";
         }
 
-        if (hasWebsite && websiteProfile is not null)
+        if (hasWebsite && hasWebsiteProfile)
         {
-            return $"Looks like {DescribeFrontend(websiteProfile.Framework)}. We'll put it on fast global hosting.";
+            return $"Looks like {DescribeFrontend(websiteFramework)}. We'll put it on fast global hosting.";
         }
 
         if (hasServer)
         {
-            return $"Looks like {DescribeServer(serverProfile.Framework)}. We'll run it on a server that keeps it online.{databaseNote}";
+            return $"Looks like {DescribeServer(serverFramework)}. We'll run it on a server that keeps it online.{databaseNote}";
         }
 
         return "We'll figure out the best way to put this app live.";

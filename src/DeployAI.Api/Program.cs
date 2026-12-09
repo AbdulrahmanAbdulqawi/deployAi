@@ -74,6 +74,7 @@ builder.Services.AddScoped<ISpecOverrideService, SpecOverrideService>();
 // The layout the server-side deploy-time file readers read through: the detected unit at the
 // pinned ref, the one-level resolver only when detection has no unit (plan item 1.19).
 builder.Services.AddScoped<IBoundUnitLayoutSource, BoundUnitLayoutSource>();
+builder.Services.AddScoped<IDetectionPlanService, DetectionPlanService>();
 
 builder.Services.AddSingleton<IOAuthStateStore, InMemoryOAuthStateStore>();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();

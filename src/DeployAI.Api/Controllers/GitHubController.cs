@@ -1,4 +1,5 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
@@ -29,6 +30,7 @@ public sealed class GitHubController : ControllerBase
     private readonly DotnetProjectLocator _projectLocator;
     private readonly IServerBuildProfileDiscovery _serverBuildProfileDiscovery;
     private readonly IRepositoryClassifier _repositoryClassifier;
+    private readonly IDetectionPlanService _detectionPlan;
     private readonly IEnvVarDetector _envVarDetector;
     private readonly IRepositoryLayoutResolver _layoutResolver;
     private readonly IRepositoryReader _repositoryReader;
@@ -45,6 +47,7 @@ public sealed class GitHubController : ControllerBase
         DotnetProjectLocator projectLocator,
         IServerBuildProfileDiscovery serverBuildProfileDiscovery,
         IRepositoryClassifier repositoryClassifier,
+        IDetectionPlanService detectionPlan,
         IEnvVarDetector envVarDetector,
         IRepositoryLayoutResolver layoutResolver,
         IRepositoryReader repositoryReader,
@@ -60,6 +63,7 @@ public sealed class GitHubController : ControllerBase
         _projectLocator = projectLocator;
         _serverBuildProfileDiscovery = serverBuildProfileDiscovery;
         _repositoryClassifier = repositoryClassifier;
+        _detectionPlan = detectionPlan;
         _envVarDetector = envVarDetector;
         _layoutResolver = layoutResolver;
         _repositoryReader = repositoryReader;
@@ -157,10 +161,10 @@ public sealed class GitHubController : ControllerBase
     }
 
     /// <summary>
-    /// Classifies a repo into a full deployment plan (one part per website/server/database piece,
-    /// each with a suggested provider, framework, and build config). Takes into account whether the
-    /// user has a Coolify connection, since that changes which plan shapes are viable. May return a
-    /// clarifying question instead of a confident plan when the repo's structure is ambiguous.
+    /// Plans a repo's deployment (one part per website/server/database piece, each with a suggested
+    /// provider, framework, and build config) from its detection result, falling back to the legacy
+    /// classifier when detection cannot answer (plan item 1.31). May return a clarifying question
+    /// instead of a confident plan when the repo's structure is ambiguous.
     /// </summary>
     /// <param name="owner">Repo owner/org.</param>
     /// <param name="repo">Repo name.</param>
@@ -178,18 +182,38 @@ public sealed class GitHubController : ControllerBase
         // Coolify is the default target regardless of which credentials exist yet — the wizard
         // prompts for the connection afterwards. Previously this silently fell back to
         // Vercel/Railway whenever no Coolify credential was connected.
-        var plan = await _repositoryClassifier.ClassifyAsync(
-            token,
-            owner,
-            repo,
-            @ref,
-            new RepositoryClassificationOptions(),
-            cancellationToken);
+        var options = new RepositoryClassificationOptions();
+        var preferCoolify = options.PreferVercelRailway != true;
 
-        return Ok(new
+        // Detection first (plan item 1.31): one answer to "where is the app" shared with deploy time.
+        // The classifier stays as the fallback for a repository detection could not read, so a scan
+        // that used to work never becomes an error page.
+        var outcome = await _detectionPlan.PlanAsync(token, owner, repo, @ref, preferCoolify, cancellationToken);
+        var projection = outcome.Projection;
+        if (projection is null)
         {
-            planKind = DeploymentPlanKindValues.ToApiValue(plan.PlanKind),
-            parts = plan.Parts.Select(part => new
+            _logger.LogInformation(
+                "Deployment plan for {Owner}/{Repo} falls back to the classifier: {Reason}", owner, repo, outcome.FallbackReason);
+            var legacy = await _repositoryClassifier.ClassifyAsync(token, owner, repo, @ref, options, cancellationToken);
+            projection = DeploymentPlanProjection.Legacy(
+                legacy, outcome.FallbackReason ?? "Detection gave no plan for this repository.");
+        }
+
+        return Ok(DeploymentPlanResponse(projection));
+    }
+
+    /// <summary>
+    /// The deployment-plan response: every key the classifier's plan had, unchanged in name and
+    /// meaning, plus <c>unitPath</c> and <c>evidence</c> on each part and the <c>detection</c> block
+    /// (plan item 1.31). The client's model names those three; plan items 1.33 and 1.36 read them.
+    /// </summary>
+    private static object DeploymentPlanResponse(DeploymentPlanProjection projection)
+    {
+        var plan = projection.Plan;
+        object Part(DeploymentPlanPart part)
+        {
+            var detected = projection.DetectionFor(part);
+            return new
             {
                 role = part.Role,
                 providerName = part.ProviderName,
@@ -201,8 +225,17 @@ public sealed class GitHubController : ControllerBase
                 outputDirectory = part.OutputDirectory,
                 framework = part.Framework,
                 dockerfilePath = part.DockerfilePath,
-                databaseEngine = part.DatabaseEngine
-            }),
+                databaseEngine = part.DatabaseEngine,
+                unitPath = detected?.UnitPath,
+                evidence = detected?.Evidence,
+            };
+        }
+
+        var detection = projection.Detection;
+        return new
+        {
+            planKind = DeploymentPlanKindValues.ToApiValue(plan.PlanKind),
+            parts = plan.Parts.Select(Part),
             confidence = plan.Confidence,
             plainSummary = plan.PlainSummary,
             clarifyingQuestion = plan.ClarifyingQuestion is null
@@ -215,23 +248,26 @@ public sealed class GitHubController : ControllerBase
                         id = option.Id,
                         label = option.Label,
                         description = option.Description,
-                        resolvesToParts = option.ResolvesToParts.Select(part => new
-                        {
-                            role = part.Role,
-                            providerName = part.ProviderName,
-                            rootDirectory = part.RootDirectory,
-                            serviceDirectory = part.ServiceDirectory,
-                            buildCommand = part.BuildCommand,
-                            installCommand = part.InstallCommand,
-                            startCommand = part.StartCommand,
-                            outputDirectory = part.OutputDirectory,
-                            framework = part.Framework,
-                            dockerfilePath = part.DockerfilePath,
-                            databaseEngine = part.DatabaseEngine
-                        })
-                    })
-                }
-        });
+                        resolvesToParts = option.ResolvesToParts.Select(Part),
+                    }),
+                },
+            detection = new
+            {
+                source = PlanDetectionSourceValues.ToApiValue(detection.Source),
+                commitSha = detection.CommitSha,
+                inconclusive = detection.Inconclusive,
+                reasons = detection.Reasons,
+                ambiguities = detection.Ambiguities.Select(a => new
+                {
+                    field = a.Field,
+                    unitPath = a.UnitPath,
+                    candidates = a.Candidates,
+                    reason = a.Reason,
+                }),
+                unsupported = detection.Unsupported.Select(u => new { unitPath = u.UnitPath, role = u.Role }),
+                fallbackReason = detection.FallbackReason,
+            },
+        };
     }
 
     /// <summary>

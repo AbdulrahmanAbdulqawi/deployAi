@@ -133,7 +133,7 @@ public sealed class BoundUnitLayoutSource : IBoundUnitLayoutSource
     private static string? ConfiguredDirectory(DeployTargetConfig stored) =>
         stored.IsComposeTarget ? stored.ComposeServerDirectory : stored.ServiceDirectory ?? stored.RootDirectory;
 
-    private static RepositoryLayout LayoutFor(DeployableUnit unit)
+    internal static RepositoryLayout LayoutFor(DeployableUnit unit)
     {
         var appRoot = RepositoryPath.Normalize(unit.AppRoot) ?? RepositoryPath.Root;
         var context = unit.Build.BuildContext;
