@@ -563,6 +563,100 @@ public class SsrWebsiteBuildProvisionerTests
         Assert.Equal("apps/web", DeployTargetConfig.Parse(target.ConfigJson).DetectionUnitPath);
     }
 
+    // ---- Plan item 2.3: the image installs with the unit's own package manager. ----
+
+    private static WorkspaceRoot Workspace(string path, DetectedValue<string> manager, string? lockfile) =>
+        new(path, Ecosystem.Node, manager, path.Length == 0 ? "package.json" : $"{path}/package.json", lockfile, [], []);
+
+    private static DeployableUnit WithCommands(DeployableUnit unit, string install, string build, string start) =>
+        unit with
+        {
+            Build = unit.Build with { InstallCommand = Detected(install), BuildCommand = Detected(build) },
+            Run = unit.Run with { StartCommand = Detected(start) },
+        };
+
+    [Fact]
+    public async Task EnsureAsync_ASinglePackagePnpmApp_IsBuiltWithPnpmAndItsLockfile()
+    {
+        // doc 13 §3.2 row 3: every generated image ran npm install, so a pnpm repository installed
+        // without its lockfile -- whatever versions npm resolved that day, not the ones the app was
+        // tested with. Detection already read the manager and the lockfile at the pinned commit.
+        var unit = WithCommands(NextUnit("web"), "pnpm install --frozen-lockfile", "pnpm run build", "pnpm run start");
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "next",
+            configJson: """{"role":"website","framework":"next","rootDirectory":"web"}""",
+            detection: FakeDetection.For(unit, Workspace("web", Detected(PackageManagerNames.Pnpm), "web/pnpm-lock.yaml")));
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.True(harness.Called);
+        Assert.Equal(PackageManagerNames.Pnpm, harness.PackageManager);
+        Assert.Equal("pnpm-lock.yaml", harness.LockfileName);
+        Assert.Equal("pnpm install --frozen-lockfile", harness.InstallCommand);
+        Assert.Equal("pnpm run build", harness.BuildCommand);
+        Assert.Equal("pnpm run start", harness.StartCommand);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_ASinglePackageNpmApp_HandsOverTheDetectedLockfile()
+    {
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "next",
+            configJson: """{"role":"website","framework":"next","rootDirectory":"web"}""",
+            detection: FakeDetection.For(
+                NextUnit("web"), Workspace("web", Detected(PackageManagerNames.Npm), "web/package-lock.json")));
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.Equal(PackageManagerNames.Npm, harness.PackageManager);
+        Assert.Equal("package-lock.json", harness.LockfileName);
+        Assert.Equal("npm ci", harness.InstallCommand);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AWorkspaceMember_StillGetsNpm_AndTheExistingNotice()
+    {
+        // The member's install runs at the workspace root, which an image of the app directory never
+        // sees; building it with the workspace's manager is the later workspace-context item.
+        var unit = WithCommands(NextUnit("apps/web"), "pnpm install --frozen-lockfile", "pnpm run build", "pnpm run start");
+        unit = unit with { Build = unit.Build with { BuildContext = Detected("") } };
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps"}""",
+            detection: FakeDetection.For(unit, Workspace("", Detected(PackageManagerNames.Pnpm), "pnpm-lock.yaml")));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.True(harness.PackageManager is null or PackageManagerNames.Npm, $"got {harness.PackageManager}");
+        Assert.Null(harness.LockfileName);
+        Assert.Null(harness.InstallCommand);
+        Assert.Null(harness.BuildCommand);
+        Assert.Contains(
+            "apps/web installs from the workspace at the repository root; DeployAt still builds it from apps/web",
+            result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AnInconclusivePackageManager_FallsBackToNpm_AndSaysWhy()
+    {
+        // "Could not look" is not "npm": the deploy may go ahead on npm, but not silently.
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"web"}""",
+            detection: FakeDetection.For(
+                NextUnit("web"),
+                Workspace("web", DetectedValue<string>.Inconclusive("'web/package.json' could not be read"), null)));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.True(harness.PackageManager is null or PackageManagerNames.Npm, $"got {harness.PackageManager}");
+        Assert.Contains("package manager", result.Notice);
+        Assert.Contains("'web/package.json' could not be read", result.Notice);
+        Assert.Contains("npm", result.Notice);
+    }
+
     internal static DetectedValue<string> Detected(string value) =>
         DetectedValue<string>.Detected(value, 0.9, new Evidence("package.json", "test", "test", EvidenceTiers.OwnManifest));
 
@@ -605,6 +699,7 @@ public class SsrWebsiteBuildProvisionerTests
         private readonly DeployableUnit? _unit;
         private readonly bool _inconclusive;
         private readonly bool _storesBinding;
+        private WorkspaceRoot? _workspace;
 
         private FakeDetection(DeployableUnit? unit, bool inconclusive, bool storesBinding)
         {
@@ -616,6 +711,13 @@ public class SsrWebsiteBuildProvisionerTests
         public List<string> Refs { get; } = [];
 
         public static FakeDetection For(DeployableUnit unit, bool storesBinding = false) => new(unit, false, storesBinding);
+
+        /// <summary>
+        /// The unit, recorded as a member of <paramref name="workspace"/> the way the mappers record it:
+        /// a <see cref="Unit"/> for its manifest naming the workspace root it installs from.
+        /// </summary>
+        public static FakeDetection For(DeployableUnit unit, WorkspaceRoot workspace) =>
+            new(unit, false, false) { _workspace = workspace };
 
         /// <summary>An inconclusive run that still names a unit, so only the inconclusive flag can refuse it.</summary>
         public static FakeDetection Inconclusive(DeployableUnit unit) => new(unit, true, false);
@@ -650,8 +752,13 @@ public class SsrWebsiteBuildProvisionerTests
             if (unit is null)
                 return Task.FromResult(new TargetDetection(null, null, null, "the repository could not be read in this test", false));
 
+            IReadOnlyList<WorkspaceRoot> workspaces = _workspace is null ? [] : [_workspace];
+            IReadOnlyList<Unit> units = _workspace is null
+                ? []
+                : [new Unit(unit.AppRoot, "web", Ecosystem.Node, unit.ManifestPath ?? $"{unit.AppRoot}/package.json",
+                    _workspace.Path, UnitKind.Application, [], false, true)];
             var result = new DetectionResult(
-                gitRef, 1, [], [], [unit], [], [], _inconclusive,
+                gitRef, 1, workspaces, units, [unit], [], [], _inconclusive,
                 _inconclusive ? ["the tree listing was cut short"] : []);
 
             if (_storesBinding)
@@ -746,7 +853,7 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
             .Callback(harness.Capture)
             .ReturnsAsync((ServerDockerfileResult?)null);
 
@@ -844,13 +951,14 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
             .Callback(harness.Capture)
             // The build runs where the generator was told the app is, as the real one resolves it
             // when it finds a package.json there. NodeMajor is what the real generator resolves from
             // package.json (engines, else its default) -- Mirqab declares no engines, so 22.
             .ReturnsAsync((string _, string _, string _, string _, string appDirectory, string? _,
-                           IReadOnlyList<string> _, string? _, string? _, string? _, string? _, CancellationToken _, string? _) =>
+                           IReadOnlyList<string> _, string? _, string? _, string? _, string? _, CancellationToken _, string? _,
+                           string? _, string? _) =>
                 new ServerDockerfileResult(appDirectory, "/Dockerfile", 3000, DockerfileProvisionOutcome.Updated, NodeMajor: 22));
 
         var coolify = new MockHttpMessageHandler();
@@ -911,14 +1019,19 @@ public class SsrWebsiteBuildProvisionerTests
         public string? StartCommand { get; set; }
         public string? InstallCommand { get; set; }
         public string? OutputDirectory { get; set; }
+        public string? PackageManager { get; set; }
+        public string? LockfileName { get; set; }
 
         /// <summary>Everything the provisioner handed the Dockerfile generator.</summary>
         public void Capture(
             string githubToken, string owner, string repo, string branch, string appDirectory, string? framework,
             IReadOnlyList<string> keys, string? buildCommand, string? startCommand, string? installCommand,
-            string? outputDirectory, CancellationToken cancellationToken, string? readRef)
+            string? outputDirectory, CancellationToken cancellationToken, string? readRef,
+            string? packageManager, string? lockfileName)
         {
             Called = true;
+            PackageManager = packageManager;
+            LockfileName = lockfileName;
             AppDirectory = appDirectory;
             Framework = framework;
             BuildTimeEnvKeys = keys;

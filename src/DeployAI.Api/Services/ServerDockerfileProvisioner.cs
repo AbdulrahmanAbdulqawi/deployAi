@@ -79,6 +79,12 @@ public interface IServerDockerfileProvisioner
     /// <paramref name="branch"/>'s HEAD, which can be ahead of what Coolify builds. Who owns the
     /// existing Dockerfile, and the write, stay on <paramref name="branch"/>: that is where the commit
     /// lands. Null reads at <paramref name="branch"/>.</param>
+    /// <param name="packageManager">The unit's package manager as detection named it (plan item 2.3).
+    /// When given, the image installs with it and <paramref name="lockfileName"/> is taken as the
+    /// answer to whether a lockfile is committed: nothing probes the repository for one. Null keeps
+    /// the npm image and its <c>package-lock.json</c> probe, byte for byte what it was.</param>
+    /// <param name="lockfileName">The committed lockfile's file name, or null when there is none.
+    /// Read only when <paramref name="packageManager"/> is given.</param>
     Task<ServerDockerfileResult?> EnsureSsrWebsiteDockerfileAsync(
         string githubToken,
         string owner,
@@ -92,7 +98,9 @@ public interface IServerDockerfileProvisioner
         string? installCommand,
         string? outputDirectory,
         CancellationToken cancellationToken,
-        string? readRef = null);
+        string? readRef = null,
+        string? packageManager = null,
+        string? lockfileName = null);
 }
 
 /// <summary>The build directory (Coolify base directory) and the Dockerfile path relative to it.</summary>
@@ -480,7 +488,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         string? installCommand,
         string? outputDirectory,
         CancellationToken cancellationToken,
-        string? readRef = null)
+        string? readRef = null,
+        string? packageManager = null,
+        string? lockfileName = null)
     {
         var appDir = Normalize(appDirectory);
 
@@ -507,9 +517,21 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             return null;
         }
 
-        var lockPath = string.IsNullOrEmpty(appDir) ? "package-lock.json" : $"{appDir}/package-lock.json";
-        var hasLockfile = !string.IsNullOrWhiteSpace(await _gitHubService.GetFileContentAsync(
-            githubToken, owner, repo, lockPath, sourceRef, cancellationToken));
+        // DD-2: a caller that names the manager got it from detection, which already read the tree at
+        // this commit -- including whether a lockfile is committed. Asking GitHub again is a second
+        // answer to the same question, and for pnpm or bun the wrong question. Only a caller with no
+        // detection answer falls back to the npm probe, which keeps its output what it always was.
+        bool hasLockfile;
+        if (packageManager is null)
+        {
+            var lockPath = string.IsNullOrEmpty(appDir) ? "package-lock.json" : $"{appDir}/package-lock.json";
+            hasLockfile = !string.IsNullOrWhiteSpace(await _gitHubService.GetFileContentAsync(
+                githubToken, owner, repo, lockPath, sourceRef, cancellationToken));
+        }
+        else
+        {
+            hasLockfile = !string.IsNullOrWhiteSpace(lockfileName);
+        }
 
         // An app that builds to files needs somewhere to serve them from. Without a known output
         // directory the generated image would serve an empty root, so leave the build pack alone and
@@ -530,7 +552,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             buildCommand,
             startCommand,
             installCommand,
-            outputDirectory);
+            outputDirectory,
+            packageManager ?? PackageManagerNames.Npm,
+            lockfileName);
 
         var result = await WriteUnlessUserOwnedAsync(
             githubToken,

@@ -111,7 +111,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         // Plan item 1.17 (DD-2): where the app is and what it is come from the unit detection bound
         // this target to, at the commit Coolify builds. A job that already detected pays nothing; the
         // service memoises per (project, ref).
-        var (unit, unbound) = await DetectWebsiteUnitAsync(
+        var (unit, detected, unbound) = await DetectWebsiteUnitAsync(
             project, websiteTarget, deployedCommitSha ?? branch, cancellationToken);
 
         // Detection may have just stored the target's binding on the entity. Everything written below
@@ -133,7 +133,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             return null;
         }
 
-        var build = ResolveBuild(config, unit);
+        var build = ResolveBuild(config, unit, detected);
 
         if (!SsrFrontendFrameworks.Inlines(build.Framework))
         {
@@ -167,7 +167,9 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             build.InstallCommand,
             build.OutputDirectory,
             cancellationToken,
-            readRef: deployedCommitSha);
+            readRef: deployedCommitSha,
+            packageManager: build.PackageManager,
+            lockfileName: build.LockfileName);
 
         if (provisioned is null)
         {
@@ -228,13 +230,13 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             };
         }
 
-        if (build.WorkspaceNotice is { } workspaceNotice)
+        if (build.Notice is { } buildNotice)
         {
             provisioned = provisioned with
             {
                 Notice = string.IsNullOrWhiteSpace(provisioned.Notice)
-                    ? workspaceNotice
-                    : $"{provisioned.Notice} {workspaceNotice}"
+                    ? buildNotice
+                    : $"{provisioned.Notice} {buildNotice}"
             };
         }
 
@@ -242,8 +244,13 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
     }
 
     /// <summary>What the website image is built from, and where each answer came from.</summary>
-    /// <param name="WorkspaceNotice">For a workspace member built from its own directory, the deploy-log
-    /// line saying so; null otherwise.</param>
+    /// <param name="PackageManager">The manager the image installs with, from detection; null when
+    /// detection did not say (or the unit is a workspace member), which keeps the npm image and its
+    /// lockfile probe.</param>
+    /// <param name="LockfileName">The committed lockfile's file name beside the app; null when none.</param>
+    /// <param name="Notice">The deploy-log line about how the image differs from how the app installs
+    /// itself -- a workspace member built from its own directory, or a manager detection could not
+    /// name; null otherwise.</param>
     private sealed record WebsiteBuild(
         string AppDirectory,
         string? Framework,
@@ -251,7 +258,9 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         string? StartCommand,
         string? InstallCommand,
         string? OutputDirectory,
-        string? WorkspaceNotice);
+        string? PackageManager,
+        string? LockfileName,
+        string? Notice);
 
     /// <summary>
     /// The website unit detection bound this target to, or null and the reason when there is none to
@@ -262,7 +271,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
     /// Advisory like everything around it: a detection that throws leaves the site on its current
     /// build pack, rather than costing a deploy that build would have finished.
     /// </remarks>
-    private async Task<(DeployableUnit? Unit, string? Reason)> DetectWebsiteUnitAsync(
+    private async Task<(DeployableUnit? Unit, DetectionResult? Result, string? Reason)> DetectWebsiteUnitAsync(
         Project project,
         DeployTarget websiteTarget,
         string gitRef,
@@ -279,7 +288,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
                 ex,
                 "Detection failed for website target {TargetId} at {Ref}; leaving its build pack as it is.",
                 websiteTarget.Id, gitRef);
-            return (null, $"detection failed: {ex.Message}");
+            return (null, null, $"detection failed: {ex.Message}");
         }
 
         var reason = detection switch
@@ -300,17 +309,17 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             _logger.LogInformation(
                 "Website target {TargetId} keeps its current build at {Ref}: {Reason}.",
                 websiteTarget.Id, gitRef, reason);
-            return (null, reason);
+            return (null, null, reason);
         }
 
-        return (detection.Unit, null);
+        return (detection.Unit, detection.Result, null);
     }
 
     /// <summary>
     /// The configured value wherever the target has one — it is what the user chose, or what they
     /// accepted — else the unit's. The directory is always the unit's.
     /// </summary>
-    private static WebsiteBuild ResolveBuild(DeployTargetConfig config, DeployableUnit unit)
+    private static WebsiteBuild ResolveBuild(DeployTargetConfig config, DeployableUnit unit, DetectionResult? result)
     {
         // The app root, not the configured directory. A Next.js app at apps/web under a target the scan
         // configured at apps was found only by the generator descending from apps and then guessing
@@ -330,26 +339,88 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
                                 && buildContext is not null
                                 && !string.Equals(buildContext, appRoot, StringComparison.Ordinal);
 
+        var (manager, lockfile, managerNotice) = isWorkspaceMember
+            ? (null, null, null)
+            : ResolvePackageManager(unit, appRoot, result);
+        var commandManager = manager ?? PackageManagerNames.Npm;
+
         return new WebsiteBuild(
             appRoot,
             framework,
-            Configured(config.BuildCommand) ?? (isWorkspaceMember ? null : NpmCommand(unit.Build.BuildCommand)),
-            Configured(config.StartCommand) ?? (isWorkspaceMember ? null : NpmCommand(unit.Run.StartCommand)),
-            Configured(config.InstallCommand) ?? (isWorkspaceMember ? null : NpmCommand(unit.Build.InstallCommand)),
+            Configured(config.BuildCommand) ?? (isWorkspaceMember ? null : ManagerCommand(unit.Build.BuildCommand, commandManager)),
+            Configured(config.StartCommand) ?? (isWorkspaceMember ? null : ManagerCommand(unit.Run.StartCommand, commandManager)),
+            Configured(config.InstallCommand) ?? (isWorkspaceMember ? null : ManagerCommand(unit.Build.InstallCommand, commandManager)),
             Configured(config.OutputDirectory) ?? AppRelativeOutput(unit, appRoot),
+            manager,
+            lockfile,
             isWorkspaceMember
                 ? $"{appRoot} installs from the workspace at {DisplayPath(buildContext!)}; DeployAt still builds it from {appRoot}."
-                : null);
+                : managerNotice);
     }
 
     private static string? Configured(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
     /// <summary>
-    /// The unit's command when the generated image can run it. That image installs with npm from
-    /// <c>package.json</c> and <c>package-lock.json</c> alone, so a pnpm, yarn or bun command fails in it
-    /// before the build starts; the generator's own npm default is the one that works there.
+    /// The package manager the image installs with, and its lockfile, for a unit that is its own
+    /// workspace root -- a single-package repository, or a package no workspace claims (plan item 2.3).
     /// </summary>
-    private static string? NpmCommand(DetectedValue<string> command)
+    /// <remarks>
+    /// Every generated image used to run <c>npm install</c> (doc 13 §3.2 row 3), so a pnpm, yarn or bun
+    /// repository installed without its lockfile: whatever versions npm resolved that day, not the
+    /// ones the app was tested with. Detection already read the manager and the lockfile at the commit
+    /// being built. All three answers are null -- the npm image and its own lockfile probe, as before --
+    /// when detection recorded no workspace for the unit, or the unit installs from a workspace root
+    /// elsewhere (the workspace-context image is later work). An inconclusive manager also keeps npm,
+    /// but not silently: "could not look" is not "npm", and the deploy log says which it was.
+    /// </remarks>
+    private static (string? Manager, string? Lockfile, string? Notice) ResolvePackageManager(
+        DeployableUnit unit, string appRoot, DetectionResult? result)
+    {
+        if (result is null)
+        {
+            return (null, null, null);
+        }
+
+        var member = (unit.ManifestPath is null
+                         ? null
+                         : result.Units.FirstOrDefault(u => string.Equals(u.ManifestPath, unit.ManifestPath, StringComparison.Ordinal)))
+                     ?? result.Units.FirstOrDefault(u => string.Equals(RepositoryPath.Normalize(u.AppRoot), appRoot, StringComparison.Ordinal));
+        var rootPath = RepositoryPath.Normalize(member?.WorkspaceRootPath);
+        if (rootPath is null || !string.Equals(rootPath, appRoot, StringComparison.Ordinal))
+        {
+            return (null, null, null);
+        }
+
+        var root = result.Workspaces.FirstOrDefault(w =>
+            w.Ecosystem == Ecosystem.Node
+            && string.Equals(RepositoryPath.Normalize(w.Path), rootPath, StringComparison.Ordinal));
+        if (root is null)
+        {
+            return (null, null, null);
+        }
+
+        if (root.Manager.Status is DetectionStatus.Detected or DetectionStatus.Defaulted or DetectionStatus.UserSet
+            && !string.IsNullOrWhiteSpace(root.Manager.Value))
+        {
+            var lockfile = string.IsNullOrWhiteSpace(root.LockfilePath) ? null : RepositoryPath.FileName(root.LockfilePath);
+            return (root.Manager.Value, lockfile, null);
+        }
+
+        return (null, null,
+            $"DeployAt could not tell which package manager {DisplayPath(appRoot)} uses "
+            + $"({root.Manager.Reason ?? "detection did not say"}), so its image installs with npm.");
+    }
+
+    /// <summary>
+    /// The unit's command when the generated image can run it: one that starts with the manager the
+    /// image installs with, or with npm/npx, which every node image has.
+    /// </summary>
+    /// <remarks>
+    /// An npm image accepts only <c>npm </c>, as before plan item 2.3: an npm app's existing Dockerfile
+    /// must come back byte for byte, so it gains no new command. In it a pnpm, yarn or bun command
+    /// fails before the build starts, and the generator's own npm default is the one that works.
+    /// </remarks>
+    private static string? ManagerCommand(DetectedValue<string> command, string manager)
     {
         if (command.Status is not (DetectionStatus.Detected or DetectionStatus.UserSet or DetectionStatus.Defaulted)
             || string.IsNullOrWhiteSpace(command.Value))
@@ -358,7 +429,14 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         }
 
         var value = command.Value.Trim();
-        return value.StartsWith("npm ", StringComparison.Ordinal) ? value : null;
+        string[] prefixes = manager switch
+        {
+            PackageManagerNames.Pnpm => ["pnpm ", "npm ", "npx "],
+            PackageManagerNames.Yarn or PackageManagerNames.YarnBerry => ["yarn ", "npm ", "npx "],
+            PackageManagerNames.Bun => ["bun ", "bunx ", "npm ", "npx "],
+            _ => ["npm "],
+        };
+        return prefixes.Any(prefix => value.StartsWith(prefix, StringComparison.Ordinal)) ? value : null;
     }
 
     /// <summary>

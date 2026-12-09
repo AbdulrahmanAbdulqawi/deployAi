@@ -204,6 +204,68 @@ public class ServerDockerfileProvisionerTests
     }
 
     [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_WithADetectedManager_DoesNotProbeForAnNpmLockfile()
+    {
+        // DD-2: detection already read the tree at this commit and named the manager and its lockfile.
+        // Asking GitHub for package-lock.json again is a second answer to the same question -- and for
+        // a pnpm app the wrong question.
+        var github = NextApp();
+        var written = CaptureUpsert(github, out _);
+
+        var result = await Create(github).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None,
+            packageManager: PackageManagerNames.Pnpm, lockfileName: "pnpm-lock.yaml");
+
+        Assert.NotNull(result);
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), Owner, Repo, It.Is<string>(p => p.EndsWith("package-lock.json")),
+            It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Contains("COPY package.json pnpm-lock.yaml* pnpm-workspace.yaml* .npmrc* ./", written.Value);
+        Assert.Contains("RUN pnpm install --frozen-lockfile", written.Value);
+    }
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_WithNoManager_StillProbesForTheNpmLockfile()
+    {
+        // The npm default path: a caller with no detection answer gets exactly what it got before.
+        var github = NextApp();
+        StubFile(github, "apps/web/package-lock.json", "{}");
+        var written = CaptureUpsert(github, out _);
+
+        await Create(github).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None);
+
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), Owner, Repo, "apps/web/package-lock.json", Branch, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Contains("COPY package.json package-lock.json* ./", written.Value);
+        Assert.Contains("RUN npm ci || npm install", written.Value);
+    }
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_ADetectedNpmLockfile_WritesWhatTheProbeWould()
+    {
+        // Idempotence across the switch from probing to detection: an npm app whose Dockerfile was
+        // generated from the probe must not get a new commit now that detection names its lockfile.
+        var probed = NextApp();
+        StubFile(probed, "apps/web/package-lock.json", "{}");
+        var fromProbe = CaptureUpsert(probed, out _);
+        await Create(probed).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None);
+
+        var detected = NextApp();
+        var fromDetection = CaptureUpsert(detected, out _);
+        await Create(detected).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None,
+            packageManager: PackageManagerNames.Npm, lockfileName: "package-lock.json");
+
+        Assert.NotNull(fromProbe.Value);
+        Assert.Equal(fromProbe.Value, fromDetection.Value);
+        detected.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), Owner, Repo, "apps/web/package-lock.json", It.IsAny<string?>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
     public async Task EnsureSsrWebsiteDockerfileAsync_AUsersOwnDockerfileDeclaresThePortItExposes()
     {
         var github = NextApp();

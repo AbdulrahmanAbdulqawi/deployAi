@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.RegularExpressions;
 using DeployAI.Core.Deployments.Generation;
+using DeployAI.Core.Detection;
 
 namespace DeployAI.Infrastructure.Adapters;
 
@@ -53,25 +54,37 @@ public static class SsrFrontendDockerfile
     /// <param name="packageJsonContent">Used to pick the Node major from <c>engines.node</c>, to
     /// tell whether a lockfile-based install is safe, and to tell a build that produces a server
     /// from one that produces files.</param>
-    /// <param name="hasLockfile"><c>npm ci</c> requires a lockfile and fails without one.</param>
+    /// <param name="hasLockfile"><c>npm ci</c> requires a lockfile and fails without one. Kept for
+    /// callers that only know whether <c>package-lock.json</c> exists; a non-null
+    /// <paramref name="lockfileName"/> implies it.</param>
     /// <param name="buildTimeEnvKeys">Keys the app's build inlines; non-public ones are ignored.</param>
     /// <param name="installCommand">The repo's own install command when detection found one; it
     /// reflects how the project is actually built, so it wins over anything inferred here.</param>
     /// <param name="outputDirectory">Where the build writes its files. Required to serve a static
     /// build; ignored when the app ships its own server.</param>
+    /// <param name="packageManager">The unit's package manager, one of <see cref="PackageManagerNames"/>'
+    /// Node values. Anything else builds with npm, as every image did before managers were read.</param>
+    /// <param name="lockfileName">The lockfile's file name when one is committed beside the
+    /// package.json (<c>pnpm-lock.yaml</c>); null when there is none.</param>
     public static string Build(
         string? packageJsonContent,
-        bool hasLockfile,
+        bool hasLockfile = false,
         IReadOnlyList<string>? buildTimeEnvKeys = null,
         string? buildCommand = null,
         string? startCommand = null,
         string? installCommand = null,
-        string? outputDirectory = null)
+        string? outputDirectory = null,
+        string packageManager = PackageManagerNames.Npm,
+        string? lockfileName = null)
     {
+        var manager = NodeManager.For(packageManager);
+        hasLockfile = hasLockfile || !string.IsNullOrWhiteSpace(lockfileName);
         var nodeMajor = ResolveNodeMajorOrDefault(packageJsonContent);
-        var install = ResolveInstallCommand(installCommand, hasLockfile);
-        var build = string.IsNullOrWhiteSpace(buildCommand) ? "npm run build" : buildCommand.Trim();
-        var start = string.IsNullOrWhiteSpace(startCommand) ? "npm run start" : startCommand.Trim();
+        var install = string.IsNullOrWhiteSpace(installCommand)
+            ? manager.DefaultInstall(hasLockfile)
+            : installCommand.Trim();
+        var build = string.IsNullOrWhiteSpace(buildCommand) ? $"{manager.Runner} run build" : buildCommand.Trim();
+        var start = string.IsNullOrWhiteSpace(startCommand) ? $"{manager.Runner} run start" : startCommand.Trim();
 
         var builder = new StringBuilder();
         // First line, so the provisioner can tell this file from one the user wrote. What follows
@@ -82,10 +95,22 @@ public static class SsrFrontendDockerfile
         builder.AppendLine("# without them the bundle keeps its source fallback (localhost).");
         builder.AppendLine($"FROM node:{nodeMajor}-alpine AS build");
         builder.AppendLine("WORKDIR /app");
-        // Dependencies are copied first so an unchanged manifest keeps the install layer cached.
-        builder.AppendLine("COPY package.json package-lock.json* ./");
-        builder.AppendLine($"RUN {install}");
-        builder.AppendLine("COPY . .");
+        AppendManagerSetup(builder, manager.Setup, nodeMajor);
+        if (manager.CopyTreeBeforeInstall)
+        {
+            // Yarn Berry reads .yarnrc.yml and .yarn/ (its pinned release, its plugins) at install
+            // time, and neither has to exist: a COPY naming a missing path fails the build. So the
+            // whole tree goes in first, and the cached install layer is given up for this manager.
+            builder.AppendLine("COPY . .");
+            builder.AppendLine($"RUN {install}");
+        }
+        else
+        {
+            // Dependencies are copied first so an unchanged manifest keeps the install layer cached.
+            builder.AppendLine($"COPY package.json {manager.InstallFiles} ./");
+            builder.AppendLine($"RUN {install}");
+            builder.AppendLine("COPY . .");
+        }
 
         foreach (var key in ResolvePublicKeys(buildTimeEnvKeys))
         {
@@ -110,15 +135,127 @@ public static class SsrFrontendDockerfile
         builder.AppendLine($"FROM node:{nodeMajor}-alpine");
         builder.AppendLine("WORKDIR /app");
         builder.AppendLine("ENV NODE_ENV=production");
+        // Only what the start command itself runs: a `node server.js` start needs no package manager
+        // in the image, and an npm one has it already.
+        AppendManagerSetup(builder, RuntimeSetupFor(start, manager), nodeMajor);
         // The whole built tree is carried over rather than a standalone bundle: `output: "standalone"`
         // is opt-in per project, and copying everything works whether or not it is enabled.
         builder.AppendLine("COPY --from=build /app ./");
+        if (RuntimeSetupFor(start, manager) == ManagerSetup.Corepack)
+        {
+            // Corepack's shims fetch the manager the first time it runs. Run it once here, with the
+            // app's package.json (and so its packageManager pin) in place, so the container does not
+            // download it on every start -- or fail to start where it cannot reach the registry.
+            builder.AppendLine($"RUN {FirstToken(start)} --version");
+        }
         builder.AppendLine($"ENV PORT={ContainerPort}");
         builder.AppendLine($"EXPOSE {ContainerPort}");
         builder.Append($"CMD {ToExecForm(start)}");
 
         return builder.ToString();
     }
+
+    /// <summary>What an image has to add before a package manager can run in it.</summary>
+    private enum ManagerSetup
+    {
+        /// <summary>The official node image already has it (npm; Yarn 1).</summary>
+        None,
+
+        /// <summary>pnpm and Yarn Berry, through corepack's shims.</summary>
+        Corepack,
+
+        /// <summary>Bun, which no node image ships.</summary>
+        Bun,
+    }
+
+    /// <summary>
+    /// How one package manager installs, builds and runs inside the generated image.
+    /// </summary>
+    /// <param name="Runner">The executable a default <c>run build</c>/<c>run start</c> goes through.</param>
+    /// <param name="InstallFiles">What is copied beside package.json before the install, so an unchanged
+    /// manifest keeps the install layer cached. Globs, because each may be absent and a COPY of a
+    /// missing literal path fails the build.</param>
+    private sealed record NodeManager(
+        string Name,
+        string Runner,
+        ManagerSetup Setup,
+        string InstallFiles,
+        bool CopyTreeBeforeInstall,
+        Func<bool, string> DefaultInstall)
+    {
+        private static readonly NodeManager Npm = new(
+            PackageManagerNames.Npm, "npm", ManagerSetup.None, "package-lock.json*", false,
+            hasLockfile => ResolveInstallCommand(null, hasLockfile));
+
+        // pnpm 10 keeps install settings (onlyBuiltDependencies, overrides) in pnpm-workspace.yaml even
+        // in a single-package repository, and .npmrc carries the rest; an install without them builds
+        // a different dependency tree from the one the lockfile was written against.
+        private static readonly NodeManager Pnpm = new(
+            PackageManagerNames.Pnpm, "pnpm", ManagerSetup.Corepack, "pnpm-lock.yaml* pnpm-workspace.yaml* .npmrc*", false,
+            hasLockfile => hasLockfile ? "pnpm install --frozen-lockfile" : "pnpm install");
+
+        private static readonly NodeManager Yarn = new(
+            PackageManagerNames.Yarn, "yarn", ManagerSetup.None, "yarn.lock*", false,
+            hasLockfile => hasLockfile ? "yarn install --frozen-lockfile" : "yarn install");
+
+        // --immutable refuses to create a lockfile as well as to change one, so it needs one to hold.
+        private static readonly NodeManager YarnBerry = new(
+            PackageManagerNames.YarnBerry, "yarn", ManagerSetup.Corepack, "", true,
+            hasLockfile => hasLockfile ? "yarn install --immutable" : "yarn install");
+
+        private static readonly NodeManager Bun = new(
+            PackageManagerNames.Bun, "bun", ManagerSetup.Bun, "bun.lock* bun.lockb*", false,
+            hasLockfile => hasLockfile ? "bun install --frozen-lockfile" : "bun install");
+
+        public static NodeManager For(string? name) => name switch
+        {
+            PackageManagerNames.Pnpm => Pnpm,
+            PackageManagerNames.Yarn => Yarn,
+            PackageManagerNames.YarnBerry => YarnBerry,
+            PackageManagerNames.Bun => Bun,
+            _ => Npm,
+        };
+    }
+
+    /// <summary>
+    /// The runtime stage needs a manager only when the start command runs one. Yarn is set up through
+    /// corepack only for Berry; Yarn 1 is the one the node image already ships.
+    /// </summary>
+    private static ManagerSetup RuntimeSetupFor(string start, NodeManager manager) => FirstToken(start) switch
+    {
+        "pnpm" or "pnpx" => ManagerSetup.Corepack,
+        "yarn" when manager.Name == PackageManagerNames.YarnBerry => ManagerSetup.Corepack,
+        "bun" or "bunx" => ManagerSetup.Bun,
+        _ => ManagerSetup.None,
+    };
+
+    private static void AppendManagerSetup(StringBuilder builder, ManagerSetup setup, int nodeMajor)
+    {
+        switch (setup)
+        {
+            case ManagerSetup.Corepack:
+                if (nodeMajor >= FirstNodeWithoutCorepack)
+                {
+                    // Node 25 stopped bundling corepack; without this `corepack enable` is not found.
+                    builder.AppendLine("RUN npm install -g corepack@latest");
+                }
+
+                // A build has no terminal to answer corepack's "download pnpm?" prompt.
+                builder.AppendLine("ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0");
+                builder.AppendLine("RUN corepack enable");
+                break;
+            case ManagerSetup.Bun:
+                builder.AppendLine("RUN npm install -g bun");
+                break;
+        }
+    }
+
+    private const int FirstNodeWithoutCorepack = 25;
+
+    private static string FirstToken(string command) =>
+        command.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) is [var first, ..]
+            ? first
+            : string.Empty;
 
     /// <summary>
     /// Serves a built single-page app: the files, on the port the proxy routes to, with unknown
