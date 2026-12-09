@@ -516,7 +516,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   closed; the Dockerfile path and restart policy go on the service instance through
   `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
 - No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
-  non-.NET stacks outside Coolify Nixpacks builds and Railway servers (plans 2.5, 2.12); Elixir is not detected at all (Python, Go and Rust are, since plan
+  non-.NET stacks outside Coolify Nixpacks builds and Railway servers (plans 2.5, 2.12); Elixir (Phoenix, since 2.20), Deno (since 2.23) and Bun servers (since 2.25) are detected, all unverified live (Python, Go and Rust are, since plan
   1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8; Ruby — Rails and Rack — since 2.11; Java — single-module
   Spring Boot on Maven or Gradle — since 2.13, all three unverified on a live Coolify Nixpacks build; and an
   undetectable server is now a `deploy` question, 1.43). A multi-module Maven or Gradle Spring Boot module is now built from the
