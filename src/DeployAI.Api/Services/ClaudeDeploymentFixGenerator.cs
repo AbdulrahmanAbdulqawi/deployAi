@@ -161,7 +161,9 @@ public sealed class ClaudeDeploymentFixGenerator : IDeploymentFixGenerator
                     $"Claude's fix did not pass a local build verification. Build output:{Environment.NewLine}{gateResult.Output}");
             }
 
-            await ReportAsync(reportActivity, $"Build verification passed ({changedFiles.Count} file(s)).");
+            await ReportAsync(reportActivity, gateResult.Verified
+                ? $"Build verification passed ({changedFiles.Count} file(s))."
+                : gateResult.Output);
         }
 
         if (memory is not null)

@@ -475,12 +475,14 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   re-derived at deploy time — `docs/research/deployat-current-detection.md` §3. Deploy-time consumers
   now read the one detection result at the pinned commit instead (plan 1.16 .NET server Dockerfile,
   1.17 SSR/static build, 1.22 Coolify sync, 1.25 config check / storage / Railway DB, 1.26 preflight,
-  1.27 Coolify app creation, 1.32 single-origin compose setup, which still falls back to listings
-  when detection fails or the listing was cut short, 1.34 compose readiness, whose structural and
-  file checks both judge detection's compose file, with contexts resolved against it, and which falls
-  back to the listing scan only when detection fails, 1.35 the build-profile, server-build-profile,
+  1.27 Coolify app creation, 1.32 single-origin compose setup, which since 1.39 refuses with the
+  reason when detection fails or the listing was cut short instead of listing directories itself,
+  1.34 compose readiness, whose structural and file checks both judge detection's compose file, with
+  contexts resolved against it, and which since 1.39 reports inconclusive when detection fails
+  instead of running a listing scan, 1.35 the build-profile, server-build-profile,
   database-requirements and env-schema scan endpoints, which fall back to today's code when detection
-  finds no single unit at the requested path, 1.28 the Claude fix-build plan, 1.29 Railway's Docker
+  finds no single unit at the requested path, 1.28 the Claude fix-build plan, which since 1.39 uses the user's configured build command or
+  runs no build and says the fix was not verified, never a guessed one, 1.29 Railway's Docker
   build settings, 1.31 the deployment plan); `RepositoryClassifier` and the legacy discovery helpers
   still re-derive as the fallback whenever detection fails or misses a server it cannot read. The Coolify Dockerfile
   build context is now persisted (`buildContextDirectory`) and the config sync sends it, so the

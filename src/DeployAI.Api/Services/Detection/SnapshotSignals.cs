@@ -39,7 +39,7 @@ public sealed record SnapshotSignalsResult(RepositorySignals Signals, IReadOnlyL
 /// </summary>
 /// <remarks>
 /// <para>
-/// D14 is why. <c>ComposeSignalsReader</c> listed the plan's server directory and read what it found
+/// D14 is why. The listing-based signals reader listed the plan's server directory and read what it found
 /// there. YemenHub's <c>backend/src</c> holds only project directories and no solution, so the listing
 /// found no file, called the directory unreadable, and setup refused a repository that deploys fine as
 /// two apps. Detection had already found the API at <c>backend/src/YemenHub.Api</c> and its build

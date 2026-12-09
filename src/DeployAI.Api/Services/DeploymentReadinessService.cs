@@ -2,6 +2,7 @@ using System.Net;
 using System.Text;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
@@ -248,13 +249,15 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
 
     /// <summary>
     /// The compose deployment's structure, judged from the compose file detection found and the
-    /// snapshot it read (plan item 1.34); the listing scan only when detection could not read the
-    /// repository, and then the user is told which one answered.
+    /// snapshot it read (plan item 1.34). When detection could not read the repository the answer is
+    /// "could not check" — an inconclusive scan carrying why — never a second scan of its own.
     /// </summary>
     /// <remarks>
     /// D15: readiness searched for a compose file on its own and judged whichever it reached first —
     /// the root development stack, usually — while the deployment was described by another. D13: it
-    /// read a nested file's <c>build:</c> contexts as if written from the repository root.
+    /// read a nested file's <c>build:</c> contexts as if written from the repository root. That listing
+    /// scan survived as the fallback for an unreadable repository until plan item 1.39, so the case
+    /// detection could not see was the one judged by the answer it was written to replace.
     /// </remarks>
     private async Task<RepositoryGraphScan> ScanComposeStructureAsync(
         string token,
@@ -289,20 +292,24 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            // Advisory like every other consumer of detection: failing costs the detected structure,
-            // never the readiness answer. The exception text can name internal hosts, so it is not shown
-            // to the user — but it is logged, or a bug in the snapshot scan would read as nothing more
-            // than a quiet return to the listing scan.
+            // Failing costs the structural answer, never the readiness answer. The exception text can
+            // name internal hosts, so it is not shown to the user — but it is logged, or a bug in the
+            // snapshot scan would read as nothing more than a repository nobody could read.
             _logger.LogWarning(ex,
-                "Compose readiness for {Owner}/{Repo}@{GitRef} could not use detection; falling back to the listing scan",
+                "Compose readiness for {Owner}/{Repo}@{GitRef} could not use detection; the structure is reported as not checked",
                 owner, repo, gitRef);
             failure = "it failed while reading the repository";
         }
 
-        warnings.Add(
-            $"Detection could not be used ({failure}), so this deployment's structure came from the older " +
-            "directory-listing scan, which searches for the compose file itself and reads its build contexts from the repository root.");
-        return await _graphScanner.ScanAsync(token, owner, repo, gitRef, composePathOverride: null, cancellationToken);
+        // No services and the repository root unreadable, with the reason: the evaluators report
+        // "could not check" rather than passing an empty graph or failing one nobody read. The caller
+        // turns the inconclusive reason into the warning the user sees.
+        var notChecked = $"Detection could not read this repository ({failure}), so its compose structure could not be checked.";
+        return RepositoryGraphScan.Inconclusive(notChecked) with
+        {
+            UnreadableDirectories = [RepositoryPath.Root],
+            UnreadableReasons = new Dictionary<string, string>(StringComparer.Ordinal) { [RepositoryPath.Root] = failure },
+        };
     }
 
     private async Task<DeploymentReadinessResult> EvaluatePairsAsync(

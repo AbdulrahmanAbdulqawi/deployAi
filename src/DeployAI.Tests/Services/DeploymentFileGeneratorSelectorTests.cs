@@ -128,7 +128,6 @@ public class DeploymentFileGeneratorSelectorTests
             resolver);
         var template = new TemplateDeploymentFileGenerator(scaffolder, fileFetcher);
         var graph = new GraphComposeFileGenerator(
-            new ComposeSignalsReader(gitHub, new DotnetProjectLocator(gitHub)),
             new FrameworkAdapterFactory([new AngularAdapter(), new DotnetAdapter()]),
             template,
             new Mock<DeployAI.Api.Services.Detection.IDetectionService>().Object);

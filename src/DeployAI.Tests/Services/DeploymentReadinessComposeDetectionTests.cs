@@ -92,13 +92,9 @@ public class DeploymentReadinessComposeDetectionTests
         return gitHub;
     }
 
-    /// <summary>The real scanner with its listing collaborators strict and unset: any listing throws.</summary>
+    /// <summary>The real scanner, which since plan item 1.39 can only read a snapshot: it lists nothing.</summary>
     private static RepositoryGraphScanner SnapshotOnlyScanner() =>
-        new(
-            new Mock<IRepositoryLayoutResolver>(MockBehavior.Strict).Object,
-            new Mock<IRepositoryReader>(MockBehavior.Strict).Object,
-            new Mock<IComposeSignalsReader>(MockBehavior.Strict).Object,
-            new FrameworkAdapterFactory([new AngularAdapter(), new ViteAdapter(), new DotnetAdapter(), new NodeExpressAdapter()]));
+        new(new FrameworkAdapterFactory([new AngularAdapter(), new ViteAdapter(), new DotnetAdapter(), new NodeExpressAdapter()]));
 
     private static DeploymentReadinessService Service(
         Mock<IGitHubService> gitHub, IRepositoryGraphScanner scanner, Mock<IDetectionService> detection)
@@ -243,22 +239,38 @@ public class DeploymentReadinessComposeDetectionTests
         Assert.True(readiness.IsReady);
     }
 
-    [Fact]
-    public async Task Readiness_FallsBackToTheListingScan_WhenDetectionCannotReadTheRepository()
+    /// <summary>
+    /// Plan item 1.39. When detection could not read the repository, readiness used to fall back to the
+    /// listing scan — a second, independent answer that searched for the compose file itself and read
+    /// every build context from the repository root (D13, D15). It now answers "could not check": an
+    /// inconclusive structure carrying why, so the structural evaluators neither pass nor fail what
+    /// nobody read. The scanner's listing collaborators and GitHub are strict: any listing fails the test.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Readiness_WhenDetectionCannotReadTheRepository_IsInconclusive_WithoutAListingScan(bool throws)
     {
         var detection = new Mock<IDetectionService>();
-        detection.Setup(d => d.DetectRepositoryAsync(Token, "acme", "app", Sha, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ProjectDetection(null, null, "the repository could not be read"));
-        var scanner = new Mock<IRepositoryGraphScanner>(MockBehavior.Strict);
-        scanner.Setup(s => s.ScanAsync(Token, "acme", "app", Sha, null, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new RepositoryGraphScan(DeploymentGraph.Empty, null, false, [], null));
+        var setup = detection.Setup(d => d.DetectRepositoryAsync(Token, "acme", "app", Sha, It.IsAny<CancellationToken>()));
+        if (throws)
+            setup.ThrowsAsync(new HttpRequestException("internal.example: connection refused"));
+        else
+            setup.ReturnsAsync(new ProjectDetection(null, null, "the repository could not be read"));
+        var gitHub = GitHub();
 
-        var readiness = await Service(GitHub(), scanner.Object, detection)
+        var readiness = await Service(gitHub, SnapshotOnlyScanner(), detection)
             .ScanRepositoryAsync(Token, "acme", "app", "main", Parts, CancellationToken.None);
 
-        scanner.Verify(s => s.ScanAsync(Token, "acme", "app", Sha, null, It.IsAny<CancellationToken>()), Times.Once);
-        Assert.Contains(readiness.Warnings, w =>
-            w.Contains("older", StringComparison.OrdinalIgnoreCase)
-            && w.Contains("the repository could not be read", StringComparison.Ordinal));
+        var failure = throws ? "it failed while reading the repository" : "the repository could not be read";
+        Assert.Contains(readiness.Warnings, w => w.Contains(
+            $"Detection could not read this repository ({failure}), so its compose structure could not be checked.",
+            StringComparison.Ordinal));
+        Assert.DoesNotContain(readiness.Warnings, w => w.Contains("older", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(readiness.Warnings, w => w.Contains("internal.example", StringComparison.Ordinal));
+        gitHub.Verify(g => g.ListAllContentsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        gitHub.Verify(g => g.ListContentsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 }

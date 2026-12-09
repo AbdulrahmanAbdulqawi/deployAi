@@ -32,7 +32,6 @@ namespace DeployAI.Api.Services;
 /// </remarks>
 public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
 {
-    private readonly IComposeSignalsReader _signalsReader;
     private readonly IFrameworkAdapterFactory _adapters;
     private readonly TemplateDeploymentFileGenerator _templates;
     private readonly ComposeGenerator _compose = new();
@@ -40,13 +39,11 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
     private readonly IDetectionService _detection;
 
     public GraphComposeFileGenerator(
-        IComposeSignalsReader signalsReader,
         IFrameworkAdapterFactory adapters,
         TemplateDeploymentFileGenerator templates,
         IDetectionService detection)
     {
         _detection = detection;
-        _signalsReader = signalsReader;
         _adapters = adapters;
         _templates = templates;
     }
@@ -72,11 +69,8 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
 
         await ReportAsync(reportActivity, "Reading the repository to work out what this deployment is made of…");
 
-        var detectedGraph = await BuildFromDetectionAsync(
+        var graph = await BuildFromDetectionAsync(
             owner, repo, gitRef, githubAccessToken, website, server, reportActivity, cancellationToken);
-        var graph = detectedGraph
-                    ?? await BuildFromListingsAsync(
-                        owner, repo, gitRef, githubAccessToken, website, server, cancellationToken);
 
         if (!SingleOriginTransform.CanApply(graph))
         {
@@ -98,7 +92,7 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
         // the generator starts producing stops being asked for, without a second place to update.
         var remaining = missingFiles
             .Where(file => !generated.Any(g => string.Equals(g.Path, file.Path, StringComparison.OrdinalIgnoreCase)))
-            .Where(file => detectedGraph is null || !IsSupersededTopologyFile(file.Path, detectedGraph))
+            .Where(file => !IsSupersededTopologyFile(file.Path, graph))
             .ToArray();
 
         if (remaining.Length == 0)
@@ -138,16 +132,24 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
 
     /// <summary>
     /// The graph from the detected units the two parts bind to, with signals read from the snapshot
-    /// detection took (plan item 1.32), or <c>null</c> — with an activity line saying why — when
-    /// detection cannot answer and the listing path should.
+    /// detection took (plan item 1.32). Throws <c>setup_generation_failed</c>, saying why, whenever
+    /// detection cannot answer: there is no second reader to ask (plan item 1.39).
     /// </summary>
     /// <remarks>
-    /// D14: the listing path reads the plan's server root, and YemenHub's <c>backend/src</c> lists only
+    /// <para>
+    /// D14: the listing path read the plan's server root, and YemenHub's <c>backend/src</c> lists only
     /// project directories, so it was called unreadable and setup refused a repository that deploys fine
     /// as two apps. Detection knows the API is <c>backend/src/YemenHub.Api</c> and builds from
     /// <c>backend/src</c>, where its sibling projects are.
+    /// </para>
+    /// <para>
+    /// Until 1.39 every case below that detection could not answer fell back to that listing reader —
+    /// an independent answer to "what is here", built on the very guesses detection replaced. An
+    /// unreadable repository now gets an explicit could-not-read refusal instead: "could not look" stays
+    /// distinct from "nothing there", and nothing is generated from a guess.
+    /// </para>
     /// </remarks>
-    private async Task<DeploymentGraph?> BuildFromDetectionAsync(
+    private async Task<DeploymentGraph> BuildFromDetectionAsync(
         string owner,
         string repo,
         string gitRef,
@@ -162,36 +164,41 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
         {
             detected = await _detection.DetectRepositoryAsync(githubAccessToken, owner, repo, gitRef, cancellationToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException and not DeployAIException)
         {
-            // Advisory, like every other consumer of detection: failing costs the detected graph, never
-            // the setup. The exception's text can name internal hosts, so it is not shown.
-            await NotUsedAsync(reportActivity, "it failed while reading the repository");
-            return null;
+            // The exception's text can name internal hosts, so it is not shown.
+            throw CouldNotRead(gitRef, "it failed while reading the repository");
         }
 
         if (detected is not { Snapshot: { } snapshot, Result: { } result })
         {
-            await NotUsedAsync(reportActivity, detected?.FailureReason ?? "the repository could not be read");
-            return null;
+            throw CouldNotRead(gitRef, detected?.FailureReason ?? "the repository could not be read");
         }
 
         var (webUnit, webUnbound) = DetectionUnitBinding.Bind(ConfigFor(website), result);
         var (apiUnit, apiUnbound) = DetectionUnitBinding.Bind(ConfigFor(server), result);
         if (webUnit is null || apiUnit is null)
         {
-            await NotUsedAsync(reportActivity, webUnbound ?? apiUnbound ?? "it found no app for one of the parts");
-            return null;
+            var (part, reason) = webUnit is null
+                ? (website, webUnbound ?? "detection found no app there")
+                : (server, apiUnbound ?? "detection found no app there");
+            throw new DeployAIException(
+                "setup_generation_failed",
+                $"DeployAt could not find the {part.Role} at {Describe(RepositoryPath.Normalize(part.RootDirectory) ?? RepositoryPath.Root)} "
+                + $"on `{gitRef}`: {reason.TrimEnd('.')}. Nothing was generated. Point the plan at the directory that holds it.");
         }
 
         var webContext = RepositoryPath.Normalize(webUnit.AppRoot) ?? RepositoryPath.Root;
         var apiContext = ServerContext(apiUnit);
         if (string.Equals(webContext, apiContext, StringComparison.Ordinal))
         {
-            // One directory, two services: the signals are keyed by directory, so the two would be
-            // read as one. The listing path has always refused that pair with a reason the user can act on.
-            await NotUsedAsync(reportActivity, $"the site and the API both build from {Describe(webContext)}");
-            return null;
+            // One directory, two services: the signals are keyed by directory, so the two would be read
+            // as one, and the compose file would build both from the same Dockerfile.
+            throw new DeployAIException(
+                "setup_generation_failed",
+                $"The site and the API both build from {Describe(webContext)}, so a single-origin deployment "
+                + "cannot give each its own image. Nothing was generated. Point the plan at the directories "
+                + "that hold the site and the API.");
         }
 
         var web = SnapshotSignals.For(snapshot, webUnit, webContext);
@@ -211,17 +218,15 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
                 + "the file may be too large or not plain text.");
         }
 
-        // A listing cut short (a committed node_modules, a submodule) cannot say whether these exist.
-        // That is "could not look", not "not there" and not "could not read": the listing reader looks
-        // at the directory itself, so it answers instead.
+        // A listing cut short (a repository too large for one request, a committed node_modules, a
+        // submodule) cannot say whether these exist. That is "could not look" — not "not there", which
+        // would generate a deployment over files the repository may well have, and not "could not
+        // read", which told the user to check the size of files the repository never had. Before 1.39
+        // a second reader listed the directory itself; now the refusal names what could not be seen.
         var unlisted = web.Unlisted.Concat(api.Unlisted).Distinct(StringComparer.Ordinal).ToList();
         if (unlisted.Count > 0)
         {
-            await NotUsedAsync(
-                reportActivity,
-                $"the repository listing was cut short, so it cannot tell whether {Describe(unlisted[0])}"
-                + (unlisted.Count > 1 ? $" and {unlisted.Count - 1} other file(s) exist" : " exists"));
-            return null;
+            throw new DeployAIException("setup_generation_failed", DescribeUnlisted(snapshot, unlisted, gitRef));
         }
 
         foreach (var notUsed in new[] { web.DockerfileNotUsed, api.DockerfileNotUsed }.OfType<string>())
@@ -245,34 +250,6 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
             [api.Signals.Directory] = api.Signals,
         };
         return SingleOriginGraphBuilder.Build(webContext, apiContext, signals, _adapters.All);
-    }
-
-    /// <summary>The graph from GitHub listings of the plan parts' own directories — the path before 1.32.</summary>
-    private async Task<DeploymentGraph> BuildFromListingsAsync(
-        string owner,
-        string repo,
-        string gitRef,
-        string githubAccessToken,
-        DeploymentPlanPart website,
-        DeploymentPlanPart server,
-        CancellationToken cancellationToken)
-    {
-        var directories = SingleOriginGraphBuilder.DirectoriesToRead(website, server);
-        var signals = await _signalsReader.ReadAsync(
-            githubAccessToken, owner, repo, gitRef, directories, cancellationToken);
-
-        // Unreadable is not empty. Generating from signals nobody could read produces a compose
-        // file whose services have no Dockerfile, which deploys green and fails at build — so the
-        // refusal happens here, where it can still name the directory.
-        if (signals.UnreadableDirectories.Count > 0)
-        {
-            throw new DeployAIException(
-                "setup_generation_failed",
-                $"Could not read {string.Join(" or ", signals.UnreadableDirectories.Select(Describe))} on `{gitRef}`, "
-                + "so there is nothing to work out what to build there. Check the directories on the plan.");
-        }
-
-        return SingleOriginGraphBuilder.Build(website, server, signals.SignalsByDirectory, _adapters.All);
     }
 
     /// <summary>
@@ -316,8 +293,37 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
         DockerfilePath = part.DockerfilePath,
     };
 
-    private static Task NotUsedAsync(Func<string, Task>? reportActivity, string why) =>
-        ReportAsync(reportActivity, $"Not using detection for this setup ({why}); reading the plan's directories instead.");
+    private static DeployAIException CouldNotRead(string gitRef, string why) =>
+        new("setup_generation_failed",
+            $"DeployAt could not read this repository at `{gitRef}` ({why.TrimEnd('.')}), so it cannot tell what "
+            + "to build. Nothing was generated. Try again; if it keeps happening, check DeployAt can still reach the repository.");
+
+    /// <summary>
+    /// The refusal for files a cut-short listing cannot vouch for: the region GitHub did not list —
+    /// the truncated subtree or submodule covering the first such file — and why, so the user reads
+    /// which directory could not be looked at rather than a list of files that may not exist.
+    /// </summary>
+    private static string DescribeUnlisted(RepositorySnapshot snapshot, IReadOnlyList<string> unlisted, string gitRef)
+    {
+        var covering = unlisted
+            .Select(path => snapshot.Unreadable
+                .Where(u => u.Reason is UnreadableReason.TreeTruncated or UnreadableReason.Submodule
+                            && RepositoryPath.IsUnder(path, RepositoryPath.Normalize(u.Path) ?? RepositoryPath.Root))
+                .OrderByDescending(u => u.Path.Length)
+                .FirstOrDefault())
+            .FirstOrDefault(u => u is not null);
+
+        const string outcome = "so DeployAt cannot tell what to build there. Nothing was generated.";
+        if (covering is { Reason: UnreadableReason.Submodule })
+        {
+            return $"{Describe(RepositoryPath.Normalize(covering.Path) ?? RepositoryPath.Root)} on `{gitRef}` is a submodule "
+                   + $"(its files live in another repository, which GitHub does not list here), {outcome}";
+        }
+
+        var region = covering is null ? RepositoryPath.Root : RepositoryPath.Normalize(covering.Path) ?? RepositoryPath.Root;
+        var where = string.IsNullOrEmpty(region) ? "the repository" : $"`{region}`";
+        return $"GitHub listed only part of {where} on `{gitRef}` (the repository is too large to list in one request), {outcome}";
+    }
 
     /// <summary>
     /// Says which part could not be placed and what was found instead. "Could not generate

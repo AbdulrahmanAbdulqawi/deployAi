@@ -86,6 +86,42 @@ public sealed class FixBuildUnitThreadingTests
         Assert.All(runner.WorkingDirectories, dir => Assert.EndsWith(Path.Combine("repo-abc123", "api"), dir));
     }
 
+    /// <summary>
+    /// Plan item 1.39 through the real workspace: with no detected unit and no configured build command
+    /// the sandbox used to guess — <c>dotnet build</c> for any server, a Node one included (D20) — and
+    /// reject every fix on the guess's failure. Now no build runs, the agent is handed no build command,
+    /// and the result says in words that the fix was not verified by a build.
+    /// </summary>
+    [Fact]
+    public async Task TheWorkspace_WithNoUnitAndNoConfiguredBuild_RunsNoBuild_AndSaysTheFixWasNotVerified()
+    {
+        var gitHub = new Mock<IGitHubService>();
+        gitHub.Setup(g => g.DownloadRepositoryZipballAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => Zipball(("repo-abc123/api/package.json", """{"name":"api","scripts":{"build":"tsc"}}""")));
+        var runner = new CapturingRunner();
+        var service = new FixBuildWorkspaceService(
+            gitHub.Object,
+            runner,
+            Microsoft.Extensions.Options.Options.Create(new FixBuildOptions { AllowAgentBuildCommands = true, VerifyOnSubmitLocally = true }));
+
+        await using (var session = await service.CreateSessionAsync(
+            "token", "owner", "repo", "abc123", "coolify", ServerConfig, "express", Analysis, CancellationToken.None, unit: null))
+        {
+            Assert.Null(session.VerificationPlan);
+        }
+
+        var result = await service.RunBuildAsync(
+            "token", "owner", "repo", "abc123", "coolify", ServerConfig, "express", Analysis, [], CancellationToken.None, unit: null);
+
+        Assert.Empty(runner.Commands);
+        Assert.True(result.Succeeded);
+        Assert.False(result.Verified);
+        Assert.Contains(
+            "DeployAt could not tell how to build this app (no detected unit and no configured build command), so the fix was not verified by a build.",
+            result.Output,
+            StringComparison.Ordinal);
+    }
+
     private static Stream Zipball(params (string Path, string Content)[] files)
     {
         var stream = new MemoryStream();

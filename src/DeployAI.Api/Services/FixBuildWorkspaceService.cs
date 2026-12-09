@@ -5,6 +5,8 @@ using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.GitHub;
 using DeployAI.Infrastructure.Options;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace DeployAI.Api.Services;
@@ -41,7 +43,11 @@ public interface IFixBuildSession : IAsyncDisposable
     /// <summary>Lists the entries of a workspace directory as a human-readable listing.</summary>
     string ListDirectory(string path);
 
-    /// <summary>Build/install commands used for local verification after fixes are submitted.</summary>
+    /// <summary>
+    /// Build/install commands used for local verification after fixes are submitted; <c>null</c> when
+    /// verification is disabled, or when DeployAt cannot tell how to build the app — no detected unit
+    /// and no configured build command — in which case the fix is not verified by a build.
+    /// </summary>
     FixBuildPlan? VerificationPlan { get; }
 }
 
@@ -79,15 +85,18 @@ public sealed class FixBuildWorkspaceService : IFixBuildWorkspaceService
     private readonly IGitHubService _gitHubService;
     private readonly IProcessBuildRunner _processBuildRunner;
     private readonly FixBuildOptions _options;
+    private readonly ILogger _logger;
 
     public FixBuildWorkspaceService(
         IGitHubService gitHubService,
         IProcessBuildRunner processBuildRunner,
-        IOptions<FixBuildOptions> options)
+        IOptions<FixBuildOptions> options,
+        ILogger<FixBuildWorkspaceService>? logger = null)
     {
         _gitHubService = gitHubService;
         _processBuildRunner = processBuildRunner;
         _options = options.Value;
+        _logger = logger ?? NullLogger<FixBuildWorkspaceService>.Instance;
     }
 
     public async Task<IFixBuildSession> CreateSessionAsync(
@@ -119,11 +128,9 @@ public sealed class FixBuildWorkspaceService : IFixBuildWorkspaceService
                 _options,
                 workspaceRoot,
                 repoRoot,
-                providerName,
                 targetConfig,
-                framework,
-                failureAnalysis,
-                unit);
+                unit,
+                _logger);
         }
         catch
         {
@@ -231,6 +238,15 @@ public sealed class FixBuildWorkspaceService : IFixBuildWorkspaceService
 
 internal sealed class FixBuildSession : IFixBuildSession
 {
+    /// <summary>
+    /// What a fix records when there is no build to verify it with. Plan item 1.39 (D20): the sandbox
+    /// used to guess — <c>dotnet build</c> for any server, a Node one included — and rejected every fix
+    /// on a build that was never the app's. Unverified, said in words, is the honest answer.
+    /// </summary>
+    internal const string NotVerifiedNote =
+        "DeployAt could not tell how to build this app (no detected unit and no configured build command), " +
+        "so the fix was not verified by a build.";
+
     private const int MaxReadFileChars = 120_000;
     private const int MaxListEntries = 300;
 
@@ -247,43 +263,37 @@ internal sealed class FixBuildSession : IFixBuildSession
     private readonly FixBuildOptions _options;
     private readonly string _workspaceRoot;
     private readonly string _repoRoot;
-    private readonly string _providerName;
     private readonly DeployTargetConfig _targetConfig;
-    private readonly string? _framework;
-    private readonly DeploymentFailureAnalysis _failureAnalysis;
     private readonly DeployableUnit? _unit;
+    private readonly ILogger _logger;
 
     private bool _dependenciesInstalled;
     private string? _installedManifestHash;
-    private readonly FixBuildPlan _verificationPlan;
+    private readonly FixBuildPlan? _verificationPlan;
 
     public FixBuildSession(
         IProcessBuildRunner processBuildRunner,
         FixBuildOptions options,
         string workspaceRoot,
         string repoRoot,
-        string providerName,
         DeployTargetConfig targetConfig,
-        string? framework,
-        DeploymentFailureAnalysis failureAnalysis,
-        DeployableUnit? unit = null)
+        DeployableUnit? unit = null,
+        ILogger? logger = null)
     {
         _processBuildRunner = processBuildRunner;
         _options = options;
         _workspaceRoot = workspaceRoot;
         _repoRoot = repoRoot;
-        _providerName = providerName;
         _targetConfig = targetConfig;
-        _framework = framework;
-        _failureAnalysis = failureAnalysis;
         _unit = unit;
-        _verificationPlan = FixBuildPlanResolver.Resolve(
-            repoRoot,
-            providerName,
-            targetConfig,
-            framework,
-            failureAnalysis,
-            unit);
+        _logger = logger ?? NullLogger.Instance;
+        _verificationPlan = FixBuildPlanResolver.Resolve(repoRoot, targetConfig, unit);
+        if (_verificationPlan is null)
+        {
+            _logger.LogWarning(
+                "Fix build verification has no plan for this {Role} target (unit: {Unit}): {Note}",
+                targetConfig.Role, unit?.AppRoot ?? "none", NotVerifiedNote);
+        }
     }
 
     public bool IsEnabled => AllowsAgentBuildCommands;
@@ -428,7 +438,12 @@ internal sealed class FixBuildSession : IFixBuildSession
             return new FixBuildResult(true, 0, "Post-submit local build verification is disabled.");
         }
 
-        var plan = ResolvePlan();
+        if (ResolvePlan() is not { } plan)
+        {
+            _logger.LogWarning("Fix not verified by a build: {Note}", NotVerifiedNote);
+            return new FixBuildResult(true, 0, NotVerifiedNote) { Verified = false };
+        }
+
         var workingDirectory = Path.Combine(_repoRoot, plan.WorkingDirectory.Replace('/', Path.DirectorySeparatorChar));
         if (!Directory.Exists(workingDirectory))
         {
@@ -495,14 +510,8 @@ internal sealed class FixBuildSession : IFixBuildSession
         return ValueTask.CompletedTask;
     }
 
-    private FixBuildPlan ResolvePlan() =>
-        FixBuildPlanResolver.Resolve(
-            _repoRoot,
-            _providerName,
-            _targetConfig,
-            _framework,
-            _failureAnalysis,
-            _unit);
+    private FixBuildPlan? ResolvePlan() =>
+        FixBuildPlanResolver.Resolve(_repoRoot, _targetConfig, _unit);
 
     private static string ComputeManifestHash(string workingDirectory)
     {

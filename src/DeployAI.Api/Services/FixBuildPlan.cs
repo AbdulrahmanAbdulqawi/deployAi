@@ -10,4 +10,12 @@ public sealed record FixBuildPlan(
 public sealed record FixBuildResult(
     bool Succeeded,
     int ExitCode,
-    string Output);
+    string Output)
+{
+    /// <summary>
+    /// Whether a build actually ran. <c>false</c> when DeployAt could not tell how to build the app, so
+    /// the fix passes the gate unverified and <see cref="Output"/> says so — "passed" and "not checked"
+    /// are different answers, and only the first may be reported as a passing build.
+    /// </summary>
+    public bool Verified { get; init; } = true;
+}

@@ -61,7 +61,6 @@ public static class DependencyInjection
         // deployment missing one file rather than as a disagreement anyone could see.
         services.AddScoped<DotnetProjectLocator>();
         services.AddScoped<IDotnetProjectLocator>(sp => sp.GetRequiredService<DotnetProjectLocator>());
-        services.AddScoped<IComposeSignalsReader, ComposeSignalsReader>();
         services.AddScoped<IRepositoryGraphScanner, RepositoryGraphScanner>();
 
         services.AddScoped<IServerBuildProfileDiscovery, ServerBuildProfileDiscovery>();

@@ -5,12 +5,15 @@ using DeployAI.Core.Detection;
 namespace DeployAI.Tests.Services;
 
 /// <summary>
-/// Which Dockerfile the fix-build sandbox reads. It used to combine the repository root with the
-/// configured path, and every path DeployAt records is rooted ("/Dockerfile", relative to the build
-/// context) — so the combine returned the host's own <c>/Dockerfile</c>, the file was never found,
-/// and the sandbox fell back to a bare <c>dotnet build</c> at the repository root for any server
-/// whose Dockerfile DeployAt wrote.
+/// Which build the fix sandbox runs to verify a fix: the bound unit's, else a build command the user
+/// configured, else none — never a guess.
 /// </summary>
+/// <remarks>
+/// D20, and plan item 1.39. Without a unit the sandbox used to guess from the role: npm for a website,
+/// <c>dotnet build</c> for anything else, with the project named after its folder or scraped from a
+/// Dockerfile. A Node server's fix was therefore verified with <c>dotnet build</c>, which can never
+/// pass, so every fix was rejected. "Could not tell how to build this" is now its own answer.
+/// </remarks>
 public sealed class FixBuildPlanResolverTests : IDisposable
 {
     private readonly string _parent = Path.Combine(Path.GetTempPath(), $"deployai-fixplan-{Guid.NewGuid():N}");
@@ -30,83 +33,6 @@ public sealed class FixBuildPlanResolverTests : IDisposable
         }
     }
 
-    [Fact]
-    public void ReadsTheDockerfileDeployAtRecorded_RelativeToTheBuildContext()
-    {
-        Write("backend/Dockerfile", "FROM mcr.microsoft.com/dotnet/sdk:8.0\nRUN dotnet publish src/Api/Api.csproj -c Release\n");
-        var config = DeployTargetConfig.Parse(
-            """{"role":"server","buildContextDirectory":"/backend","dockerfilePath":"/Dockerfile"}""");
-
-        var plan = Resolve(config);
-
-        Assert.Contains("src/Api/Api.csproj", plan.BuildCommand, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ReadsARootedDockerfilePathAtTheRepositoryRoot_WhenNoBuildContextIsRecorded()
-    {
-        Write("Dockerfile", "FROM mcr.microsoft.com/dotnet/sdk:8.0\nRUN dotnet publish Server/Server.csproj -c Release\n");
-        var config = DeployTargetConfig.Parse("""{"role":"server","dockerfilePath":"/Dockerfile"}""");
-
-        var plan = Resolve(config);
-
-        Assert.Contains("Server/Server.csproj", plan.BuildCommand, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ReadsTheDockerfileUnderTheRootDirectory_WhenThePathIsRelativeToIt()
-    {
-        Write("api/docker/api.Dockerfile", "RUN dotnet publish Api.Web/Api.Web.csproj -c Release\n");
-        var config = DeployTargetConfig.Parse(
-            """{"role":"server","rootDirectory":"api","dockerfilePath":"docker/api.Dockerfile"}""");
-
-        var plan = Resolve(config);
-
-        Assert.Contains("Api.Web/Api.Web.csproj", plan.BuildCommand, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void WithNoDockerfilePath_ReadsTheDockerfileInTheBuildContextFirst()
-    {
-        Write("Dockerfile", "RUN dotnet publish Wrong/Wrong.csproj\n");
-        Write("backend/Dockerfile", "RUN dotnet publish Right/Right.csproj\n");
-        var config = DeployTargetConfig.Parse("""{"role":"server","buildContextDirectory":"/backend"}""");
-
-        var plan = Resolve(config);
-
-        Assert.Contains("Right/Right.csproj", plan.BuildCommand, StringComparison.Ordinal);
-    }
-
-    [Theory]
-    [InlineData("../outside/Dockerfile")]
-    [InlineData("/../outside/Dockerfile")]
-    [InlineData("../../etc/passwd")]
-    public void RefusesADockerfilePathThatLeavesTheRepository(string dockerfilePath)
-    {
-        // A planted file one level above the checkout: if the path escaped, its csproj would show up
-        // in the build command.
-        Directory.CreateDirectory(Path.Combine(_parent, "outside"));
-        File.WriteAllText(Path.Combine(_parent, "outside", "Dockerfile"), "RUN dotnet publish Evil/Evil.csproj\n");
-        var config = DeployTargetConfig.Parse(
-            $$"""{"role":"server","dockerfilePath":"{{dockerfilePath}}"}""");
-
-        var plan = Resolve(config);
-
-        Assert.DoesNotContain("Evil", plan.BuildCommand, StringComparison.Ordinal);
-        Assert.Equal(PlanWithoutADockerfile(config), plan);
-    }
-
-    [Fact]
-    public void WithTheDockerfileAbsent_ResolvesThePlanAsIfThereWereNone()
-    {
-        var config = DeployTargetConfig.Parse(
-            """{"role":"server","buildContextDirectory":"/backend","dockerfilePath":"/Dockerfile"}""");
-
-        var plan = Resolve(config);
-
-        Assert.Equal(PlanWithoutADockerfile(config), plan);
-    }
-
     // ---- the bound unit (plan item 1.28, D20) ---------------------------------------------------
 
     /// <summary>
@@ -123,7 +49,6 @@ public sealed class FixBuildPlanResolverTests : IDisposable
         var plan = Resolve(config, unit);
 
         Assert.Equal(new FixBuildPlan("api", "npm ci", "npm run build"), plan);
-        Assert.DoesNotContain("dotnet", plan.BuildCommand, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -158,42 +83,87 @@ public sealed class FixBuildPlanResolverTests : IDisposable
         Assert.Equal(new FixBuildPlan("api", "npm ci", "npm run build"), plan);
     }
 
+    // ---- no unit to build from (plan item 1.39) ---------------------------------------------------
+
+    /// <summary>
+    /// D20 without a unit: the role-only guess verified a Node server with <c>dotnet build</c>. With
+    /// nothing detected and nothing configured there is no build to run, and none is invented.
+    /// </summary>
     [Fact]
-    public void WithNoUnit_TheLegacyPlanIsUnchanged()
+    public void WithNoUnit_ANodeServerIsNeverVerifiedWithDotnetBuild()
     {
-        Write("api/package.json", """{"name":"api"}""");
+        Write("api/package.json", """{"name":"api","scripts":{"build":"tsc"}}""");
         var config = DeployTargetConfig.Parse("""{"role":"server","rootDirectory":"api"}""");
 
         var plan = Resolve(config, unit: null);
 
-        Assert.Equal(PlanWithoutADockerfile(config), plan);
-        Assert.Equal(Resolve(config), plan);
+        Assert.Null(plan);
+    }
+
+    /// <summary>A Dockerfile is not a build plan: the guess used to scrape a project path out of one.</summary>
+    [Fact]
+    public void WithNoUnit_AndNoConfiguredCommand_IsNull_EvenWithADockerfile()
+    {
+        Write("backend/Dockerfile", "FROM mcr.microsoft.com/dotnet/sdk:8.0\nRUN dotnet publish src/Api/Api.csproj -c Release\n");
+        var config = DeployTargetConfig.Parse(
+            """{"role":"server","buildContextDirectory":"/backend","dockerfilePath":"/Dockerfile"}""");
+
+        Assert.Null(Resolve(config, unit: null));
+    }
+
+    /// <summary>The website guess (<c>npm install</c> + <c>npm run build</c>) is retired too.</summary>
+    [Fact]
+    public void WithNoUnit_AWebsiteWithNoConfiguredCommand_IsNull()
+    {
+        var config = DeployTargetConfig.Parse("""{"role":"website","rootDirectory":"web"}""");
+
+        Assert.Null(Resolve(config, unit: null));
+    }
+
+    /// <summary>A build command the user set says how to build this target; it runs where they said.</summary>
+    [Fact]
+    public void WithNoUnit_TheConfiguredCommandsRunInTheConfiguredRoot()
+    {
+        Write("api/package.json", """{"name":"api"}""");
+        var config = DeployTargetConfig.Parse(
+            """{"role":"server","rootDirectory":"api","installCommand":"pnpm install","buildCommand":"pnpm run compile"}""");
+
+        var plan = Resolve(config, unit: null);
+
+        Assert.Equal(new FixBuildPlan("api", "pnpm install", "pnpm run compile"), plan);
     }
 
     [Fact]
-    public void WithAUnitItCannotBuild_FallsBackToTheLegacyPlan()
+    public void WithNoUnit_AConfiguredCommandWithNoRoot_RunsAtTheRepositoryRoot()
+    {
+        var config = DeployTargetConfig.Parse("""{"role":"server","buildCommand":"make build"}""");
+
+        var plan = Resolve(config, unit: null);
+
+        Assert.Equal(new FixBuildPlan(".", null, "make build"), plan);
+    }
+
+    [Fact]
+    public void WithAUnitItCannotBuild_AndNoConfiguredCommand_IsNull()
     {
         var config = DeployTargetConfig.Parse("""{"role":"server","rootDirectory":"api"}""");
         var unit = DetectionUnitBindingTests.Deployable("api", UnitRole.Server) with { ManifestPath = "api/requirements.txt" };
 
-        var plan = Resolve(config, unit);
-
-        Assert.Equal(PlanWithoutADockerfile(config), plan);
+        Assert.Null(Resolve(config, unit));
     }
 
-    private FixBuildPlan Resolve(DeployTargetConfig config, DeployableUnit? unit) =>
-        FixBuildPlanResolver.Resolve(RepoRoot, "coolify", config, "dotnet", Analysis(), unit);
+    [Fact]
+    public void WithAUnitItCannotBuild_UsesTheConfiguredCommand()
+    {
+        var config = DeployTargetConfig.Parse(
+            """{"role":"server","rootDirectory":"api","buildCommand":"python -m compileall ."}""");
+        var unit = DetectionUnitBindingTests.Deployable("api", UnitRole.Server) with { ManifestPath = "api/requirements.txt" };
 
-    private FixBuildPlan Resolve(DeployTargetConfig config) =>
-        FixBuildPlanResolver.Resolve(RepoRoot, "coolify", config, "dotnet", Analysis());
+        Assert.Equal(new FixBuildPlan("api", null, "python -m compileall ."), Resolve(config, unit));
+    }
 
-    private FixBuildPlan PlanWithoutADockerfile(DeployTargetConfig config) =>
-        FixBuildPlanRefiner.Refine(
-            RepoRoot,
-            FixBuildCommandResolver.Resolve("coolify", config, "dotnet", [], dockerfileContent: null));
-
-    private static DeploymentFailureAnalysis Analysis() =>
-        new(DeploymentFailureCategory.CodeBuild, "build failed", null, [], CanRequestClaudeFix: true);
+    private FixBuildPlan? Resolve(DeployTargetConfig config, DeployableUnit? unit) =>
+        FixBuildPlanResolver.Resolve(RepoRoot, config, unit);
 
     private void Write(string relativePath, string content)
     {

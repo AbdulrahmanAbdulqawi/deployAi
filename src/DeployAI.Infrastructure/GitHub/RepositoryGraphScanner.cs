@@ -51,14 +51,6 @@ public sealed record RepositoryGraphScan(
 
 public interface IRepositoryGraphScanner
 {
-    Task<RepositoryGraphScan> ScanAsync(
-        string token,
-        string owner,
-        string repo,
-        string? branch,
-        string? composePathOverride,
-        CancellationToken cancellationToken);
-
     /// <summary>
     /// The graph from a repository snapshot detection already took (plan item 1.34): no listing, no
     /// read through GitHub. The compose file is <paramref name="composePathOverride"/>, else
@@ -76,7 +68,7 @@ public interface IRepositoryGraphScanner
 }
 
 /// <summary>
-/// Produces a <see cref="DeploymentGraph"/> from a repository.
+/// Produces a <see cref="DeploymentGraph"/> from a repository snapshot.
 /// </summary>
 /// <remarks>
 /// This is the entry point the graph path never had. <c>ComposeGenerator</c> and
@@ -84,12 +76,14 @@ public interface IRepositoryGraphScanner
 /// written; nothing could produce one, so the framework-agnostic path ran only in its own tests
 /// while the shipping path stayed keyed to Angular plus .NET. Composition only — every rule it
 /// relies on is tested in the piece that owns it.
+/// <para>
+/// It used to have a second entry point that listed the repository through GitHub on its own. That
+/// listing scan was readiness's fallback for a repository detection could not read, and judged it by
+/// the answer detection was written to replace (D13, D15); plan item 1.39 retired it, so the only
+/// graph is the one from the snapshot detection took.
+/// </para>
 /// </remarks>
-public sealed class RepositoryGraphScanner(
-    IRepositoryLayoutResolver layoutResolver,
-    IRepositoryReader reader,
-    IComposeSignalsReader signalsReader,
-    IFrameworkAdapterFactory adapters) : IRepositoryGraphScanner
+public sealed class RepositoryGraphScanner(IFrameworkAdapterFactory adapters) : IRepositoryGraphScanner
 {
     /// <summary>
     /// Generated first, the repository's own last. A repo's <c>docker-compose.yml</c> is usually
@@ -104,77 +98,11 @@ public sealed class RepositoryGraphScanner(
         "docker-compose.yaml"
     ];
 
-    public async Task<RepositoryGraphScan> ScanAsync(
-        string token,
-        string owner,
-        string repo,
-        string? branch,
-        string? composePathOverride,
-        CancellationToken cancellationToken)
-    {
-        var layout = await layoutResolver.ResolveAsync(token, owner, repo, branch, null, cancellationToken);
-
-        var candidates = string.IsNullOrWhiteSpace(composePathOverride)
-            ? ComposeFileCandidates
-            : [composePathOverride.Trim().TrimStart('/')];
-
-        RepositoryFile? composeFile = null;
-        foreach (var candidate in candidates)
-        {
-            composeFile = await reader.FindAsync(token, owner, repo, branch, layout, candidate, cancellationToken);
-            if (composeFile is not null)
-            {
-                break;
-            }
-        }
-
-        if (composeFile is null)
-        {
-            // Nothing found — but if the layout listed no directories, nothing was looked at
-            // either, and reporting "this repository has no compose file" would be a claim the
-            // scan is in no position to make.
-            return layout.IsInconclusive
-                ? RepositoryGraphScan.Inconclusive(
-                    "The repository could not be listed, so whether it has a compose file is unknown.")
-                : new RepositoryGraphScan(DeploymentGraph.Empty, null, false, [], null);
-        }
-
-        var compose = ComposeFileReader.Read(composeFile.Content);
-        if (compose.IsInconclusive)
-        {
-            return RepositoryGraphScan.Inconclusive(
-                $"`{composeFile.Path}` could not be parsed: {compose.ParseError}");
-        }
-
-        // Only built services have a context; a pulled image (the in-compose database) has none.
-        var directories = compose.Services
-            .Where(service => !string.IsNullOrWhiteSpace(service.BuildContext))
-            // The builder's own rule, not a copy of it: the dictionary must be keyed by exactly
-            // what the builder will look up.
-            .Select(service => ComposeGraphBuilder.NormalizeContext(service.BuildContext))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        var signals = await signalsReader.ReadAsync(token, owner, repo, branch, directories, cancellationToken);
-        var graph = ComposeGraphBuilder.Build(compose, signals.SignalsByDirectory, adapters.All);
-
-        return new RepositoryGraphScan(
-            graph,
-            composeFile.Path,
-            IsInconclusive: false,
-            signals.UnreadableDirectories,
-            Reason: null,
-            Compose: compose)
-        {
-            ComposeText = composeFile.Content,
-        };
-    }
-
     /// <inheritdoc />
     /// <remarks>
     /// <para>
-    /// D13 and D15 in <c>docs/research/deployat-current-detection.md</c>. <see cref="ScanAsync"/> found
-    /// the compose file by searching along a layout of its own and read every <c>build:</c> as if it
+    /// D13 and D15 in <c>docs/research/deployat-current-detection.md</c>. The listing scan this replaced
+    /// found the compose file by searching along a layout of its own and read every <c>build:</c> as if it
     /// were written from the repository root: <c>backend/docker-compose.yml</c> with <c>build: .</c>
     /// was judged as building the whole repository, and <c>deploy/docker-compose.yml</c> with
     /// <c>build: ../server</c> as building <c>../server</c>, a directory no reader could open. Readiness
