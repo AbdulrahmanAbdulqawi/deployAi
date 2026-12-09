@@ -1,4 +1,5 @@
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 
 namespace DeployAI.Api.Services;
 
@@ -10,8 +11,17 @@ internal static class FixBuildPlanResolver
         string providerName,
         DeployTargetConfig targetConfig,
         string? framework,
-        DeploymentFailureAnalysis failureAnalysis)
+        DeploymentFailureAnalysis failureAnalysis,
+        DeployableUnit? unit = null)
     {
+        // D20: the role-only guess below verified a Node server with `dotnet build` and named a .NET
+        // project after its folder. A bound unit says what the code actually is; the guess is only for
+        // when detection had no unit to give, or one in an ecosystem the sandbox cannot build.
+        if (unit is not null && FixBuildCommandResolver.FromUnit(unit, targetConfig) is { } fromUnit)
+        {
+            return FixBuildPlanRefiner.Refine(repoRoot, fromUnit);
+        }
+
         var dockerfile = FindDockerfile(repoRoot, targetConfig);
         var dockerfileContent = dockerfile is null ? null : File.ReadAllText(dockerfile);
 

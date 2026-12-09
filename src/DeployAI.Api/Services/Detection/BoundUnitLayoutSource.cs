@@ -116,7 +116,7 @@ public sealed class BoundUnitLayoutSource : IBoundUnitLayoutSource
     /// Binding the stored config as-is would hand the database scan the website's directory, which is
     /// exactly how it once reported no database requirement for an app that needed one.
     /// </summary>
-    private static DeployTargetConfig ServerBinding(DeployTargetConfig stored)
+    internal static DeployTargetConfig ServerBinding(DeployTargetConfig stored)
     {
         if (!stored.IsComposeTarget)
             return stored;

@@ -2,6 +2,7 @@ using System.IO.Compression;
 using System.Security.Cryptography;
 using System.Text;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.GitHub;
 using DeployAI.Infrastructure.Options;
 using Microsoft.Extensions.Options;
@@ -55,7 +56,8 @@ public interface IFixBuildWorkspaceService
         DeployTargetConfig targetConfig,
         string? framework,
         DeploymentFailureAnalysis failureAnalysis,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        DeployableUnit? unit = null);
 
     Task<FixBuildResult> RunBuildAsync(
         string accessToken,
@@ -67,7 +69,8 @@ public interface IFixBuildWorkspaceService
         string? framework,
         DeploymentFailureAnalysis failureAnalysis,
         IReadOnlyList<(string Path, string Content)> filePatches,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        DeployableUnit? unit = null);
 }
 
 /// <summary>Downloads and extracts a repo into a temp workspace to build/verify a fix, resolving the build plan via <see cref="FixBuildPlanResolver"/> and running it via <see cref="ProcessBuildRunner"/>.</summary>
@@ -96,7 +99,8 @@ public sealed class FixBuildWorkspaceService : IFixBuildWorkspaceService
         DeployTargetConfig targetConfig,
         string? framework,
         DeploymentFailureAnalysis failureAnalysis,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DeployableUnit? unit = null)
     {
         var workspaceRoot = Path.Combine(Path.GetTempPath(), $"deployai-fix-{Guid.NewGuid():N}");
         try
@@ -118,7 +122,8 @@ public sealed class FixBuildWorkspaceService : IFixBuildWorkspaceService
                 providerName,
                 targetConfig,
                 framework,
-                failureAnalysis);
+                failureAnalysis,
+                unit);
         }
         catch
         {
@@ -137,7 +142,8 @@ public sealed class FixBuildWorkspaceService : IFixBuildWorkspaceService
         string? framework,
         DeploymentFailureAnalysis failureAnalysis,
         IReadOnlyList<(string Path, string Content)> filePatches,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        DeployableUnit? unit = null)
     {
         await using var session = await CreateSessionAsync(
             accessToken,
@@ -148,7 +154,8 @@ public sealed class FixBuildWorkspaceService : IFixBuildWorkspaceService
             targetConfig,
             framework,
             failureAnalysis,
-            cancellationToken);
+            cancellationToken,
+            unit);
 
         return await session.RunBuildAsync(filePatches, cancellationToken);
     }
@@ -244,6 +251,7 @@ internal sealed class FixBuildSession : IFixBuildSession
     private readonly DeployTargetConfig _targetConfig;
     private readonly string? _framework;
     private readonly DeploymentFailureAnalysis _failureAnalysis;
+    private readonly DeployableUnit? _unit;
 
     private bool _dependenciesInstalled;
     private string? _installedManifestHash;
@@ -257,7 +265,8 @@ internal sealed class FixBuildSession : IFixBuildSession
         string providerName,
         DeployTargetConfig targetConfig,
         string? framework,
-        DeploymentFailureAnalysis failureAnalysis)
+        DeploymentFailureAnalysis failureAnalysis,
+        DeployableUnit? unit = null)
     {
         _processBuildRunner = processBuildRunner;
         _options = options;
@@ -267,12 +276,14 @@ internal sealed class FixBuildSession : IFixBuildSession
         _targetConfig = targetConfig;
         _framework = framework;
         _failureAnalysis = failureAnalysis;
+        _unit = unit;
         _verificationPlan = FixBuildPlanResolver.Resolve(
             repoRoot,
             providerName,
             targetConfig,
             framework,
-            failureAnalysis);
+            failureAnalysis,
+            unit);
     }
 
     public bool IsEnabled => AllowsAgentBuildCommands;
@@ -490,7 +501,8 @@ internal sealed class FixBuildSession : IFixBuildSession
             _providerName,
             _targetConfig,
             _framework,
-            _failureAnalysis);
+            _failureAnalysis,
+            _unit);
 
     private static string ComputeManifestHash(string workingDirectory)
     {

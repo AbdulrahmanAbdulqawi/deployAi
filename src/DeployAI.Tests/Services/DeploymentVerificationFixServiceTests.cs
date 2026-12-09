@@ -203,7 +203,8 @@ public class DeploymentVerificationFixServiceTests
                 It.IsAny<DeploymentFailureAnalysis>(),
                 It.IsAny<Func<string, Task>>(),
                 It.IsAny<CancellationToken>(),
-                It.IsAny<DeploymentVerificationFixContext>()))
+                It.IsAny<DeploymentVerificationFixContext>(),
+                It.IsAny<DeployAI.Core.Detection.DeployableUnit?>()))
             .ReturnsAsync([new GeneratedDeploymentFile("vercel.json", "{}")]);
 
         var gitHub = CreateGitHubMock();
@@ -267,7 +268,8 @@ public class DeploymentVerificationFixServiceTests
                 It.IsAny<DeploymentFailureAnalysis>(),
                 It.IsAny<Func<string, Task>>(),
                 It.IsAny<CancellationToken>(),
-                It.IsAny<DeploymentVerificationFixContext>()))
+                It.IsAny<DeploymentVerificationFixContext>(),
+                It.IsAny<DeployAI.Core.Detection.DeployableUnit?>()))
             .ReturnsAsync([new GeneratedDeploymentFile("src/app/app.config.ts", "patched")]);
 
         var gitHub = CreateGitHubMock();
@@ -296,7 +298,10 @@ public class DeploymentVerificationFixServiceTests
         var failureAnalyzer = new Mock<IDeploymentFailureAnalyzer>().Object;
         var encryption = new Mock<DeployAI.Core.Security.IEncryptionService>();
         encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("token");
-        return new DeploymentFixService(db, gitHub, generator, failureAnalyzer, verification, encryption.Object);
+        return new DeploymentFixService(
+            db, gitHub, generator, failureAnalyzer, verification, encryption.Object,
+            DeploymentFixServiceTests.NoDetection(),
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<DeploymentFixService>.Instance);
     }
 
     private static Mock<DeployAI.Infrastructure.GitHub.IGitHubService> CreateGitHubMock()

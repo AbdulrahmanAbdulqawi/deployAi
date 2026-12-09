@@ -1,5 +1,6 @@
 using DeployAI.Api.Services;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 
 namespace DeployAI.Tests.Services;
 
@@ -105,6 +106,83 @@ public sealed class FixBuildPlanResolverTests : IDisposable
 
         Assert.Equal(PlanWithoutADockerfile(config), plan);
     }
+
+    // ---- the bound unit (plan item 1.28, D20) ---------------------------------------------------
+
+    /// <summary>
+    /// D20: a Node server's fix was verified with <c>dotnet build</c>, because anything that was not a
+    /// website was assumed to be .NET. With the unit detection bound, it runs npm in its own directory.
+    /// </summary>
+    [Fact]
+    public void WithABoundNodeServerUnit_VerifiesWithNpmInItsOwnDirectory()
+    {
+        Write("api/package.json", """{"name":"api","scripts":{"build":"tsc"}}""");
+        var config = DeployTargetConfig.Parse("""{"role":"server","rootDirectory":"api"}""");
+        var unit = DetectionUnitBindingTests.Deployable("api", UnitRole.Server) with { ManifestPath = "api/package.json" };
+
+        var plan = Resolve(config, unit);
+
+        Assert.Equal(new FixBuildPlan("api", "npm ci", "npm run build"), plan);
+        Assert.DoesNotContain("dotnet", plan.BuildCommand, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WithABoundDotnetUnit_BuildsTheDetectedProjectOnDisk()
+    {
+        Write("backend/src/Api/Company.Api.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />");
+        var config = DeployTargetConfig.Parse("""{"role":"server","rootDirectory":"backend"}""");
+        var unit = DetectionUnitBindingTests.Deployable("backend/src/Api", UnitRole.Server) with
+        {
+            ManifestPath = "backend/src/Api/Company.Api.csproj",
+        };
+
+        var plan = Resolve(config, unit);
+
+        Assert.Equal(new FixBuildPlan("backend/src/Api", null, "dotnet build \"Company.Api.csproj\""), plan);
+    }
+
+    /// <summary>The compose path end to end: the website's configured build never runs in the server's folder.</summary>
+    [Fact]
+    public void WithAComposeTargetsServerUnit_IgnoresTheWebsitesConfiguredBuild()
+    {
+        Write("api/package.json", """{"name":"api","scripts":{"build":"tsc"}}""");
+        Write("web/package.json", """{"name":"web","scripts":{"build":"ng build"}}""");
+        var config = DeployTargetConfig.Parse("""
+            {"role":"website","rootDirectory":"web","buildCommand":"ng build --configuration production",
+             "composeFileLocation":"/docker-compose.yml","composeServerDirectory":"api"}
+            """);
+        var unit = DetectionUnitBindingTests.Deployable("api", UnitRole.Server) with { ManifestPath = "api/package.json" };
+
+        var plan = Resolve(config, unit);
+
+        Assert.Equal(new FixBuildPlan("api", "npm ci", "npm run build"), plan);
+    }
+
+    [Fact]
+    public void WithNoUnit_TheLegacyPlanIsUnchanged()
+    {
+        Write("api/package.json", """{"name":"api"}""");
+        var config = DeployTargetConfig.Parse("""{"role":"server","rootDirectory":"api"}""");
+
+        var plan = Resolve(config, unit: null);
+
+        Assert.Equal(PlanWithoutADockerfile(config), plan);
+        Assert.Equal(Resolve(config), plan);
+    }
+
+    [Fact]
+    public void WithAUnitItCannotBuild_FallsBackToTheLegacyPlan()
+    {
+        var config = DeployTargetConfig.Parse("""{"role":"server","rootDirectory":"api"}""");
+        var unit = DetectionUnitBindingTests.Deployable("api", UnitRole.Server) with { ManifestPath = "api/requirements.txt" };
+
+        var plan = Resolve(config, unit);
+
+        Assert.Equal(PlanWithoutADockerfile(config), plan);
+    }
+
+    private FixBuildPlan Resolve(DeployTargetConfig config, DeployableUnit? unit) =>
+        FixBuildPlanResolver.Resolve(RepoRoot, "coolify", config, "dotnet", Analysis(), unit);
 
     private FixBuildPlan Resolve(DeployTargetConfig config) =>
         FixBuildPlanResolver.Resolve(RepoRoot, "coolify", config, "dotnet", Analysis());

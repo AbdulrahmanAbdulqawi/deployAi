@@ -1,6 +1,7 @@
 using System.Text;
 using DeployAI.Api.Services.DeploymentTemplates;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
 using DeployAI.Data;
 using DeployAI.Infrastructure.GitHub;
@@ -58,7 +59,8 @@ public sealed class ClaudeDeploymentFixGenerator : IDeploymentFixGenerator
         DeploymentFailureAnalysis failureAnalysis,
         Func<string, Task>? reportActivity,
         CancellationToken cancellationToken,
-        DeploymentVerificationFixContext? verificationContext = null)
+        DeploymentVerificationFixContext? verificationContext = null,
+        DeployableUnit? unit = null)
     {
         if (!_anthropic.IsConfigured)
         {
@@ -81,7 +83,8 @@ public sealed class ClaudeDeploymentFixGenerator : IDeploymentFixGenerator
             targetConfig,
             framework,
             failureAnalysis,
-            cancellationToken);
+            cancellationToken,
+            unit);
 
         var memory = _options.MemoryEnabled ? new AgentMemoryToolHandler(_db, projectId) : null;
         var toolExecutor = new ClaudeFixToolExecutor(
