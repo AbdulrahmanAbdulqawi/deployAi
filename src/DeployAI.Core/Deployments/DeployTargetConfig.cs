@@ -43,6 +43,20 @@ public sealed class DeployTargetConfig
     /// </summary>
     public string? ExposedPort { get; set; }
 
+    /// <summary>
+    /// The value DeployAt last wrote into the app's <c>PORT</c> (and, for .NET,
+    /// <c>ASPNETCORE_HTTP_PORTS</c>) setting, so a later deploy can tell its own write from the user's.
+    /// Null when DeployAt has written neither.
+    /// </summary>
+    /// <remarks>
+    /// Without it every deploy after the first read DeployAt's own <c>PORT</c> as the user's and left
+    /// it alone, so when the routed port moved -- a Dockerfile <c>EXPOSE</c> read per deploy, a port
+    /// changed in Settings -- the app kept listening on the old one, behind a 502, and the deploy log
+    /// blamed a setting nobody but DeployAt had written (plan item 2.6 review).
+    /// </remarks>
+    [JsonPropertyName("managedPort")]
+    public string? ManagedPort { get; set; }
+
     [JsonPropertyName("serviceDirectory")]
     public string? ServiceDirectory { get; set; }
 

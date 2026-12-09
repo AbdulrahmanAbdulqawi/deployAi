@@ -753,6 +753,28 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         public Mock<IObjectStorageAutoProvisioner> Storage { get; } = new();
         public Mock<IRailwayDatabaseProvisioningService> Databases { get; } = new();
 
+        /// <summary>No env-var management unless a test supplies one.</summary>
+        public Mock<IProviderManagementFactory> Management { get; } = NoManagement();
+
+        /// <summary>A container whose output could not be read unless a test says otherwise.</summary>
+        public Mock<IRuntimeExceptionCheck> Runtime { get; } = UnreadRuntime();
+
+        private static Mock<IProviderManagementFactory> NoManagement()
+        {
+            var management = new Mock<IProviderManagementFactory>();
+            management.Setup(f => f.GetManagement(It.IsAny<string>())).Returns((IProviderManagement?)null);
+            return management;
+        }
+
+        private static Mock<IRuntimeExceptionCheck> UnreadRuntime()
+        {
+            var runtime = new Mock<IRuntimeExceptionCheck>();
+            runtime
+                .Setup(r => r.ScanAsync(It.IsAny<DeployTarget>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new RuntimeExceptionScan([], true, "not read in this test"));
+            return runtime;
+        }
+
         /// <summary>
         /// Detection that could not read the repository unless a test says otherwise, so the server
         /// Dockerfile step takes the configured folders, as it did before detection was consulted.
@@ -768,7 +790,12 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             return detection;
         }
 
-        public static async Task<Harness> CreateAsync(FakeCoolify coolify, string targetConfigJson)
+        /// <param name="deployment">Wraps the real provider for the deploy itself (trigger, log stream,
+        /// status); the config sync stays the real provider either way.</param>
+        public static async Task<Harness> CreateAsync(
+            FakeCoolify coolify,
+            string targetConfigJson,
+            Func<CoolifyProvider, IDeploymentProvider>? deployment = null)
         {
             var connection = new SqliteConnection("DataSource=:memory:");
             connection.Open();
@@ -847,7 +874,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
 
             var provider = new CoolifyProvider(coolify.Handler.ToHttpClient());
             var providers = new Mock<IProviderFactory>();
-            providers.Setup(f => f.GetProvider(ProviderNameValues.Coolify)).Returns(provider);
+            providers.Setup(f => f.GetProvider(ProviderNameValues.Coolify)).Returns(deployment?.Invoke(provider) ?? provider);
 
             var encryption = new Mock<IEncryptionService>();
             encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("gh-token");
@@ -866,17 +893,13 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 .Setup(s => s.EnsureAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new ObjectStorageAutoOutcome(false, null));
 
-            var runtime = new Mock<IRuntimeExceptionCheck>();
-            runtime
-                .Setup(r => r.ScanAsync(It.IsAny<DeployTarget>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(new RuntimeExceptionScan([], true, "not read in this test"));
+            var runtime = harness.Runtime;
 
             // The real provider is the config sync, as in production.
             var configSync = new Mock<IProviderApplicationConfigSyncFactory>();
             configSync.Setup(f => f.GetConfigSync(ProviderNameValues.Coolify)).Returns(provider);
 
-            var management = new Mock<IProviderManagementFactory>();
-            management.Setup(f => f.GetManagement(It.IsAny<string>())).Returns((IProviderManagement?)null);
+            var management = harness.Management;
 
             var ssr = new SsrWebsiteBuildProvisioner(
                 db,

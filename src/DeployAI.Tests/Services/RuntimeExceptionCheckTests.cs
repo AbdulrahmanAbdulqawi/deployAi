@@ -207,6 +207,26 @@ public class RuntimeExceptionCheckTests
         Assert.Empty(scan.Findings);
     }
 
+    [Fact]
+    public async Task ReadsTheListeningPort_FromTheSameOutput()
+    {
+        // Plan item 2.6: the port the app announced comes from the text this check already fetched,
+        // so a mismatch can be named without a second call to the provider.
+        var scan = await Scan(logs: RealDotnetLog);
+
+        var announced = Assert.Single(scan.Listening);
+        Assert.Equal(8080, announced.Port);
+        Assert.Equal(ListeningHost.Reachable, announced.Host);
+    }
+
+    [Fact]
+    public async Task ListeningIsEmpty_WhenTheContainerCannotBeRead()
+    {
+        var scan = await Scan(throws: new InvalidOperationException("Application is not running."));
+
+        Assert.Empty(scan.Listening);
+    }
+
     private static async Task<RuntimeExceptionScan> Scan(
         string? logs = null,
         Exception? throws = null,

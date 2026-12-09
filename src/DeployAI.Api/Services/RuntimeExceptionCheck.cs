@@ -13,10 +13,17 @@ public sealed record RuntimeExceptionFinding(string Summary, int Count);
 /// <param name="Inconclusive">The log could not be read. Never the same as "found nothing" — a
 /// container that cannot be reached and a container that is running cleanly produce the same
 /// empty list, and only one of them is good news.</param>
+/// <param name="Listening">Every line in the same output where the app said which port it
+/// listens on (plan item 2.6), read from the text already fetched -- no second provider call.</param>
 public sealed record RuntimeExceptionScan(
     IReadOnlyList<RuntimeExceptionFinding> Findings,
     bool Inconclusive,
-    string? Reason);
+    string? Reason,
+    IReadOnlyList<ListeningAnnouncement>? Listening = null)
+{
+    /// <summary>The port announcements, never null.</summary>
+    public IReadOnlyList<ListeningAnnouncement> Listening { get; init; } = Listening ?? [];
+}
 
 public interface IRuntimeExceptionCheck
 {
@@ -97,7 +104,11 @@ public sealed class RuntimeExceptionCheck : IRuntimeExceptionCheck
             return new RuntimeExceptionScan([], Inconclusive: true, "the container returned no output");
         }
 
-        return new RuntimeExceptionScan(RuntimeExceptionPatterns.Find(logs), Inconclusive: false, null);
+        return new RuntimeExceptionScan(
+            RuntimeExceptionPatterns.Find(logs),
+            Inconclusive: false,
+            null,
+            ListeningPortCheck.Parse([logs]));
     }
 }
 

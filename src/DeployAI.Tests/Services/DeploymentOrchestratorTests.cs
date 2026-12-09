@@ -1,12 +1,15 @@
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
+using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
 using DeployAI.Infrastructure.Detection;
 using DeployAI.Infrastructure.GitHub;
+using DeployAI.Providers.Coolify;
 using DeployAI.Tests.Detection;
 using Hangfire;
 using Hangfire.Common;
@@ -774,5 +777,388 @@ public class DeploymentOrchestratorTests
         var line = Assert.Single(await harness.LogLinesAsync(), l => l.StartsWith("Building ", StringComparison.Ordinal));
         Assert.Contains("could not follow", line);
         Assert.EndsWith("so the build may not see every project it needs.", line);
+    }
+    // Plan item 2.6: DeployAt injects PORT (and ASPNETCORE_HTTP_PORTS for .NET) equal to the port the
+    // proxy routes to, and names a port the app actually took when it is not that one. A Node, Python
+    // or Go app on another port was a healthy container behind a 502 with nothing said about why.
+
+    private const string NodeServerOn3000 =
+        """{"role":"server","framework":"node","rootDirectory":"api","ExposedPort":"3000"}""";
+
+    private const string DotnetServerOn8080 =
+        """{"role":"server","framework":"dotnet","rootDirectory":"api","ExposedPort":"8080"}""";
+
+    private sealed class EnvStore
+    {
+        public List<ProviderEnvVar> Existing { get; } = [];
+        public List<UpsertProviderEnvVarRequest> Upserts { get; } = [];
+        public Mock<IProviderManagement> Management { get; } = new();
+        public bool ListThrows { get; set; }
+
+        public EnvStore()
+        {
+            Management.SetupGet(m => m.ProviderName).Returns(ProviderNameValues.Coolify);
+            Management
+                .Setup(m => m.ListEnvVarsAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns(() => ListThrows
+                    ? Task.FromException<IReadOnlyList<ProviderEnvVar>>(new InvalidOperationException("Coolify said 500"))
+                    : Task.FromResult<IReadOnlyList<ProviderEnvVar>>(Existing.ToList()));
+            Management
+                .Setup(m => m.UpsertEnvVarAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<UpsertProviderEnvVarRequest>(), It.IsAny<CancellationToken>()))
+                .Returns((ProviderCredentials _, string _, UpsertProviderEnvVarRequest r, CancellationToken _) =>
+                {
+                    Upserts.Add(r);
+                    return Task.FromResult(new ProviderEnvVar(Guid.NewGuid().ToString(), r.Key, r.Value, r.Type, r.Targets, false));
+                });
+        }
+
+        public void Has(string key, string value) =>
+            Existing.Add(new ProviderEnvVar(Guid.NewGuid().ToString(), key, value, ProviderEnvVarTypes.Plain, [], false));
+
+        public void AttachTo(DeploymentJobRunnerBuildConfigSyncTests.Harness harness) =>
+            harness.Management.Setup(f => f.GetManagement(It.IsAny<string>())).Returns(Management.Object);
+    }
+
+    /// <summary>The real provider, except the deploy streams the given lines and ends with the given status.</summary>
+    private sealed class ScriptedDeploy(CoolifyProvider inner, DeploymentStatusKind status, params string[] lines) : IDeploymentProvider
+    {
+        public string ProviderName => inner.ProviderName;
+        public string DisplayName => inner.DisplayName;
+        public string ApiStyle => inner.ApiStyle;
+
+        public Task<DeploymentResponse> TriggerDeploymentAsync(ProviderCredentials credentials, string providerProjectId, string branch, IReadOnlyDictionary<string, string> environment, CancellationToken cancellationToken) =>
+            inner.TriggerDeploymentAsync(credentials, providerProjectId, branch, environment, cancellationToken);
+
+        public Task<DeploymentStatus> GetStatusAsync(ProviderCredentials credentials, string deploymentId, CancellationToken cancellationToken) =>
+            Task.FromResult(new DeploymentStatus(status, null, status == DeploymentStatusKind.Failed ? "Deployment failed." : null));
+
+        public async IAsyncEnumerable<string> StreamLogsAsync(ProviderCredentials credentials, string deploymentId, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.CompletedTask;
+            foreach (var line in lines)
+            {
+                yield return line;
+            }
+        }
+
+        public Task<bool> ValidateCredentialsAsync(ProviderCredentials credentials, CancellationToken cancellationToken) =>
+            inner.ValidateCredentialsAsync(credentials, cancellationToken);
+
+        public Task<IReadOnlyList<ProviderProject>> ListProjectsAsync(ProviderCredentials credentials, CancellationToken cancellationToken) =>
+            inner.ListProjectsAsync(credentials, cancellationToken);
+    }
+
+    private static void RuntimeSays(DeploymentJobRunnerBuildConfigSyncTests.Harness harness, params string[] lines) =>
+        harness.Runtime
+            .Setup(r => r.ScanAsync(It.IsAny<DeployTarget>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RuntimeExceptionScan([], false, null, ListeningPortCheck.Parse(lines)));
+
+    [Fact]
+    public async Task RunAsync_InjectsPort_WhenTheAppHasNone_WithTheRoutedPort()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        var env = new EnvStore();
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var port = Assert.Single(env.Upserts);
+        Assert.Equal("PORT", port.Key);
+        Assert.Equal("3000", port.Value);
+        Assert.Equal(ProviderEnvVarTypes.Plain, port.Type);
+    }
+
+    [Fact]
+    public async Task RunAsync_DoesNotOverwriteAPortTheUserSet_WhenItAgrees()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        var env = new EnvStore();
+        env.Has("PORT", "3000");
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Empty(env.Upserts);
+        Assert.DoesNotContain(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunAsync_AUserPortThatDiffers_IsKept_AndNamedInTheLog()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        var env = new EnvStore();
+        env.Has("PORT", "5000");
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Empty(env.Upserts);
+        var lines = await harness.LogLinesAsync();
+        Assert.Contains(lines, l => l ==
+            "Port setting: this app's PORT setting is 5000 but DeployAt routes traffic to 3000; "
+            + "the app will not be reachable unless they agree.");
+        // Said before the build, from a setting the app may not read: not evidence of what it bound.
+        Assert.DoesNotContain(lines, l => l.Contains(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal));
+        Assert.Null(DeployTargetConfig.Parse((await harness.Db.DeployTargets.AsNoTracking().SingleAsync()).ConfigJson).ManagedPort);
+    }
+
+    [Fact]
+    public async Task RunAsync_RecordsThePortItWrote()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        var env = new EnvStore();
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var stored = DeployTargetConfig.Parse((await harness.Db.DeployTargets.AsNoTracking().SingleAsync()).ConfigJson);
+        Assert.Equal("3000", stored.ManagedPort);
+        Assert.Equal("3000", stored.ExposedPort);
+        Assert.Equal("api", stored.RootDirectory);
+    }
+
+    // The review's scenario: deploy 1 routed 3000 and wrote PORT=3000; the routed port then moved to
+    // 8080 (a Dockerfile EXPOSE read per deploy, or a port changed in Settings). DeployAt's own PORT
+    // was read as the user's, kept at 3000, and the app sat behind a 502 the log blamed on the user.
+    [Fact]
+    public async Task RunAsync_WhenTheRoutedPortMoved_MovesThePortItWroteItself()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            """{"role":"server","framework":"dotnet","rootDirectory":"api","ExposedPort":"8080","managedPort":"3000"}""");
+        var env = new EnvStore();
+        env.Has("PORT", "3000");
+        env.Has("ASPNETCORE_HTTP_PORTS", "3000");
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(env.Upserts, u => u.Key == "PORT" && u.Value == "8080");
+        Assert.Contains(env.Upserts, u => u.Key == "ASPNETCORE_HTTP_PORTS" && u.Value == "8080");
+        var lines = await harness.LogLinesAsync();
+        Assert.DoesNotContain(lines, l => l.StartsWith("Port setting:", StringComparison.Ordinal));
+        Assert.Contains(lines, l => l.StartsWith("PORT was 3000, set by DeployAt", StringComparison.Ordinal));
+        var stored = DeployTargetConfig.Parse((await harness.Db.DeployTargets.AsNoTracking().SingleAsync()).ConfigJson);
+        Assert.Equal("8080", stored.ManagedPort);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenTheRoutedPortMoved_StillKeepsAPortTheUserSet()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            """{"role":"server","framework":"node","rootDirectory":"api","ExposedPort":"8080","managedPort":"3000"}""");
+        var env = new EnvStore();
+        env.Has("PORT", "5000");
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Empty(env.Upserts);
+        Assert.Contains(await harness.LogLinesAsync(), l => l.StartsWith("Port setting: this app's PORT setting is 5000", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunAsync_ADotnetServer_NamesAUserAspNetCoreHttpPortsThatDiffers()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, DotnetServerOn8080);
+        var env = new EnvStore();
+        env.Has("ASPNETCORE_HTTP_PORTS", "5000");
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal("PORT", Assert.Single(env.Upserts).Key);
+        Assert.Contains(await harness.LogLinesAsync(), l => l ==
+            "Port setting: this app's ASPNETCORE_HTTP_PORTS setting is 5000 but DeployAt routes traffic to 8080; "
+            + "the app will not be reachable unless they agree.");
+    }
+
+    // The review's probe: a compile error on an app whose PORT differs was classified port_mismatch,
+    // because the pre-build PORT warning carried the prefix the analyzer ranks above everything, and
+    // the code_build fix flow was never offered.
+    [Fact]
+    public async Task RunAsync_ABuildErrorOnAnAppWithADifferingPort_IsStillACodeBuildFailure()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Failed,
+                "Running npm run build",
+                "src/app/app.component.ts:12:5 - error TS2304: Cannot find name 'foo'.",
+                "npm ERR! code ELIFECYCLE",
+                "Build failed."));
+        var env = new EnvStore();
+        env.Has("PORT", "5000");
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        var analysis = DeploymentFailureAnalysisJson.Parse(target.FailureAnalysisJson);
+        Assert.NotNull(analysis);
+        Assert.Equal(ReleaseFailureReason.CodeBuild, analysis!.Reason);
+    }
+
+    // A RUN step that starts a test server during the build is not the app announcing its port: only a
+    // release whose container started and never became healthy is read for one.
+    [Fact]
+    public async Task RunAsync_ABuildFailureWhoseBuildStartedAServer_IsNotAPortMismatch()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Failed,
+                "#12 [build 6/7] RUN npm test",
+                "#12 Test server listening on port 45123",
+                "#12 FAIL src/app.test.ts",
+                "src/app.ts:4:1 - error TS2304: Cannot find name 'bar'.",
+                "Build failed."));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.DoesNotContain(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal));
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(ReleaseFailureReason.CodeBuild, DeploymentFailureAnalysisJson.Parse(target.FailureAnalysisJson)!.Reason);
+    }
+
+    [Fact]
+    public async Task RunAsync_ADotnetServer_AlsoGetsAspNetCoreHttpPorts()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, DotnetServerOn8080);
+        var env = new EnvStore();
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(env.Upserts, u => u.Key == "PORT" && u.Value == "8080");
+        Assert.Contains(env.Upserts, u => u.Key == "ASPNETCORE_HTTP_PORTS" && u.Value == "8080");
+    }
+
+    [Fact]
+    public async Task RunAsync_ADotnetServer_KeepsTheUsersAspNetCoreHttpPorts()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, DotnetServerOn8080);
+        var env = new EnvStore();
+        env.Has("ASPNETCORE_HTTP_PORTS", "8080");
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal("PORT", Assert.Single(env.Upserts).Key);
+    }
+
+    [Theory]
+    [InlineData("""{"role":"server","composeFileLocation":"docker-compose.coolify.yml","ExposedPort":"3000"}""")]
+    [InlineData("""{"role":"website","framework":"static","outputDirectory":"public","ExposedPort":"80"}""")]
+    [InlineData("""{"role":"server","framework":"node","rootDirectory":"api"}""")]
+    public async Task RunAsync_ComposeStaticOrUnroutedApps_GetNoPort(string config)
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, config);
+        var env = new EnvStore();
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Empty(env.Upserts);
+    }
+
+    // A detected unit that builds with Coolify's static pack serves nginx on its own port: nothing of
+    // the app's listens, so no PORT. The unit's pack is what the sync sends, whatever the fields say.
+    [Theory]
+    [InlineData("static", null)]
+    [InlineData("nixpacks", 3000)]
+    [InlineData("dockerfile", 3000)]
+    public void RoutedPortOf_FollowsTheBuildPackTheSyncSends(string buildPack, int? expected)
+    {
+        var sent = new UpdateProviderApplicationConfigRequest(
+            "node", RootDirectory: "/api", BuildCommand: "npm run build", CoolifyBuildPack: buildPack, ExposedPort: "3000");
+
+        Assert.Equal(expected, DeploymentJobRunner.RoutedPortOf(sent));
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenTheEnvironmentCannotBeRead_TheDeployStillSucceeds()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        var env = new EnvStore { ListThrows = true };
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Success, target.Status);
+        Assert.Empty(env.Upserts);
+        // The PORT step's own read: once for it, besides whatever else reads the environment.
+        env.Management.Verify(m => m.ListEnvVarsAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+    }
+
+    [Fact]
+    public async Task RunAsync_AFailedDeployWhoseAppListensElsewhere_NamesThePort_AndTheReasonIsPortMismatch()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Failed,
+                "Starting container.",
+                "INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)",
+                ReleaseLogMarkers.CoolifyNeverHealthy));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(await harness.LogLinesAsync(), l => l ==
+            $"{ReleaseLogMarkers.PortMismatchPrefix} the app listens on port 8000 but DeployAt routes to 3000. "
+            + "Make it listen on $PORT (3000), or change the port in Settings.");
+
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        var analysis = DeploymentFailureAnalysisJson.Parse(target.FailureAnalysisJson);
+        Assert.NotNull(analysis);
+        Assert.Equal(ReleaseFailureReason.PortMismatch, analysis!.Reason);
+    }
+
+    [Fact]
+    public async Task RunAsync_ASuccessfulDeployOnLoopbackOnly_SaysTheProxyCannotReachIt()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        RuntimeSays(harness, "INFO:     Uvicorn running on http://127.0.0.1:3000");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(await harness.LogLinesAsync(), l => l ==
+            $"{ReleaseLogMarkers.PortMismatchPrefix} the app listens only on 127.0.0.1:3000, which the proxy cannot reach. "
+            + "Make it listen on 0.0.0.0.");
+        // The after-deploy scan is reused: one read before the deploy and one after, never a third.
+        harness.Runtime.Verify(r => r.ScanAsync(It.IsAny<DeployTarget>(), It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task RunAsync_ASuccessfulDeployOnTheRoutedPort_SaysNothingAboutPorts()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        RuntimeSays(harness, "Server listening on port 3000");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.DoesNotContain(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal));
     }
 }

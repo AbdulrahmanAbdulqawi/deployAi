@@ -781,6 +781,11 @@ public sealed class DeploymentJobRunner
                 environment["commitSha"] = deployment.GitCommitSha;
             }
 
+            // The port Coolify's proxy routes to, once the config sync below has told it; null for
+            // anything DeployAt does not route by port (compose, static, other providers) or when no
+            // port is known. Read again after the deploy to name a port the app took instead (2.6).
+            int? routedPort = null;
+
             if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                 _applicationConfigSyncFactory.GetConfigSync(target.ProviderName) is { } configSync)
             {
@@ -884,6 +889,12 @@ public sealed class DeploymentJobRunner
 
                 if (!targetConfig.IsComposeTarget)
                 {
+                    routedPort = RoutedPortOf(syncRequest);
+                    if (routedPort is int port)
+                    {
+                        await EnsurePortSettingAsync(project, target, deployTarget, deployment, credentials, targetConfig, port, cancellationToken);
+                    }
+
                     await ReportPreflightAsync(project, deployTarget, deployment, target, targetConfig, syncRequest, cancellationToken);
                 }
             }
@@ -965,6 +976,15 @@ public sealed class DeploymentJobRunner
             {
                 sequence++;
                 await PersistAndBroadcastLogAsync(target, deployment.Id, sequence, status.ErrorMessage!, cancellationToken);
+            }
+
+            // A release that never became healthy: Coolify's log of it carries the container's last
+            // lines, which is where the app said which port it took. Written before the deployment is
+            // finalized, because the failure analysis reads this log and classifies the prefixed line
+            // as port_mismatch.
+            if (target.Status == DeploymentStatuses.Failed && routedPort is int failedRoutedPort)
+            {
+                await ReportListeningPortFromDeployLogAsync(target, deployment, failedRoutedPort, cancellationToken);
             }
 
             if ((string.Equals(target.ProviderName, "vercel", StringComparison.OrdinalIgnoreCase) ||
@@ -1072,12 +1092,18 @@ public sealed class DeploymentJobRunner
             // which is the shape of every crash-loop this platform has produced.
             if (target.Status == DeploymentStatuses.Success)
             {
-                await ReportRuntimeExceptionsAsync(
+                var started = await ReportRuntimeExceptionsAsync(
                     target,
                     deployTarget,
                     deployment,
                     before: false,
                     cancellationToken);
+
+                // The same output, read once: what port the new container said it took.
+                if (routedPort is int startedRoutedPort && started is not null)
+                {
+                    await ReportListeningPortAsync(target, deployment, started.Listening, startedRoutedPort, cancellationToken);
+                }
             }
         }
         catch (Exception ex)
@@ -1860,7 +1886,8 @@ public sealed class DeploymentJobRunner
     /// both get a line.
     /// </para>
     /// </remarks>
-    private async Task ReportRuntimeExceptionsAsync(
+    /// <returns>The scan, so a later step can reuse the output it read; null when reading threw.</returns>
+    private async Task<RuntimeExceptionScan?> ReportRuntimeExceptionsAsync(
         DeploymentTarget target,
         DeployTarget deployTarget,
         Deployment deployment,
@@ -1876,7 +1903,7 @@ public sealed class DeploymentJobRunner
         {
             // Advisory, like every other post-deploy check: reading a log must never fail a deploy.
             _logger.LogWarning(ex, "Runtime log check failed for target {TargetId}; continuing.", target.Id);
-            return;
+            return null;
         }
 
         string? line;
@@ -1905,17 +1932,249 @@ public sealed class DeploymentJobRunner
             line = before ? null : "This app logged no errors of its own while starting.";
         }
 
-        if (line is null)
+        if (line is not null)
         {
-            return;
+            await PersistAndBroadcastLogAsync(
+                target,
+                deployment.Id,
+                await NextSequenceAsync(target.Id, cancellationToken),
+                line,
+                cancellationToken);
         }
 
-        await PersistAndBroadcastLogAsync(
-            target,
-            deployment.Id,
-            await NextSequenceAsync(target.Id, cancellationToken),
-            line,
-            cancellationToken);
+        return scan;
+    }
+
+    /// <summary>The environment variable nearly every non-.NET server framework reads its port from.</summary>
+    private const string PortVariable = "PORT";
+
+    /// <summary>What ASP.NET Core 8+ binds to; the generated Dockerfile sets it too, to the port it EXPOSEs.</summary>
+    private const string AspNetCoreHttpPortsVariable = "ASPNETCORE_HTTP_PORTS";
+
+    /// <summary>
+    /// The port Coolify routes this app to, as the config sync just sent it; null when the app is
+    /// served by Coolify's static build pack (nginx on its own port, nothing of the app's to listen)
+    /// or no port is known.
+    /// </summary>
+    /// <remarks>
+    /// The static decision mirrors the provider's field-based build-pack rule (CoolifyApiSupport,
+    /// internal to the provider): an explicit pack decides; otherwise a Dockerfile wins, and an
+    /// output directory with no build command and no SSR framework is static.
+    /// </remarks>
+    internal static int? RoutedPortOf(UpdateProviderApplicationConfigRequest sent)
+    {
+        if (!int.TryParse(sent.ExposedPort?.Trim(), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var port) ||
+            port is <= 0 or > 65535)
+        {
+            return null;
+        }
+
+        bool isStatic;
+        if (!string.IsNullOrWhiteSpace(sent.CoolifyBuildPack))
+        {
+            isStatic = string.Equals(sent.CoolifyBuildPack, CoolifyBuildPackValues.Static, StringComparison.OrdinalIgnoreCase);
+        }
+        else
+        {
+            var dockerfile = !string.IsNullOrWhiteSpace(sent.DockerfilePath) ||
+                string.Equals(sent.Framework, "docker", StringComparison.OrdinalIgnoreCase);
+            isStatic = !dockerfile &&
+                string.IsNullOrWhiteSpace(sent.ComposeFileLocation) &&
+                !string.IsNullOrWhiteSpace(sent.OutputDirectory) &&
+                string.IsNullOrWhiteSpace(sent.BuildCommand) &&
+                !SsrFrontendFrameworks.Inlines(sent.Framework);
+        }
+
+        return isStatic ? null : port;
+    }
+
+    private static bool IsDotnetFramework(string? framework) =>
+        framework?.Trim().ToLowerInvariant() is "dotnet" or "aspnet" or "aspnetcore";
+
+    /// <summary>
+    /// The start of the deploy-log line naming a <c>PORT</c> setting that differs from the routed port.
+    /// </summary>
+    /// <remarks>
+    /// Deliberately not <see cref="ReleaseLogMarkers.PortMismatchPrefix"/>: the analyzer ranks that
+    /// prefix above every other reason, and this line is written before the build, from a setting the
+    /// app may not even read. Carrying the prefix, it turned every failed deploy of such an app --
+    /// plain compile errors included -- into port_mismatch, and the code_build fix flow was never
+    /// offered. The prefix is kept for what the started app itself said it bound.
+    /// </remarks>
+    internal const string PortSettingDiffersPrefix = "Port setting:";
+
+    /// <summary>
+    /// Makes the app's <c>PORT</c> the port the proxy routes to, unless the user set one (plan item 2.6).
+    /// </summary>
+    /// <remarks>
+    /// A Node, Python or Go app that reads <c>PORT</c> and found none fell back to its own default --
+    /// 3000, 5000, 8000 -- and ran a healthy container behind a 502 whenever that default was not the
+    /// routed port, with nothing in the deploy log saying why. Written on every deploy, so an app
+    /// created before this existed is put right on its next deploy.
+    /// <para>
+    /// What DeployAt writes it records (<see cref="DeployTargetConfig.ManagedPort"/>), and a value
+    /// equal to that record is DeployAt's to move: the routed port changes between deploys without
+    /// the user touching anything (a Dockerfile <c>EXPOSE</c> read per deploy, a port changed in
+    /// Settings), and a <c>PORT</c> frozen at the first deploy's value routed the app to a 502 that
+    /// the log then blamed on "this app's PORT setting". Any other value is the user's: never
+    /// overwritten, and a differing one is named instead.
+    /// </para>
+    /// <para>Advisory: a provider error here is logged and the deploy goes on as it would have before.</para>
+    /// </remarks>
+    private async Task EnsurePortSettingAsync(
+        Project project,
+        DeploymentTarget target,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        ProviderCredentials credentials,
+        DeployTargetConfig targetConfig,
+        int routedPort,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var management = _providerManagementFactory.GetManagement(target.ProviderName);
+            if (management is null || string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId))
+            {
+                return;
+            }
+
+            var appId = deployTarget.ProviderProjectId!;
+            var routed = routedPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            var managed = targetConfig.ManagedPort?.Trim();
+            var existing = await management.ListEnvVarsAsync(credentials, appId, cancellationToken);
+
+            var wanted = new List<string> { PortVariable };
+            if (IsDotnetFramework(targetConfig.Framework))
+            {
+                wanted.Add(AspNetCoreHttpPortsVariable);
+            }
+
+            var wrote = false;
+            foreach (var key in wanted)
+            {
+                var current = existing.FirstOrDefault(v => string.Equals(v.Key, key, StringComparison.Ordinal));
+
+                // A hidden value cannot be compared; it is the user's, and left alone unremarked.
+                if (current is not null && current.ValueHidden)
+                {
+                    continue;
+                }
+
+                var value = current?.Value?.Trim();
+                if (string.Equals(value, routed, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var ours = current is null ||
+                    (!string.IsNullOrEmpty(managed) && string.Equals(value, managed, StringComparison.Ordinal));
+                if (ours)
+                {
+                    await management.UpsertEnvVarAsync(
+                        credentials,
+                        appId,
+                        new UpsertProviderEnvVarRequest(key, routed, ProviderEnvVarTypes.Plain, []),
+                        cancellationToken);
+                    wrote = true;
+
+                    if (current is not null)
+                    {
+                        await LogAsync(
+                            target,
+                            deployment.Id,
+                            $"{key} was {value}, set by DeployAt for the port it routed to before; it is now {routed}, "
+                            + "the port DeployAt routes traffic to.",
+                            cancellationToken);
+                    }
+
+                    continue;
+                }
+
+                await LogAsync(
+                    target,
+                    deployment.Id,
+                    $"{PortSettingDiffersPrefix} this app's {key} setting is {value} "
+                    + $"but DeployAt routes traffic to {routed}; the app will not be reachable unless they agree.",
+                    cancellationToken);
+            }
+
+            if (wrote && !string.Equals(managed, routed, StringComparison.Ordinal))
+            {
+                // Re-read from the row as it stands, so nothing an earlier step of this deploy
+                // recorded is put back to how the job loaded it.
+                var config = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+                config.ManagedPort = routed;
+                await DeployTargetConfigStore.SaveAsync(_db, project, deployTarget, config, cancellationToken);
+                targetConfig.ManagedPort = routed;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not set PORT for target {TargetId}; deploying without it.", target.Id);
+        }
+    }
+
+    /// <summary>Reads the port the app announced from this target's persisted deploy log.</summary>
+    private async Task ReportListeningPortFromDeployLogAsync(
+        DeploymentTarget target,
+        Deployment deployment,
+        int routedPort,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var lines = await _db.DeploymentLogs
+                .Where(l => l.DeploymentTargetId == target.Id)
+                .OrderBy(l => l.Sequence)
+                .Select(l => l.Line)
+                .ToListAsync(cancellationToken);
+
+            // Only a release whose new container started and then never became healthy says anything
+            // about the port it took. Every other failure is a build failure, and its log holds the
+            // build's own output -- a RUN step that starts a test server on a random port reads as the
+            // app announcing it -- which the analyzer would then rank above the compile error.
+            if (!lines.Any(l => l.Contains(ReleaseLogMarkers.CoolifyNeverHealthy, StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            await ReportListeningPortAsync(target, deployment, ListeningPortCheck.Parse(lines), routedPort, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not read the deploy log for a port check on target {TargetId}.", target.Id);
+        }
+    }
+
+    /// <summary>
+    /// Names, in the deploy log, a port the app took that the proxy cannot reach. Silent when it
+    /// matches or nothing could be told: a guess about a port is worse than no line.
+    /// </summary>
+    private async Task ReportListeningPortAsync(
+        DeploymentTarget target,
+        Deployment deployment,
+        IReadOnlyList<ListeningAnnouncement> listening,
+        int routedPort,
+        CancellationToken cancellationToken)
+    {
+        var verdict = ListeningPortCheck.Judge(listening, routedPort);
+        var line = verdict.Kind switch
+        {
+            PortVerdictKind.Mismatch =>
+                $"{ReleaseLogMarkers.PortMismatchPrefix} the app listens on port {verdict.Port} but DeployAt routes to {routedPort}. "
+                + $"Make it listen on $PORT ({routedPort}), or change the port in Settings.",
+            PortVerdictKind.LoopbackOnly =>
+                $"{ReleaseLogMarkers.PortMismatchPrefix} the app listens only on 127.0.0.1:{verdict.Port}, which the proxy cannot reach. "
+                + "Make it listen on 0.0.0.0.",
+            _ => null
+        };
+
+        if (line is not null)
+        {
+            await LogAsync(target, deployment.Id, line, cancellationToken);
+        }
     }
 
     /// <summary>
