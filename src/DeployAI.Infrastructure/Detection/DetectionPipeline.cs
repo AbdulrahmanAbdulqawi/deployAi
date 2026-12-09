@@ -2,6 +2,7 @@ using System.Text.Json;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
+using DeployAI.Infrastructure.Detection.Deno;
 using DeployAI.Infrastructure.Detection.Dotnet;
 using DeployAI.Infrastructure.Detection.Elixir;
 using DeployAI.Infrastructure.Detection.Explicit;
@@ -92,8 +93,12 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// 10: <c>mix.exs</c> is read and Elixir units detected — Phoenix and Plug servers on Nixpacks, Phoenix's
     /// <c>mix ecto.migrate</c> release, umbrella apps left undecided with why (plan item 2.20); a version-9
     /// result never saw an Elixir unit and reported a Phoenix repository as nothing to deploy, so it is stale.
+    /// 11: <c>deno.json</c> / <c>deno.jsonc</c> are read and Deno units detected — Fresh and plain Deno servers on
+    /// Nixpacks routed to 8000, and a <c>package.json</c> beside a Deno config withheld rather than deployed as
+    /// Node (plan item 2.23); a version-10 result planned nothing for a Fresh repository, or planned the wrong
+    /// runtime for one that also carries a <c>package.json</c>, so it is stale.
     /// </remarks>
-    public int Version => 10;
+    public int Version => 11;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -101,7 +106,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// pipeline and whatever reports undetectable units cannot disagree on which they are.
     /// </summary>
     public static IReadOnlySet<Ecosystem> DetectableEcosystems { get; } =
-        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Ruby, Ecosystem.Java, Ecosystem.Elixir, Ecosystem.Static };
+        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Ruby, Ecosystem.Java, Ecosystem.Elixir, Ecosystem.Deno, Ecosystem.Static };
 
     /// <inheritdoc />
     public DetectionResult Detect(RepositorySnapshot snapshot, IReadOnlyList<SpecOverride> overrides)
@@ -205,6 +210,15 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             return;
         }
 
+        // Nixpacks' provider order puts Deno before Node, so a directory with both a deno.json and a
+        // package.json builds with Deno whatever DeployAt says. Deployed as Node it would be started with a
+        // Node command Deno never runs; until DeployAt asks which runtime is meant, the Node unit is withheld.
+        if (unit.Ecosystem == Ecosystem.Node && run.Map.Units.Any(u => u.Ecosystem == Ecosystem.Deno && u.AppRoot == unit.AppRoot))
+        {
+            run.NotDeployed[unit.ManifestPath] = (unit.Kind, NodeBesideDenoReason);
+            return;
+        }
+
         var context = BuildContextResolver.Resolve(unit, run.Map, run.Snapshot);
         var deployable = unit.Ecosystem switch
         {
@@ -217,6 +231,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             Ecosystem.Ruby => DetectRuby(run, unit, context),
             Ecosystem.Java => DetectJava(run, unit, context),
             Ecosystem.Elixir => DetectElixir(run, unit, context),
+            Ecosystem.Deno => DetectDeno(run, unit, context),
             Ecosystem.Static => DetectStatic(unit),
             _ => null,
         };
@@ -620,6 +635,45 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
                 DetectedValue<string>.NotApplicable("an Elixir app runs from its compiled build; there is no output directory to serve"),
                 DockerfilePathFor(builder)),
             new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath, detection.ReleaseCommand),
+            detection.Framework.Confidence,
+            unit.ManifestPath);
+    }
+
+    /// <summary>Why a <c>package.json</c> beside a <c>deno.json(c)</c> is not deployed as Node (plan item 2.23).</summary>
+    internal const string NodeBesideDenoReason =
+        "both deno.json and package.json are here; Nixpacks builds it with Deno, and DeployAt does not yet decide which runtime you mean";
+
+    /// <summary>
+    /// A <c>deno.json</c> / <c>deno.jsonc</c> unit (plan item 2.23): a Fresh or plain Deno server built by
+    /// Nixpacks' Deno provider, or a JSR package. Nothing to start is undecided with why, never a library.
+    /// </summary>
+    private static DeployableUnit? DetectDeno(Run run, Unit unit, ResolvedBuildContext context)
+    {
+        var detection = DenoUnitDetector.Detect(unit, run.Snapshot);
+        if (detection.Unread is { } unread)
+            run.Reasons.Add(unread);
+        if (detection.NotDeployedKind is { } kind && detection.NotDeployedReason is { } reason)
+            run.NotDeployed[unit.ManifestPath] = (kind, reason);
+        if (detection.Role is not { } role)
+            return null;
+
+        var builder = DetectedValue<Builder>.Defaulted(Builder.Nixpacks,
+            "no Dockerfile; Nixpacks' Deno provider builds it, running deno task start when the config declares it",
+            detection.Framework.Evidence?.ToArray() ?? []);
+        return new DeployableUnit(
+            unit.AppRoot,
+            role,
+            detection.Framework,
+            detection.RuntimeVersion,
+            new DetectedBuild(
+                builder,
+                context.BuildContext,
+                context.WorkingDirectory,
+                detection.InstallCommand,
+                detection.BuildCommand,
+                DetectedValue<string>.NotApplicable("a Deno server runs from its source; there is no output directory to serve"),
+                DockerfilePathFor(builder)),
+            new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath, null),
             detection.Framework.Confidence,
             unit.ManifestPath);
     }

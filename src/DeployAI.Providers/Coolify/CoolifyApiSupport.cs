@@ -427,6 +427,9 @@ internal static class CoolifyApiSupport
             "dotnet" or "aspnet" or "aspnetcore" => "8080",
             "python" or "django" or "flask" or "fastapi" => "8000",
             "go" or "rust" => "8080",
+            // Deno.serve and Fresh listen on 8000 and Deno.serve ignores PORT (plan item 2.23): falling
+            // through to 3000 routed a Deno app to a port nothing served.
+            "deno" or "fresh" => "8000",
             _ => null
         };
 

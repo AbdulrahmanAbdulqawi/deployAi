@@ -64,6 +64,8 @@ public class ManifestSelectorTests
     [InlineData("settings.gradle")]
     [InlineData("settings.gradle.kts")]
     [InlineData("mix.exs")]
+    [InlineData("deno.json")]
+    [InlineData("deno.jsonc")]
     [InlineData("Procfile")]
     [InlineData("Dockerfile")]
     [InlineData("Dockerfile.prod")]

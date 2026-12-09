@@ -227,6 +227,8 @@ public static class DeploymentPlanShapes
         "spring-boot" or "java" => "a Java server",
         // Detection's Elixir slugs (plan item 2.20).
         "phoenix" or "plug" or "elixir" => "an Elixir server",
+        // Detection's Deno slugs (plan item 2.23).
+        "fresh" or "deno" => "a Deno server",
         "docker" => "a containerized service",
         _ => "a server"
     };

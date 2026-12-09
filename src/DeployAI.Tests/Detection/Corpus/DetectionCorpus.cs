@@ -1099,6 +1099,45 @@ public static class DetectionCorpus
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
 
+        new("deno-fresh", "Fresh 2 on Deno: jsr:@fresh/core, a build task and a start task (plan item 2.23)",
+            () => Repo()
+                .File("deno.json", """
+                    {
+                      "nodeModulesDir": "auto",
+                      "tasks": {
+                        "check": "deno fmt --check . && deno lint . && deno check",
+                        "dev": "vite",
+                        "build": "vite build",
+                        "start": "deno serve -A _fresh/server.js"
+                      },
+                      "imports": {
+                        "fresh": "jsr:@fresh/core@^2.0.0",
+                        "preact": "npm:preact@^10.26.6",
+                        "@fresh/plugin-vite": "jsr:@fresh/plugin-vite@^1.0.0",
+                        "vite": "npm:vite@^7.1.3"
+                      },
+                      "compilerOptions": { "jsx": "precompile", "jsxImportSource": "preact" }
+                    }
+                    """)
+                .Path("deno.lock")
+                .Path("main.ts")
+                .Path("client.ts")
+                .Path("vite.config.ts")
+                .Path("routes/index.tsx")
+                .Path("static/favicon.ico"),
+            new CorpusExpected
+            {
+                // Before 2.23 deno.json was never read and this repository planned nothing. Nixpacks' Deno
+                // provider runs `deno task start`; Fresh 2 must build first. Builder (Nixpacks, Defaulted) and
+                // port (8000, Defaulted) are pinned in DenoDetectionTests, since this corpus records commands only.
+                Deployables =
+                [
+                    D("", UnitRole.Server, "fresh", "", "",
+                        Def("deno cache main.ts"), Det("deno task build"), Det("deno task start"), null),
+                ],
+                PlanShape = DeploymentPlanKind.CoolifySingle,
+            }),
+
         new("35", "Procfile with web: and release:",
             () => Repo()
                 .File("package.json", """

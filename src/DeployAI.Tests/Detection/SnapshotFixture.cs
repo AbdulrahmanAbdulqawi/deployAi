@@ -141,7 +141,7 @@ public static class DetectionResultFixtures
     /// <summary>
     /// <paramref name="result"/> with an application unit no detector reads at <paramref name="appRoot"/>.
     /// Each ecosystem that stood in for "an app detection cannot read" (Python, Go, PHP, Ruby, then Java in
-    /// plan item 2.13) has since been detected, and the workspace map reads no manifest of an undetectable
+    /// plan item 2.13, Elixir in 2.20, Deno in 2.23) has since been detected, and the workspace map reads no manifest of an undetectable
     /// ecosystem, so the projector's handling of one can only be reached with a unit added here.
     /// </summary>
     public static DetectionResult WithUndetectableApp(this DetectionResult result, string appRoot) =>

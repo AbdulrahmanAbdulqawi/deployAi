@@ -331,6 +331,48 @@ public class DetectionPlanProjectorTests
     }
 
     /// <summary>
+    /// Plan item 2.23: a Fresh app is one Deno server part on Coolify, where before deno.json was never read and
+    /// the repository planned nothing.
+    /// </summary>
+    [Fact]
+    public void AFreshApp_IsOneDenoServerPart()
+    {
+        var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
+            .File("deno.json", """{"tasks":{"start":"deno run -A main.ts"},"imports":{"$fresh/":"https://deno.land/x/fresh@1.6.8/"}}""")
+            .Path("main.ts")
+            .Build(), []);
+        var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
+
+        var server = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("server", server.Role);
+        Assert.Equal("fresh", server.Framework);
+        Assert.Equal(ProviderNameValues.Coolify, server.ProviderName);
+        Assert.Empty(projection.Detection.Unsupported);
+        Assert.DoesNotContain(projection.Detection.Ambiguities, a => a.Field == SpecOverrideFields.Deploy);
+        Assert.Contains("a Deno server", projection.Plan.PlainSummary);
+    }
+
+    /// <summary>
+    /// A package.json beside a deno.json is withheld (plan item 2.23): the plan is the Deno server alone, and it
+    /// does not offer the Node unit as a second part.
+    /// </summary>
+    [Fact]
+    public void APackageJsonBesideDenoJson_PlansOnlyTheDenoServer()
+    {
+        var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
+            .File("deno.json", """{"tasks":{"start":"deno run -A main.ts"}}""")
+            .File("package.json", """{"name":"app","scripts":{"start":"node server.js"},"dependencies":{"express":"^4"}}""")
+            .Path("package-lock.json")
+            .Path("main.ts")
+            .Build(), []);
+        var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
+
+        var server = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("deno", server.Framework);
+        Assert.Empty(projection.Detection.Unsupported);
+    }
+
+    /// <summary>
     /// Plan item 2.20: a Phoenix app is one Elixir server part on Coolify, with its migration settled, where
     /// before mix.exs was never read and the repository planned nothing.
     /// </summary>

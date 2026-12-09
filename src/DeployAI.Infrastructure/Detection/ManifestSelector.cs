@@ -41,6 +41,8 @@ public static class ManifestSelector
         "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
         // Elixir's Mix project (plan item 2.20): deps, aliases, the elixir requirement and umbrella keys.
         "mix.exs",
+        // Deno (plan item 2.23): tasks, imports (Fresh) and exports (a JSR package).
+        "deno.json", "deno.jsonc",
         // How the repository says it wants to be built and run
         "Procfile", "Dockerfile", "compose.yml", "compose.yaml", "render.yaml", "railway.json",
         "railway.toml", "vercel.json", "netlify.toml", "nixpacks.toml", "railpack.json", "app.json",

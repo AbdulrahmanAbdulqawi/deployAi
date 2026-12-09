@@ -18,6 +18,8 @@ namespace DeployAI.Infrastructure.Detection;
 /// unit.</item>
 /// <item><c>go.mod</c> → Go, <c>Cargo.toml</c> → Rust, <c>composer.json</c> → PHP, <c>Gemfile</c> →
 /// Ruby, <c>mix.exs</c> → Elixir (plan item 2.20).</item>
+/// <item><c>deno.json</c> / <c>deno.jsonc</c> → Deno (plan item 2.23): one unit per directory, read from
+/// <c>deno.json</c> when both are there (Deno's own precedence), the other claimed with it.</item>
 /// <item><c>pom.xml</c> → Java on Maven, <c>build.gradle</c> / <c>build.gradle.kts</c> → Java on Gradle (plan
 /// item 2.13): one unit per directory, Maven's manifest when both are there, the other build files claimed
 /// with it. <c>settings.gradle*</c> is always claimed and never a unit: it configures a build, it is not
@@ -43,6 +45,9 @@ internal sealed class ManifestFallback : IWorkspaceMapper
     ];
 
     private static readonly string[] GradleSettingsFiles = ["settings.gradle", "settings.gradle.kts"];
+
+    /// <summary>Deno's config files, in the order one is chosen as a directory's unit manifest.</summary>
+    private static readonly string[] DenoManifests = ["deno.json", "deno.jsonc"];
 
     private static readonly Dictionary<string, (Ecosystem Ecosystem, string Manager)> SingleFileManifests =
         new(StringComparer.Ordinal)
@@ -155,6 +160,23 @@ internal sealed class ManifestFallback : IWorkspaceMapper
                 claimedManifests.Add(file.Path);
         }
 
+        foreach (var dir in known
+                     .Where(f => DenoManifests.Contains(RepositoryPath.FileName(f)) && !claimedManifests.Contains(f))
+                     .Select(f => RepositoryPath.Parent(f)!)
+                     .Distinct(StringComparer.Ordinal))
+        {
+            var files = DenoManifests
+                .Select(m => RepositoryPath.Combine(dir, m)!)
+                .Where(p => knownSet.Contains(p) && !claimedManifests.Contains(p))
+                .ToList();
+            var primary = files[0];
+            workspaces.Add(SingleTool(dir, Ecosystem.Deno, primary, PackageManagerNames.Deno,
+                $"{RepositoryPath.FileName(primary)} is Deno's config file"));
+            units.Add(NewUnit(snapshot, primary, null, Ecosystem.Deno, reasons, readName: true));
+            foreach (var file in files)
+                claimedManifests.Add(file);
+        }
+
         // A Gradle settings file is part of the build beside or above it; the Java detector reads it.
         foreach (var settings in known.Where(f => GradleSettingsFiles.Contains(RepositoryPath.FileName(f))))
             claimedManifests.Add(settings);
@@ -186,7 +208,8 @@ internal sealed class ManifestFallback : IWorkspaceMapper
         || PythonManifests.Contains(name)
         || SingleFileManifests.ContainsKey(name)
         || JvmBuildFiles.Any(b => b.File == name)
-        || GradleSettingsFiles.Contains(name);
+        || GradleSettingsFiles.Contains(name)
+        || DenoManifests.Contains(name);
 
     private static bool HasManifestAtOrAbove(string dir, HashSet<string> manifestDirs)
     {
@@ -238,6 +261,8 @@ internal sealed class ManifestFallback : IWorkspaceMapper
         "Cargo.toml" => TomlName(text, "package"),
         "pyproject.toml" => TomlName(text, "project") ?? TomlName(text, "tool.poetry"),
         "composer.json" => SnapshotManifests.ParseJsonObject(text) is { } json ? SnapshotManifests.StringProperty(json, "name") : null,
+        // A JSR package's name (@scope/name); an app usually declares none.
+        "deno.json" or "deno.jsonc" => SnapshotManifests.ParseJsonObject(text) is { } deno ? SnapshotManifests.StringProperty(deno, "name") : null,
         // The project's own artifactId, never the <parent>'s: spring-boot-starter-parent names every app.
         "pom.xml" => Java.PomFile.Parse(text)?.ArtifactId,
         _ => null,

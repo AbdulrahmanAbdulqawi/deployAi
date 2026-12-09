@@ -112,6 +112,13 @@ public enum Ecosystem
     /// </summary>
     Elixir,
 
+    /// <summary>
+    /// Deno with a <c>deno.json</c> or <c>deno.jsonc</c> (plan item 2.23): Fresh and plain Deno servers built by
+    /// Nixpacks' Deno provider. Persisted by name inside a stored detection result, so it is appended, never
+    /// reordered.
+    /// </summary>
+    Deno,
+
     /// <summary>Plain static files with no build.</summary>
     Static,
 

@@ -192,8 +192,10 @@ internal sealed class NodeWorkspaceMapper : IWorkspaceMapper
                 if (named is not null && NodeManagers.Contains(named))
                     return (DetectedValue<string>.Detected(named, 1.0,
                         new Evidence(packageJsonPath, $"packageManager is {field}", SnapshotManifests.Detector, EvidenceTiers.ExplicitConfig)), lockfile);
-                // A name outside PackageManagerNames (deno, cnpm, …) is not put on the wire as if it
-                // were one; weaker evidence may still answer, and if none does the field is reported.
+                // A name outside the Node managers above (deno, cnpm, …) is not put on the wire as a
+                // package.json's manager: PackageManagerNames.Deno names a deno.json unit's tooling (plan
+                // item 2.23), never this. Weaker evidence may still answer, and if none does the field is
+                // reported.
                 if (named is not null)
                     unrecognisedField = field;
             }

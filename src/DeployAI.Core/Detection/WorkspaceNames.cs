@@ -56,6 +56,12 @@ public static class PackageManagerNames
 
     /// <summary>Mix, Elixir's build tool (<c>mix.exs</c>).</summary>
     public const string Mix = "mix";
+
+    /// <summary>
+    /// Deno's own dependency handling (<c>deno.json</c> / <c>deno.jsonc</c>, plan item 2.23). Never a
+    /// <c>package.json</c> package manager: the Node mapper believes only npm, pnpm, Yarn and Bun there.
+    /// </summary>
+    public const string Deno = "deno";
 }
 
 /// <summary>The values <see cref="WorkspaceRoot.Orchestrators"/> carries; wire values.</summary>

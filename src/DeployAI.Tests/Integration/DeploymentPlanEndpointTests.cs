@@ -300,6 +300,31 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         VerifyTheRepositoryWasNeverListed();
     }
 
+    /// <summary>
+    /// A Fresh app (plan item 2.23): one server part, from detection, named as what it is. Before 2.23
+    /// deno.json was never read and the same repository planned nothing.
+    /// </summary>
+    [Fact]
+    public async Task AFreshApp_IsOneDenoServerPart_FromDetection()
+    {
+        var client = await SignedInClientAsync();
+
+        var response = await client.GetAsync("/api/github/repos/acme/fresh/deployment-plan");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var root = body.RootElement;
+        var detection = root.GetProperty("detection");
+        Assert.Equal("detection", detection.GetProperty("source").GetString());
+        Assert.Empty(detection.GetProperty("unsupported").EnumerateArray());
+        var server = Assert.Single(root.GetProperty("parts").EnumerateArray());
+        Assert.Equal("server", server.GetProperty("role").GetString());
+        Assert.Equal("fresh", server.GetProperty("framework").GetString());
+        Assert.Equal("", server.GetProperty("unitPath").GetString());
+        Assert.Contains("a Deno server", root.GetProperty("plainSummary").GetString());
+        VerifyTheRepositoryWasNeverListed();
+    }
+
     /// <summary>A Vite site beside a Flask API: both parts, from detection, which reads Python now (1.37).</summary>
     [Fact]
     public async Task AViteSiteBesideAFlaskApi_IsTwoPartsFromDetection()
@@ -478,6 +503,14 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
                         .Build();
                     var phoenixResult = Pipeline.Detect(phoenix, []);
                     return Task.FromResult(new ProjectDetection(phoenix, phoenixResult, null, phoenixResult));
+                case "fresh":
+                    var fresh = SnapshotFixture.Repo($"{owner}/{repo}")
+                        .File("deno.json", """{"tasks":{"build":"vite build","start":"deno serve -A _fresh/server.js"},"imports":{"fresh":"jsr:@fresh/core@^2.0.0"}}""")
+                        .Path("deno.lock")
+                        .Path("main.ts")
+                        .Build();
+                    var freshResult = Pipeline.Detect(fresh, []);
+                    return Task.FromResult(new ProjectDetection(fresh, freshResult, null, freshResult));
                 case "flask":
                     var flask = SnapshotFixture.Repo($"{owner}/{repo}")
                         .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"devDependencies":{"vite":"^5"}}""")
