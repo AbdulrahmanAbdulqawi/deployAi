@@ -640,6 +640,150 @@ public class SsrFrontendDockerfileTests
         Assert.Equal(GeneratedDockerfile.Marker + "\n" + PinnedPnpmNextDockerfileAfterMarker, Normalized(dockerfile));
     }
 
+    // ---- Plan item 2.24: the open clauses of 2.3. ----
+
+    [Theory]
+    [InlineData(PackageManagerNames.Npm, "package-lock.json", true)]
+    [InlineData(PackageManagerNames.Npm, "npm-shrinkwrap.json", true)]
+    [InlineData(PackageManagerNames.Npm, "yarn.lock", false)]
+    [InlineData(PackageManagerNames.Npm, "pnpm-lock.yaml", false)]
+    [InlineData(PackageManagerNames.Pnpm, "pnpm-lock.yaml", true)]
+    [InlineData(PackageManagerNames.Pnpm, "package-lock.json", false)]
+    [InlineData(PackageManagerNames.Yarn, "yarn.lock", true)]
+    [InlineData(PackageManagerNames.Yarn, "package-lock.json", false)]
+    [InlineData(PackageManagerNames.YarnBerry, "yarn.lock", true)]
+    [InlineData(PackageManagerNames.YarnBerry, "pnpm-lock.yaml", false)]
+    [InlineData(PackageManagerNames.Bun, "bun.lock", true)]
+    [InlineData(PackageManagerNames.Bun, "bun.lockb", true)]
+    [InlineData(PackageManagerNames.Bun, "package-lock.json", false)]
+    [InlineData("something-else", "package-lock.json", false)]
+    public void LockfileBelongsTo_OnlyTheManagersOwnLockfile(string manager, string lockfile, bool belongs)
+    {
+        // A pnpm repository carrying only package-lock.json ran `pnpm install --frozen-lockfile`,
+        // which refuses to run without pnpm-lock.yaml: the build failed before it started.
+        Assert.Equal(belongs, SsrFrontendDockerfile.LockfileBelongsTo(manager, lockfile));
+    }
+
+    [Theory]
+    [InlineData(PackageManagerNames.Npm, "RUN npm ci || npm install")]
+    [InlineData(PackageManagerNames.Pnpm, "RUN pnpm install --frozen-lockfile")]
+    [InlineData(PackageManagerNames.Yarn, "RUN yarn install --frozen-lockfile")]
+    [InlineData(PackageManagerNames.Bun, "RUN bun install --frozen-lockfile")]
+    public void Build_ARootAppWithWorkspaceMembers_CopiesTheTreeBeforeInstalling(string manager, string install)
+    {
+        // The app is its own workspace root and declares members: an install from package.json and
+        // the lockfile alone finds workspaces declared and no member package.json to satisfy them.
+        var lockfile = manager switch
+        {
+            PackageManagerNames.Pnpm => "pnpm-lock.yaml",
+            PackageManagerNames.Yarn => "yarn.lock",
+            PackageManagerNames.Bun => "bun.lock",
+            _ => "package-lock.json",
+        };
+        var dockerfile = Normalized(SsrFrontendDockerfile.Build(
+            PackageJsonWithEngines, packageManager: manager, lockfileName: lockfile, copyTreeBeforeInstall: true));
+
+        var copyAt = dockerfile.IndexOf("COPY . .", StringComparison.Ordinal);
+        var installAt = dockerfile.IndexOf(install, StringComparison.Ordinal);
+        Assert.True(copyAt >= 0 && installAt > copyAt, "the members must be in the image before the install runs");
+        Assert.DoesNotContain("COPY package.json", dockerfile);
+        Assert.Single(dockerfile.Split('\n'), line => line == "COPY . .");
+    }
+
+    [Fact]
+    public void Build_WithoutWorkspaceMembers_KeepsTheCachedInstallLayer()
+    {
+        var dockerfile = SsrFrontendDockerfile.Build(
+            PackageJsonWithEngines,
+            buildTimeEnvKeys: ["NEXT_PUBLIC_API_URL"],
+            packageManager: PackageManagerNames.Npm,
+            lockfileName: "package-lock.json",
+            copyTreeBeforeInstall: false);
+
+        Assert.Equal(PinnedNpmNextDockerfile, Normalized(dockerfile));
+    }
+
+    private const string Node25PackageJson = """
+        { "name": "web", "engines": { "node": ">=25" }, "dependencies": { "next": "16.2.10" } }
+        """;
+
+    private const string YarnGuard = "RUN command -v yarn >/dev/null || npm install -g yarn@1";
+
+    [Fact]
+    public void Build_Yarn1_OnNode25_InstallsYarnWhereTheImageHasNone_InBothStages()
+    {
+        // Node 25 images stopped bundling corepack, and with it the yarn shim: `yarn install` is
+        // not found. The guard installs Yarn 1 only when the image lacks it.
+        var dockerfile = Normalized(SsrFrontendDockerfile.Build(
+            Node25PackageJson, packageManager: PackageManagerNames.Yarn, lockfileName: "yarn.lock"));
+
+        Assert.Contains("FROM node:25-alpine AS build", dockerfile);
+        var build = dockerfile[..dockerfile.IndexOf("FROM node:25-alpine\n", StringComparison.Ordinal)];
+        Assert.True(build.IndexOf(YarnGuard, StringComparison.Ordinal) is var guard and >= 0
+                    && guard < build.IndexOf("RUN yarn install", StringComparison.Ordinal),
+            "the build stage needs yarn before it installs");
+        var runtime = RuntimeStage(dockerfile);
+        Assert.Contains(YarnGuard, runtime);
+        Assert.True(runtime.IndexOf(YarnGuard, StringComparison.Ordinal) < runtime.IndexOf("CMD", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Build_Yarn1_OnNode25_WithANodeStart_LeavesTheRuntimeStageAlone()
+    {
+        var dockerfile = Normalized(SsrFrontendDockerfile.Build(
+            Node25PackageJson, packageManager: PackageManagerNames.Yarn, lockfileName: "yarn.lock",
+            startCommand: "node server.js"));
+
+        Assert.Contains(YarnGuard, dockerfile[..dockerfile.IndexOf("FROM node:25-alpine\n", StringComparison.Ordinal)]);
+        Assert.DoesNotContain(YarnGuard, RuntimeStage(dockerfile));
+    }
+
+    [Fact]
+    public void BuildWorkspaceMember_Yarn1_OnNode25_InstallsYarnWhereTheImageHasNone()
+    {
+        var dockerfile = Normalized(SsrFrontendDockerfile.BuildWorkspaceMember(
+            Node25PackageJson,
+            """{ "name": "mono", "private": true, "workspaces": ["apps/*"] }""",
+            appDirectory: "apps/web",
+            packageManager: PackageManagerNames.Yarn,
+            lockfileName: "yarn.lock",
+            buildCommand: "yarn workspace web run build",
+            startCommand: "yarn run start",
+            outputDirectory: null));
+
+        Assert.Equal(2, dockerfile.Split('\n').Count(line => line == YarnGuard));
+    }
+
+    /// <summary>A Yarn 1 app on Node 22, pinned before plan item 2.24: it must gain no line.</summary>
+    private const string PinnedYarnNextDockerfileAfterMarker = """
+        # Coolify's Nixpacks build receives none of the app's environment, so public
+        # values a frontend inlines at build time are declared as build args below —
+        # without them the bundle keeps its source fallback (localhost).
+        FROM node:22-alpine AS build
+        WORKDIR /app
+        COPY package.json yarn.lock* ./
+        RUN yarn install --frozen-lockfile
+        COPY . .
+        RUN yarn run build
+
+        FROM node:22-alpine
+        WORKDIR /app
+        ENV NODE_ENV=production
+        COPY --from=build /app ./
+        ENV PORT=3000
+        EXPOSE 3000
+        CMD ["yarn", "run", "start"]
+        """;
+
+    [Fact]
+    public void Build_Yarn1_BelowNode25_IsByteIdenticalToWhatWasGeneratedBefore()
+    {
+        var dockerfile = SsrFrontendDockerfile.Build(
+            PackageJsonWithEngines, packageManager: PackageManagerNames.Yarn, lockfileName: "yarn.lock");
+
+        Assert.Equal(GeneratedDockerfile.Marker + "\n" + PinnedYarnNextDockerfileAfterMarker, Normalized(dockerfile));
+    }
+
     /// <summary>Everything from the last FROM line on.</summary>
     private static string RuntimeStage(string dockerfile)
     {

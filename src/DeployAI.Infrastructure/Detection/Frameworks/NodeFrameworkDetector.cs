@@ -395,14 +395,10 @@ public static class NodeFrameworkDetector
             : DetectedValue<string>.Detected(command, manager.Status == DetectionStatus.UserSet ? 1.0 : manager.Confidence, evidence.ToArray());
     }
 
-    private static bool LockfileBelongsTo(string manager, string lockfile) => manager switch
-    {
-        PackageManagerNames.Npm => lockfile is "package-lock.json" or "npm-shrinkwrap.json",
-        PackageManagerNames.Pnpm => lockfile == "pnpm-lock.yaml",
-        PackageManagerNames.Yarn or PackageManagerNames.YarnBerry => lockfile == "yarn.lock",
-        PackageManagerNames.Bun => lockfile is "bun.lock" or "bun.lockb",
-        _ => false,
-    };
+    // One answer for detection and the generated image (plan item 2.24): the two disagreeing is how a
+    // pnpm repository with only package-lock.json got a frozen pnpm install.
+    private static bool LockfileBelongsTo(string manager, string lockfile) =>
+        Adapters.SsrFrontendDockerfile.LockfileBelongsTo(manager, lockfile);
 
     /// <summary>
     /// The build: through the workspace's orchestrator when the unit is a member of one (D4 — the

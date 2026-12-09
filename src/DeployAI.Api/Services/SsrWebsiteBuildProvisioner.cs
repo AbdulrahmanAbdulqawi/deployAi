@@ -176,7 +176,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             lockfileName: build.LockfileName,
             workspaceRootDirectory: build.WorkspaceRoot,
             previousDockerfilePath: previousDockerfilePath,
-            otherUnitsDockerfilePaths: GeneratedDockerfileMove.OtherUnitsDockerfiles(detected, unit));
+            otherUnitsDockerfilePaths: GeneratedDockerfileMove.OtherUnitsDockerfiles(detected, unit),
+            copyTreeBeforeInstall: build.CopyTreeBeforeInstall);
 
         if (provisioned is null)
         {
@@ -273,6 +274,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
     /// its own directory and why, or a manager detection could not name; null otherwise.</param>
     /// <param name="WorkspaceRoot">For a workspace member built from its workspace (plan item 2.10),
     /// the root's directory, repository-relative; null when the image is of the app directory alone.</param>
+    /// <param name="CopyTreeBeforeInstall">The app is its own workspace root and detection recorded other
+    /// members of it (plan item 2.24): the install needs their package.json files in the image.</param>
     private sealed record WebsiteBuild(
         string AppDirectory,
         string? Framework,
@@ -283,7 +286,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         string? PackageManager,
         string? LockfileName,
         string? Notice,
-        string? WorkspaceRoot = null);
+        string? WorkspaceRoot = null,
+        bool CopyTreeBeforeInstall = false);
 
     /// <summary>
     /// The website unit detection bound this target to, or null and the reason when there is none to
@@ -379,7 +383,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
                     member.Manager,
                     member.Lockfile,
                     $"{appRoot} builds from the workspace at {DisplayPath(member.Root)}: {member.Manager} installs there, "
-                    + $"then `{member.BuildCommand}` builds it.",
+                    + $"then `{member.BuildCommand}` builds it."
+                    + (member.LockfileNotice is null ? string.Empty : $" {member.LockfileNotice}"),
                     member.Root);
             }
 
@@ -396,7 +401,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
                 reason is null ? notice : $"{notice} {reason}");
         }
 
-        var (manager, lockfile, managerNotice) = ResolvePackageManager(unit, appRoot, result);
+        var (manager, lockfile, managerNotice, hasOtherMembers) = ResolvePackageManager(unit, appRoot, result);
         var commandManager = manager ?? PackageManagerNames.Npm;
 
         return new WebsiteBuild(
@@ -408,12 +413,13 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             output,
             manager,
             lockfile,
-            managerNotice);
+            managerNotice,
+            CopyTreeBeforeInstall: hasOtherMembers);
     }
 
     /// <summary>How a workspace member is built from its workspace root.</summary>
     private sealed record WorkspaceMemberBuild(
-        string Root, string Manager, string? Lockfile, string BuildCommand, string StartCommand);
+        string Root, string Manager, string? Lockfile, string BuildCommand, string StartCommand, string? LockfileNotice);
 
     /// <summary>
     /// The workspace-context build of a member (plan item 2.10), or null and -- when there is
@@ -476,8 +482,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
                             ? detected
                             : $"{runner} run start");
 
-        var lockfile = string.IsNullOrWhiteSpace(root.LockfilePath) ? null : RepositoryPath.FileName(root.LockfilePath);
-        return (new WorkspaceMemberBuild(rootPath, manager, lockfile, build, start), null);
+        var (lockfile, lockfileNotice) = OwnLockfile(manager, root.LockfilePath);
+        return (new WorkspaceMemberBuild(rootPath, manager, lockfile, build, start, lockfileNotice), null);
     }
 
     /// <summary>
@@ -582,20 +588,25 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
     /// when detection recorded no workspace for the unit, or the unit installs from a workspace root
     /// elsewhere (<see cref="ResolveWorkspaceMember"/> answers for those). An inconclusive manager also keeps npm,
     /// but not silently: "could not look" is not "npm", and the deploy log says which it was.
+    /// <para>
+    /// The fourth answer (plan item 2.24) is whether detection recorded other members of this workspace:
+    /// an install that reads only package.json and the lockfile then finds workspaces declared and no
+    /// member package.json to satisfy them, under every manager.
+    /// </para>
     /// </remarks>
-    private static (string? Manager, string? Lockfile, string? Notice) ResolvePackageManager(
+    private static (string? Manager, string? Lockfile, string? Notice, bool HasOtherMembers) ResolvePackageManager(
         DeployableUnit unit, string appRoot, DetectionResult? result)
     {
         if (result is null)
         {
-            return (null, null, null);
+            return (null, null, null, false);
         }
 
         var member = FindUnit(unit, appRoot, result);
         var rootPath = RepositoryPath.Normalize(member?.WorkspaceRootPath);
         if (rootPath is null || !string.Equals(rootPath, appRoot, StringComparison.Ordinal))
         {
-            return (null, null, null);
+            return (null, null, null, false);
         }
 
         var root = result.Workspaces.FirstOrDefault(w =>
@@ -603,19 +614,49 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             && string.Equals(RepositoryPath.Normalize(w.Path), rootPath, StringComparison.Ordinal));
         if (root is null)
         {
-            return (null, null, null);
+            return (null, null, null, false);
         }
+
+        // Whatever the manager: npm reads members too, so this holds on the inconclusive branch as well.
+        var hasOtherMembers = result.Units.Any(u =>
+            u.Ecosystem == Ecosystem.Node
+            && u.WorkspaceRootPath is not null
+            && string.Equals(RepositoryPath.Normalize(u.WorkspaceRootPath), rootPath, StringComparison.Ordinal)
+            && !string.Equals(RepositoryPath.Normalize(u.AppRoot), appRoot, StringComparison.Ordinal));
 
         if (root.Manager.Status is DetectionStatus.Detected or DetectionStatus.Defaulted or DetectionStatus.UserSet
             && !string.IsNullOrWhiteSpace(root.Manager.Value))
         {
-            var lockfile = string.IsNullOrWhiteSpace(root.LockfilePath) ? null : RepositoryPath.FileName(root.LockfilePath);
-            return (root.Manager.Value, lockfile, null);
+            var (lockfile, lockfileNotice) = OwnLockfile(root.Manager.Value, root.LockfilePath);
+            return (root.Manager.Value, lockfile, lockfileNotice, hasOtherMembers);
         }
 
         return (null, null,
             $"DeployAt could not tell which package manager {DisplayPath(appRoot)} uses "
-            + $"({root.Manager.Reason ?? "detection did not say"}), so its image installs with npm.");
+            + $"({root.Manager.Reason ?? "detection did not say"}), so its image installs with npm.",
+            hasOtherMembers);
+    }
+
+    /// <summary>
+    /// The committed lockfile's name when it is <paramref name="manager"/>'s own; otherwise null and the
+    /// deploy-log line saying so.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 2.24: a <c>packageManager: pnpm@9</c> repository carrying only package-lock.json was
+    /// handed to the image as locked, and <c>pnpm install --frozen-lockfile</c> refused to run. Without
+    /// a lockfile of its own the manager installs unfrozen, and the user is told what to commit.
+    /// </remarks>
+    private static (string? Lockfile, string? Notice) OwnLockfile(string manager, string? lockfilePath)
+    {
+        var lockfile = string.IsNullOrWhiteSpace(lockfilePath) ? null : RepositoryPath.FileName(lockfilePath);
+        if (lockfile is null || SsrFrontendDockerfile.LockfileBelongsTo(manager, lockfile))
+        {
+            return (lockfile, null);
+        }
+
+        return (null,
+            $"{lockfile} is not {manager}'s lockfile, so {manager} installs without one; "
+            + $"commit {SsrFrontendDockerfile.LockfileFor(manager)} to pin versions.");
     }
 
     /// <summary>

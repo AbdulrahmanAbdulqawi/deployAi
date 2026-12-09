@@ -66,6 +66,8 @@ public static class SsrFrontendDockerfile
     /// Node values. Anything else builds with npm, as every image did before managers were read.</param>
     /// <param name="lockfileName">The lockfile's file name when one is committed beside the
     /// package.json (<c>pnpm-lock.yaml</c>); null when there is none.</param>
+    /// <param name="copyTreeBeforeInstall">The app is its own workspace root and that workspace has
+    /// other members: their package.json files have to be in the image before the install runs.</param>
     public static string Build(
         string? packageJsonContent,
         bool hasLockfile = false,
@@ -75,7 +77,8 @@ public static class SsrFrontendDockerfile
         string? installCommand = null,
         string? outputDirectory = null,
         string packageManager = PackageManagerNames.Npm,
-        string? lockfileName = null)
+        string? lockfileName = null,
+        bool copyTreeBeforeInstall = false)
     {
         var manager = NodeManager.For(packageManager);
         hasLockfile = hasLockfile || !string.IsNullOrWhiteSpace(lockfileName);
@@ -96,11 +99,13 @@ public static class SsrFrontendDockerfile
         builder.AppendLine($"FROM node:{nodeMajor}-alpine AS build");
         builder.AppendLine("WORKDIR /app");
         AppendManagerSetup(builder, manager.Setup, nodeMajor);
-        if (manager.CopyTreeBeforeInstall)
+        if (manager.CopyTreeBeforeInstall || copyTreeBeforeInstall)
         {
             // Yarn Berry reads .yarnrc.yml and .yarn/ (its pinned release, its plugins) at install
-            // time, and neither has to exist: a COPY naming a missing path fails the build. So the
-            // whole tree goes in first, and the cached install layer is given up for this manager.
+            // time, and neither has to exist: a COPY naming a missing path fails the build. A root app
+            // declaring workspaces is the same shape for every manager: the install reads each
+            // member's package.json, and which exist depends on the member globs (plan item 2.24).
+            // So the whole tree goes in first, and the cached install layer is given up.
             builder.AppendLine("COPY . .");
             builder.AppendLine($"RUN {install}");
         }
@@ -247,11 +252,40 @@ public static class SsrFrontendDockerfile
         return builder.ToString();
     }
 
+    /// <summary>
+    /// Whether <paramref name="lockfileName"/> is the lockfile <paramref name="manager"/> reads.
+    /// </summary>
+    /// <remarks>
+    /// A frozen install needs its own manager's lockfile and refuses to run on anyone else's: a
+    /// <c>packageManager: pnpm@9</c> repository carrying only package-lock.json ran
+    /// <c>pnpm install --frozen-lockfile</c> and failed before its build started (plan item 2.24).
+    /// </remarks>
+    public static bool LockfileBelongsTo(string manager, string lockfileName) => manager switch
+    {
+        PackageManagerNames.Npm => lockfileName is "package-lock.json" or "npm-shrinkwrap.json",
+        PackageManagerNames.Pnpm => lockfileName == "pnpm-lock.yaml",
+        PackageManagerNames.Yarn or PackageManagerNames.YarnBerry => lockfileName == "yarn.lock",
+        PackageManagerNames.Bun => lockfileName is "bun.lock" or "bun.lockb",
+        _ => false,
+    };
+
+    /// <summary>The lockfile a repository on <paramref name="manager"/> would commit.</summary>
+    public static string LockfileFor(string manager) => manager switch
+    {
+        PackageManagerNames.Pnpm => "pnpm-lock.yaml",
+        PackageManagerNames.Yarn or PackageManagerNames.YarnBerry => "yarn.lock",
+        PackageManagerNames.Bun => "bun.lock",
+        _ => "package-lock.json",
+    };
+
     /// <summary>What an image has to add before a package manager can run in it.</summary>
     private enum ManagerSetup
     {
-        /// <summary>The official node image already has it (npm; Yarn 1).</summary>
+        /// <summary>The official node image already has it (npm).</summary>
         None,
+
+        /// <summary>Yarn 1: shipped by node images before 25, not guaranteed from 25 on.</summary>
+        YarnClassic,
 
         /// <summary>pnpm and Yarn Berry, through corepack's shims.</summary>
         Corepack,
@@ -287,7 +321,7 @@ public static class SsrFrontendDockerfile
             hasLockfile => hasLockfile ? "pnpm install --frozen-lockfile" : "pnpm install");
 
         private static readonly NodeManager Yarn = new(
-            PackageManagerNames.Yarn, "yarn", ManagerSetup.None, "yarn.lock*", false,
+            PackageManagerNames.Yarn, "yarn", ManagerSetup.YarnClassic, "yarn.lock*", false,
             hasLockfile => hasLockfile ? "yarn install --frozen-lockfile" : "yarn install");
 
         // --immutable refuses to create a lockfile as well as to change one, so it needs one to hold.
@@ -311,12 +345,13 @@ public static class SsrFrontendDockerfile
 
     /// <summary>
     /// The runtime stage needs a manager only when the start command runs one. Yarn is set up through
-    /// corepack only for Berry; Yarn 1 is the one the node image already ships.
+    /// corepack only for Berry; Yarn 1 is the one node images before 25 already ship.
     /// </summary>
     private static ManagerSetup RuntimeSetupFor(string start, NodeManager manager) => FirstToken(start) switch
     {
         "pnpm" or "pnpx" => ManagerSetup.Corepack,
         "yarn" when manager.Name == PackageManagerNames.YarnBerry => ManagerSetup.Corepack,
+        "yarn" => ManagerSetup.YarnClassic,
         "bun" or "bunx" => ManagerSetup.Bun,
         _ => ManagerSetup.None,
     };
@@ -338,6 +373,12 @@ public static class SsrFrontendDockerfile
                 break;
             case ManagerSetup.Bun:
                 builder.AppendLine("RUN npm install -g bun");
+                break;
+            case ManagerSetup.YarnClassic when nodeMajor >= FirstNodeWithoutCorepack:
+                // Node images from 25 on are not guaranteed to carry Yarn 1, as earlier ones did. Guarded,
+                // so an image that still has Yarn 1 keeps it; below 25 nothing is added, and an existing
+                // Yarn app's Dockerfile comes back byte for byte (plan item 2.24).
+                builder.AppendLine("RUN command -v yarn >/dev/null || npm install -g yarn@1");
                 break;
         }
     }

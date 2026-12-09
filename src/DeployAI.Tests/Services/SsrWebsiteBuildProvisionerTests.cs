@@ -811,6 +811,172 @@ public class SsrWebsiteBuildProvisionerTests
         Assert.Contains("npm", result.Notice);
     }
 
+    // ---- Plan item 2.24: a lockfile must be the manager's; a root app's members go in before the install. ----
+
+    /// <summary>A Next.js unit at <paramref name="appRoot"/> whose install detection did not settle,
+    /// so the image installs with the generator's own default -- the path a foreign lockfile froze.</summary>
+    private static DeployableUnit UnitWithNoInstall(string appRoot, string manager)
+    {
+        var runner = manager == PackageManagerNames.YarnBerry ? "yarn" : manager;
+        var unit = WithCommands(NextUnit(appRoot), "unused", $"{runner} run build", $"{runner} run start");
+        return unit with
+        {
+            Build = unit.Build with { InstallCommand = DetectedValue<string>.NotApplicable("not settled in this test") },
+        };
+    }
+
+    [Fact]
+    public async Task EnsureAsync_ALockfileThatIsNotTheManagers_IsDropped_AndTheDeployLogSaysSo()
+    {
+        // `packageManager: pnpm@9` with only package-lock.json committed: the image ran
+        // `pnpm install --frozen-lockfile`, which refuses to run without pnpm-lock.yaml.
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"web"}""",
+            detection: FakeDetection.For(
+                UnitWithNoInstall("web", PackageManagerNames.Pnpm),
+                Workspace("web", Detected(PackageManagerNames.Pnpm), "web/package-lock.json")));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(PackageManagerNames.Pnpm, harness.PackageManager);
+        Assert.Null(harness.LockfileName);
+        Assert.Contains(
+            "package-lock.json is not pnpm's lockfile, so pnpm installs without one; commit pnpm-lock.yaml to pin versions.",
+            result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AWorkspaceMember_DropsALockfileThatIsNotTheManagers()
+    {
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"apps/web"}""",
+            detection: FakeDetection.For(
+                Member("apps/web", "turbo run build --filter=web"),
+                Workspace("", Detected(PackageManagerNames.Pnpm), "yarn.lock")));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal("", harness.WorkspaceRootDirectory);
+        Assert.Null(harness.LockfileName);
+        Assert.Contains(
+            "yarn.lock is not pnpm's lockfile, so pnpm installs without one; commit pnpm-lock.yaml to pin versions.",
+            result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_TheManagersOwnLockfile_IsKept_AndNothingIsSaidAboutIt()
+    {
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"web"}""",
+            detection: FakeDetection.For(
+                UnitWithNoInstall("web", PackageManagerNames.Pnpm),
+                Workspace("web", Detected(PackageManagerNames.Pnpm), "web/pnpm-lock.yaml")));
+
+        var result = await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.Equal("pnpm-lock.yaml", harness.LockfileName);
+        Assert.DoesNotContain("lockfile", result?.Notice ?? string.Empty);
+        Assert.False(harness.CopyTreeBeforeInstall);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_ARootAppWithWorkspaceMembers_HasItsTreeCopiedBeforeTheInstall()
+    {
+        // package.json declares workspaces ["packages/*"] and web/packages/ui is a member: installed
+        // from package.json and the lockfile alone, the member's package.json is not in the image.
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"web"}""",
+            detection: FakeDetection.For(
+                    UnitWithNoInstall("web", PackageManagerNames.Npm),
+                    Workspace("web", Detected(PackageManagerNames.Npm), "web/package-lock.json"))
+                .WithMembers("web/packages/ui"));
+
+        await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.True(harness.Called);
+        Assert.Null(harness.WorkspaceRootDirectory);
+        Assert.True(harness.CopyTreeBeforeInstall);
+    }
+
+    /// <summary>
+    /// The real generator behind the provisioner, reading <paramref name="packageJson"/> at
+    /// web/package.json; returns the Dockerfile it committed.
+    /// </summary>
+    private static async Task<string> GeneratedDockerfileFor(FakeDetection detection, string packageJson)
+    {
+        string? committed = null;
+        var github = new Mock<IGitHubService>();
+        github.Setup(g => g.GetFileContentAsync(
+                It.IsAny<string>(), "tester", "Mirqab", "web/package.json", "master", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(packageJson);
+        github.Setup(g => g.UpsertFileAsync(
+                It.IsAny<string>(), "tester", "Mirqab", "web/Dockerfile", It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Callback((string _, string _, string _, string _, string content, string _, string _, string? _, CancellationToken _) =>
+                committed = content)
+            .ReturnsAsync("sha-new");
+
+        var (harness, project, target) = CreateSwitchable(
+            """{"role":"website","framework":"next","rootDirectory":"web"}""",
+            new ServerDockerfileProvisioner(github.Object, NullLogger<ServerDockerfileProvisioner>.Instance),
+            detection);
+
+        await harness.Provisioner.EnsureAsync(project, target, "master", CancellationToken.None);
+
+        Assert.NotNull(committed);
+        return committed!.Replace("\r\n", "\n");
+    }
+
+    private const string NextPackageJson =
+        """{ "name": "web", "engines": { "node": ">=22" }, "dependencies": { "next": "15.0.0" } }""";
+
+    [Fact]
+    public async Task EnsureAsync_APnpmAppWithOnlyPackageLock_InstallsWithoutTheFrozenFlag()
+    {
+        var dockerfile = await GeneratedDockerfileFor(
+            FakeDetection.For(
+                UnitWithNoInstall("web", PackageManagerNames.Pnpm),
+                Workspace("web", Detected(PackageManagerNames.Pnpm), "web/package-lock.json")),
+            NextPackageJson);
+
+        Assert.Contains("RUN pnpm install\n", dockerfile);
+        Assert.DoesNotContain("--frozen-lockfile", dockerfile);
+    }
+
+    [Fact]
+    public async Task EnsureAsync_ARootAppWithWorkspaceMembers_GetsTheTreeFirstDockerfile()
+    {
+        var dockerfile = await GeneratedDockerfileFor(
+            FakeDetection.For(
+                    UnitWithNoInstall("web", PackageManagerNames.Npm),
+                    Workspace("web", Detected(PackageManagerNames.Npm), "web/package-lock.json"))
+                .WithMembers("web/packages/ui"),
+            """{ "name": "web", "workspaces": ["packages/*"], "dependencies": { "next": "15.0.0" } }""");
+
+        Assert.DoesNotContain("COPY package.json", dockerfile);
+        Assert.True(
+            dockerfile.IndexOf("COPY . .", StringComparison.Ordinal) is var copy and >= 0
+            && copy < dockerfile.IndexOf("RUN npm ci || npm install", StringComparison.Ordinal),
+            "the members' package.json files must be in the image before npm installs");
+    }
+
+    [Fact]
+    public async Task EnsureAsync_APlainSinglePackage_KeepsTheCachedInstallLayer()
+    {
+        var dockerfile = await GeneratedDockerfileFor(
+            FakeDetection.For(
+                UnitWithNoInstall("web", PackageManagerNames.Npm),
+                Workspace("web", Detected(PackageManagerNames.Npm), "web/package-lock.json")),
+            NextPackageJson);
+
+        var copyManifest = dockerfile.IndexOf("COPY package.json package-lock.json* ./", StringComparison.Ordinal);
+        var install = dockerfile.IndexOf("RUN npm ci || npm install", StringComparison.Ordinal);
+        var copyTree = dockerfile.IndexOf("COPY . .", StringComparison.Ordinal);
+        Assert.True(copyManifest >= 0 && copyManifest < install && install < copyTree, dockerfile);
+    }
+
     internal static DetectedValue<string> Detected(string value) =>
         DetectedValue<string>.Detected(value, 0.9, new Evidence("package.json", "test", "test", EvidenceTiers.OwnManifest));
 
@@ -875,6 +1041,15 @@ public class SsrWebsiteBuildProvisionerTests
 
         private string? _unitName = "web";
 
+        private IReadOnlyList<string> _otherMembers = [];
+
+        /// <summary>Other packages detection recorded as members of the same workspace.</summary>
+        public FakeDetection WithMembers(params string[] appRoots)
+        {
+            _otherMembers = appRoots;
+            return this;
+        }
+
         /// <summary>An inconclusive run that still names a unit, so only the inconclusive flag can refuse it.</summary>
         public static FakeDetection Inconclusive(DeployableUnit unit) => new(unit, true, false);
 
@@ -912,7 +1087,9 @@ public class SsrWebsiteBuildProvisionerTests
             IReadOnlyList<Unit> units = _workspace is null
                 ? []
                 : [new Unit(unit.AppRoot, _unitName, Ecosystem.Node, unit.ManifestPath ?? $"{unit.AppRoot}/package.json",
-                    _workspace.Path, UnitKind.Application, [], false, true)];
+                    _workspace.Path, UnitKind.Application, [], false, true),
+                  .. _otherMembers.Select(root => new Unit(root, null, Ecosystem.Node, $"{root}/package.json",
+                      _workspace.Path, UnitKind.Library, [], false, true))];
             var result = new DetectionResult(
                 gitRef, 1, workspaces, units, [unit], [], [], _inconclusive,
                 _inconclusive ? ["the tree listing was cut short"] : []);
@@ -1009,7 +1186,7 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<bool>()))
             .Callback(harness.Capture)
             .ReturnsAsync((ServerDockerfileResult?)null);
 
@@ -1107,7 +1284,7 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<bool>()))
             .Callback(harness.Capture)
             // The build runs where the generator was told the app is, as the real one resolves it
             // when it finds a package.json there. NodeMajor is what the real generator resolves from
@@ -1116,7 +1293,7 @@ public class SsrWebsiteBuildProvisionerTests
             // real provisioner answers for one (plan item 2.10).
             .Returns((string _, string _, string _, string _, string appDirectory, string? _,
                       IReadOnlyList<string> _, string? _, string? _, string? _, string? _, CancellationToken _, string? _,
-                      string? _, string? _, string? workspaceRoot, string? _, IReadOnlyCollection<string>? _) =>
+                      string? _, string? _, string? workspaceRoot, string? _, IReadOnlyCollection<string>? _, bool _) =>
                 Task.FromResult<ServerDockerfileResult?>(workspaceRoot is null
                     ? new ServerDockerfileResult(appDirectory, "/Dockerfile", 3000, DockerfileProvisionOutcome.Updated, NodeMajor: 22)
                     : new ServerDockerfileResult(
@@ -1187,6 +1364,7 @@ public class SsrWebsiteBuildProvisionerTests
         public string? WorkspaceRootDirectory { get; set; }
         public string? PreviousDockerfilePath { get; set; }
         public IReadOnlyCollection<string>? OtherUnitsDockerfilePaths { get; set; }
+        public bool CopyTreeBeforeInstall { get; set; }
 
         /// <summary>Everything the provisioner handed the Dockerfile generator.</summary>
         public void Capture(
@@ -1194,9 +1372,11 @@ public class SsrWebsiteBuildProvisionerTests
             IReadOnlyList<string> keys, string? buildCommand, string? startCommand, string? installCommand,
             string? outputDirectory, CancellationToken cancellationToken, string? readRef,
             string? packageManager, string? lockfileName, string? workspaceRootDirectory,
-            string? previousDockerfilePath, IReadOnlyCollection<string>? otherUnitsDockerfilePaths)
+            string? previousDockerfilePath, IReadOnlyCollection<string>? otherUnitsDockerfilePaths,
+            bool copyTreeBeforeInstall)
         {
             Called = true;
+            CopyTreeBeforeInstall = copyTreeBeforeInstall;
             PreviousDockerfilePath = previousDockerfilePath;
             OtherUnitsDockerfilePaths = otherUnitsDockerfilePaths;
             WorkspaceRootDirectory = workspaceRootDirectory;
