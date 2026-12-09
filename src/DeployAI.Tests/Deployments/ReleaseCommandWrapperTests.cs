@@ -94,6 +94,41 @@ public class ReleaseCommandWrapperTests
             wrapped);
     }
 
+    // Plan item 2.22: Coolify keeps whatever start_command it was last sent, so a wrapped start whose
+    // app later lost its start ran the old migration and the old start forever. Taking it back is safe
+    // only for a command this wrapper wrote; anything else in that field is the user's.
+
+    [Theory]
+    [InlineData("npx prisma migrate deploy", "node dist/index.js")]
+    [InlineData("rake db:migrate", "bundle exec puma")]
+    [InlineData("echo 'migrating' && npm run migrate", "node -e 'require(\"./server\")'")]
+    [InlineData("npm run migrate && npm run seed", "npm start")]
+    [InlineData("npm run migrate", "cd api && node server.js")]
+    [InlineData("npm run migrate", "npm run build && npm start")]
+    [InlineData("npm run migrate", "export NODE_ENV=production; node server.js")]
+    [InlineData("npm run migrate", "PORT=3000 node server.js")]
+    [InlineData("npm run migrate", "node server.js | tee app.log")]
+    [InlineData("npm run migrate", "cd api")]
+    [InlineData("mix ecto.migrate", "mix phx.server")]
+    public void IsWrapper_IsTrueForEveryCommandWrapProduces(string release, string start)
+    {
+        Assert.True(ReleaseCommandWrapper.IsWrapper(ReleaseCommandWrapper.Wrap(release, start)));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("npm start")]
+    [InlineData("node server.js")]
+    [InlineData("sh -c 'npm start'")]
+    [InlineData("sh -c 'npx prisma migrate deploy || exit 1; exec node dist/index.js'")]
+    [InlineData("sh -c 'npx prisma migrate deploy && node dist/index.js'")]
+    public void IsWrapper_IsFalseForAnythingTheUserWrote(string? command)
+    {
+        Assert.False(ReleaseCommandWrapper.IsWrapper(command));
+    }
+
     [Theory]
     [InlineData("node dist/index.js", true)]
     [InlineData("bundle exec puma -C config/puma.rb", true)]

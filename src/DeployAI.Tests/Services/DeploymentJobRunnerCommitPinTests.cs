@@ -353,12 +353,26 @@ public class DeploymentJobRunnerCommitPinTests
 
                 if (request.Method == HttpMethod.Get && path.EndsWith($"/applications/{AppUuid}"))
                 {
-                    return Json($$"""{"uuid":"{{AppUuid}}","fqdn":"https://api.example.com"}""");
+                    if (ApplicationReadFails)
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("""{"message":"boom"}""") };
+                    }
+
+                    var start = ApplicationStartCommand is null
+                        ? string.Empty
+                        : $",\"start_command\":{System.Text.Json.JsonSerializer.Serialize(ApplicationStartCommand)}";
+                    return Json($$"""{"uuid":"{{AppUuid}}","fqdn":"https://api.example.com"{{start}}}""");
                 }
 
                 return Json("{}");
             });
         }
+
+        /// <summary>The <c>start_command</c> <c>GET /applications/{uuid}</c> reports; null leaves the key out.</summary>
+        public string? ApplicationStartCommand { get; set; }
+
+        /// <summary>Makes <c>GET /applications/{uuid}</c> answer 500.</summary>
+        public bool ApplicationReadFails { get; set; }
 
         public int IndexOf(Func<RecordedRequest, bool> match) => Requests.FindIndex(r => match(r));
 

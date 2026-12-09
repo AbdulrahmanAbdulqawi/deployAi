@@ -1219,4 +1219,59 @@ public class CoolifyProviderManagementTests
         Assert.Equal("dockercompose", body.GetProperty("build_pack").GetString());
         Assert.False(body.TryGetProperty("is_static", out _));
     }
+
+    // Plan item 2.22: Coolify keeps whatever start_command it was last sent, and the sync omits the
+    // field when there is no start. Clearing a stale wrapper therefore has to be an explicit JSON null.
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_ClearStartCommandSendsAnExplicitNullStart()
+    {
+        var body = await SyncBodyAsync(new UpdateProviderApplicationConfigRequest(
+            Framework: "node", RootDirectory: "api", ClearStartCommand: true));
+
+        Assert.Equal("nixpacks", body.GetProperty("build_pack").GetString());
+        Assert.True(body.TryGetProperty("start_command", out var start), "start_command was omitted");
+        Assert.Equal(JsonValueKind.Null, start.ValueKind);
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_WithoutClearStartCommand_AnEmptyStartIsOmitted()
+    {
+        var body = await SyncBodyAsync(new UpdateProviderApplicationConfigRequest(
+            Framework: "node", RootDirectory: "api"));
+
+        Assert.False(body.TryGetProperty("start_command", out _));
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_ClearStartCommandNeverOverridesAStartItSends()
+    {
+        var body = await SyncBodyAsync(new UpdateProviderApplicationConfigRequest(
+            Framework: "node", RootDirectory: "api", StartCommand: "node server.js", ClearStartCommand: true));
+
+        Assert.Equal("node server.js", body.GetProperty("start_command").GetString());
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_ADockerfileBuildNeverSendsAStartCommand_EvenWhenAskedToClear()
+    {
+        var body = await SyncBodyAsync(new UpdateProviderApplicationConfigRequest(
+            Framework: "node",
+            RootDirectory: "/",
+            DockerfilePath: "/apps/api/Dockerfile",
+            CoolifyBuildPack: "dockerfile",
+            BuildContextDirectory: "/",
+            ClearStartCommand: true));
+
+        Assert.False(body.TryGetProperty("start_command", out _));
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_AComposeBuildNeverSendsAStartCommand_EvenWhenAskedToClear()
+    {
+        var body = await SyncBodyAsync(new UpdateProviderApplicationConfigRequest(
+            Framework: "angular", RootDirectory: "client", ComposeFileLocation: "docker-compose.coolify.yml", ClearStartCommand: true));
+
+        Assert.False(body.TryGetProperty("start_command", out _));
+    }
 }

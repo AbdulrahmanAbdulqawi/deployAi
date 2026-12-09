@@ -1093,6 +1093,139 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             line.Contains($"The release command {PrismaMigrate} is not run: DeployAt knows no start command", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task APhoenixUnitWithDefaultedNixpacksAndAStoredStart_IsStartedBehindEctoMigrate()
+    {
+        // 2.19 with 2.20: the Elixir detector Defaults its Nixpacks builder like every other, so the
+        // migration reaches the wrapper only through the pack the sync itself resolves.
+        var snapshot = DeployAI.Tests.Detection.Corpus.DetectionCorpus.Get("elixir-phoenix").Tree().Build();
+        var unit = Assert.Single(new DeployAI.Infrastructure.Detection.DetectionPipeline().Detect(snapshot, []).Deployables);
+        Assert.Equal(DetectionStatus.Defaulted, unit.Build.Builder.Status);
+
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify, """{"role":"server","rootDirectory":"","framework":"phoenix","startCommand":"mix phx.server"}""");
+        BindUnitAt(harness, unit, snapshot);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("nixpacks", StringOrNull(sync, "build_pack"));
+        Assert.Equal(ReleaseCommandWrapper.Wrap("mix ecto.migrate", "mix phx.server"), StringOrNull(sync, "start_command"));
+        Assert.Equal("mix phx.server", (await harness.StoredConfigAsync()).StartCommand);
+    }
+
+    // Plan item 2.22. Coolify keeps whatever start_command it was last sent, and the sync omits the
+    // field when it has no start. An app DeployAt once wrapped in its migration, whose start later
+    // disappeared (the user cleared it, or detection lost it), kept running the old wrapped command --
+    // old start and old migration included -- on every deploy after.
+
+    private const string RemovedWrapperLine =
+        "DeployAt removed the migration step it had added before this app's start command: it no longer has a start command to run it before, so Nixpacks starts the app its own way.";
+
+    private const string CouldNotCheckWrapperPrefix =
+        "DeployAt could not check whether this app still carries the migration step it added earlier: ";
+
+    private static int ApplicationReadsBeforeSync(FakeCoolify coolify)
+    {
+        var deploy = coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+        var sync = coolify.Requests.Take(deploy).ToList().FindLastIndex(IsBuildConfigPatch);
+        Assert.True(sync >= 0, "No config sync was sent before the deploy. Requests: " + coolify.Describe());
+        return coolify.Requests
+            .Take(sync)
+            .Count(r => r.Method == HttpMethod.Get && r.Path.EndsWith($"/applications/{AppUuid}"));
+    }
+
+    private static bool StartCommandIsExplicitNull(JsonElement sync) =>
+        sync.TryGetProperty("start_command", out var start) && start.ValueKind == JsonValueKind.Null;
+
+    [Fact]
+    public async Task AStaleMigrationWrapperIsCleared_WhenDeployAtHasNoStartToSend()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished")
+        {
+            ApplicationStartCommand = ReleaseCommandWrapper.Wrap(PrismaMigrate, NodeStart),
+        };
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtApi);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("nixpacks", StringOrNull(sync, "build_pack"));
+        Assert.True(StartCommandIsExplicitNull(sync), "start_command was not sent as null: " + coolify.Describe());
+        Assert.Single(await harness.LogLinesAsync(), line => line == RemovedWrapperLine);
+        Assert.Null((await harness.StoredConfigAsync()).StartCommand);
+    }
+
+    [Theory]
+    [InlineData("node server.js")]
+    [InlineData("sh -c 'npm start'")]
+    [InlineData(null)]
+    public async Task AStartTheUserSetOrNoStartAtAll_IsLeftAlone(string? held)
+    {
+        // null is also the second deploy after a clear: Coolify now holds nothing, and nothing is sent.
+        var coolify = new FakeCoolify(deploymentStatus: "finished") { ApplicationStartCommand = held };
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtApi);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.False(sync.TryGetProperty("start_command", out _), "start_command was sent: " + coolify.Describe());
+        Assert.Equal(1, ApplicationReadsBeforeSync(coolify));
+        Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.Contains("migration step it", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AStartCommandThatCouldNotBeRead_ChangesNothing_AndTheDeployLogSaysSo()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished") { ApplicationReadFails = true };
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtApi);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.False(sync.TryGetProperty("start_command", out _));
+        Assert.Single(await harness.LogLinesAsync(), line =>
+            line.StartsWith(CouldNotCheckWrapperPrefix, StringComparison.Ordinal) && line.Contains("500", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("""{"role":"server","rootDirectory":"api","framework":"node","outputDirectory":"dist"}""", "static")]
+    [InlineData("""{"role":"server","rootDirectory":"api","framework":"node","buildContextDirectory":"api","dockerfilePath":"/Dockerfile"}""", "dockerfile")]
+    [InlineData("""{"role":"server","rootDirectory":"api","framework":"node","composeFileLocation":"docker-compose.coolify.yml"}""", "dockercompose")]
+    public async Task ABuildThatIsNotNixpacks_NeverReadsTheStartCommand(string config, string pack)
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished")
+        {
+            ApplicationStartCommand = ReleaseCommandWrapper.Wrap(PrismaMigrate, NodeStart),
+        };
+        await using var harness = await Harness.CreateAsync(coolify, config);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal(pack, StringOrNull(sync, "build_pack"));
+        Assert.False(sync.TryGetProperty("start_command", out _));
+        Assert.Equal(0, ApplicationReadsBeforeSync(coolify));
+        Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.Contains("migration step it", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ARunThatSendsAStart_NeverReadsTheStartCommand()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished")
+        {
+            ApplicationStartCommand = ReleaseCommandWrapper.Wrap(PrismaMigrate, NodeStart),
+        };
+        await using var harness = await Harness.CreateAsync(
+            coolify, """{"role":"server","rootDirectory":"api","framework":"node","startCommand":"node dist/main.js"}""");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal("node dist/main.js", StringOrNull(LastBuildConfigBeforeDeploy(coolify), "start_command"));
+        Assert.Equal(0, ApplicationReadsBeforeSync(coolify));
+    }
+
     /// <summary>
     /// The config sync's body:the last application PATCH carrying a build pack before the deploy
     /// was queued. The SSR provisioner's own switch also carries one, earlier; the sync is what

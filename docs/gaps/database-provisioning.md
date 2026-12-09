@@ -57,6 +57,19 @@ sends changes. Still open: the health gate and 2.7's `NIXPACKS_APT_PKGS` curl st
 unit build's pack, so a Defaulted-Nixpacks app is not health-gated; compose apps and a user's own
 Dockerfile on Coolify still get no release step; and none of it has run against a live Coolify.
 
+**2.5's stale-wrapper clause closed by plan 2.22 (2026-12-09).** Coolify keeps whatever
+`start_command` it was last sent, and the sync omits the field when it has no start, so an app 2.5
+once wrapped whose start later disappeared (the user cleared it, or detection lost it) ran the old
+wrapped command — old start and old migration included — on every deploy after. Now every Coolify
+non-compose deploy whose sync resolves to Nixpacks and sends no start reads the application's
+`start_command` (`IProviderApplicationStartCommand`); when it has the exact shape
+`ReleaseCommandWrapper.Wrap` produces (`ReleaseCommandWrapper.IsWrapper`), the sync sends
+`"start_command": null` and the deploy log says DeployAt removed its migration step. A command of any
+other shape is the user's and is never touched; a read that fails changes nothing and the deploy log
+says DeployAt could not check. Stateless and idempotent: the next deploy reads null and does nothing,
+and a deploy that sends a start never reads. Unverified against a live Coolify: that its PATCH accepts
+`start_command: null` and that Nixpacks then falls back to its own start.
+
 ## A provisioned Coolify database is reachable from outside only if a human makes it public
 
 **Narrowed in `6a67d38`, ten minutes after the gap was first recorded in `957669c`** — and the

@@ -44,9 +44,47 @@ public static class ReleaseCommandWrapper
 
         var start = startCommand.Trim();
         var run = IsOneSimpleCommand(start) ? "exec " + start : start;
-        var script = $"{releaseCommand.Trim()} || {{ echo \"{ReleaseLogMarkers.MigrationFailed}\"; exit 1; }}; {run}";
-        return $"sh -c '{EscapeForSingleQuotes(script)}'";
+        var script = releaseCommand.Trim() + FailureBlock + run;
+        return WrapperPrefix + EscapeForSingleQuotes(script) + "'";
     }
+
+    /// <summary>
+    /// Whether <paramref name="command"/> has the exact shape <see cref="Wrap"/> produces: <c>sh -c '</c>,
+    /// a release step followed by this wrapper's own failure block printing
+    /// <see cref="ReleaseLogMarkers.MigrationFailed"/>, then a start, closed by <c>'</c>. A user's own
+    /// <c>sh -c 'npm start'</c>, or a hand-written migrate-then-start without the marker, is false.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 2.22: Coolify keeps a start command until it is sent another, so a wrapped start
+    /// outlived the start it wrapped. This is what decides that a held command is DeployAt's to take
+    /// back; anything it does not recognise belongs to the user and is never touched.
+    /// </remarks>
+    /// <param name="command">The start command an application holds.</param>
+    public static bool IsWrapper(string? command)
+    {
+        if (string.IsNullOrWhiteSpace(command))
+        {
+            return false;
+        }
+
+        var text = command.Trim();
+        if (!text.StartsWith(WrapperPrefix, StringComparison.Ordinal) ||
+            !text.EndsWith('\'') ||
+            text.Length <= WrapperPrefix.Length + 1)
+        {
+            return false;
+        }
+
+        var script = text[WrapperPrefix.Length..^1];
+        var failure = script.IndexOf(FailureBlock, StringComparison.Ordinal);
+
+        // A release before the block and a start after it, both non-empty, as Wrap requires.
+        return failure > 0 && failure + FailureBlock.Length < script.Length;
+    }
+
+    private const string WrapperPrefix = "sh -c '";
+
+    private static readonly string FailureBlock = $" || {{ echo \"{ReleaseLogMarkers.MigrationFailed}\"; exit 1; }}; ";
 
     /// <summary>
     /// Whether <paramref name="startCommand"/> already contains <paramref name="releaseCommand"/>

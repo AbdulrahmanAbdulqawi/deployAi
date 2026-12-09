@@ -906,6 +906,21 @@ public sealed class DeploymentJobRunner
                         cancellationToken);
                 }
 
+                // Plan item 2.22. Coolify keeps whatever start_command it was last sent, and this sync
+                // omits the field when it has no start -- so an app wrapped by 2.5 whose start later
+                // disappeared (the user cleared it, detection lost it) ran the old wrapped command,
+                // old start and old migration included, on every deploy after. Asked every deploy
+                // that sends no start, never stored: only a command of the wrapper's exact shape is
+                // taken back, and a value the user set is never touched.
+                if (!targetConfig.IsComposeTarget &&
+                    string.IsNullOrWhiteSpace(syncRequest.StartCommand) &&
+                    configSync is IProviderApplicationStartCommand startCommandReader &&
+                    string.Equals(CoolifySyncBuildPack.Resolve(syncRequest), CoolifyBuildPackValues.Nixpacks, StringComparison.OrdinalIgnoreCase))
+                {
+                    syncRequest = await ClearStaleReleaseWrapperAsync(
+                        target, deployTarget, deployment, credentials, startCommandReader, syncRequest, cancellationToken);
+                }
+
                 // The health check rides on the same request (doc 14, DD-9). Coolify's is off by
                 // default, so a container that crashed seconds after starting replaced the one that
                 // worked; on, the old version keeps serving until the new one answers. Decided here,
@@ -941,6 +956,16 @@ public sealed class DeploymentJobRunner
                     deployTarget.ProviderProjectId,
                     syncRequest,
                     cancellationToken);
+
+                if (syncRequest.ClearStartCommand)
+                {
+                    await PersistAndBroadcastLogAsync(
+                        target,
+                        deployment.Id,
+                        await NextSequenceAsync(target.Id, cancellationToken),
+                        "DeployAt removed the migration step it had added before this app's start command: it no longer has a start command to run it before, so Nixpacks starts the app its own way.",
+                        cancellationToken);
+                }
 
                 // Said either way. An ungated release is the old behaviour, and the user should know
                 // their app can be replaced by one that crashes; a gated one that fails reads as "the
@@ -2081,6 +2106,55 @@ public sealed class DeploymentJobRunner
 
     internal const string CurlAddedLine =
         "Added curl to this app's Nixpacks packages so Coolify can run the health check inside the container.";
+
+    /// <summary>
+    /// Plan item 2.22: asks the provider what start command the application holds, and when it is a
+    /// migration wrapper DeployAt wrote (<see cref="ReleaseCommandWrapper.IsWrapper"/>) while this deploy
+    /// has no start to send, asks the sync to clear it; the deploy log says so once the sync went
+    /// through. Could-not-look changes nothing and says so; anything else the application holds is the
+    /// user's and is left alone.
+    /// </summary>
+    private async Task<UpdateProviderApplicationConfigRequest> ClearStaleReleaseWrapperAsync(
+        DeploymentTarget target,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        ProviderCredentials credentials,
+        IProviderApplicationStartCommand reader,
+        UpdateProviderApplicationConfigRequest syncRequest,
+        CancellationToken cancellationToken)
+    {
+        ProviderStartCommandRead held;
+        try
+        {
+            held = await reader.GetStartCommandAsync(credentials, deployTarget.ProviderProjectId, cancellationToken);
+        }
+        catch (Exception readEx) when (readEx is not OperationCanceledException)
+        {
+            // Advisory: a read that threw must not cost the deploy, and must not read as "holds none".
+            _logger.LogWarning(readEx, "Could not read the start command of Coolify application {AppId}", deployTarget.ProviderProjectId);
+            held = new ProviderStartCommandRead(false, null, $"the read failed ({readEx.GetType().Name}).");
+        }
+
+        if (!held.Read)
+        {
+            await PersistAndBroadcastLogAsync(
+                target,
+                deployment.Id,
+                await NextSequenceAsync(target.Id, cancellationToken),
+                "DeployAt could not check whether this app still carries the migration step it added earlier: " + held.Reason,
+                cancellationToken);
+            return syncRequest;
+        }
+
+        if (!ReleaseCommandWrapper.IsWrapper(held.StartCommand))
+        {
+            return syncRequest;
+        }
+
+        // Said once the sync has gone through, not here: "removed" before Coolify accepted it would be
+        // a claim the deploy log cannot take back.
+        return syncRequest with { ClearStartCommand = true };
+    }
 
     /// <summary>
     /// Makes sure the Nixpacks image this deploy builds carries curl, so the health gate

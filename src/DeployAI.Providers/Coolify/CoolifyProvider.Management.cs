@@ -143,6 +143,12 @@ public sealed partial class CoolifyProvider
             {
                 body["start_command"] = request.StartCommand;
             }
+            else if (request.ClearStartCommand)
+            {
+                // Plan item 2.22: an explicit JSON null, because omitting the key is exactly what left
+                // a stale 2.5 migration wrapper running after its app's start command disappeared.
+                body["start_command"] = null;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(request.DockerfilePath))

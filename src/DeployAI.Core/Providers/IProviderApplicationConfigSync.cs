@@ -36,7 +36,14 @@ public sealed record UpdateProviderApplicationConfigRequest(
     /// path, and a provider that gates releases on a check turns its check off explicitly rather
     /// than leaving whatever the application last had.
     /// </summary>
-    ApplicationHealthCheck? HealthCheck = null);
+    ApplicationHealthCheck? HealthCheck = null,
+    /// <summary>
+    /// Set when the application holds a start command DeployAt wrapped in a migration earlier (plan
+    /// item 2.5) and DeployAt now has no start to send. Coolify keeps whatever it was last sent and the
+    /// sync omits an empty start, so without this the old wrapped command, old migration included, ran
+    /// on every deploy after the start disappeared. Acts only when <see cref="StartCommand"/> is empty.
+    /// </summary>
+    bool ClearStartCommand = false);
 
 /// <summary>
 /// An HTTP readiness check DeployAt knows the application passes when it is working: a path that
