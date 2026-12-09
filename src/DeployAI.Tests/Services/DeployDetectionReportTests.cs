@@ -152,4 +152,90 @@ public class DeployDetectionReportTests
 
         Assert.Empty(DeployDetectionReport.Lines(detection, RootDockerfileBuild()));
     }
+
+    // ---- Migration chain (plan item 2.9) -------------------------------------------------------------
+
+    private static DeployableUnit DotnetUnit(UnitRole role)
+    {
+        var evidence = new Evidence("api/Api.csproj", "Sdk=Microsoft.NET.Sdk.Web", "dotnet", EvidenceTiers.OwnManifest);
+        DetectedValue<string> Str(string value) => DetectedValue<string>.Detected(value, 0.95, evidence);
+        DetectedValue<string> NotHere() => DetectedValue<string>.NotApplicable("not in this test");
+        return new DeployableUnit(
+            "api",
+            role,
+            Str("dotnet"),
+            DetectedValue<string>.Defaulted("net8.0", "test"),
+            new DetectedBuild(
+                DetectedValue<Builder>.Detected(Builder.Nixpacks, 0.95, evidence),
+                Str("api"),
+                Str("api"),
+                NotHere(),
+                NotHere(),
+                NotHere(),
+                NotHere()),
+            new DetectedRun(NotHere(), DetectedValue<int>.NotApplicable("none"), DetectedValue<string>.Defaulted("/", "root")),
+            0.95,
+            "api/Api.csproj");
+    }
+
+    private static RepositorySnapshot EfRepo(bool duplicate, bool truncated = false)
+    {
+        var f = SnapshotFixture.Repo("o/r")
+            .File("api/Api.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />")
+            .Path("api/Migrations/20240101120000_InitialCreate.cs")
+            .Path("api/Migrations/20240101120000_InitialCreate.Designer.cs")
+            .Path("api/Migrations/AppDbContextModelSnapshot.cs");
+        if (duplicate)
+        {
+            f.Path("api/Migrations/20240101120000_Seed.cs")
+                .Path("api/Migrations/20240101120000_Seed.Designer.cs");
+        }
+
+        if (truncated)
+            f.Truncated("api/Migrations");
+        return f.Build();
+    }
+
+    private static DeployTargetConfig NixpacksBuild() => new() { Role = "server", RootDirectory = "api" };
+
+    [Fact]
+    public void ABrokenMigrationChain_OnAServer_IsAMigrationCheckLine()
+    {
+        var unit = DotnetUnit(UnitRole.Server);
+        var detection = new TargetDetection(EfRepo(duplicate: true), Result(unit), unit, null, false);
+
+        var line = Assert.Single(DeployDetectionReport.Lines(detection, NixpacksBuild()));
+
+        Assert.StartsWith("Migration check: two migrations share the id 20240101120000", line);
+    }
+
+    [Fact]
+    public void AMigrationsFolderTheListingCouldNotSee_IsAMigrationCheckCouldNotCheckLine()
+    {
+        var unit = DotnetUnit(UnitRole.Server);
+        var detection = new TargetDetection(EfRepo(duplicate: true, truncated: true), Result(unit), unit, null, false);
+
+        var line = Assert.Single(DeployDetectionReport.Lines(detection, NixpacksBuild()));
+
+        Assert.StartsWith("Migration check could not check api/Migrations: ", line);
+        Assert.Contains("could not be listed in full, so the chain was not checked", line);
+    }
+
+    [Fact]
+    public void ABrokenMigrationChain_OnAWebsite_IsNotReported()
+    {
+        var unit = DotnetUnit(UnitRole.Website);
+        var detection = new TargetDetection(EfRepo(duplicate: true), Result(unit), unit, null, false);
+
+        Assert.Empty(DeployDetectionReport.Lines(detection, NixpacksBuild()));
+    }
+
+    [Fact]
+    public void ACleanMigrationChain_SaysNothing()
+    {
+        var unit = DotnetUnit(UnitRole.Server);
+        var detection = new TargetDetection(EfRepo(duplicate: false), Result(unit), unit, null, false);
+
+        Assert.Empty(DeployDetectionReport.Lines(detection, NixpacksBuild()));
+    }
 }

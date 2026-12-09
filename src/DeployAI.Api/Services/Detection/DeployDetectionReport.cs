@@ -6,12 +6,13 @@ namespace DeployAI.Api.Services.Detection;
 
 /// <summary>
 /// The deploy-log lines detection owes the user before the provider builds (plan item 1.26): the
-/// static preflight's findings, and one notice per choice of theirs the repository changed under
-/// (DD-5's deploy-time half). Pure.
+/// static preflight's findings, one notice per choice of theirs the repository changed under
+/// (DD-5's deploy-time half), and, for a server, what is wrong with its committed migration chain
+/// (plan item 2.9). Pure.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Both are advisory — deploys are not blocked, by choice — but both are things DeployAt knew before
+/// All are advisory — deploys are not blocked, by choice; blocking is an owner decision — but all are things DeployAt knew before
 /// the build started and the user otherwise learned only from the provider's build log, or never.
 /// D12's <c>COPY apps/api/package.json</c> from an <c>apps/api</c> context failed minutes into the
 /// build; a kept choice the repository moved away from builds the old answer silently.
@@ -51,6 +52,18 @@ internal static class DeployDetectionReport
             lines.Add(finding.Outcome == PreflightOutcome.Missing
                 ? $"Preflight: {finding.Message}"
                 : $"Preflight could not check {finding.Path}: {finding.Message}.");
+        }
+
+        // Plan item 2.9: a server's committed migration chain, read off the same snapshot. A clean
+        // chain adds nothing; "migrations fine" on every deploy of a healthy app is noise.
+        if (unit.Role == UnitRole.Server)
+        {
+            foreach (var finding in MigrationChainCheck.Check(detection.Snapshot, unit))
+            {
+                lines.Add(finding.Outcome == PreflightOutcome.Missing
+                    ? $"Migration check: {finding.Message}"
+                    : $"Migration check could not check {finding.Path}: {finding.Message}.");
+            }
         }
 
         return lines;
