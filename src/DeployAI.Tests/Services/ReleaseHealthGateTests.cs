@@ -1,5 +1,6 @@
 using DeployAI.Api.Services;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
 
 namespace DeployAI.Tests.Services;
@@ -51,16 +52,65 @@ public class ReleaseHealthGateTests
         Assert.Equal("3000", decision.HealthCheck?.Port);
     }
 
-    [Fact]
-    public void AUsersOwnDockerfileIsNotGated_AndTheLogSaysWhy()
-    {
-        var build = new ServerDockerfileResult("web", "/Dockerfile", 4000, DockerfileProvisionOutcome.UserOwned);
+    // Plan item 2.17. A user's own Dockerfile with no health path the user set: Coolify's check stays
+    // off, and with it off Coolify waits on the Dockerfile's own HEALTHCHECK. The log used to say
+    // "A HEALTHCHECK in your Dockerfile is still used" whether or not the file had one -- telling a
+    // user with no HEALTHCHECK that something protected the release when nothing did.
 
-        var decision = ReleaseHealthGate.Decide(DockerfileBuild("website", "4000"), build);
+    private static ServerDockerfileResult UsersOwn(DockerfileHealthcheck healthcheck) =>
+        new("web", "/Dockerfile", 4000, DockerfileProvisionOutcome.UserOwned, Healthcheck: healthcheck);
+
+    [Fact]
+    public void AUsersDockerfileWithNoHealthcheckIsNotGated_AndTheLogNeverClaimsAHealthcheckIsUsed()
+    {
+        var decision = ReleaseHealthGate.Decide(DockerfileBuild("website", "4000"), UsersOwn(DockerfileHealthcheck.Absent));
 
         Assert.Null(decision.HealthCheck);
         Assert.Contains("not health-gated", decision.LogLine);
-        Assert.Contains("your own Dockerfile", decision.LogLine);
+        Assert.DoesNotContain("is still used", decision.LogLine);
+        Assert.Contains(
+            "your Dockerfile declares no HEALTHCHECK (one inherited from a base image is not visible to DeployAt); "
+            + "add one, or set a health path in Settings.",
+            decision.LogLine);
+    }
+
+    [Fact]
+    public void AUsersDockerfileThatDeclaresAHealthcheckIsGatedByIt_WithCoolifysOwnCheckOff()
+    {
+        var decision = ReleaseHealthGate.Decide(DockerfileBuild("website", "4000"), UsersOwn(DockerfileHealthcheck.Declared));
+
+        // Off is what makes Coolify wait on the Dockerfile's check; an enabled Coolify check would
+        // replace it (Coolify 4.5.1 and later).
+        Assert.Null(decision.HealthCheck);
+        Assert.Equal(
+            "Health-gated release by your Dockerfile's HEALTHCHECK: Coolify's own check is off, so it waits for "
+            + "Docker to report the new container healthy before replacing the current one; if it never does, "
+            + "the current version stays live.",
+            decision.LogLine);
+        Assert.DoesNotContain("not health-gated", decision.LogLine);
+    }
+
+    [Fact]
+    public void AUsersDockerfileThatTurnsItsHealthcheckOffIsNotGated_AndTheLogSaysSo()
+    {
+        var decision = ReleaseHealthGate.Decide(DockerfileBuild("website", "4000"), UsersOwn(DockerfileHealthcheck.DisabledByNone));
+
+        Assert.Null(decision.HealthCheck);
+        Assert.Contains("not health-gated", decision.LogLine);
+        Assert.Contains("your Dockerfile turns its health check off (HEALTHCHECK NONE)", decision.LogLine);
+        Assert.DoesNotContain("is still used", decision.LogLine);
+    }
+
+    [Fact]
+    public void AUsersDockerfileDeployAtCouldNotReadIsNotGated_AndTheLogSaysDeployAtCouldNotLook()
+    {
+        var decision = ReleaseHealthGate.Decide(DockerfileBuild("website", "4000"), UsersOwn(DockerfileHealthcheck.Unreadable));
+
+        Assert.Null(decision.HealthCheck);
+        Assert.Contains("not health-gated", decision.LogLine);
+        Assert.Contains("DeployAt could not read your Dockerfile at the commit being built", decision.LogLine);
+        Assert.DoesNotContain("declares no HEALTHCHECK", decision.LogLine);
+        Assert.DoesNotContain("is still used", decision.LogLine);
     }
 
     [Fact]
@@ -171,6 +221,10 @@ public class ReleaseHealthGateTests
 
         Assert.Null(decision.HealthCheck);
         Assert.Contains("not health-gated", decision.LogLine);
+        // This path never reads the file Coolify builds, so promising a re-check would repeat the
+        // same line on every deploy; it names the file it did not read instead.
+        Assert.DoesNotContain("checks again", decision.LogLine);
+        Assert.Contains("docker/api.Dockerfile", decision.LogLine);
     }
 
     // Plan item 2.7 (DD-9 follow-up): the gate reaches images DeployAt did not generate, but only
@@ -335,17 +389,92 @@ public class ReleaseHealthGateTests
             decision.LogLine);
     }
 
-    [Fact]
-    public void AUsersDockerfileWithNoPathKeepsTodaysReason()
+    [Theory]
+    [InlineData(DockerfileHealthcheck.Declared, "Health-gated release by your Dockerfile's HEALTHCHECK")]
+    [InlineData(DockerfileHealthcheck.DisabledByNone, "(HEALTHCHECK NONE)")]
+    [InlineData(DockerfileHealthcheck.Absent, "your Dockerfile declares no HEALTHCHECK")]
+    [InlineData(DockerfileHealthcheck.Unreadable, "DeployAt could not read your Dockerfile")]
+    public void AUsersDockerfileWithNoPath_IsDecidedByWhatItsHealthcheckSays(DockerfileHealthcheck healthcheck, string expected)
     {
-        var build = new ServerDockerfileResult("web", "/Dockerfile", 4000, DockerfileProvisionOutcome.UserOwned);
-
         var decision = ReleaseHealthGate.Decide(
-            DockerfileBuild("website", "4000"), build,
+            DockerfileBuild("website", "4000"), UsersOwn(healthcheck),
             unit: Unit(Builder.UserDockerfile, DetectedValue<string>.Defaulted("/", "root")));
 
         Assert.Null(decision.HealthCheck);
-        Assert.Contains("your own Dockerfile", decision.LogLine);
+        Assert.Contains(expected, decision.LogLine);
+        Assert.DoesNotContain("is still used", decision.LogLine);
+    }
+
+    [Fact]
+    public void ADotnetUnitBuiltFromTheUsersDockerfile_IsGatedByItsHealthcheck()
+    {
+        // EnsureDockerfileForUnitAsync's answer for Builder.UserDockerfile, sent as the dockerfile pack.
+        var build = new ServerDockerfileResult(
+            "", "/Dockerfile", 5000, DockerfileProvisionOutcome.UserOwned, Healthcheck: DockerfileHealthcheck.Declared);
+
+        var decision = ReleaseHealthGate.Decide(
+            new DeployTargetConfig { Role = "server" }, build,
+            unit: Unit(Builder.UserDockerfile, DetectedValue<string>.Defaulted("/", "root")),
+            sentBuildPack: "dockerfile", sentPort: "5000");
+
+        Assert.Null(decision.HealthCheck);
+        Assert.StartsWith("Health-gated release by your Dockerfile's HEALTHCHECK", decision.LogLine);
+    }
+
+    [Fact]
+    public void AUsersDockerfileWithADeclaredPathAndItsOwnHealthcheck_IsGatedByTheHealthcheck()
+    {
+        // A path render.yaml declares cannot turn Coolify's check on (no one vouches for curl), but
+        // the Dockerfile's own HEALTHCHECK still gates the release -- saying "not gated" would be wrong.
+        var decision = ReleaseHealthGate.Decide(
+            DockerfileBuild("website", "4000"), UsersOwn(DockerfileHealthcheck.Declared),
+            unit: Unit(Builder.UserDockerfile, Declared()), sentBuildPack: "dockerfile", sentPort: "4000");
+
+        Assert.Null(decision.HealthCheck);
+        Assert.StartsWith("Health-gated release by your Dockerfile's HEALTHCHECK", decision.LogLine);
+    }
+
+    [Fact]
+    public void AUsersSetPathOverADockerfileHealthcheck_IsGatedByCoolify_AndTheLogSaysItReplacesTheirs()
+    {
+        var decision = ReleaseHealthGate.Decide(
+            DockerfileBuild("website", "4000"), UsersOwn(DockerfileHealthcheck.Declared),
+            unit: Unit(Builder.UserDockerfile, SetByTheUser()));
+
+        Assert.Equal("/ready", decision.HealthCheck?.Path);
+        Assert.StartsWith("Health-gated release:", decision.LogLine);
+        Assert.Contains("curl or wget", decision.LogLine);
+        Assert.EndsWith(
+            "Coolify's check replaces your Dockerfile's HEALTHCHECK (Coolify 4.5.1 and later).", decision.LogLine);
+    }
+
+    [Fact]
+    public void AUsersSetPathWithNoKnownPort_OverADockerfileHealthcheck_IsStillGatedByTheHealthcheck()
+    {
+        // Coolify's check cannot be turned on without a port, so it is sent off -- and with it off,
+        // Docker's HEALTHCHECK gates the release. Saying "not health-gated" would be wrong.
+        var decision = ReleaseHealthGate.Decide(
+            new DeployTargetConfig { Role = "website" },
+            new ServerDockerfileResult("web", "/Dockerfile", 0, DockerfileProvisionOutcome.UserOwned, Healthcheck: DockerfileHealthcheck.Declared),
+            unit: Unit(Builder.UserDockerfile, SetByTheUser(), DetectedValue<int>.NotApplicable("no port in this test")));
+
+        Assert.Null(decision.HealthCheck);
+        Assert.StartsWith("Health-gated release by your Dockerfile's HEALTHCHECK", decision.LogLine);
+        Assert.Contains("Set the port in Settings", decision.LogLine);
+    }
+
+    [Theory]
+    [InlineData(DockerfileHealthcheck.Absent)]
+    [InlineData(DockerfileHealthcheck.DisabledByNone)]
+    [InlineData(DockerfileHealthcheck.Unreadable)]
+    public void AUsersSetPathOverADockerfileWithNoHealthcheck_SaysNothingAboutReplacingOne(DockerfileHealthcheck healthcheck)
+    {
+        var decision = ReleaseHealthGate.Decide(
+            DockerfileBuild("website", "4000"), UsersOwn(healthcheck),
+            unit: Unit(Builder.UserDockerfile, SetByTheUser()));
+
+        Assert.Equal("/ready", decision.HealthCheck?.Path);
+        Assert.DoesNotContain("replaces your Dockerfile's HEALTHCHECK", decision.LogLine);
     }
 
     [Fact]

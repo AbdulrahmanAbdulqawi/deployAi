@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 
@@ -28,6 +29,14 @@ public sealed record ReleaseHealthGateDecision(ApplicationHealthCheck? HealthChe
 /// or the user set, once the orchestrator has put curl into its build (plan item 2.7); and for the
 /// user's own Dockerfile only on a path the user set, since only the user can vouch for what that
 /// image contains. Everything else is turned off and told why.
+/// <para>
+/// A user's own Dockerfile with no path the user set is gated by its own HEALTHCHECK when its final
+/// stage declares one (plan item 2.17): with Coolify's check off, Coolify waits for Docker to report
+/// the new container healthy, and since Coolify 4.5.1 an enabled Coolify check would replace the
+/// Dockerfile's (docs/research/coolify-api.md, section 4). The log used to say "A HEALTHCHECK in your
+/// Dockerfile is still used" to every such app, whether or not its Dockerfile had one -- a promise of
+/// protection made to apps that had none.
+/// </para>
 /// </remarks>
 public static class ReleaseHealthGate
 {
@@ -123,16 +132,33 @@ public static class ReleaseHealthGate
             var path = new TrustedHealthPath(health.Value!, "you set it in Settings");
             if (PortOf(sentPort, config, unit, build) is not { } port)
             {
-                return Off(
-                    $"you set GET {path.Value} as the health path, but DeployAt knows no port this app listens "
-                    + "on, so Coolify would check the wrong one. Set the port in Settings too.");
+                // Coolify's check goes out off, so a HEALTHCHECK the Dockerfile declares still gates the
+                // release; saying "not health-gated" would be wrong for that image.
+                var noPort = $"you set GET {path.Value} as the health path, but DeployAt knows no port this app "
+                    + "listens on, so Coolify would check the wrong one. Set the port in Settings too.";
+                return build?.Healthcheck == DockerfileHealthcheck.Declared
+                    ? new ReleaseHealthGateDecision(
+                        null,
+                        OnTheDockerfilesHealthcheck(DockerfileHealthcheck.Declared).LogLine
+                        + " Your health path is not used yet: " + noPort)
+                    : Off(noPort);
             }
 
             return On(
                 path,
                 port,
                 "Because this app builds from your own Dockerfile, your image must contain curl or wget for "
-                + "Coolify to run this check.");
+                + "Coolify to run this check."
+                + (build?.Healthcheck == DockerfileHealthcheck.Declared
+                    ? " Coolify's check replaces your Dockerfile's HEALTHCHECK (Coolify 4.5.1 and later)."
+                    : string.Empty));
+        }
+
+        // A declared path cannot turn Coolify's check on (no one vouches for curl in the image), but
+        // the Dockerfile's own HEALTHCHECK still gates the release; "not gated" would be wrong here.
+        if (build?.Healthcheck == DockerfileHealthcheck.Declared)
+        {
+            return OnTheDockerfilesHealthcheck(build.Healthcheck);
         }
 
         if (DeclaredIn(health) is not null)
@@ -236,12 +262,21 @@ public static class ReleaseHealthGate
         // server whose scan found the user's Dockerfile elsewhere still has the provisioner write
         // DeployAt's beside the project -- but Coolify builds the user's, so what DeployAt put in its
         // own image says nothing about the one that runs.
-        if (build.Outcome == DockerfileProvisionOutcome.UserOwned || config.BuildContextDirectory is null)
+        if (build.Outcome == DockerfileProvisionOutcome.UserOwned)
         {
+            return OnTheDockerfilesHealthcheck(build.Healthcheck);
+        }
+
+        if (config.BuildContextDirectory is null)
+        {
+            // This path never reads the file Coolify builds, so "the next deploy checks again" would be
+            // a promise repeated on every deploy; name the file that went unread instead.
+            var unread = string.IsNullOrWhiteSpace(config.DockerfilePath)
+                ? "the Dockerfile this target builds from"
+                : $"the Dockerfile this target builds from ({config.DockerfilePath})";
             return Off(
-                "it builds from your own Dockerfile, and DeployAt cannot know which path your app "
-                + "answers on or whether the image has curl or wget to check it. A HEALTHCHECK in your "
-                + "Dockerfile is still used.");
+                $"DeployAt did not read {unread}, so it cannot tell whether it declares a HEALTHCHECK; "
+                + "set a health path in Settings to gate releases.");
         }
 
         if (string.IsNullOrWhiteSpace(build.HealthCheckPath))
@@ -271,6 +306,36 @@ public static class ReleaseHealthGate
             + $"on port {port} answers inside the new container. If it never does, the new version is "
             + "removed and the current one stays live.");
     }
+
+    /// <summary>
+    /// A user's own Dockerfile with no path the user set: Coolify's check stays off, and what gates the
+    /// release is whatever the Dockerfile itself says about Docker's HEALTHCHECK.
+    /// </summary>
+    /// <remarks>
+    /// Off rather than on for <see cref="DockerfileHealthcheck.Declared"/>: with Coolify's check off,
+    /// Coolify waits for <c>docker inspect</c> to report the new container healthy and keeps the old one
+    /// if it turns unhealthy; turned on, Coolify 4.5.1 and later run their own check instead of the
+    /// user's.
+    /// </remarks>
+    private static ReleaseHealthGateDecision OnTheDockerfilesHealthcheck(DockerfileHealthcheck healthcheck) =>
+        healthcheck switch
+        {
+            DockerfileHealthcheck.Declared => new ReleaseHealthGateDecision(
+                null,
+                "Health-gated release by your Dockerfile's HEALTHCHECK: Coolify's own check is off, so it "
+                + "waits for Docker to report the new container healthy before replacing the current one; "
+                + "if it never does, the current version stays live."),
+            DockerfileHealthcheck.DisabledByNone => Off(
+                "your Dockerfile turns its health check off (HEALTHCHECK NONE), and DeployAt cannot know which "
+                + "path your app answers on or whether the image has curl or wget to check it. Declare a "
+                + "HEALTHCHECK, or set a health path in Settings."),
+            DockerfileHealthcheck.Absent => Off(
+                "your Dockerfile declares no HEALTHCHECK (one inherited from a base image is not visible to "
+                + "DeployAt); add one, or set a health path in Settings."),
+            _ => Off(
+                "DeployAt could not read your Dockerfile at the commit being built, so it cannot tell whether "
+                + "it declares a HEALTHCHECK. The next deploy checks again.")
+        };
 
     private static ReleaseHealthGateDecision Off(string reason) => new(null, NotGated + reason);
 }

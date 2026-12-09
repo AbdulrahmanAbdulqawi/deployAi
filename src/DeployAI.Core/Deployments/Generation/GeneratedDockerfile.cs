@@ -18,6 +18,22 @@ public enum DockerfileOwnership
     User
 }
 
+/// <summary>What a Dockerfile's final stage says about Docker's own health check.</summary>
+public enum DockerfileHealthcheck
+{
+    /// <summary>DeployAt has no text to read: the file could not be read at the commit being built.</summary>
+    Unreadable,
+
+    /// <summary>The final stage declares <c>HEALTHCHECK [options] CMD ...</c>.</summary>
+    Declared,
+
+    /// <summary>The final stage turns the check off with <c>HEALTHCHECK NONE</c>.</summary>
+    DisabledByNone,
+
+    /// <summary>The final stage declares none DeployAt can see (one from an external base image is invisible).</summary>
+    Absent
+}
+
 /// <summary>
 /// The marker every Dockerfile DeployAt generates starts with, and the check that reads it before
 /// anything is written over an existing file.
@@ -166,5 +182,106 @@ public static class GeneratedDockerfile
         }
 
         return port;
+    }
+
+    /// <summary>What the image's final stage says about Docker's own HEALTHCHECK.</summary>
+    /// <param name="dockerfile">The Dockerfile at the commit being built; null when DeployAt could not
+    /// read it, which is <see cref="DockerfileHealthcheck.Unreadable"/> rather than "declares none".</param>
+    /// <remarks>
+    /// With Coolify's own check off, Coolify waits on the image's HEALTHCHECK before replacing the
+    /// running container; the deploy log used to tell every user with their own Dockerfile that "a
+    /// HEALTHCHECK in your Dockerfile is still used" whether or not the file had one. Only the final
+    /// stage counts -- a build stage's HEALTHCHECK never reaches the image that runs -- but a final
+    /// stage built <c>FROM</c> an earlier stage starts with that stage's, as the image does (the same
+    /// inheritance <see cref="ResolveExposedPort"/> follows). The last HEALTHCHECK in a stage wins, as
+    /// in Docker. One inherited from a registry base image is invisible here and reads as
+    /// <see cref="DockerfileHealthcheck.Absent"/>.
+    /// </remarks>
+    public static DockerfileHealthcheck DeclaredHealthcheck(string? dockerfile)
+    {
+        if (dockerfile is null)
+        {
+            return DockerfileHealthcheck.Unreadable;
+        }
+
+        var stages = new Dictionary<string, DockerfileHealthcheck>(StringComparer.OrdinalIgnoreCase);
+        string? stageName = null;
+        var current = DockerfileHealthcheck.Absent;
+        foreach (var instruction in Instructions(dockerfile))
+        {
+            var from = Regex.Match(
+                instruction,
+                @"^FROM\s+(?:--\S+\s+)*(?<image>\S+)(?:\s+AS\s+(?<name>\S+))?",
+                RegexOptions.IgnoreCase);
+            if (from.Success)
+            {
+                if (stageName is not null)
+                {
+                    stages[stageName] = current;
+                }
+
+                current = stages.TryGetValue(from.Groups["image"].Value, out var inherited)
+                    ? inherited
+                    : DockerfileHealthcheck.Absent;
+                stageName = from.Groups["name"].Success ? from.Groups["name"].Value : null;
+                continue;
+            }
+
+            var healthcheck = Regex.Match(
+                instruction, @"^HEALTHCHECK\s+(?:--\S+\s+)*(?<kind>\S+)", RegexOptions.IgnoreCase);
+            if (!healthcheck.Success)
+            {
+                continue;
+            }
+
+            var kind = healthcheck.Groups["kind"].Value;
+            if (string.Equals(kind, "NONE", StringComparison.OrdinalIgnoreCase))
+            {
+                current = DockerfileHealthcheck.DisabledByNone;
+            }
+            else if (string.Equals(kind, "CMD", StringComparison.OrdinalIgnoreCase))
+            {
+                current = DockerfileHealthcheck.Declared;
+            }
+        }
+
+        return current;
+    }
+
+    /// <summary>
+    /// The file's instructions, one per entry: comment lines dropped (Docker drops them even inside
+    /// a continuation) and backslash-continued lines joined.
+    /// </summary>
+    private static IEnumerable<string> Instructions(string dockerfile)
+    {
+        var pending = new System.Text.StringBuilder();
+        foreach (var raw in dockerfile.TrimStart('﻿').Replace("\r\n", "\n").Split('\n'))
+        {
+            var line = raw.Trim();
+            // Docker also skips an empty line inside a continuation rather than ending the instruction.
+            if (line.StartsWith('#') || (line.Length == 0 && pending.Length > 0))
+            {
+                continue;
+            }
+
+            if (line.EndsWith('\\'))
+            {
+                pending.Append(line[..^1]).Append(' ');
+                continue;
+            }
+
+            pending.Append(line);
+            var instruction = pending.ToString().Trim();
+            pending.Clear();
+            if (instruction.Length > 0)
+            {
+                yield return instruction;
+            }
+        }
+
+        if (pending.Length > 0 && pending.ToString().Trim() is { Length: > 0 } last)
+        {
+            yield return last;
+        }
     }
 }

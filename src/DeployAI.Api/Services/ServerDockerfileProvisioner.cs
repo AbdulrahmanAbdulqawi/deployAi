@@ -151,6 +151,10 @@ public interface IServerDockerfileProvisioner
 /// file a Dockerfile path the scan recorded elsewhere points at. <paramref name="ExposedPort"/> cannot say this on
 /// its own: with no EXPOSE it falls back to the generator's port, and a caller that already has a
 /// port must not overwrite it with that guess.</param>
+/// <param name="Healthcheck">For a user's own Dockerfile, what its final stage says about Docker's
+/// HEALTHCHECK at the commit the deploy builds -- what gates the release while Coolify's own check is
+/// off (plan item 2.17). <see cref="DockerfileHealthcheck.Unreadable"/> when DeployAt wrote the file or
+/// could not read it.</param>
 public sealed record ServerDockerfileResult(
     string BaseDirectory,
     string DockerfileLocation,
@@ -163,7 +167,8 @@ public sealed record ServerDockerfileResult(
     HealthEndpointStatus HealthEndpoint = HealthEndpointStatus.NotChecked,
     string? HealthEndpointDetail = null,
     int? DeclaredPort = null,
-    string? RemovedDockerfilePath = null);
+    string? RemovedDockerfilePath = null,
+    DockerfileHealthcheck Healthcheck = DockerfileHealthcheck.Unreadable);
 
 /// <summary>What DeployAt learned about a path the built app answers its health check on.</summary>
 /// <remarks>
@@ -302,7 +307,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
 
         if (unit.Build.Builder.Value == Builder.UserDockerfile)
         {
-            return UsersOwnDockerfile(owner, repo, unit, buildRoot, Decline);
+            return UsersOwnDockerfile(owner, repo, unit, snapshot, buildRoot, Decline);
         }
 
         var projectDir = RepositoryPath.Parent(manifestPath) ?? string.Empty;
@@ -427,7 +432,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
     /// unit's build context.
     /// </summary>
     private ServerDockerfileResult? UsersOwnDockerfile(
-        string owner, string repo, DeployableUnit unit, string buildRoot, Func<string, ServerDockerfileResult?> decline)
+        string owner, string repo, DeployableUnit unit, RepositorySnapshot snapshot, string buildRoot,
+        Func<string, ServerDockerfileResult?> decline)
     {
         var dockerfilePath = RepositoryPath.Normalize(unit.Build.DockerfilePath.Value);
         if (string.IsNullOrEmpty(dockerfilePath) ||
@@ -454,9 +460,15 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             "{Path} in {Owner}/{Repo} is the user's; building {Unit} from it unchanged on port {Port}.",
             dockerfilePath, owner, repo, unit.AppRoot, port);
 
+        // Read from the snapshot detection read, at the pinned commit -- never a second GitHub read. A
+        // file the snapshot listed but holds no text for is "could not look", not "declares none".
+        var healthcheck = snapshot.TryReadText(dockerfilePath, out var text)
+            ? GeneratedDockerfile.DeclaredHealthcheck(text)
+            : DockerfileHealthcheck.Unreadable;
+
         return new ServerDockerfileResult(
             buildRoot, "/" + relative, port, DockerfileProvisionOutcome.UserOwned, Notice: notice,
-            DeclaredPort: declaredPort);
+            DeclaredPort: declaredPort, Healthcheck: healthcheck);
     }
 
     /// <summary>
@@ -828,9 +840,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             // With no readable EXPOSE the generator's port is the best guess there is, and the
             // caller that applies the port says so to the user; this notice does not, because not
             // every caller applies it.
-            var declaredPort = GeneratedDockerfile.ResolveExposedPort(
-                await UserDockerfileAtBuiltRefAsync(
-                    githubToken, owner, repo, dockerfilePath, branch, builtRef, existing!.Content, cancellationToken));
+            var builtText = await UserDockerfileAtBuiltRefAsync(
+                githubToken, owner, repo, dockerfilePath, branch, builtRef, existing!.Content, cancellationToken);
+            var declaredPort = GeneratedDockerfile.ResolveExposedPort(builtText);
             var port = declaredPort ?? generatedPort;
             var notice =
                 $"Using your Dockerfile at {dockerfilePath}; DeployAt did not change it. "
@@ -842,7 +854,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
 
             return new ServerDockerfileResult(
                 buildDirectory, coolifyLocation, port, DockerfileProvisionOutcome.UserOwned, nodeMajor, notice,
-                DeclaredPort: declaredPort);
+                DeclaredPort: declaredPort,
+                Healthcheck: GeneratedDockerfile.DeclaredHealthcheck(builtText));
         }
 
         // Every generator emits the marker itself; this only guarantees nothing this method writes

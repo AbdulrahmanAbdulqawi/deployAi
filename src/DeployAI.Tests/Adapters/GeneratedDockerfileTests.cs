@@ -237,6 +237,76 @@ public class GeneratedDockerfileTests
             "FROM --platform=linux/amd64 node:20 AS build\nEXPOSE 3000\nFROM nginx\n"));
     }
 
+    // Plan item 2.17. With Coolify's own check off, Coolify waits on a Dockerfile HEALTHCHECK; the
+    // deploy log used to say "a HEALTHCHECK in your Dockerfile is still used" whether or not there
+    // was one. Only what the final image carries counts.
+
+    [Fact]
+    public void DeclaredHealthcheck_ACmdInTheFinalStage_IsDeclared()
+    {
+        Assert.Equal(DockerfileHealthcheck.Declared, GeneratedDockerfile.DeclaredHealthcheck(
+            "FROM node:20-alpine\nWORKDIR /srv\nHEALTHCHECK CMD wget -qO- http://127.0.0.1:4000/ || exit 1\nCMD [\"node\", \"server.js\"]\n"));
+        Assert.Equal(DockerfileHealthcheck.Declared, GeneratedDockerfile.DeclaredHealthcheck(
+            "FROM nginx\nhealthcheck --interval=30s --timeout=3s --start-period=10s --retries=3 cmd [\"curl\", \"-f\", \"http://localhost/\"]\n"));
+    }
+
+    [Fact]
+    public void DeclaredHealthcheck_OnlyTheBuildStageDeclaringOne_IsAbsent()
+    {
+        // The build stage's HEALTHCHECK never reaches the image that runs: the final stage starts
+        // from a registry image, not from it.
+        Assert.Equal(DockerfileHealthcheck.Absent, GeneratedDockerfile.DeclaredHealthcheck("""
+            FROM node:20 AS build
+            HEALTHCHECK CMD curl -f http://localhost:3000/ || exit 1
+            RUN npm ci && npm run build
+
+            FROM nginx:alpine
+            COPY --from=build /app/dist /usr/share/nginx/html
+            """));
+    }
+
+    [Fact]
+    public void DeclaredHealthcheck_AFinalStageBuiltFromAnEarlierStage_CarriesItsHealthcheck()
+    {
+        // As with EXPOSE: `FROM base` starts with what `base` declared, because the image does.
+        Assert.Equal(DockerfileHealthcheck.Declared, GeneratedDockerfile.DeclaredHealthcheck(
+            "FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS base\nHEALTHCHECK CMD curl -f http://localhost:8080/health\n"
+            + "FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build\nRUN dotnet publish\nFROM base AS final\nCOPY --from=build /app .\n"));
+    }
+
+    [Fact]
+    public void DeclaredHealthcheck_None_TurnsItOff_AndTheLastInstructionWins()
+    {
+        Assert.Equal(DockerfileHealthcheck.DisabledByNone, GeneratedDockerfile.DeclaredHealthcheck(
+            "FROM some/image-with-a-healthcheck\nHEALTHCHECK NONE\n"));
+        Assert.Equal(DockerfileHealthcheck.DisabledByNone, GeneratedDockerfile.DeclaredHealthcheck(
+            "FROM img\nHEALTHCHECK CMD true\nHEALTHCHECK none\n"));
+        Assert.Equal(DockerfileHealthcheck.Declared, GeneratedDockerfile.DeclaredHealthcheck(
+            "FROM img\nHEALTHCHECK NONE\nHEALTHCHECK CMD true\n"));
+    }
+
+    [Fact]
+    public void DeclaredHealthcheck_JoinsContinuationLines_AndIgnoresComments()
+    {
+        Assert.Equal(DockerfileHealthcheck.Declared, GeneratedDockerfile.DeclaredHealthcheck(
+            "FROM node:20\nHEALTHCHECK --interval=30s \\\n  --timeout=5s \\\n  # the retries are generous on purpose\n  CMD wget -qO- http://127.0.0.1:3000/ || exit 1\n"));
+
+        // A commented-out HEALTHCHECK is not one, and neither is the word inside another instruction,
+        // even on a continuation line.
+        Assert.Equal(DockerfileHealthcheck.Absent, GeneratedDockerfile.DeclaredHealthcheck(
+            "FROM node:20\n# HEALTHCHECK CMD curl -f http://localhost/\n  #HEALTHCHECK NONE\nCMD [\"node\", \"server.js\"]\n"));
+        Assert.Equal(DockerfileHealthcheck.Absent, GeneratedDockerfile.DeclaredHealthcheck(
+            "FROM node:20\nRUN echo HEALTHCHECK CMD true\nRUN echo hi \\\n  HEALTHCHECK CMD true\n"));
+    }
+
+    [Fact]
+    public void DeclaredHealthcheck_NoneDeclared_IsAbsent_AndNoTextIsUnreadable()
+    {
+        Assert.Equal(DockerfileHealthcheck.Absent, GeneratedDockerfile.DeclaredHealthcheck(UserDockerfile));
+        Assert.Equal(DockerfileHealthcheck.Absent, GeneratedDockerfile.DeclaredHealthcheck("FROM nginx\r\nEXPOSE 80\r\n"));
+        Assert.Equal(DockerfileHealthcheck.Unreadable, GeneratedDockerfile.DeclaredHealthcheck(null));
+    }
+
     private static string FirstLine(string content) =>
         content.Replace("\r\n", "\n").Split('\n')[0];
 }

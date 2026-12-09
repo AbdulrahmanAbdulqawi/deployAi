@@ -1175,6 +1175,111 @@ public class ServerDockerfileProvisionerTests
         github.VerifyNoOtherCalls();
     }
 
+    // Plan item 2.17: the release health gate reads what the user's Dockerfile says about Docker's
+    // own HEALTHCHECK, from the same text the port was read from -- never a second read.
+
+    private static RepositorySnapshot UsersDotnetDockerfileWith(string healthcheckLine) =>
+        SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("api/Dockerfile",
+                "FROM mcr.microsoft.com/dotnet/aspnet:8.0\nWORKDIR /app\nCOPY . .\nEXPOSE 8080\n"
+                + healthcheckLine + "\nENTRYPOINT [\"dotnet\", \"Api.dll\"]\n")
+            .File("api/Api.csproj", Web())
+            .Build();
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AUsersOwnDockerfile_CarriesTheHealthcheckTheSnapshotHolds()
+    {
+        var github = new Mock<IGitHubService>();
+        var (unit, snapshot) = Detected(
+            UsersDotnetDockerfileWith("HEALTHCHECK --interval=10s CMD curl -f http://localhost:8080/health || exit 1"), "api");
+        Assert.Equal(Builder.UserDockerfile, unit.Build.Builder.Value);
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal(DockerfileHealthcheck.Declared, result.Healthcheck);
+        github.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AUsersOwnDockerfileWithNoHealthcheck_IsAbsent()
+    {
+        var (unit, snapshot) = Detected(UsersDotnetDockerfileWith("# no healthcheck here"), "api");
+
+        var result = await Create(new Mock<IGitHubService>()).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.Equal(DockerfileHealthcheck.Absent, result?.Healthcheck);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AUsersOwnDockerfileTheSnapshotDidNotRead_IsUnreadable()
+    {
+        // "Could not look" is not "declares none": a snapshot that holds no text for the file must
+        // not tell the user their Dockerfile lacks a HEALTHCHECK.
+        var github = new Mock<IGitHubService>();
+        var (unit, read) = Detected(UsersDotnetDockerfileWith("HEALTHCHECK CMD true"), "api");
+        var unreadDockerfile = read with
+        {
+            Files = read.Files.Where(f => f.Key != "api/Dockerfile").ToDictionary(f => f.Key, f => f.Value)
+        };
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, unreadDockerfile, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal(DockerfileHealthcheck.Unreadable, result.Healthcheck);
+        github.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_AUsersOwnDockerfile_CarriesTheHealthcheckOfTheCommitBeingBuilt()
+    {
+        // The branch's copy has none; the pinned commit the deploy builds does. The image that runs
+        // is the pinned one, so that is the answer.
+        var github = new Mock<IGitHubService>();
+        github.Setup(g => g.ListAllContentsAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web", "abc123", It.IsAny<CancellationToken>()))
+            .ReturnsAsync([File("apps/web/package.json")]);
+        StubFileAt(github, "apps/web/package.json", "abc123",
+            """{ "name": "web", "dependencies": { "next": "15.0.0" }, "scripts": { "build": "next build" } }""");
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(UserNextDockerfile, "sha-head"));
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", "abc123", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(
+                UserNextDockerfile.Replace("EXPOSE 4000", "EXPOSE 4000\nHEALTHCHECK CMD wget -qO- http://127.0.0.1:4000/ || exit 1"),
+                "sha-pinned"));
+
+        var result = await Create(github).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None,
+            readRef: "abc123");
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal(DockerfileHealthcheck.Declared, result.Healthcheck);
+    }
+
+    [Fact]
+    public async Task EnsureSsrWebsiteDockerfileAsync_AUsersOwnDockerfileWithNoHealthcheck_IsAbsent()
+    {
+        var github = NextApp();
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "apps/web/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(UserNextDockerfile, "sha-user"));
+
+        var result = await Create(github).EnsureSsrWebsiteDockerfileAsync(
+            "token", Owner, Repo, Branch, "apps/web", "next", [], null, null, null, "dist", CancellationToken.None);
+
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result?.Outcome);
+        Assert.Equal(DockerfileHealthcheck.Absent, result?.Healthcheck);
+    }
+
     [Fact]
     public async Task EnsureDockerfileForUnitAsync_ReturnsNull_ForAUnitThatIsNotDotnet()
     {
