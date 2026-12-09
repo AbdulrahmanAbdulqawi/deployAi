@@ -191,6 +191,50 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
         Assert.Equal("unit_not_found", body.RootElement.GetProperty("error").GetProperty("code").GetString());
     }
 
+    /// <summary>
+    /// The settings panel (plan item 2.16) sends what the user typed. A health path without its slash
+    /// is refused with the reason the panel shows under the field, and nothing is stored.
+    /// </summary>
+    [Fact]
+    public async Task PuttingAHealthPathWithoutItsSlash_IsABadRequest_AndStoresNothing()
+    {
+        var (client, projectId, _) = await SeedAsync();
+
+        var put = await client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
+            new { unitPath = "api", field = "healthPath", value = "healthz" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, put.StatusCode);
+        using var body = JsonDocument.Parse(await put.Content.ReadAsStringAsync());
+        Assert.Equal("invalid_override", body.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.Contains("start it with /, like /healthz", body.RootElement.GetProperty("error").GetProperty("message").GetString());
+        using var scope = _app.Services.CreateScope();
+        Assert.False(await scope.ServiceProvider.GetRequiredService<DeployAIDbContext>().SpecOverrides.AnyAsync(o => o.ProjectId == projectId));
+    }
+
+    [Fact]
+    public async Task PuttingAReleaseCommand_ThenGet_ListsIt_AndDeleteRemovesIt()
+    {
+        var (client, projectId, _) = await SeedAsync();
+
+        var put = await client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
+            new { unitPath = "api", field = "releaseCommand", value = "npx prisma migrate deploy" });
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+
+        using (var body = JsonDocument.Parse(await (await client.GetAsync($"/api/projects/{projectId}/spec-overrides")).Content.ReadAsStringAsync()))
+        {
+            var item = Assert.Single(body.RootElement.GetProperty("overrides").EnumerateArray());
+            Assert.Equal("api", item.GetProperty("unitPath").GetString());
+            Assert.Equal("releaseCommand", item.GetProperty("field").GetString());
+            Assert.Equal("npx prisma migrate deploy", item.GetProperty("value").GetString());
+            Assert.True(item.GetProperty("stillApplies").GetBoolean());
+        }
+
+        var delete = await client.DeleteAsync($"/api/projects/{projectId}/spec-overrides?unitPath=api&field=releaseCommand");
+        Assert.Equal(HttpStatusCode.NoContent, delete.StatusCode);
+        using var after = JsonDocument.Parse(await (await client.GetAsync($"/api/projects/{projectId}/spec-overrides")).Content.ReadAsStringAsync());
+        Assert.Empty(after.RootElement.GetProperty("overrides").EnumerateArray());
+    }
+
     private Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync() => SeedAsync(_app);
 
     private static async Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync(

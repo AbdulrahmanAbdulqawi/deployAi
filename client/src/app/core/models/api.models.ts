@@ -166,6 +166,50 @@ export interface SetSpecOverrideRequest {
   ref?: string | null;
 }
 
+/**
+ * How a detected value came to be (`DetectionStatus` in `DeployAI.Core/Detection/DetectionEnums.cs`).
+ * Values match the API's JSON.
+ */
+export enum DetectionStatus {
+  Detected = 'Detected',
+  Defaulted = 'Defaulted',
+  Inconclusive = 'Inconclusive',
+  UserSet = 'UserSet',
+  NotApplicable = 'NotApplicable',
+}
+
+/** One file fact a detected value rests on (`Evidence` in `DeployAI.Core/Detection/Evidence.cs`). */
+export interface DetectionEvidenceFact {
+  path: string;
+  fact: string;
+  detector: string;
+  tier: number;
+}
+
+/**
+ * One stored choice, read against detection at a ref: `SpecOverrideItem` in
+ * `DeployAI.Api/Services/Detection/SpecOverrideService.cs`. The read-back fields are null when
+ * detection could not answer, and `detectionUnavailableReason` then says why.
+ */
+export interface SpecOverrideItem {
+  unitPath: string;
+  field: SpecOverrideField;
+  value: string;
+  setBy: string;
+  setAt: string;
+  repositoryChangedSinceChosen: boolean | null;
+  status: DetectionStatus | null;
+  evidence: DetectionEvidenceFact[];
+  stillApplies: boolean | null;
+  notAppliedReason: string | null;
+  detectionUnavailableReason: string | null;
+}
+
+/** The body of `GET /api/projects/{id}/spec-overrides`. */
+export interface SpecOverrideList {
+  overrides: SpecOverrideItem[];
+}
+
 /** One answer to a detection ambiguity, as the wizard's question emits it. */
 export interface DetectionAnswer {
   unitPath: string;

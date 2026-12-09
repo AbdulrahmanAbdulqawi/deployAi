@@ -352,3 +352,24 @@
     background: var(--border-default);
   }
 }
+
+.edit__release {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.edit__input--code {
+  font-family: var(--font-mono);
+}
+
+.edit__field-error {
+  color: var(--status-danger);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+}
+
+.edit__field-note {
+  color: var(--status-warning);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+}

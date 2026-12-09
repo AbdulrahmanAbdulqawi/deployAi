@@ -844,6 +844,73 @@ public class DetectionOverridesTests
             Assert.False(string.IsNullOrWhiteSpace(error));
     }
 
+    /// <summary>
+    /// A health path and a release command are typed into the settings panel (plan item 2.16), and a
+    /// UserSet health path is what decides whether a Nixpacks or user-Dockerfile release waits for the
+    /// app (plan item 2.7). A path without its slash, or a command split over lines, would be stored and
+    /// handed to Coolify as written, so they are refused where every caller validates.
+    /// </summary>
+    [Theory]
+    [InlineData(SpecOverrideFields.HealthPath, "/healthz", true)]
+    [InlineData(SpecOverrideFields.HealthPath, "/api/v1/health", true)]
+    [InlineData(SpecOverrideFields.HealthPath, "healthz", false)]
+    [InlineData(SpecOverrideFields.HealthPath, "/a b", false)]
+    [InlineData(SpecOverrideFields.HealthPath, "/a\tb", false)]
+    [InlineData(SpecOverrideFields.ReleaseCommand, "npx prisma migrate deploy", true)]
+    [InlineData(SpecOverrideFields.ReleaseCommand, "npm run migrate\nrm -rf /", false)]
+    [InlineData(SpecOverrideFields.ReleaseCommand, "npm run migrate\r", false)]
+    public void TryValidate_RefusesAHealthPathOrReleaseCommandTheReleaseCouldNotUse(string field, string value, bool valid)
+    {
+        value = value.Replace("\\t", "\t").Replace("\\n", "\n").Replace("\\r", "\r");
+
+        var ok = DetectionOverrides.TryValidate(field, value, out var error);
+
+        Assert.Equal(valid, ok);
+        if (valid)
+            Assert.Null(error);
+        else
+            Assert.False(string.IsNullOrWhiteSpace(error));
+    }
+
+    [Fact]
+    public void TryValidate_AHealthPathWithoutItsSlash_SaysHowToWriteIt()
+    {
+        Assert.False(DetectionOverrides.TryValidate(SpecOverrideFields.HealthPath, "healthz", out var error));
+        Assert.Equal("'healthz' cannot be used for healthPath: start it with /, like /healthz.", error);
+    }
+
+    [Fact]
+    public void TryValidate_AHealthPathOrReleaseCommandTooLong_IsRefused()
+    {
+        Assert.True(DetectionOverrides.TryValidate(SpecOverrideFields.HealthPath, "/" + new string('a', 199), out _));
+        Assert.False(DetectionOverrides.TryValidate(SpecOverrideFields.HealthPath, "/" + new string('a', 200), out _));
+        Assert.True(DetectionOverrides.TryValidate(SpecOverrideFields.ReleaseCommand, new string('a', 500), out _));
+        Assert.False(DetectionOverrides.TryValidate(SpecOverrideFields.ReleaseCommand, new string('a', 501), out var error));
+        Assert.Contains("500", error);
+    }
+
+    [Fact]
+    public void TryValidate_AMultiLineReleaseCommand_SaysItMustBeOneLine()
+    {
+        Assert.False(DetectionOverrides.TryValidate(SpecOverrideFields.ReleaseCommand, "npm run migrate\nnpm run seed", out var error));
+        Assert.Contains("one line", error);
+    }
+
+    // Review of 2.16: the refusal quoted the whole value, and the settings panel shows it under the
+    // field, so a 501-character or multi-line release command came back in full as its own error.
+    [Fact]
+    public void TryValidate_QuotesOnlyTheStartOfALongOrMultiLineValue()
+    {
+        Assert.False(DetectionOverrides.TryValidate(SpecOverrideFields.ReleaseCommand, new string('a', 501), out var longError));
+        Assert.StartsWith("'" + new string('a', 40) + "…' cannot be used for releaseCommand:", longError);
+        Assert.True(longError!.Length < 160, longError);
+
+        Assert.False(DetectionOverrides.TryValidate(SpecOverrideFields.ReleaseCommand, "npm run migrate\nrm -rf /", out var multiLineError));
+        Assert.DoesNotContain('\n', multiLineError!);
+        Assert.DoesNotContain("rm -rf", multiLineError);
+        Assert.StartsWith("'npm run migrate…' cannot be used for releaseCommand:", multiLineError);
+    }
+
     [Fact]
     public void AngularProject_IsAFieldAChoiceCanBeMadeFor()
     {

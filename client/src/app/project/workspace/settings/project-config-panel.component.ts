@@ -1,6 +1,6 @@
 import { Component, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { Observable } from 'rxjs';
+import { Observable, catchError, forkJoin, map, of } from 'rxjs';
 import { ActivatedRoute } from '@angular/router';
 import { ApiService } from '../../../core/services/api.service';
 import {
@@ -13,7 +13,9 @@ import {
   ProjectDetail,
   ProjectTarget,
   ProviderName,
-  ScanDetection
+  ScanDetection,
+  SpecOverrideField,
+  SpecOverrideItem
 } from '../../../core/models/api.models';
 import { parseTargetConfig, providerLabel } from '../../../core/utils/target-config';
 import { isCoolifyProvider } from '../../../core/utils/provider-branding';
@@ -54,6 +56,31 @@ const EditableConfigKeys = [
   'detectionUnitPath'
 ] as const;
 
+/**
+ * The release settings this page sets as overrides of the target's detected unit (plan item 2.16).
+ * Each is one field of one unit, stored apart from the target's config: a UserSet health path is
+ * what lets a Nixpacks or user-Dockerfile release wait for the app (plan item 2.7), and it had an
+ * API but no screen, so nobody could set it.
+ */
+type ReleaseOverrideField = SpecOverrideField.ReleaseCommand | SpecOverrideField.HealthPath;
+
+/** One release field to store or remove, and the request that does it. */
+interface OverrideChange {
+  key: string;
+  unitPath: string;
+  field: ReleaseOverrideField;
+  /** The value stored; empty when the field is removed. */
+  value: string;
+  request: Observable<unknown>;
+}
+
+/** One field's save outcome: null when it was stored, or what the server said instead. */
+interface OverrideSaveFailure {
+  key: string;
+  message: string;
+  inline: boolean;
+}
+
 @Component({
   selector: 'app-project-config-panel',
   standalone: true,
@@ -75,6 +102,27 @@ export class ProjectConfigPanelComponent implements OnInit {
   readonly autoDetectingServer = signal(false);
   /** Per target (by {@link targetKey}), what its last detection said. */
   readonly detectionNotes = signal<Record<string, DetectionNote>>({});
+  /** Every override the project has stored, read against its default branch. */
+  readonly specOverrides = signal<SpecOverrideItem[]>([]);
+  /** Per {@link overrideKey}, why the server refused what was typed there. */
+  readonly overrideErrors = signal<Record<string, string>>({});
+  /**
+   * True when the stored overrides could not be read. The fields then start empty, which would
+   * otherwise read exactly like an app with no release command or health path, while one may be
+   * stored and gating every release (plan item 2.7).
+   */
+  readonly overridesUnreadable = signal(false);
+  /** Per {@link overrideKey}, what the field holds now; bound to its input. */
+  overrideDrafts: Record<string, string> = {};
+  /**
+   * Per {@link overrideKey}, the unit and value the field was filled with. A Re-detect can bind the
+   * target to another unit before Save; compared against that unit's stored values, the untouched
+   * fields read as edits, and Save deleted choices the user never saw or copied one unit's values
+   * onto another. A field is an edit only when it differs from what it was filled with.
+   */
+  private overrideBaselines: Record<string, { unitPath: string | null; value: string }> = {};
+
+  readonly SpecOverrideField = SpecOverrideField;
 
   private static readonly FrontendDirectoryNames = ['client', 'web', 'frontend', 'app'];
 
@@ -117,6 +165,7 @@ export class ProjectConfigPanelComponent implements OnInit {
           }
         }
         this.loadBranches(project.githubRepoFullName);
+        this.loadSpecOverrides();
         this.pageLoading.set(false);
       },
       error: (err) => {
@@ -460,9 +509,7 @@ export class ProjectConfigPanelComponent implements OnInit {
     }).subscribe({
       next: () => {
         this.loadedConfigs = new Map(savedTargets.map(target => [this.targetKey(target), target]));
-        this.saving.set(false);
-        this.message.set('Changes saved.');
-        this.isError.set(false);
+        this.saveOverrides();
       },
       error: (err) => {
         this.message.set(err?.error?.error?.message ?? 'Could not save those changes.');
@@ -470,6 +517,203 @@ export class ProjectConfigPanelComponent implements OnInit {
         this.saving.set(false);
       }
     });
+  }
+
+  /**
+   * The unit the stored config binds this target to, or null when it is bound to none. An empty
+   * string is the repository root, a real unit, so only a missing value counts as unbound.
+   */
+  boundUnitPath(target: TargetIdentity): string | null {
+    const unitPath = this.loadedConfigs.get(this.targetKey(target))?.detectionUnitPath;
+    return typeof unitPath === 'string' ? unitPath : null;
+  }
+
+  /** Which release settings a target offers: a website has no release step, only a health check. */
+  releaseOverrideFields(target: TargetConfig): ReleaseOverrideField[] {
+    if (target.role === DeploymentPartRole.Server) {
+      return [SpecOverrideField.ReleaseCommand, SpecOverrideField.HealthPath];
+    }
+    if (target.role === DeploymentPartRole.Website) {
+      return [SpecOverrideField.HealthPath];
+    }
+    return [];
+  }
+
+  overrideKey(target: TargetIdentity, field: ReleaseOverrideField): string {
+    return `${this.targetKey(target)}|${field}`;
+  }
+
+  overrideLabel(field: ReleaseOverrideField): string {
+    return field === SpecOverrideField.ReleaseCommand ? 'Release command' : 'Health check path';
+  }
+
+  overrideHelp(field: ReleaseOverrideField): string {
+    return field === SpecOverrideField.ReleaseCommand
+      ? 'Runs before the new version starts, for example npx prisma migrate deploy. If it fails, the new version does not start.'
+      : 'A path your app answers with 200 when it is ready. DeployAt switches traffic only after it answers.';
+  }
+
+  overridePlaceholder(field: ReleaseOverrideField): string {
+    return field === SpecOverrideField.ReleaseCommand ? 'npx prisma migrate deploy' : '/healthz';
+  }
+
+  /** The stored override for this target's unit and field, if there is one. */
+  storedOverride(target: TargetIdentity, field: ReleaseOverrideField): SpecOverrideItem | null {
+    const unitPath = this.boundUnitPath(target);
+    if (unitPath === null) {
+      return null;
+    }
+    return this.specOverrides().find(o => o.unitPath === unitPath && o.field === field) ?? null;
+  }
+
+  private loadSpecOverrides(): void {
+    this.api.listSpecOverrides(this.projectId).subscribe({
+      next: (list) => {
+        this.specOverrides.set(list.overrides ?? []);
+        this.overridesUnreadable.set(false);
+        this.resetOverrideDrafts();
+      },
+      // Without the list the fields start empty, and an empty field the user leaves alone sends
+      // nothing, so a stored choice is never cleared by a failed read; the page says it could not
+      // read them rather than letting empty fields pass for "none set". After a save, the list
+      // already holds what was just stored (see recordSaved), so the fields keep those values.
+      error: () => {
+        this.overridesUnreadable.set(true);
+        this.resetOverrideDrafts();
+      }
+    });
+  }
+
+  /** Puts what a save just stored or removed into the list, so the page holds it even if the re-read fails. */
+  private recordSaved(saved: { unitPath: string; field: ReleaseOverrideField; value: string }[]): void {
+    if (saved.length === 0) {
+      return;
+    }
+    this.specOverrides.update(list => {
+      let next = list;
+      for (const change of saved) {
+        const existing = next.find(o => o.unitPath === change.unitPath && o.field === change.field);
+        next = next.filter(o => o !== existing);
+        if (change.value) {
+          next = [...next, {
+            unitPath: change.unitPath,
+            field: change.field,
+            value: change.value,
+            setBy: existing?.setBy ?? '',
+            setAt: new Date().toISOString(),
+            repositoryChangedSinceChosen: false,
+            status: existing?.status ?? null,
+            evidence: [],
+            stillApplies: null,
+            notAppliedReason: null,
+            detectionUnavailableReason: null
+          }];
+        }
+      }
+      return next;
+    });
+  }
+
+  /** Puts each field back to what is stored, except one the server just refused: that keeps what was typed. */
+  private resetOverrideDrafts(): void {
+    const errors = this.overrideErrors();
+    const drafts: Record<string, string> = {};
+    const baselines: Record<string, { unitPath: string | null; value: string }> = {};
+    for (const target of this.editableTargets()) {
+      for (const field of this.releaseOverrideFields(target)) {
+        const key = this.overrideKey(target, field);
+        const stored = this.storedOverride(target, field)?.value ?? '';
+        drafts[key] = key in errors ? this.overrideDrafts[key] ?? '' : stored;
+        baselines[key] = { unitPath: this.boundUnitPath(target), value: stored };
+      }
+    }
+    this.overrideDrafts = drafts;
+    this.overrideBaselines = baselines;
+  }
+
+  /**
+   * One request per release field the user changed, and none for the rest (the rule plan item 0.2
+   * set for the folder settings): a new value is stored, an emptied one is removed so the field goes
+   * back to what DeployAt detects.
+   */
+  private overrideChanges(): OverrideChange[] {
+    const changes: OverrideChange[] = [];
+    const sent = new Set<string>();
+    for (const target of this.editableTargets()) {
+      const unitPath = this.boundUnitPath(target);
+      if (unitPath === null) {
+        continue;
+      }
+      for (const field of this.releaseOverrideFields(target)) {
+        const key = this.overrideKey(target, field);
+        const value = (this.overrideDrafts[key] ?? '').trim();
+        const baseline = this.overrideBaselines[key];
+        const rebound = !baseline || baseline.unitPath !== unitPath;
+        // A field the user left as it was filled is no edit, whichever unit it was filled for.
+        if (value === (baseline?.value ?? '')) {
+          continue;
+        }
+        // Emptied after a re-detect bound another unit: what was emptied was the old unit's value,
+        // which says nothing about the new unit's choice, so that choice is left alone.
+        if (rebound && !value) {
+          continue;
+        }
+        const before = this.storedOverride(target, field)?.value ?? '';
+        // Two targets bound to one unit share its overrides; the first one's field speaks for both.
+        if (value === before || sent.has(`${unitPath}|${field}`)) {
+          continue;
+        }
+        sent.add(`${unitPath}|${field}`);
+        changes.push({
+          key,
+          unitPath,
+          field,
+          value,
+          request: value
+            ? this.api.setSpecOverride(this.projectId, { unitPath, field, value })
+            : this.api.deleteSpecOverride(this.projectId, unitPath, field)
+        });
+      }
+    }
+    return changes;
+  }
+
+  /** Sends the release-field changes, then says how the whole save went. */
+  private saveOverrides(): void {
+    const changes = this.overrideChanges();
+    if (changes.length === 0) {
+      this.finishSave([]);
+      // A re-detect may have bound another unit: the fields now show that unit's stored choices.
+      this.resetOverrideDrafts();
+      return;
+    }
+
+    forkJoin(changes.map(change => change.request.pipe(
+      map((): OverrideSaveFailure | null => null),
+      catchError(err => of<OverrideSaveFailure>({
+        key: change.key,
+        message: err?.error?.error?.message ?? 'Could not save this setting.',
+        inline: err?.error?.error?.code === 'invalid_override'
+      }))
+    ))).subscribe(outcomes => {
+      const failures = outcomes.filter((o): o is OverrideSaveFailure => o !== null);
+      this.recordSaved(changes.filter((_, i) => outcomes[i] === null));
+      this.finishSave(failures);
+      this.loadSpecOverrides();
+    });
+  }
+
+  private finishSave(failures: OverrideSaveFailure[]): void {
+    this.overrideErrors.set(Object.fromEntries(failures.filter(f => f.inline).map(f => [f.key, f.message])));
+    this.saving.set(false);
+    if (failures.length === 0) {
+      this.message.set('Changes saved.');
+      this.isError.set(false);
+      return;
+    }
+    const general = failures.find(f => !f.inline);
+    this.message.set(general?.message ?? 'Some settings were not saved. See the message under each one.');
+    this.isError.set(true);
   }
 
   private loadBranches(repoFullName: string): void {

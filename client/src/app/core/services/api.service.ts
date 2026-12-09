@@ -60,7 +60,9 @@ import {
   EnvVariable,
   UnreadableEnvTarget,
   MissingConfigurationItem,
-  SetSpecOverrideRequest
+  SetSpecOverrideRequest,
+  SpecOverrideField,
+  SpecOverrideList
 } from '../models/api.models';
 
 @Injectable({ providedIn: 'root' })
@@ -587,6 +589,17 @@ export class ApiService {
    */
   setSpecOverride(projectId: string, request: SetSpecOverrideRequest) {
     return this.http.put<unknown>(`/api/projects/${projectId}/spec-overrides`, request);
+  }
+
+  /** Every stored choice of the project, read against detection at `ref` (its default branch when omitted). */
+  listSpecOverrides(projectId: string, ref?: string) {
+    return this.http.get<SpecOverrideList>(`/api/projects/${projectId}/spec-overrides`,
+      ref ? { params: { ref } } : {});
+  }
+
+  /** Removes one choice, so the field goes back to what detection finds. */
+  deleteSpecOverride(projectId: string, unitPath: string, field: SpecOverrideField) {
+    return this.http.delete<void>(`/api/projects/${projectId}/spec-overrides`, { params: { unitPath, field } });
   }
 
   triggerDeployment(projectId: string, branch?: string) {

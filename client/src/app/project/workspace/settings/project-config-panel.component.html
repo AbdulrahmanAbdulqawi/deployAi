@@ -146,6 +146,44 @@
               }
             }
 
+            @if (releaseOverrideFields(target).length > 0) {
+              <div class="edit__release">
+                @if (boundUnitPath(target) === null) {
+                  <p class="edit__readonly-note">Deploy once so DeployAt can find this app, then set these.</p>
+                } @else {
+                  @if (overridesUnreadable()) {
+                    <p class="edit__field-note" role="status">Could not read your release settings; what you type here replaces them.</p>
+                  }
+                  @for (field of releaseOverrideFields(target); track field) {
+                    <label class="edit__field">
+                      <span class="u-label-caps">{{ overrideLabel(field) }}</span>
+                      <input
+                        class="edit__input edit__input--code"
+                        type="text"
+                        [attr.data-override-field]="field"
+                        [placeholder]="overridePlaceholder(field)"
+                        [(ngModel)]="overrideDrafts[overrideKey(target, field)]" />
+                      <span class="edit__toggle-hint u-text-secondary">{{ overrideHelp(field) }}</span>
+                      @if (overrideErrors()[overrideKey(target, field)]; as error) {
+                        <span class="edit__field-error" role="alert" [attr.data-override-error]="field">{{ error }}</span>
+                      }
+                      @if (storedOverride(target, field); as stored) {
+                        @if (stored.repositoryChangedSinceChosen) {
+                          <span class="edit__field-note">Your repository changed since you chose this</span>
+                        }
+                        @if (stored.stillApplies === false && stored.notAppliedReason) {
+                          <span class="edit__field-note">{{ stored.notAppliedReason }}</span>
+                        }
+                        @if (stored.detectionUnavailableReason) {
+                          <span class="edit__field-note">Could not check this against your repository: {{ stored.detectionUnavailableReason }}</span>
+                        }
+                      }
+                    </label>
+                  }
+                }
+              </div>
+            }
+
             @if (target.providerName === 'railway' && isMisconfiguredRailwayTarget(target)) {
               <p class="edit__warning">Looks like a frontend folder. Pick your API folder.</p>
             }

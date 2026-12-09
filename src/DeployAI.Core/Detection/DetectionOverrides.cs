@@ -139,6 +139,9 @@ public static class DetectionOverrides
             SpecOverrideFields.DockerfilePath => Of(unit.Build.DockerfilePath),
             SpecOverrideFields.StartCommand => Of(unit.Run.StartCommand),
             SpecOverrideFields.HealthPath => Of(unit.Run.HealthPath),
+            // Missing until plan item 2.16 put a release command on the settings screen: the first PUT
+            // of one fingerprinted its evidence here and answered 500.
+            SpecOverrideFields.ReleaseCommand => Of(ReleaseCommandOf(unit)),
             SpecOverrideFields.Role or SpecOverrideFields.Deploy or SpecOverrideFields.Solution or SpecOverrideFields.AngularProject =>
                 new DetectedFieldState(Array.Empty<Evidence>(), null, null),
             _ => throw new ArgumentException($"'{field}' is not a field a choice can be made for.", nameof(field)),
@@ -214,17 +217,33 @@ public static class DetectionOverrides
                 SpecOverrideFields.Port => (object)ParsePort(value),
                 SpecOverrideFields.Role => ParseRole(value),
                 SpecOverrideFields.Deploy => ParseDeploy(value),
+                SpecOverrideFields.HealthPath => ParseHealthPath(value),
+                SpecOverrideFields.ReleaseCommand => ParseReleaseCommand(value),
                 _ => ParseString(value),
             };
         }
         catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException)
         {
-            error = $"'{value}' cannot be used for {field}: {FirstLine(ex.Message)}.";
+            error = $"'{Excerpt(value)}' cannot be used for {field}: {FirstLine(ex.Message)}.";
             return false;
         }
 
         error = null;
         return true;
+    }
+
+    private const int MaxQuotedLength = 40;
+
+    /// <summary>
+    /// The value as the refusal quotes it: its first line, cut at <see cref="MaxQuotedLength"/>. The
+    /// settings panel shows the refusal under the field, and quoting a 501-character or multi-line
+    /// release command in full echoed the whole thing back as its own error.
+    /// </summary>
+    private static string Excerpt(string value)
+    {
+        var firstLine = value.Split('\r', '\n')[0];
+        var cut = firstLine.Length > MaxQuotedLength ? firstLine[..MaxQuotedLength] : firstLine;
+        return cut.Length < value.Length ? cut + "…" : cut;
     }
 
     /// <summary>The parser's own words, without the " (Parameter 'value')" and "Actual value was" tails.</summary>
@@ -303,6 +322,45 @@ public static class DetectionOverrides
     // ---- parsers ------------------------------------------------------------------------------
 
     private static string ParseString(string value) => value;
+
+    /// <summary>The longest health path a choice may set.</summary>
+    public const int MaxHealthPathLength = 200;
+
+    /// <summary>The longest release command a choice may set.</summary>
+    public const int MaxReleaseCommandLength = 500;
+
+    /// <summary>
+    /// A UserSet health path is what lets a Nixpacks or user-Dockerfile release wait for the app (plan
+    /// item 2.7), and it is handed to Coolify as written: <c>healthz</c> without its slash, or a path
+    /// with a space, would be probed as something the app never serves and hold every release back.
+    /// </summary>
+    private static string ParseHealthPath(string value)
+    {
+        if (!value.StartsWith('/'))
+            throw new FormatException("start it with /, like /healthz");
+        if (value.Any(char.IsWhiteSpace))
+            throw new FormatException("a health path has no spaces, like /healthz");
+        if (value.Length > MaxHealthPathLength)
+            throw new FormatException($"a health path is at most {MaxHealthPathLength} characters");
+        return value;
+    }
+
+    /// <summary>
+    /// A release command runs as one command before the new version starts; a second line would be a
+    /// second command nobody sees in the field that shows one.
+    /// </summary>
+    private static string ParseReleaseCommand(string value)
+    {
+        if (value.Contains('\r') || value.Contains('\n'))
+            throw new FormatException("a release command is one line; join steps with &&");
+        if (value.Length > MaxReleaseCommandLength)
+            throw new FormatException($"a release command is at most {MaxReleaseCommandLength} characters");
+        return value;
+    }
+
+    /// <summary>A result from pipeline version 1 never looked for a release command; to the user that is "none declared".</summary>
+    private static DetectedValue<string> ReleaseCommandOf(DeployableUnit unit) =>
+        unit.Run.ReleaseCommand ?? DetectedValue<string>.NotApplicable("nothing in the repository declares a release command");
 
     private static int ParsePort(string value)
     {
@@ -433,13 +491,11 @@ public static class DetectionOverrides
                     Set(ov, unit, index, current.Run.StartCommand, ParseString, v => current with { Run = current.Run with { StartCommand = v } });
                     return;
                 case SpecOverrideFields.HealthPath:
-                    Set(ov, unit, index, current.Run.HealthPath, ParseString, v => current with { Run = current.Run with { HealthPath = v } });
+                    Set(ov, unit, index, current.Run.HealthPath, ParseHealthPath, v => current with { Run = current.Run with { HealthPath = v } });
                     return;
                 case SpecOverrideFields.ReleaseCommand:
-                    // A result from pipeline version 1 never looked; to the user that is "none declared".
-                    Set(ov, unit, index,
-                        current.Run.ReleaseCommand ?? DetectedValue<string>.NotApplicable("nothing in the repository declares a release command"),
-                        ParseString, v => current with { Run = current.Run with { ReleaseCommand = v } });
+                    Set(ov, unit, index, ReleaseCommandOf(current), ParseReleaseCommand,
+                        v => current with { Run = current.Run with { ReleaseCommand = v } });
                     return;
                 default:
                     // A field added to SpecOverrideFields.All without a case here: say so rather than drop it.

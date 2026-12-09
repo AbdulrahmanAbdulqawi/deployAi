@@ -24,7 +24,10 @@ describe('ProjectConfigPanelComponent', () => {
       'updateProject',
       'listRepoContents',
       'detectBuildProfile',
-      'detectServerBuildProfile'
+      'detectServerBuildProfile',
+      'listSpecOverrides',
+      'setSpecOverride',
+      'deleteSpecOverride'
     ]);
     api.getProject.and.returnValue(of(project) as any);
     api.listBranches.and.returnValue(of({ branches: [{ name: 'main' }] }) as any);
@@ -32,6 +35,7 @@ describe('ProjectConfigPanelComponent', () => {
     // Detection answers nothing unless a test says otherwise, so a folder pick keeps what was picked.
     api.detectBuildProfile.and.returnValue(EMPTY as any);
     api.detectServerBuildProfile.and.returnValue(EMPTY as any);
+    api.listSpecOverrides.and.returnValue(of({ overrides: [] }) as any);
 
     await TestBed.configureTestingModule({
       imports: [ProjectConfigPanelComponent],
@@ -359,6 +363,262 @@ describe('ProjectConfigPanelComponent', () => {
       // An answer with no unit carries no values; it must not blank the ones the target has.
       expect(target('website-id').rootDirectory).toBe('web');
       expect(target('website-id').buildCommand).toBe('npm run build');
+    });
+  });
+  // Plan item 2.16. The release command and health check path overrides existed in the API with no
+  // screen to set them, and a UserSet health path is what decides whether a Nixpacks or user-Dockerfile
+  // release waits for the app to answer (plan item 2.7). Each field is one override of one unit, and
+  // a save sends only the fields that changed, as the folder settings do.
+  describe('release command and health check path', () => {
+    const coolifyTarget = (id: string, config: Record<string, unknown>) => ({
+      id,
+      providerName: 'coolify',
+      credentialId: 'cred-1',
+      providerProjectId: `${id}-uuid`,
+      config: JSON.stringify(config)
+    });
+
+    const item = (unitPath: string, field: string, value: string, extra: Record<string, unknown> = {}) => ({
+      unitPath,
+      field,
+      value,
+      setBy: 'user-1',
+      setAt: '2026-12-01T00:00:00Z',
+      repositoryChangedSinceChosen: false,
+      status: 'UserSet',
+      evidence: [],
+      stillApplies: true,
+      notAppliedReason: null,
+      detectionUnavailableReason: null,
+      ...extra
+    });
+
+    const load = async (targets: ReturnType<typeof coolifyTarget>[], overrides: unknown[] = []) => {
+      api.getProject.and.returnValue(of({ ...project, targets }) as any);
+      api.listSpecOverrides.and.returnValue(of({ overrides }) as any);
+      api.updateProject.and.returnValue(of({ ...project, targets }) as any);
+      api.setSpecOverride.and.returnValue(of({}) as any);
+      api.deleteSpecOverride.and.returnValue(of(null) as any);
+      fixture = TestBed.createComponent(ProjectConfigPanelComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    const input = (field: string): HTMLInputElement | null =>
+      (fixture.nativeElement as HTMLElement).querySelector(`input[data-override-field="${field}"]`);
+
+    const type = (field: string, value: string) => {
+      const el = input(field)!;
+      el.value = value;
+      el.dispatchEvent(new Event('input'));
+      fixture.detectChanges();
+    };
+
+    const text = (): string =>
+      ((fixture.nativeElement as HTMLElement).textContent ?? '').replace(/\s+/g, ' ');
+
+    const server = () => coolifyTarget('server-id', { role: 'server', rootDirectory: 'api', detectionUnitPath: 'api' });
+
+    it('prefills both fields from the overrides stored for the unit the target is bound to', async () => {
+      await load([server()], [
+        item('api', 'releaseCommand', 'npx prisma migrate deploy'),
+        item('api', 'healthPath', '/healthz'),
+        item('other', 'healthPath', '/elsewhere')
+      ]);
+
+      expect(api.listSpecOverrides).toHaveBeenCalledWith('proj-1');
+      expect(input('releaseCommand')!.value).toBe('npx prisma migrate deploy');
+      expect(input('healthPath')!.value).toBe('/healthz');
+      expect(text()).toContain('Runs before the new version starts, for example npx prisma migrate deploy. If it fails, the new version does not start.');
+      expect(text()).toContain('A path your app answers with 200 when it is ready. DeployAt switches traffic only after it answers.');
+    });
+
+    it('editing the release command sends one PUT for that field and nothing for the untouched one', async () => {
+      await load([server()], [item('api', 'healthPath', '/healthz')]);
+
+      type('releaseCommand', 'npm run migrate');
+      component.save();
+
+      expect(api.setSpecOverride).toHaveBeenCalledOnceWith('proj-1',
+        { unitPath: 'api', field: 'releaseCommand' as any, value: 'npm run migrate' });
+      expect(api.deleteSpecOverride).not.toHaveBeenCalled();
+    });
+
+    it('clearing a stored value sends one DELETE', async () => {
+      await load([server()], [item('api', 'healthPath', '/healthz')]);
+
+      type('healthPath', '');
+      component.save();
+
+      expect(api.deleteSpecOverride).toHaveBeenCalledOnceWith('proj-1', 'api', 'healthPath' as any);
+      expect(api.setSpecOverride).not.toHaveBeenCalled();
+    });
+
+    it('sends nothing for fields the user did not touch', async () => {
+      await load([server()], [item('api', 'healthPath', '/healthz')]);
+
+      component.save();
+
+      expect(api.updateProject).toHaveBeenCalled();
+      expect(api.setSpecOverride).not.toHaveBeenCalled();
+      expect(api.deleteSpecOverride).not.toHaveBeenCalled();
+    });
+
+    it('asks for a first deploy instead of showing the inputs when the target is bound to no unit', async () => {
+      await load([coolifyTarget('server-id', { role: 'server', rootDirectory: 'api' })]);
+
+      expect(input('releaseCommand')).toBeNull();
+      expect(input('healthPath')).toBeNull();
+      expect(text()).toContain('Deploy once so DeployAt can find this app, then set these.');
+    });
+
+    it('shows the inputs for a target bound to the repository root, whose unit path is empty', async () => {
+      await load([coolifyTarget('server-id', { role: 'server', detectionUnitPath: '' })]);
+
+      expect(input('releaseCommand')).not.toBeNull();
+      expect(input('healthPath')).not.toBeNull();
+    });
+
+    it('offers a website a health check path but no release command', async () => {
+      await load([coolifyTarget('website-id', { role: 'website', rootDirectory: 'web', detectionUnitPath: 'web' })]);
+
+      expect(input('healthPath')).not.toBeNull();
+      expect(input('releaseCommand')).toBeNull();
+    });
+
+    it('says when the repository changed since the choice, and why a choice no longer applies', async () => {
+      await load([server()], [
+        item('api', 'healthPath', '/healthz', { repositoryChangedSinceChosen: true }),
+        item('api', 'releaseCommand', 'npm run migrate', { stillApplies: false, notAppliedReason: 'api is no longer an app DeployAt deploys.' })
+      ]);
+
+      expect(text()).toContain('Your repository changed since you chose this');
+      expect(text()).toContain('api is no longer an app DeployAt deploys.');
+    });
+
+    it('shows the server refusing a value under that field', async () => {
+      await load([server()]);
+      api.setSpecOverride.and.returnValue(throwError(() => ({
+        status: 400,
+        error: { error: { code: 'invalid_override', message: "'healthz' cannot be used for healthPath: start it with /, like /healthz." } }
+      })));
+
+      type('healthPath', 'healthz');
+      component.save();
+      fixture.detectChanges();
+
+      const error = (fixture.nativeElement as HTMLElement).querySelector('[data-override-error="healthPath"]');
+      expect(error?.textContent).toContain('start it with /, like /healthz');
+      expect(component.isError()).toBeTrue();
+    });
+
+    // Review of 2.16: the drafts were filled for the unit the target was bound to when the page
+    // loaded, but a Re-detect can bind it to another unit before Save. Compared against the new
+    // unit's stored values, the untouched drafts read as edits, so Save deleted choices the user
+    // never saw, or copied one unit's values onto another.
+    describe('after a re-detect binds the target to another unit', () => {
+      const rebindTo = (unitPath: string) => {
+        api.detectServerBuildProfile.and.returnValue(of({
+          rootDirectory: unitPath,
+          serviceDirectory: unitPath,
+          framework: 'node',
+          evidence: {},
+          unitPath,
+          detection: { source: 'detection', unitPath, reason: null }
+        }) as any);
+        component.redetectBuildSettings(component.editableTargets()[0]);
+        fixture.detectChanges();
+      };
+
+      it('saving sends no override request for a target that was bound to no unit', async () => {
+        await load([coolifyTarget('server-id', { role: 'server', rootDirectory: 'api' })], [
+          item('api', 'releaseCommand', 'npx prisma migrate deploy'),
+          item('api', 'healthPath', '/healthz')
+        ]);
+
+        rebindTo('api');
+        component.save();
+
+        expect(api.updateProject).toHaveBeenCalled();
+        expect(api.setSpecOverride).not.toHaveBeenCalled();
+        expect(api.deleteSpecOverride).not.toHaveBeenCalled();
+      });
+
+      it("saving neither deletes the new unit's choices nor copies the old unit's onto it", async () => {
+        await load([coolifyTarget('server-id', { role: 'server', rootDirectory: 'old', detectionUnitPath: 'old' })], [
+          item('old', 'healthPath', '/old-health'),
+          item('api', 'releaseCommand', 'npm run migrate')
+        ]);
+
+        rebindTo('api');
+        component.save();
+        fixture.detectChanges();
+        await fixture.whenStable();
+        fixture.detectChanges();
+
+        expect(api.setSpecOverride).not.toHaveBeenCalled();
+        expect(api.deleteSpecOverride).not.toHaveBeenCalled();
+        expect(input('releaseCommand')!.value).toBe('npm run migrate');
+        expect(input('healthPath')!.value).toBe('');
+      });
+
+      it('a value typed after the re-detect is stored for the unit the target is now bound to', async () => {
+        await load([coolifyTarget('server-id', { role: 'server', rootDirectory: 'old', detectionUnitPath: 'old' })], [
+          item('old', 'healthPath', '/old-health')
+        ]);
+
+        rebindTo('api');
+        type('healthPath', '/ready');
+        component.save();
+
+        expect(api.setSpecOverride).toHaveBeenCalledOnceWith('proj-1',
+          { unitPath: 'api', field: 'healthPath' as any, value: '/ready' });
+        expect(api.deleteSpecOverride).not.toHaveBeenCalled();
+      });
+    });
+
+    // Review of 2.16: a failed read left the fields empty with nothing said, which reads exactly
+    // like an app with no release command or health path, while one may be stored and gating
+    // every release (plan item 2.7). "Could not look" must not look like "found nothing".
+    it('says the stored settings could not be read, instead of showing empty fields as if none were set', async () => {
+      api.getProject.and.returnValue(of({ ...project, targets: [server()] }) as any);
+      api.listSpecOverrides.and.returnValue(throwError(() => ({ status: 500 })));
+      fixture = TestBed.createComponent(ProjectConfigPanelComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+
+      expect(text()).toContain('Could not read your release settings; what you type here replaces them.');
+    });
+
+    it('says why a stored choice could not be checked against the repository', async () => {
+      await load([server()], [
+        item('api', 'healthPath', '/healthz', {
+          stillApplies: null,
+          repositoryChangedSinceChosen: null,
+          detectionUnavailableReason: 'GitHub did not answer.'
+        })
+      ]);
+
+      expect(text()).toContain('Could not check this against your repository: GitHub did not answer.');
+    });
+
+    it('keeps a value just saved when reading the settings back fails, and does not send it again', async () => {
+      await load([server()]);
+      type('releaseCommand', 'npm run migrate');
+      api.listSpecOverrides.and.returnValue(throwError(() => ({ status: 500 })));
+
+      component.save();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(input('releaseCommand')!.value).toBe('npm run migrate');
+      api.setSpecOverride.calls.reset();
+      component.save();
+      expect(api.setSpecOverride).not.toHaveBeenCalled();
+      expect(api.deleteSpecOverride).not.toHaveBeenCalled();
     });
   });
 });
