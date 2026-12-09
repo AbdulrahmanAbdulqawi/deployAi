@@ -41,6 +41,23 @@ describe('DetectionEvidenceComponent', () => {
     expect(text).toContain('could not tell');
   });
 
+  // The settings panel shows the same evidence for a re-detected folder (plan item 1.38). What it
+  // has is a build profile, not a plan part: no provider name, and a null output for a server.
+  it('accepts anything shaped like a part, not only a plan part', () => {
+    fixture.componentInstance.part = {
+      role: 'server',
+      framework: 'dotnet',
+      rootDirectory: 'backend/src/Api',
+      outputDirectory: null,
+      evidence: { framework: ['backend/src/Api/Api.csproj'] }
+    };
+    fixture.detectChanges();
+    const text = ((fixture.nativeElement as HTMLElement).textContent ?? '').replace(/\s+/g, ' ');
+
+    expect(text).toContain('.NET');
+    expect(text).toContain('because backend/src/Api/Api.csproj');
+  });
+
   it('renders nothing for a part from the legacy classifier', () => {
     const text = render({ framework: 'angular', rootDirectory: 'web' });
 

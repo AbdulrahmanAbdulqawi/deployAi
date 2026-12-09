@@ -1,18 +1,39 @@
 import { Component, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { Observable } from 'rxjs';
 import { ActivatedRoute } from '@angular/router';
 import { ApiService } from '../../../core/services/api.service';
-import { GitHubBranch, FrontendBuildProfile, ServerBuildProfile, ProjectDetail, ProjectTarget, ProviderName } from '../../../core/models/api.models';
+import {
+  CoolifyBuildPack,
+  DeploymentPartRole,
+  DeploymentPlanSource,
+  GitHubBranch,
+  FrontendBuildProfile,
+  ServerBuildProfile,
+  ProjectDetail,
+  ProjectTarget,
+  ProviderName,
+  ScanDetection
+} from '../../../core/models/api.models';
 import { parseTargetConfig, providerLabel } from '../../../core/utils/target-config';
 import { isCoolifyProvider } from '../../../core/utils/provider-branding';
 import { RepoFolderPickerComponent } from '../../../shared/repo-folder-picker/repo-folder-picker.component';
 import { ButtonComponent } from '../../../shared/ui/button/button.component';
 import { IconComponent } from '../../../shared/ui/icon/icon.component';
+import { DetectionEvidenceComponent, EvidenceSubject } from '../../detection-evidence/detection-evidence.component';
 
 type TargetConfig = ReturnType<typeof parseTargetConfig> & ProjectTarget;
 
 /** Which target an action applies to: its id, or provider+role where there is no id. */
 type TargetIdentity = Pick<TargetConfig, 'id' | 'providerName' | 'role'>;
+
+/** What the last detection of one target's folder said: why it chose, or why it could not. */
+interface DetectionNote {
+  /** The detected values with the files they were read from; null when detection did not answer. */
+  subject: EvidenceSubject | null;
+  /** Why the older reader answered instead of detection; null when detection answered. */
+  legacyReason: string | null;
+}
 
 /**
  * The fields this page can change. Only these are ever sent, and only when they differ from
@@ -27,13 +48,16 @@ const EditableConfigKeys = [
   'installCommand',
   'startCommand',
   'framework',
-  'dockerfilePath'
+  'dockerfilePath',
+  // The unit a re-detect bound. Without it here a folder change re-pointed every directory but left
+  // the target bound to the old unit, and the next deploy built what detection found there instead.
+  'detectionUnitPath'
 ] as const;
 
 @Component({
   selector: 'app-project-config-panel',
   standalone: true,
-  imports: [FormsModule, RepoFolderPickerComponent, ButtonComponent, IconComponent],
+  imports: [FormsModule, RepoFolderPickerComponent, ButtonComponent, IconComponent, DetectionEvidenceComponent],
   templateUrl: './project-config-panel.component.html',
   styleUrl: './project-config-panel.component.scss'
 })
@@ -46,8 +70,11 @@ export class ProjectConfigPanelComponent implements OnInit {
   readonly saving = signal(false);
   readonly message = signal<string | null>(null);
   readonly isError = signal(false);
-  readonly detectingProvider = signal<string | null>(null);
+  /** The target (by {@link targetKey}) whose folder is being detected. */
+  readonly detectingTarget = signal<string | null>(null);
   readonly autoDetectingServer = signal(false);
+  /** Per target (by {@link targetKey}), what its last detection said. */
+  readonly detectionNotes = signal<Record<string, DetectionNote>>({});
 
   private static readonly FrontendDirectoryNames = ['client', 'web', 'frontend', 'app'];
 
@@ -207,17 +234,39 @@ export class ProjectConfigPanelComponent implements OnInit {
       })
     );
 
-    if (target.providerName === ProviderName.Vercel || target.providerName === ProviderName.Railway) {
-      this.detectBuildProfile(path, target, false);
-    }
+    this.detectBuildProfile(path, target, false);
   }
 
+  /**
+   * Asks detection again about the target's folder. A server is asked where it lives (its service
+   * directory), which names its unit exactly; asked at a shared build root it may find several.
+   */
   redetectBuildSettings(target: TargetConfig): void {
-    if (target.providerName !== ProviderName.Vercel && target.providerName !== ProviderName.Railway) {
-      return;
-    }
+    const path = target.role === DeploymentPartRole.Server
+      ? target.serviceDirectory ?? target.rootDirectory
+      : target.rootDirectory;
+    this.detectBuildProfile(path ?? '', target, true);
+  }
 
-    this.detectBuildProfile(target.rootDirectory ?? '', target, true);
+  /**
+   * A compose app is one Coolify resource whose services each name their own folder in the compose
+   * file; a folder chosen here would describe none of them, so the page shows a note instead.
+   */
+  isComposeTarget(target: TargetConfig): boolean {
+    return !!target.composeFileLocation || target.coolifyBuildPack === CoolifyBuildPack.DockerCompose;
+  }
+
+  /** Re-detect is keyed off role; a target saved before roles were recorded cannot be asked. */
+  canRedetect(target: TargetIdentity): boolean {
+    return target.role === DeploymentPartRole.Website || target.role === DeploymentPartRole.Server;
+  }
+
+  isDetecting(target: TargetIdentity): boolean {
+    return this.detectingTarget() === this.targetKey(target);
+  }
+
+  detectionNote(target: TargetIdentity): DetectionNote | null {
+    return this.detectionNotes()[this.targetKey(target)] ?? null;
   }
 
   autoDetectServerFolder(): void {
@@ -277,47 +326,40 @@ export class ProjectConfigPanelComponent implements OnInit {
       !target.startCommand;
   }
 
+  /**
+   * Detects one target's folder through the endpoint for its role. This chose by provider name —
+   * Railway meant server, anything else website — so a Coolify server was asked as a website, and
+   * a Coolify target was never asked at all (plan item 1.38). Role is what says which it is: two
+   * parts can share one Coolify instance and still be different things.
+   */
   private detectBuildProfile(path: string, target: TargetIdentity, showSuccessMessage: boolean): void {
     const owner = this.repoOwner();
     const repo = this.repoName();
-    if (!owner || !repo || !this.defaultBranch) {
+    if (!owner || !repo || !this.defaultBranch || !this.canRedetect(target)) {
       return;
     }
 
-    const providerName = target.providerName;
     const key = this.targetKey(target);
-    this.detectingProvider.set(providerName);
-    if (providerName === 'railway') {
-      this.api.detectServerBuildProfile(owner, repo, path, this.defaultBranch).subscribe({
-        next: (profile) => {
-          this.editableTargets.update(targets =>
-            targets.map(t =>
-              this.targetKey(t) === key ? this.applyServerProfile(t, profile) : t
-            )
-          );
-          if (showSuccessMessage) {
-            this.message.set('Build settings updated.');
-            this.isError.set(false);
-          }
-        },
-        error: (err) => {
-          this.message.set(err?.error?.error?.message ?? 'Could not detect build settings.');
-          this.isError.set(true);
-        },
-        complete: () => {
-          this.detectingProvider.set(null);
-        }
-      });
-      return;
-    }
+    const role = target.role;
+    const request: Observable<FrontendBuildProfile | ServerBuildProfile> = role === DeploymentPartRole.Server
+      ? this.api.detectServerBuildProfile(owner, repo, path, this.defaultBranch)
+      : this.api.detectBuildProfile(owner, repo, path, this.defaultBranch);
 
-    this.api.detectBuildProfile(owner, repo, path, this.defaultBranch).subscribe({
-      next: (profile) => {
+    this.detectingTarget.set(key);
+    request.subscribe({
+      next: (profile: FrontendBuildProfile | ServerBuildProfile) => {
         this.editableTargets.update(targets =>
-          targets.map(t =>
-            this.targetKey(t) === key ? this.applyFrontendProfile(t, profile) : t
-          )
+          targets.map(t => {
+            if (this.targetKey(t) !== key) {
+              return t;
+            }
+            const applied = role === DeploymentPartRole.Server
+              ? this.applyServerProfile(t, profile as ServerBuildProfile)
+              : this.applyFrontendProfile(t, profile as FrontendBuildProfile);
+            return this.bindDetectedUnit(applied, profile.detection);
+          })
         );
+        this.detectionNotes.update(notes => ({ ...notes, [key]: this.noteFor(role, profile) }));
         if (showSuccessMessage) {
           this.message.set('Build settings updated.');
           this.isError.set(false);
@@ -326,11 +368,39 @@ export class ProjectConfigPanelComponent implements OnInit {
       error: (err) => {
         this.message.set(err?.error?.error?.message ?? 'Could not detect build settings.');
         this.isError.set(true);
+        this.detectingTarget.set(null);
       },
       complete: () => {
-        this.detectingProvider.set(null);
+        this.detectingTarget.set(null);
       }
     });
+  }
+
+  /**
+   * Binds the unit detection answered with. A legacy answer leaves the binding as it was: it names
+   * no unit, and a re-detect that could not read the repository should not unbind a good one.
+   */
+  private bindDetectedUnit(target: TargetConfig, detection: ScanDetection | undefined): TargetConfig {
+    if (detection?.source !== DeploymentPlanSource.Detection || !detection.unitPath) {
+      return target;
+    }
+    return { ...target, detectionUnitPath: detection.unitPath };
+  }
+
+  private noteFor(role: string | undefined, profile: FrontendBuildProfile | ServerBuildProfile): DetectionNote {
+    if (profile.detection?.source === DeploymentPlanSource.Legacy) {
+      return { subject: null, legacyReason: profile.detection.reason ?? 'no reason was given.' };
+    }
+    return {
+      subject: {
+        role,
+        framework: profile.framework,
+        rootDirectory: profile.rootDirectory,
+        outputDirectory: 'outputDirectory' in profile ? profile.outputDirectory : null,
+        evidence: profile.evidence
+      },
+      legacyReason: null
+    };
   }
 
   private applyFrontendProfile(

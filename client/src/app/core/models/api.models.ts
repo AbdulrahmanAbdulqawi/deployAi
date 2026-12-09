@@ -36,12 +36,35 @@ export interface GitHubBranch {
   name: string;
 }
 
+/** A deploy target's role (`DeploymentPartRoles` on the API). Behaviour keys off role, never provider. */
+export enum DeploymentPartRole {
+  Website = 'website',
+  Server = 'server',
+  Database = 'database',
+  Storage = 'storage',
+}
+
+/**
+ * Which answer a scan endpoint gave: from detection (`source` 'detection', with the unit it read)
+ * or from the older reader (`source` 'legacy', with why detection could not answer).
+ */
+export interface ScanDetection {
+  source: string;
+  unitPath: string | null;
+  reason: string | null;
+}
+
 export interface FrontendBuildProfile {
   rootDirectory: string;
   buildCommand: string;
   installCommand: string;
   outputDirectory: string;
   framework?: string;
+  /** Per field, the files the value was read from. Null when the older reader answered. */
+  evidence?: Record<string, string[]> | null;
+  /** The detected unit's app root; the same as `detection.unitPath`. */
+  unitPath?: string | null;
+  detection?: ScanDetection;
 }
 
 export interface ServerBuildProfile {
@@ -52,6 +75,11 @@ export interface ServerBuildProfile {
   framework?: string;
   dockerfilePath?: string;
   serviceDirectory?: string;
+  /** Per field, the files the value was read from. Null when the older reader answered. */
+  evidence?: Record<string, string[]> | null;
+  /** The detected unit's app root; the same as `detection.unitPath`. */
+  unitPath?: string | null;
+  detection?: ScanDetection;
 }
 
 export interface DatabaseRequirementProfile {

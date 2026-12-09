@@ -112,9 +112,20 @@ public sealed class GitHubController : ControllerBase
         public object Block => new
         {
             source = PlanDetectionSourceValues.ToApiValue(Unit is null ? PlanDetectionSource.Legacy : PlanDetectionSource.Detection),
-            unitPath = Unit is null ? null : RepositoryPath.Normalize(Unit.AppRoot) ?? Unit.AppRoot,
+            unitPath = UnitPath,
             reason = Unit is null ? Reason : null,
         };
+
+        /// <summary>The unit's app root — the key a target stores as <c>detectionUnitPath</c>.</summary>
+        public string? UnitPath => Unit is null ? null : RepositoryPath.Normalize(Unit.AppRoot) ?? Unit.AppRoot;
+
+        /// <summary>
+        /// The files each value was read from, as the plan reports them (plan item 1.38), so the
+        /// settings panel can say why it chose a folder. Null when the legacy readers answered: they
+        /// read no evidence, and inventing some would be worse than showing none.
+        /// </summary>
+        public IReadOnlyDictionary<string, IReadOnlyList<string>>? Evidence =>
+            Unit is null ? null : DetectionPlanProjector.EvidenceFor(Unit);
     }
 
     /// <summary>
@@ -687,7 +698,9 @@ public sealed class GitHubController : ControllerBase
                 installCommand = part.InstallCommand,
                 outputDirectory = part.OutputDirectory,
                 framework = part.Framework,
-                detection = detected.Block
+                detection = detected.Block,
+                evidence = detected.Evidence,
+                unitPath = detected.UnitPath
             });
         }
 
@@ -705,7 +718,9 @@ public sealed class GitHubController : ControllerBase
             installCommand = profile.InstallCommand,
             outputDirectory = profile.OutputDirectory,
             framework = profile.Framework,
-            detection = detected.Block
+            detection = detected.Block,
+            evidence = detected.Evidence,
+            unitPath = detected.UnitPath
         });
     }
 
@@ -746,7 +761,9 @@ public sealed class GitHubController : ControllerBase
                 framework = part.Framework,
                 dockerfilePath = part.DockerfilePath,
                 serviceDirectory = part.ServiceDirectory,
-                detection = detected.Block
+                detection = detected.Block,
+                evidence = detected.Evidence,
+                unitPath = detected.UnitPath
             });
         }
 
@@ -762,7 +779,9 @@ public sealed class GitHubController : ControllerBase
             framework = profile.Framework,
             dockerfilePath = profile.DockerfilePath,
             serviceDirectory = profile.ServiceDirectory,
-            detection = detected.Block
+            detection = detected.Block,
+            evidence = detected.Evidence,
+            unitPath = detected.UnitPath
         });
     }
 

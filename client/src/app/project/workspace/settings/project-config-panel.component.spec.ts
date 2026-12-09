@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { EMPTY, of, throwError } from 'rxjs';
 import { ApiService } from '../../../core/services/api.service';
 import { ProjectConfigPanelComponent } from './project-config-panel.component';
 
@@ -18,9 +18,20 @@ describe('ProjectConfigPanelComponent', () => {
   };
 
   beforeEach(async () => {
-    api = jasmine.createSpyObj('ApiService', ['getProject', 'listBranches', 'updateProject']);
+    api = jasmine.createSpyObj('ApiService', [
+      'getProject',
+      'listBranches',
+      'updateProject',
+      'listRepoContents',
+      'detectBuildProfile',
+      'detectServerBuildProfile'
+    ]);
     api.getProject.and.returnValue(of(project) as any);
     api.listBranches.and.returnValue(of({ branches: [{ name: 'main' }] }) as any);
+    api.listRepoContents.and.returnValue(of({ directories: [] }) as any);
+    // Detection answers nothing unless a test says otherwise, so a folder pick keeps what was picked.
+    api.detectBuildProfile.and.returnValue(EMPTY as any);
+    api.detectServerBuildProfile.and.returnValue(EMPTY as any);
 
     await TestBed.configureTestingModule({
       imports: [ProjectConfigPanelComponent],
@@ -211,6 +222,139 @@ describe('ProjectConfigPanelComponent', () => {
       for (const [key, value] of Object.entries(config)) {
         expect(value === '' || value === null).withContext(key).toBeFalse();
       }
+    });
+  });
+
+  // Plan item 1.38. Coolify targets had no folder picker, only a note, and re-detect existed for
+  // Vercel and Railway alone and chose its endpoint by provider name — so a Coolify server could
+  // not be pointed at a new folder from here, and a website and server on one Coolify instance
+  // could never be told apart. The endpoint is chosen by role now, and the answer says why.
+  describe('Coolify folders and role-keyed re-detect', () => {
+    const coolifyTarget = (id: string, config: Record<string, unknown>) => ({
+      id,
+      providerName: 'coolify',
+      credentialId: 'cred-1',
+      providerProjectId: `${id}-uuid`,
+      config: JSON.stringify(config)
+    });
+
+    const load = (targets: ReturnType<typeof coolifyTarget>[]) => {
+      api.getProject.and.returnValue(of({ ...project, targets }) as any);
+      fixture = TestBed.createComponent(ProjectConfigPanelComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+    };
+
+    const text = (): string =>
+      ((fixture.nativeElement as HTMLElement).textContent ?? '').replace(/\s+/g, ' ');
+
+    const pickers = (): number =>
+      (fixture.nativeElement as HTMLElement).querySelectorAll('app-repo-folder-picker').length;
+
+    const target = (id: string) => component.editableTargets().find(t => t.id === id)!;
+
+    const serverProfile = {
+      rootDirectory: 'backend/src/Api',
+      serviceDirectory: 'backend/src/Api',
+      framework: 'dotnet',
+      buildCommand: 'dotnet publish',
+      evidence: { framework: ['backend/src/Api/Api.csproj'] },
+      unitPath: 'backend/src/Api',
+      detection: { source: 'detection', unitPath: 'backend/src/Api', reason: null }
+    };
+
+    it('renders the folder picker for a Coolify website target', () => {
+      load([coolifyTarget('website-id', { role: 'website', rootDirectory: 'web' })]);
+
+      expect(pickers()).toBe(1);
+    });
+
+    it('keeps a read-only note instead of a picker for a compose target', () => {
+      load([
+        coolifyTarget('compose-id', { role: 'website', composeFileLocation: '/docker-compose.yml' }),
+        coolifyTarget('pack-id', { role: 'website', coolifyBuildPack: 'dockercompose' })
+      ]);
+
+      expect(pickers()).toBe(0);
+      expect(text()).toContain('This app deploys from a compose file; its folders are set in the compose file.');
+    });
+
+    it('re-detects a Coolify server through the server endpoint, chosen by role', () => {
+      load([coolifyTarget('server-id', { role: 'server', rootDirectory: 'backend', serviceDirectory: 'backend' })]);
+      api.detectServerBuildProfile.and.returnValue(of(serverProfile) as any);
+
+      component.redetectBuildSettings(target('server-id'));
+
+      expect(api.detectServerBuildProfile).toHaveBeenCalledWith('acme', 'demo', 'backend', 'main');
+      expect(api.detectBuildProfile).not.toHaveBeenCalled();
+      expect(target('server-id').serviceDirectory).toBe('backend/src/Api');
+    });
+
+    it('re-detects a Coolify website through the website endpoint, chosen by role', () => {
+      load([coolifyTarget('website-id', { role: 'website', rootDirectory: 'web' })]);
+
+      component.redetectBuildSettings(target('website-id'));
+
+      expect(api.detectBuildProfile).toHaveBeenCalledWith('acme', 'demo', 'web', 'main');
+      expect(api.detectServerBuildProfile).not.toHaveBeenCalled();
+    });
+
+    it('a folder pick on one of two Coolify targets changes only that target', () => {
+      load([
+        coolifyTarget('website-id', { role: 'website', rootDirectory: 'client', framework: 'angular' }),
+        coolifyTarget('server-id', { role: 'server', rootDirectory: 'server', serviceDirectory: 'server' })
+      ]);
+      api.detectServerBuildProfile.and.returnValue(of(serverProfile) as any);
+
+      component.onFolderSelected(target('server-id'), 'backend');
+
+      expect(api.detectServerBuildProfile).toHaveBeenCalledWith('acme', 'demo', 'backend', 'main');
+      expect(target('server-id').serviceDirectory).toBe('backend/src/Api');
+      expect(target('website-id').rootDirectory).toBe('client');
+      expect(target('website-id').framework).toBe('angular');
+      expect(target('website-id').detectionUnitPath).toBeUndefined();
+    });
+
+    it('saves the unit detection bound, so the next deploy builds that unit instead of clearing it', () => {
+      load([coolifyTarget('server-id', { role: 'server', rootDirectory: 'server', detectionUnitPath: 'server' })]);
+      api.detectServerBuildProfile.and.returnValue(of(serverProfile) as any);
+      api.updateProject.and.returnValue(of({ ...project }) as any);
+
+      component.onFolderSelected(target('server-id'), 'backend');
+      component.save();
+
+      const sent = JSON.parse(api.updateProject.calls.mostRecent().args[1].targets![0].config!);
+      expect(sent.detectionUnitPath).toBe('backend/src/Api');
+    });
+
+    it('says why, with the file each value was read from', () => {
+      load([coolifyTarget('server-id', { role: 'server', rootDirectory: 'backend' })]);
+      api.detectServerBuildProfile.and.returnValue(of(serverProfile) as any);
+
+      component.redetectBuildSettings(target('server-id'));
+      fixture.detectChanges();
+
+      expect(text()).toContain('.NET');
+      expect(text()).toContain('because backend/src/Api/Api.csproj');
+    });
+
+    it('shows why detection could not answer when the response came from the older reader', () => {
+      load([coolifyTarget('website-id', { role: 'website', rootDirectory: 'web', detectionUnitPath: 'web' })]);
+      api.detectBuildProfile.and.returnValue(of({
+        rootDirectory: 'web',
+        buildCommand: 'npm run build',
+        installCommand: 'npm ci',
+        outputDirectory: 'dist',
+        evidence: null,
+        unitPath: null,
+        detection: { source: 'legacy', unitPath: null, reason: 'more than one app at web' }
+      }) as any);
+
+      component.redetectBuildSettings(target('website-id'));
+      fixture.detectChanges();
+
+      expect(text()).toContain('DeployAt could not detect this folder: more than one app at web');
+      expect(target('website-id').detectionUnitPath).toBe('web');
     });
   });
 });

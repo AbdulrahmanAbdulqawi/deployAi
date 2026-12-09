@@ -95,6 +95,12 @@
               @if (coolifyBranchMismatch(target); as branchWarning) {
                 <p class="edit__warning">{{ branchWarning }}</p>
               }
+            }
+
+            @if (isComposeTarget(target)) {
+              <p class="edit__readonly-note">
+                This app deploys from a compose file; its folders are set in the compose file.
+              </p>
             } @else if (repoOwner() && repoName()) {
               <label class="edit__field">
                 <span class="u-label-caps">Folder path</span>
@@ -111,7 +117,7 @@
                     <app-ui-button
                       variant="primary"
                       icon="refresh"
-                      [disabled]="autoDetectingServer() || detectingProvider() === target.providerName"
+                      [disabled]="autoDetectingServer() || isDetecting(target)"
                       [loading]="autoDetectingServer()"
                       (click)="autoDetectServerFolder()">
                       Auto-detect
@@ -120,14 +126,24 @@
                     <app-ui-button
                       variant="secondary"
                       icon="refresh"
-                      [disabled]="detectingProvider() === target.providerName || !hasTargetPath(target)"
-                      [loading]="detectingProvider() === target.providerName"
+                      [disabled]="isDetecting(target) || !hasTargetPath(target) || !canRedetect(target)"
+                      [loading]="isDetecting(target)"
                       (click)="redetectBuildSettings(target)">
                       Re-detect
                     </app-ui-button>
                   }
                 </div>
               </label>
+
+              @if (detectionNote(target); as note) {
+                @if (note.legacyReason) {
+                  <p class="edit__warning">DeployAt could not detect this folder: {{ note.legacyReason }}</p>
+                } @else if (note.subject) {
+                  <div class="edit__evidence">
+                    <app-detection-evidence [part]="note.subject" />
+                  </div>
+                }
+              }
             }
 
             @if (target.providerName === 'railway' && isMisconfiguredRailwayTarget(target)) {
@@ -139,8 +155,8 @@
                 <app-ui-button
                   variant="secondary"
                   icon="refresh"
-                  [disabled]="detectingProvider() === target.providerName"
-                  [loading]="detectingProvider() === target.providerName"
+                  [disabled]="isDetecting(target) || !canRedetect(target)"
+                  [loading]="isDetecting(target)"
                   (click)="redetectBuildSettings(target)">
                   Re-detect
                 </app-ui-button>

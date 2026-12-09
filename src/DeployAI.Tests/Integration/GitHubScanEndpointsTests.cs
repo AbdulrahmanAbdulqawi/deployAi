@@ -120,10 +120,11 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
         var detected = await GetAsync("/api/github/repos/acme/layered/server-build-profile?path=backend");
         var legacy = await GetAsync("/api/github/repos/acme/explodes/server-build-profile?path=backend");
 
-        string[] keys = ["rootDirectory", "buildCommand", "installCommand", "startCommand", "framework", "dockerfilePath", "serviceDirectory", "detection"];
+        string[] keys = ["rootDirectory", "buildCommand", "installCommand", "startCommand", "framework", "dockerfilePath", "serviceDirectory", "detection", "evidence", "unitPath"];
         Assert.Equal(keys.Order(), Keys(detected));
         Assert.Equal(keys.Order(), Keys(legacy));
         AssertDetection(legacy, "legacy", null);
+        AssertNoEvidence(legacy);
     }
 
     // ---- database-requirements ---------------------------------------------------------------
@@ -176,11 +177,12 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
         var detected = await GetAsync("/api/github/repos/acme/vite/build-profile?path=web");
         var legacy = await GetAsync("/api/github/repos/acme/explodes-vite/build-profile?path=web");
 
-        string[] keys = ["rootDirectory", "buildCommand", "installCommand", "outputDirectory", "framework", "detection"];
+        string[] keys = ["rootDirectory", "buildCommand", "installCommand", "outputDirectory", "framework", "detection", "evidence", "unitPath"];
         Assert.Equal(keys.Order(), Keys(detected));
         Assert.Equal(keys.Order(), Keys(legacy));
         Assert.Equal("web", legacy.GetProperty("rootDirectory").GetString());
         AssertDetection(legacy, "legacy", null);
+        AssertNoEvidence(legacy);
     }
 
     // ---- env-schema --------------------------------------------------------------------------
@@ -214,7 +216,41 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
         AssertDetection(legacy, "legacy", null);
     }
 
+    // ---- evidence (plan item 1.38) -----------------------------------------------------------
+
+    /// <summary>
+    /// The settings panel's re-detect answers from the detected unit and has to say why — the file
+    /// each value was read from — as the plan review does. Without it the panel could only state a
+    /// folder, and a wrong guess looked exactly as authoritative as a right one.
+    /// </summary>
+    [Fact]
+    public async Task ServerBuildProfile_ForADetectedUnit_SaysWhichFileEachValueWasReadFrom()
+    {
+        var root = await GetAsync("/api/github/repos/acme/layered/server-build-profile?path=backend");
+
+        Assert.Equal("backend/src/Api", root.GetProperty("unitPath").GetString());
+        var framework = root.GetProperty("evidence").GetProperty(PlanEvidenceFields.Framework);
+        Assert.Contains("backend/src/Api/Api.csproj", framework.EnumerateArray().Select(e => e.GetString()));
+    }
+
+    [Fact]
+    public async Task BuildProfile_ForADetectedUnit_SaysWhichFileEachValueWasReadFrom()
+    {
+        var root = await GetAsync("/api/github/repos/acme/vite/build-profile?path=web");
+
+        Assert.Equal("web", root.GetProperty("unitPath").GetString());
+        var framework = root.GetProperty("evidence").GetProperty(PlanEvidenceFields.Framework);
+        Assert.Contains("web/package.json", framework.EnumerateArray().Select(e => e.GetString()));
+    }
+
     // ---- plumbing ----------------------------------------------------------------------------
+
+    /// <summary>The legacy readers read no evidence; inventing some would be worse than none.</summary>
+    private static void AssertNoEvidence(JsonElement root)
+    {
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("evidence").ValueKind);
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("unitPath").ValueKind);
+    }
 
     private static void AssertDetection(JsonElement root, string source, string? unitPath)
     {

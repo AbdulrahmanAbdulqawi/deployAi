@@ -1,5 +1,16 @@
 import { Component, Input } from '@angular/core';
-import { DeploymentPlanPart } from '../../core/models/api.models';
+
+/**
+ * What the evidence list needs to know about a part. Structural, so both a plan part and the
+ * settings panel's re-detected build profile (plan item 1.38) satisfy it without being converted.
+ */
+export interface EvidenceSubject {
+  role?: string | null;
+  framework?: string | null;
+  rootDirectory?: string | null;
+  outputDirectory?: string | null;
+  evidence?: Record<string, string[]> | null;
+}
 
 /** One line of the evidence list: a field, what was chosen for it, and the files that said so. */
 export interface EvidenceRow {
@@ -26,7 +37,7 @@ export interface EvidenceRow {
   styleUrl: './detection-evidence.component.scss'
 })
 export class DetectionEvidenceComponent {
-  @Input({ required: true }) part!: DeploymentPlanPart;
+  @Input({ required: true }) part!: EvidenceSubject;
 
   rows(): EvidenceRow[] {
     const evidence = this.part?.evidence;

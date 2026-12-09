@@ -15,6 +15,13 @@ export interface TargetConfig {
   railwayProjectId?: string;
   coolifyGitBranch?: string;
   coolifyBuildPack?: string;
+  /** Set only when the whole app is one Docker Compose resource; its folders live in that file. */
+  composeFileLocation?: string;
+  /**
+   * The detected unit (its app root) this target is bound to. Deploys read detection for this unit;
+   * the settings page sends it after a re-detect so the save binds the new unit instead of clearing it.
+   */
+  detectionUnitPath?: string;
   includePostgres?: boolean;
   includeRedis?: boolean;
 }

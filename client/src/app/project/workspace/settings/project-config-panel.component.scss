@@ -251,6 +251,11 @@
   gap: var(--space-3);
 }
 
+.edit__evidence {
+  margin-top: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
 .edit__warning {
   margin: 0;
   padding: var(--space-3) var(--space-4);

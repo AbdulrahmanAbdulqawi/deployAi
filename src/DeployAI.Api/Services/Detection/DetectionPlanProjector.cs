@@ -238,7 +238,7 @@ public static class DetectionPlanProjector
         DeploymentPlanPart ToPart(DeployableUnit unit, UnitRole role)
         {
             var part = role == UnitRole.Website ? WebsitePart(unit, preferCoolify) : ServerPart(result, unit, preferCoolify);
-            details[part] = new PlanPartDetection(unit.AppRoot, EvidenceOf(unit));
+            details[part] = new PlanPartDetection(unit.AppRoot, EvidenceFor(unit));
             return part;
         }
 
@@ -438,7 +438,12 @@ public static class DetectionPlanProjector
             yield return new DeploymentPlanPart(DeploymentPartRoles.Database, provider, DatabaseEngine: "redis");
     }
 
-    private static IReadOnlyDictionary<string, IReadOnlyList<string>> EvidenceOf(DeployableUnit unit)
+    /// <summary>
+    /// Per field (<see cref="PlanEvidenceFields"/>), the repository files the unit's value was read
+    /// from. Public so the scan endpoints answer with the same evidence the plan does: the settings
+    /// panel's re-detect could otherwise only state a folder, never why (plan item 1.38).
+    /// </summary>
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>> EvidenceFor(DeployableUnit unit)
     {
         var evidence = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
         void Add<T>(string field, DetectedValue<T> value)
