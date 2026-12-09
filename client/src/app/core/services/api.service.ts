@@ -3,6 +3,7 @@ import { HttpClient } from '@angular/common/http';
 import { timeout, Observable } from 'rxjs';
 import {
   AccountSecret,
+  CoolifyCreationDetection,
   CredentialSummary,
   DatabaseRequirementProfile,
   DeploymentDetail,
@@ -385,6 +386,11 @@ export class ApiService {
       /** Where the api's Docker build actually runs from, when that differs from its own source directory. */
       composeServerRootDirectory?: string | null;
       composeServerFramework?: string | null;
+      /**
+       * The detected unit this part was planned from; stored as the target's binding so the first
+       * deploy does not have to guess one. Omitted when the wizard knows none.
+       */
+      detectionUnitPath?: string | null;
     }[];
   }) {
     return this.http.post<ProjectDetail>('/api/projects/from-plan', payload);
@@ -839,7 +845,7 @@ export class ApiService {
       domainServiceName?: string;
     }
   ) {
-    return this.http.post<{ project: ProviderProject }>('/api/credentials/coolify/projects', {
+    return this.http.post<{ project: ProviderProject; detection?: CoolifyCreationDetection }>('/api/credentials/coolify/projects', {
       credentialId,
       name,
       githubRepoFullName,

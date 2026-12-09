@@ -1,5 +1,6 @@
 using DeployAI.Api.Services;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Data;
@@ -675,6 +676,9 @@ public sealed class ProjectsController : ControllerBase
             website.ComposeServerDirectory = part.ComposeServerDirectory;
             website.ComposeServerRootDirectory = part.ComposeServerRootDirectory;
             website.ComposeServerFramework = part.ComposeServerFramework;
+            // A compose server half is bound by BoundUnitLayoutSource.ServerBinding; the config does
+            // not model a second unit path, and this item adds no key for one.
+            website.DetectionUnitPath = NormalizeDetectionUnitPath(part.DetectionUnitPath);
             return website.ToJson();
         }
 
@@ -689,7 +693,30 @@ public sealed class ProjectsController : ControllerBase
                 part.ServiceDirectory ?? part.RootDirectory),
             "server");
         server.CustomDomain = part.CustomDomain;
+        server.DetectionUnitPath = NormalizeDetectionUnitPath(part.DetectionUnitPath);
         return server.ToJson();
+    }
+
+    /// <summary>
+    /// The unit the wizard planned a part from, in detection's path form, or <c>null</c> (unbound)
+    /// when none was sent or the value is not a path inside the repository.
+    /// </summary>
+    /// <remarks>
+    /// A wizard-created project used to be born unbound, so its first deploy guessed a binding from the
+    /// stored folders — and the guess's fallback rules could settle on a different unit from the one
+    /// the plan and the Coolify app's creation were built from, then outrank a later exact match (the
+    /// open 1.14 finding). Unbound is always safe — the first deploy binds as before — so a value that
+    /// is not usable is dropped rather than refused: the project is still created. <c>""</c> is the
+    /// repository root and is kept.
+    /// </remarks>
+    private static string? NormalizeDetectionUnitPath(string? unitPath)
+    {
+        if (unitPath is null || unitPath.Any(char.IsControl) || unitPath.Contains(':'))
+        {
+            return null;
+        }
+
+        return RepositoryPath.Normalize(unitPath);
     }
 
     private static string? NormalizeLogoKey(string? logoKey)
@@ -739,7 +766,10 @@ public sealed class ProjectsController : ControllerBase
         string? CustomDomain = null,
         string? ComposeServerDirectory = null,
         string? ComposeServerRootDirectory = null,
-        string? ComposeServerFramework = null);
+        string? ComposeServerFramework = null,
+        // The detected unit the wizard planned this part from (Detection.RepositoryPath form); stored
+        // as the target's binding. Omitted by older clients: the first deploy binds as before.
+        string? DetectionUnitPath = null);
 
     public sealed record UpdateProjectRequest(
         string? Name,

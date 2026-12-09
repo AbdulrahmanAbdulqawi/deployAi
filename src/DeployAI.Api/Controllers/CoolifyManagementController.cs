@@ -126,6 +126,16 @@ public sealed class CoolifyManagementController : ControllerBase
         var credential = await GetCoolifyCredentialAsync(request.CredentialId, cancellationToken);
         var token = _encryption.Decrypt(credential.TokenEncrypted);
 
+        if (string.IsNullOrWhiteSpace(request.Role))
+        {
+            // Inferred, a server with no service folder of its own was once bound to the repository's
+            // only website (1.27). The current wizard always names the role; this says how often an
+            // older client still does not, before the inference can be retired.
+            _logger.LogInformation(
+                "Coolify app for {Repository} was requested with no role (an older client); inferring {Role}.",
+                request.GitHubRepoFullName, InferRole(request));
+        }
+
         var build = new CreationBuild(
             request.RootDirectory,
             request.DockerfilePath,

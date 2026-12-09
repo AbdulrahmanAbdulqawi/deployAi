@@ -20,7 +20,8 @@ import {
   ProviderName,
   CoolifyInfrastructure,
   CoolifyInfrastructureResource,
-  CoolifyBuildPack
+  CoolifyBuildPack,
+  CoolifyCreationDetection
 } from '../core/models/api.models';
 import { RepoFolderPickerComponent } from '../shared/repo-folder-picker/repo-folder-picker.component';
 import { DeployPlanComponent } from '../shared/deploy-plan/deploy-plan.component';
@@ -94,6 +95,23 @@ export class ProjectWizardComponent implements OnInit {
   readonly loadingDeploymentPlan = signal(false);
   readonly showManualOverride = signal(false);
   readonly activePlanParts = signal<DeploymentPlanPart[]>([]);
+  /** The unit Coolify app creation built from, per role; set only when creation detected one. */
+  private readonly coolifyDetectedUnitPaths = signal<Partial<Record<'website' | 'server', string>>>({});
+  /**
+   * The detected unit each part is bound to when the project is created: what Coolify creation built
+   * from, else the unit the plan part was planned from, else null (unbound, bound on first deploy).
+   * Sent on from-plan so a project is born bound — left unbound, its first deploy guessed from the
+   * stored folders, and the guess could pick a different unit from the one the app was created from.
+   */
+  readonly detectedUnitPaths = computed<Record<'website' | 'server', string | null>>(() => {
+    const detected = this.coolifyDetectedUnitPaths();
+    const planned = (role: 'website' | 'server') =>
+      this.activePlanParts().find(part => part.role === role)?.unitPath ?? null;
+    return {
+      website: detected.website ?? planned('website'),
+      server: detected.server ?? planned('server')
+    };
+  });
 
   readonly stepTotal = computed(() => {
     if (this.showManualOverride() || this.step() > 3) {
@@ -670,6 +688,9 @@ export class ProjectWizardComponent implements OnInit {
         if (!credentialId || !providerProjectId) {
           return null;
         }
+        const unitPath = part.role === 'website' || part.role === 'server'
+          ? this.detectedUnitPaths()[part.role]
+          : null;
 
         return {
           role: part.role,
@@ -684,6 +705,7 @@ export class ProjectWizardComponent implements OnInit {
           outputDirectory: part.outputDirectory,
           framework: part.framework,
           dockerfilePath: part.dockerfilePath,
+          ...(unitPath !== null ? { detectionUnitPath: unitPath } : {}),
           ...(isWebsite && composePart
             ? {
                 composeFileLocation: this.composeFileLocation,
@@ -861,6 +883,7 @@ export class ProjectWizardComponent implements OnInit {
       this.buildCoolifyCreateOptions(repo.private, role)
     ).pipe(
       map(response => {
+        this.recordCoolifyDetection(role, response.detection);
         if (role === 'website') {
           this.selectedCoolifyWebsiteProjectId.set(response.project.id);
         } else if (this.isCoolifyFullStack()) {
@@ -871,6 +894,23 @@ export class ProjectWizardComponent implements OnInit {
         return response;
       })
     );
+  }
+
+  /**
+   * Keeps the unit creation built a role's app from. A creation that could not detect one clears any
+   * earlier answer for the role, so the binding falls back to the plan rather than a stale app's unit.
+   */
+  private recordCoolifyDetection(role: 'website' | 'server', detection: CoolifyCreationDetection | undefined): void {
+    const unitPath = detection?.unitPath;
+    this.coolifyDetectedUnitPaths.update(current => {
+      const next = { ...current };
+      if (unitPath === null || unitPath === undefined) {
+        delete next[role];
+      } else {
+        next[role] = unitPath;
+      }
+      return next;
+    });
   }
 
   private applyPlanParts(parts: DeploymentPlanPart[]): void {
@@ -1302,6 +1342,7 @@ export class ProjectWizardComponent implements OnInit {
       this.buildCoolifyCreateOptions(repo.private, role)
     ).subscribe({
       next: (response) => {
+        this.recordCoolifyDetection(role, response.detection);
         selectProject(response.project.id);
         this.coolifyProjects.update(projects => [...projects, response.project]);
         if (role === 'website') {

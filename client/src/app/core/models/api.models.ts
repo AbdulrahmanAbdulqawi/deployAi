@@ -114,6 +114,17 @@ export interface DeploymentPlanDetection {
   fallbackReason?: string | null;
 }
 
+/**
+ * What Coolify app creation decided from detection (`CoolifyManagementController.CreationDetection`).
+ * `unitPath` is null with a `reason` when creation fell back to the wizard's request.
+ */
+export interface CoolifyCreationDetection {
+  unitPath?: string | null;
+  /** The detected builder (a `Builder` enum name, serialised as a string). */
+  builder?: string | null;
+  reason?: string | null;
+}
+
 export interface ClarifyingQuestionOption {
   id: string;
   label: string;
