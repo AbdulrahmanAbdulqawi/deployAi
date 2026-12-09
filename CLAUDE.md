@@ -18,7 +18,7 @@ before proposing one.
 | `src/DeployAI.Providers` | Provider implementations: Coolify, Railway, Vercel, and Hetzner object storage |
 | `src/DeployAI.Providers.Railway.GraphQL` | Strawberry Shake typed Railway client, generated at build time from committed `Operations/**/*.graphql` + `schema.graphql` |
 | `src/DeployAI.Data` | EF Core entities, `DeployAIDbContext`, migrations |
-| `src/DeployAI.Tests` | xUnit — about 190 test files, 3057 executed tests (2026-12-09) |
+| `src/DeployAI.Tests` | xUnit — about 200 test files, 3232 executed tests (2026-12-09) |
 | `client/` | Angular 18 SPA |
 | `docs/` | Planning docs (`00-README.md` is the index), `gaps/` narratives, the Coolify smoke test, the split-origin playbook |
 | `.claude/skills/` | `diagnose-coolify-deploy`, `verify-deploy`, `curate-project-knowledge` — invoke these rather than re-deriving what they encode |
@@ -418,8 +418,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - Outside .NET, migrations run automatically only where release command detection settled — Prisma,
   Django, Alembic, Laravel's artisan, Rails — and only on a Coolify Nixpacks app (plans 2.4, 2.5, 2.8,
   2.11) or a Railway server, where it goes out as the service's `preDeployCommand` every deploy (2.12);
-  neither is verified live. Compose apps and Dockerfile-built non-.NET apps on Coolify still meet an
-  empty database.
+  neither is verified live. On Coolify the release reaches 2.5's wrapper only once the builder is settled,
+  and every detector defaults it (found in 2.11), so in practice none runs there yet. Compose apps and
+  Dockerfile-built non-.NET apps on Coolify still meet an empty database.
 - A provisioned Coolify database is reachable from outside only after a human turns on Coolify's public access; `data-info` now answers for it (`6a67d38`), but DeployAI never turns that on.
 
 ### Object storage — [docs/gaps/object-storage.md](docs/gaps/object-storage.md)
@@ -505,6 +506,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   Docker's — and the deploy log says which of declared, `HEALTHCHECK NONE`, none, or unreadable it
   found (plan 2.17, unverified against a live Coolify). Still off — and the deploy log says why — for
   compose, Coolify's static build pack, and any other app with no declared or user-set path.
+- A generated Dockerfile left behind when its build context moves is now deleted in the commit that
+  moves it (plan 2.15), but only where the old place was recorded; a move made before 2.15 left an
+  orphan nothing will find. Unverified against real GitHub.
 - Coolify creates a preview twin of every env var. Reads now return production rows only and the
   duplicate repair groups by key and `is_preview`, so twins are no longer deleted (the old repair
   could delete the production row); confirming twins are the whole duplicate cause needs a live app.

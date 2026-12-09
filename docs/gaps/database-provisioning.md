@@ -45,6 +45,15 @@ update, so a trigger that fails in between leaves a record a later clear could a
 Coolify path there is no check that the start command already runs the migration, so such an app
 runs it twice.
 
+**Found blocked in plan 2.11 (2026-12-09).** The Coolify half above does not run in practice yet.
+`CoolifyUnitBuild.From` acts only on a builder that is Detected or user-set, and every detector (Node
+server, Python, Go, Rust, PHP, Ruby, Java) reports Nixpacks as Defaulted, with no override field that
+could settle it. So no detected release command — Prisma, Django, Alembic, Laravel, Rails — reaches
+2.5's wrapper on Coolify; the boundary tests settle the builder by hand. Closing it means either
+treating a Defaulted Nixpacks builder as settled (detection saw no Dockerfile at the commit) or having
+detectors mark Nixpacks Detected; both change the Coolify sync for every Nixpacks app, so it needs a
+decision and its own plan item with orchestrator integration tests.
+
 ## A provisioned Coolify database is reachable from outside only if a human makes it public
 
 **Narrowed in `6a67d38`, ten minutes after the gap was first recorded in `957669c`** — and the
