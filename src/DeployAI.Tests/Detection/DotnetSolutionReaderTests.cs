@@ -6,7 +6,7 @@ namespace DeployAI.Tests.Detection;
 /// The Heroku-style solution reader (doc 14 §2.3): a <c>.sln</c> or <c>.slnx</c> names the projects
 /// that belong together, as repository paths.
 ///
-/// The <c>.slnx</c> half is the blind spot it closes: <c>DotnetProjectLocator</c> only ever matched
+/// The <c>.slnx</c> half is the blind spot it closes: the legacy .NET project locator only ever matched
 /// <c>.sln</c>, so a repository that had moved to the XML solution format read as having no solution
 /// at all (D14 in <c>docs/research/deployat-current-detection.md</c>, "with <c>.slnx</c> instead of
 /// <c>.sln</c> the same refusal happens").

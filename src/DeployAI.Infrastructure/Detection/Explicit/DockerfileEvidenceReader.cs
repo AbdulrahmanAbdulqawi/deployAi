@@ -12,7 +12,7 @@ namespace DeployAI.Infrastructure.Detection.Explicit;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <b>Context, D12.</b> <c>DockerfileBuildAnalyzer</c> decided the context by comparing the first
+/// <b>Context, D12.</b> The legacy Dockerfile analyser decided the context by comparing the first
 /// segment of each COPY source with the Dockerfile's directory, so <c>apps/api/Dockerfile</c> with
 /// <c>COPY apps/api/package.json ./</c> saw <c>apps</c>, not <c>apps/api</c>, chose <c>apps/api</c>, and
 /// the build failed on a path that is not there. A segment comparison is a guess about what the
@@ -26,11 +26,11 @@ namespace DeployAI.Infrastructure.Detection.Explicit;
 /// the project is resolved against the chosen context before anything is returned.
 /// </para>
 /// <para>
-/// <c>DockerfileBuildAnalyzer</c> is left as it is until its consumers move to this reader. Its
-/// <c>ExtractEntryAssemblyName</c> is reused; its <c>ExtractCopySourcePaths</c> is not, because it
-/// takes the token after <c>COPY</c> as the source — so <c>COPY --from=build /app .</c> yields
-/// <c>--from=build</c>, <c>COPY --chown=node:node web/package.json ./</c> loses the real source, and a
-/// COPY of several sources yields only its first. Judging a context by sources that existence is
+/// The legacy analyser was deleted once its consumers had moved here (plan item 1.45), and
+/// <see cref="ExtractEntryAssemblyName"/> moved with it. Its COPY-source reader did not, because it
+/// took the token after <c>COPY</c> as the source — so <c>COPY --from=build /app .</c> yielded
+/// <c>--from=build</c>, <c>COPY --chown=node:node web/package.json ./</c> lost the real source, and a
+/// COPY of several sources yielded only its first. Judging a context by sources that existence is
 /// checked against cannot afford any of the three.
 /// </para>
 /// </remarks>
@@ -175,7 +175,7 @@ public static partial class DockerfileEvidenceReader
         }
 
         // .NET: the assembly ENTRYPOINT/CMD runs names the project — by identity, not by position.
-        if (DockerfileBuildAnalyzer.ExtractEntryAssemblyName(text) is { } assembly)
+        if (ExtractEntryAssemblyName(text) is { } assembly)
         {
             var projectFile = assembly + ".csproj";
             foreach (var source in copies.Sources.Where(s => !s.Split('/').Any(IsGlob)))
@@ -359,4 +359,26 @@ public static partial class DockerfileEvidenceReader
 
     [GeneratedRegex(@"^(?<op>COPY|ADD)\s+(?<rest>.*)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CopyInstruction();
+
+    /// <summary>
+    /// The assembly <c>ENTRYPOINT</c>/<c>CMD</c> runs, read from <c>dotnet X.dll</c> — the name a
+    /// published .NET image always runs by, and so the name of the project it was published from.
+    /// </summary>
+    /// <remarks>
+    /// Resolved by identity, not by position: a root-context Dockerfile that COPYs several sibling
+    /// <c>.csproj</c> files for restore caching publishes one, and "the last COPY" or "the deepest path"
+    /// would guess which. Mirqab's API builds that way, and the guess sent every config lookup to the
+    /// repository root, where no <c>appsettings.json</c> is.
+    /// </remarks>
+    internal static string? ExtractEntryAssemblyName(string dockerfileContent)
+    {
+        var match = EntrypointDll().Match(dockerfileContent);
+        return match.Success ? match.Groups["assembly"].Value : null;
+    }
+
+    // Matches both exec-form ENTRYPOINT/CMD (["dotnet", "X.dll"]) and the shell form (dotnet X.dll).
+    [GeneratedRegex(
+        """^\s*(?:ENTRYPOINT|CMD)\s+\[?\s*["']?dotnet["']?[\s,]+["']?(?<assembly>[\w.-]+)\.dll""",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Multiline)]
+    private static partial Regex EntrypointDll();
 }

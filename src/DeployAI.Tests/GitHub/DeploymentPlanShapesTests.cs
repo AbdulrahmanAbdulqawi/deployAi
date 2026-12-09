@@ -6,7 +6,7 @@ namespace DeployAI.Tests.GitHub;
 
 /// <summary>
 /// The plan's shapes and wording, now that they live in <see cref="DeploymentPlanShapes"/> rather than on
-/// the classifier. Deleting <c>RepositoryClassifierTests</c> (plan item 1.43) took the only direct test of
+/// the classifier. Deleting the classifier's tests (plan item 1.43) took the only direct test of
 /// <c>BuildPlainSummary</c> with it, while production still writes every detected plan's summary through
 /// it — and the same change taught it to call a Django, FastAPI or Flask server "a Python server".
 /// </summary>

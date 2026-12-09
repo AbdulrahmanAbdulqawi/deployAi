@@ -45,27 +45,14 @@ public static class DependencyInjection
         services.AddSingleton<IDetectionPipeline, DetectionPipeline>();
         services.AddHttpClient<IVercelOAuthService, VercelOAuthService>();
         services.AddHttpClient<IRailwayOAuthService, RailwayOAuthService>();
-        services.AddSingleton<IFrontendBuildDetector, FrontendBuildDetector>();
-        services.AddSingleton<IServerBuildDetector, ServerBuildDetector>();
         services.AddSingleton<IDatabaseRequirementDetector, DatabaseRequirementDetector>();
         services.AddSingleton<IEnvVarDetector, EnvVarDetector>();
-        // One instance serves both interfaces: resolving a layout and reading through it are the same
-        // component, and splitting them would let a caller read against a layout from a different
-        // resolver. Registered here rather than in the API so the scanners that live in this
-        // assembly can take it — the whole point is that nobody derives the layout independently.
-        services.AddScoped<RepositoryLayoutResolver>();
-        services.AddScoped<IRepositoryLayoutResolver>(sp => sp.GetRequiredService<RepositoryLayoutResolver>());
-        services.AddScoped<IRepositoryReader>(sp => sp.GetRequiredService<RepositoryLayoutResolver>());
-        // One answer to "which project is the app in this directory", shared by the signals reader
-        // and by config-file lookups. Two copies would drift, and the drift would show up as a
-        // deployment missing one file rather than as a disagreement anyone could see.
-        services.AddScoped<DotnetProjectLocator>();
-        services.AddScoped<IDotnetProjectLocator>(sp => sp.GetRequiredService<DotnetProjectLocator>());
+        // Reads named files along a layout detection decided. Where the app lives is answered only by
+        // the detection pipeline: the classifier, the two build-profile discoveries, the layout
+        // resolver and the project locator that each answered it on their own are gone (plan item
+        // 1.45), and LayoutAnswerArchitectureTests fails if one comes back.
+        services.AddScoped<IRepositoryReader, RepositoryFileReader>();
         services.AddScoped<IRepositoryGraphScanner, RepositoryGraphScanner>();
-
-        services.AddScoped<IServerBuildProfileDiscovery, ServerBuildProfileDiscovery>();
-        services.AddScoped<IWebsiteBuildProfileDiscovery, WebsiteBuildProfileDiscovery>();
-        services.AddScoped<IRepositoryClassifier, RepositoryClassifier>();
 
         // The two probes a domain is proved with: where the name points, and what certificate the
         // name is served. Both report an invalid or absent answer rather than throwing, so a

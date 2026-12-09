@@ -6,7 +6,7 @@ namespace DeployAI.Tests.Detection;
 /// <summary>
 /// Go and Rust detection (plan item 1.40; research §4 and §6.4 fixtures 13, 18 and 19). Until this item
 /// the workspace map found Go and Rust units and the pipeline put every one in <c>Undetectable</c>, so a
-/// Go API was "DeployAt cannot detect Go yet" while the legacy <c>ServerBuildDetector</c> answered it with
+/// Go API was "DeployAt cannot detect Go yet" while the legacy server detector answered it with
 /// <c>go build</c>; and a root <c>Cargo.toml</c> for a helper CLI beside a Next app was a question rather
 /// than tooling.
 ///

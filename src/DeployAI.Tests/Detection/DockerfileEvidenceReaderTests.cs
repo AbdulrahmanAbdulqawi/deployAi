@@ -312,6 +312,47 @@ public class DockerfileEvidenceReaderTests
         Assert.Contains(result.InconclusiveReasons, r => r.Contains("api/Dockerfile", StringComparison.Ordinal));
     }
 
+    // ---- The entry assembly (moved here from the deleted Dockerfile analyser, plan item 1.45) ----
+
+    [Theory]
+    [InlineData("ENTRYPOINT [\"dotnet\", \"Mirqab.Api.dll\"]", "Mirqab.Api")]
+    [InlineData("ENTRYPOINT dotnet Mirqab.Api.dll", "Mirqab.Api")]
+    [InlineData("CMD [\"dotnet\", \"Shop.Web.dll\"]", "Shop.Web")]
+    public void TheEntryAssembly_IsReadFromBothEntrypointForms(string line, string expected)
+    {
+        Assert.Equal(expected, DockerfileEvidenceReader.ExtractEntryAssemblyName($"FROM base\nCOPY . .\n{line}\n"));
+    }
+
+    /// <summary>
+    /// No <c>dotnet X.dll</c> means no anchor: "unknown", never "probably the last project copied" — a
+    /// wrong guess here sends every later config lookup to the wrong directory with no sign anything is off.
+    /// </summary>
+    [Theory]
+    [InlineData("COPY src/Mirqab.Api/Mirqab.Api.csproj src/Mirqab.Api/")]
+    [InlineData("CMD [\"node\", \"server.js\"]")]
+    public void NoDotnetEntrypoint_IsNoEntryAssembly(string dockerfile)
+    {
+        Assert.Null(DockerfileEvidenceReader.ExtractEntryAssemblyName(dockerfile));
+    }
+
+    /// <summary>
+    /// An entry point naming an assembly that no COPY'd project matches places no project: the image's
+    /// own declaration is the evidence, and it points at nothing in the context.
+    /// </summary>
+    [Fact]
+    public void AnEntrypointNoCopiedProjectMatches_PlacesNoProjectByThatName()
+    {
+        var snapshot = SnapshotFixture.Repo("o/other")
+            .File("Dockerfile", "FROM mcr.microsoft.com/dotnet/sdk:8.0\nWORKDIR /src\nCOPY src/Other.Api/Other.Api.csproj src/Other.Api/\nENTRYPOINT [\"dotnet\", \"Mirqab.Api.dll\"]\n")
+            .File("src/Other.Api/Other.Api.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web" />""")
+            .Build();
+
+        var dockerfile = DockerfileEvidenceReader.Read(snapshot, "Dockerfile");
+
+        Assert.NotEqual("src/Mirqab.Api/Mirqab.Api.csproj", dockerfile.EntryManifest.Value);
+        Assert.NotEqual("src/Mirqab.Api", dockerfile.AppRoot.Value);
+    }
+
     internal static RepositorySnapshot Fixture21() => SnapshotFixture.Repo("o/next-docker")
         .File("Dockerfile", NextDockerfile)
         .File("package.json", """{ "name": "site", "dependencies": { "next": "14.2.0", "react": "18.3.0" } }""")

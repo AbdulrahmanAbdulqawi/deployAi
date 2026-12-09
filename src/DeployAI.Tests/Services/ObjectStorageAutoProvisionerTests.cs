@@ -265,8 +265,8 @@ public class ObjectStorageAutoProvisionerTests
             });
         }
 
-        var resolver = new RepositoryLayoutResolver(github.Object);
-        var source = BoundSource(resolver, target, bound);
+        var reader = new RepositoryFileReader(github.Object);
+        var source = BoundSource(target, bound);
 
         var encryption = new Mock<IEncryptionService>();
         encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("gh-token");
@@ -278,10 +278,10 @@ public class ObjectStorageAutoProvisionerTests
         return (
             new ObjectStorageAutoProvisioner(
                 db,
-                // The real resolver over the mocked GitHub service behind the source: these tests exist
-                // to prove the reads find the app, so stubbing the layout away would remove what they check.
+                // The real reader over the mocked GitHub service: these tests exist to prove the reads
+                // find the app, so stubbing the reads away would remove what they check.
                 source,
-                resolver,
+                reader,
                 encryption.Object,
                 new ObjectStorageNeedDetector(),
                 provisioning.Object,
@@ -292,24 +292,27 @@ public class ObjectStorageAutoProvisionerTests
     }
 
     /// <summary>
-    /// The source as the deploy sees it: by default the resolver fallback over the configured service
-    /// directory, the layout these tests' resolver mocks always produced; <paramref name="bound"/> is a
-    /// detected unit's layout handed back as-is.
+    /// The source as the deploy sees it: by default <see cref="YemenHubLayout"/>, the API one level
+    /// below the configured <c>backend/src</c>; <paramref name="bound"/> is a detected unit's layout
+    /// handed back as-is.
     /// </summary>
-    private static IBoundUnitLayoutSource BoundSource(
-        RepositoryLayoutResolver resolver, DeployTarget target, BoundUnitLayout? bound)
+    private static IBoundUnitLayoutSource BoundSource(DeployTarget target, BoundUnitLayout? bound)
     {
         var source = new Mock<IBoundUnitLayoutSource>();
         source.Setup(s => s.ResolveAsync(It.IsAny<Project>(), target, "main", It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .Returns(async (Project _, DeployTarget _, string gitRef, string token, CancellationToken ct) =>
-            {
-                if (bound is not null)
-                    return bound;
-                var layout = await resolver.ResolveAsync(token, "tester", "yemenConnect", gitRef, "backend/src", ct);
-                return new BoundUnitLayout(layout, BoundLayoutSource.Detection, null, "no unit in this test");
-            });
+            .ReturnsAsync(bound ?? new BoundUnitLayout(YemenHubLayout, BoundLayoutSource.Detection, null, "no unit in this test"));
         return source.Object;
     }
+
+    /// <summary>
+    /// The layout these tests read through unless one binds a unit: the API's own folder, then
+    /// <c>backend/src</c>, then the root, with no entry project named -- so the manifests are found by
+    /// listing, as they were when the deleted layout resolver produced this layout from the mocked
+    /// listings (the API's csproj declares no web SDK, so it named none).
+    /// </summary>
+    private static readonly RepositoryLayout YemenHubLayout = new(
+        "backend/src", "backend/src/YemenHub.Api", null,
+        ["backend/src/YemenHub.Api", "backend/src", ""], ["backend/src", "backend/src/YemenHub.Api"]);
 
     private static GitHubContentItem Dir(string path) => new(Path.GetFileName(path), path, "dir");
 

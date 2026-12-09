@@ -10,15 +10,15 @@ namespace DeployAI.Tests.Services;
 
 /// <summary>
 /// The layout deploy-time file readers read through, taken from the detected unit at the pinned ref
-/// (plan item 1.19) rather than from <see cref="RepositoryLayoutResolver"/>'s one-level descent.
+/// (plan item 1.19) rather than from the layout resolver's one-level descent (deleted in plan item 1.45).
 /// </summary>
 /// <remarks>
-/// The resolver looks in the configured directory and one level below it. An API at
+/// The resolver looked in the configured directory and one level below it. An API at
 /// <c>backend/src/Api</c> configured as <c>backend</c> is two levels down, so the required-config
 /// check, storage auto-provisioning and the Railway database scan all read nothing and reported
 /// "no requirement" for an app that needed one (DD-2). Detection already knows where the unit is and
-/// what its build context is; this source hands that to the readers without changing their code, and
-/// falls back to the resolver only when detection has no unit to give.
+/// what its build context is; this source hands that to the readers without changing their code. When
+/// detection has no unit to give, it says so with an unread layout (plan item 1.41) rather than guess.
 /// </remarks>
 public class BoundUnitLayoutSourceTests
 {

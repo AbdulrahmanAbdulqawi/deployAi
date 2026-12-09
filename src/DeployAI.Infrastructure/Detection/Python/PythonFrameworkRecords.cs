@@ -44,7 +44,7 @@ internal sealed record PythonFrameworkRecord(
 
 /// <summary>
 /// The Python framework table (plan item 1.37), as data like <c>NodeFrameworkRecords</c>: what the
-/// legacy <c>ServerBuildDetector</c> and <c>RepositoryClassifier</c> knew about Python, plus the two
+/// legacy server detector and scan-time classifier knew about Python, plus the two
 /// shapes they got wrong. Order is the tie-break: a web framework beats a task queue (a Django app that
 /// also runs Celery is a server), and both beat documentation tooling.
 /// </summary>

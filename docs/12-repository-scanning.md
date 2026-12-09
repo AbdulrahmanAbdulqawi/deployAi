@@ -1,11 +1,17 @@
 # Repository scanning — one way to find an app inside a repo
 
-**Status:** done, with one deliberate exception. Written 2026-07-29 after the fourth instance in
-one day; the resolver landed the same day and the last caller moved onto it on 2026-07-30.
+**Status:** superseded, and closed. Written 2026-07-29 after the fourth instance in one day; the
+resolver landed the same day and the last caller moved onto it on 2026-07-30. The detection pipeline
+(`docs/14-hosting-platform-design.md`, Phase 1) then replaced the resolver as the answer to "where is
+the app": every caller moved onto `IDetectionService` (plan items 1.39, 1.41, 1.43), and plan item
+1.45 (2026-12-09) deleted the resolver's resolving half, together with the classifier, both
+build-profile discoveries and every other legacy layout answerer.
 
-Every scanner in the table below now reads through `RepositoryLayoutResolver`. The exception is
-`ServerBuildProfileDiscovery`'s whole-repository case, which asks a different question and is
-explained under [What did not move](#what-did-not-move).
+What remains of this document's design is the reading half: `IRepositoryReader`, now implemented by
+`RepositoryFileReader`, reads named files along a layout — and the layout comes from the unit
+detection bound (`BoundUnitLayoutSource`), or is explicitly unread when detection bound none. The
+exception this document used to carry is gone too; see [What did not move](#what-did-not-move).
+The sections below are the history of how the single answer came to exist.
 
 ## The problem, stated once
 
@@ -135,26 +141,39 @@ nested repos — that is the point — so it wants a deliberate look at what the
 
 ## What did not move
 
-`ServerBuildProfileDiscovery` has two callers asking two different questions, and only one of them
-is layout resolution.
+Nothing, as of plan item 1.45 (2026-12-09).
 
-- **"Where inside `backend/src` is the app?"** — the wizard's folder picker, where the user has
-  already named a directory. This is the resolver's question and now uses it.
-- **"Which of `client/`, `server/`, `docs/` is the server?"** — whole-repository classification.
-  This is *not* the resolver's question. The resolver takes the first directory holding any
-  application manifest, so at a repository root it nominates `client/package.json` and would
-  classify an Angular app as the backend. `ServerProjectDiscoverer` answers it by scoring directory
-  names and excluding known frontend directories.
+The one deliberate exception this section used to record was the server build-profile discovery's
+whole-repository case: asked "which of `client/`, `server/`, `docs/` is the server?", the resolver
+took the first directory holding any application manifest and would have nominated the Angular
+client, so the discovery kept a folder-name ranking of its own. That was a second answer to the same
+question by construction, and it is gone. The detection pipeline answers both roles from the whole
+snapshot — every unit, its ecosystem and its kind — without ranking folder names, and the shape that
+justified the exception is pinned against it in
+`RealAppShapeTests.ClientBeforeServer_TheServerIsTheDotnetFolder_AndTheClientIsTheWebsite`.
 
-The ranking cannot move into the resolver: the object-storage and required-configuration scans must
-read the frontend, and a resolver that skipped `client/` would be the same failure pointed the other
-way. `DiscoverAsync_AtTheRepositoryRoot_PicksTheBackendAndNotTheFrontend` asserts both answers side
-by side, so the divergence is a recorded decision rather than something to rediscover.
+Deleted in 1.45, with their DI registrations: the scan-time classifier, the website and server
+build-profile discoveries and their two folder-name rankers, the .NET project locator, the resolver's
+`ResolveAsync`, the compose signals reader, the Dockerfile and csproj analysers, and the legacy
+server build detector. The Dockerfile analyser's one rule still worth having — the entry assembly an
+image runs, read from `dotnet X.dll` — moved into `DockerfileEvidenceReader`. The front-end build
+detector stayed: `AngularAdapter` still builds the compose graph's web node from it, over files it is
+handed, and it lists nothing.
 
-**A descent needs evidence.** The website provisioner takes a package.json found outside the
-configured directory only when it declares the framework the target is configured for. Descending
-without that check would let a directory holding both halves build the API as the website — worse
-than the Nixpacks build it replaced, and the resolver alone cannot tell them apart.
+**What keeps it that way.** `LayoutAnswerArchitectureTests` fails CI if any type in the Api or
+Infrastructure assemblies is named after a deleted answerer or takes one as a constructor parameter
+(the allowlist is empty — a ratchet at zero); if any file outside a named allowlist calls
+`ListContentsAsync` or `ListAllContentsAsync` (the folder picker, Claude's own browsing, the GitHub
+service itself, and `RepositoryFileReader.FindAllBySuffixAsync`, each with its call count and its
+reason); and if a workspace mapper or a detector type lives outside `DeployAI.Infrastructure.Detection`
+(content readers such as the env-var and database-requirement detectors are named exceptions). Its
+failure message names the file and line, and says to put the layout question through
+`IDetectionService`.
+
+**A descent still needs evidence** — that lesson moved with the code. The website provisioner's old
+rule (take a `package.json` outside the configured directory only when it declares the configured
+framework) is now detection's: a unit is identified by its manifest and its framework records, never
+by being the nearest manifest found.
 
 ## What this unlocked
 

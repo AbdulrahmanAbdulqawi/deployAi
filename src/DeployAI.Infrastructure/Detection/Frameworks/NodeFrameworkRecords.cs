@@ -4,7 +4,7 @@ namespace DeployAI.Infrastructure.Detection.Frameworks;
 
 /// <summary>
 /// The JavaScript framework table: everything <c>FrontendBuildDetector</c>, <c>ViteAdapter</c>,
-/// <c>AngularAdapter</c>, <c>NodeExpressAdapter</c> and <c>ServerBuildDetector</c>'s Node branch knew,
+/// <c>AngularAdapter</c>, <c>NodeExpressAdapter</c> and the legacy server detector's Node branch knew,
 /// as data (doc 14 §2.3, Phase 1 step 3). Order matters only as a tie-break: when two records of the
 /// same role both survive, the earlier one is the answer.
 /// </summary>
@@ -121,7 +121,7 @@ public static class NodeFrameworkRecords
             new FrameworkDefaults(OutputDirectory: "dist"),
             PublicEnvPrefix: null),
 
-        // ServerBuildDetector's Node rule: a package that is no front end and can be started — and
+        // The legacy server detector's Node rule: a package that is no front end and can be started — and
         // its HasDevOnlyStartScript guard: a start that runs a front end's dev server is not a server,
         // and deploying it as one serves an unbuilt development bundle in production.
         new("node", UnitRole.Server,

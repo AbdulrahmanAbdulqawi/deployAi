@@ -158,7 +158,7 @@ public sealed class BoundUnitLayoutSource : IBoundUnitLayoutSource
 
     /// <summary>
     /// Nearest first: the app's own directory, every directory between it and the build root, the build
-    /// root, then the repository root — the order <see cref="RepositoryLayoutResolver"/> produces, so a
+    /// root, then the repository root — the order the deleted layout resolver used, so a
     /// file in more than one place still resolves to the copy closest to the app.
     /// </summary>
     private static IReadOnlyList<string> SearchPath(string appRoot, string buildRoot)

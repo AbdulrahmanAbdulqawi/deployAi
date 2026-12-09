@@ -15,8 +15,9 @@ namespace DeployAI.Tests.GitHub;
 
 public class DockerBuildEnvironmentResolverTests
 {
-    // Resolve -- the heuristic over the Dockerfile's COPY lines -- was deleted in plan item 1.41; its
-    // layout rule is still DockerfileBuildAnalyzer's, and DockerfileBuildAnalyzerTests covers it.
+    // Resolve -- the heuristic over the Dockerfile's COPY lines -- was deleted in plan item 1.41, and the
+    // analyser whose layout rule it used in plan item 1.45. The build context a Dockerfile needs is
+    // detection's answer now (DockerfileEvidenceReader, DockerfileEvidenceReaderTests).
 
     // --- FromUnit (plan item 1.29) -------------------------------------------------------------
     //

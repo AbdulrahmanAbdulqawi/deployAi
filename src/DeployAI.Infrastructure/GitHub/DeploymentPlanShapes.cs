@@ -8,10 +8,10 @@ namespace DeployAI.Infrastructure.GitHub;
 /// server?" question, where a server goes, and the one-sentence summary.
 /// </summary>
 /// <remarks>
-/// These lived on <see cref="RepositoryClassifier"/>, and the detection projection (plan item 1.31)
+/// These lived on the scan-time classifier, and the detection projection (plan item 1.31)
 /// called them there so the wizard read one question and one summary whichever answered the scan.
 /// Plan item 1.43 retired the classifier as an answer, so they moved here, where the projection can
-/// keep using them without naming the classifier at all.
+/// keep using them; plan item 1.45 deleted the classifier itself.
 /// </remarks>
 public static class DeploymentPlanShapes
 {

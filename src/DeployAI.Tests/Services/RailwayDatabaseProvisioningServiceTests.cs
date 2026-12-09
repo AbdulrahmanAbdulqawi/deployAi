@@ -26,10 +26,10 @@ public class RailwayDatabaseProvisioningServiceTests
     {
         // The layout this service used to walk to by hand: the service directory is the build
         // context and holds project directories, and the connection strings live one level down.
-        // Behaviour must be identical now that the walk is the shared resolver's.
+        // Behaviour must be identical now that the walk is detection's: the layout names the API's folder.
         var github = Monorepo("""{ "ConnectionStrings": { "Postgres": "Host=localhost;Database=yemenhub" } }""");
 
-        var profile = await Detect(github, serviceDirectory: "backend/src");
+        var profile = await Detect(github, serviceDirectory: "backend/src", YemenHubApi);
 
         Assert.True(profile.RequiresPostgres);
         Assert.Contains("Postgres", profile.ConnectionStringKeys);
@@ -62,7 +62,8 @@ public class RailwayDatabaseProvisioningServiceTests
         StubFile(github, "backend/src/TicketHub.Api/TicketHub.Api.csproj", NpgsqlCsproj);
         StubFile(github, "backend/src/TicketHub.Api/appsettings.json", EmptyConnectionString);
 
-        var profile = await Detect(github, serviceDirectory: "backend/src");
+        var profile = await Detect(github, serviceDirectory: "backend/src",
+            Read("backend/src", "backend/src/TicketHub.Api", "backend/src/TicketHub.Api/TicketHub.Api.csproj"));
 
         Assert.False(profile.IsInconclusive);
         Assert.True(profile.RequiresPostgres);
@@ -131,7 +132,8 @@ public class RailwayDatabaseProvisioningServiceTests
         StubFile(github, "src/Mirqab.Api/appsettings.json",
             """{ "ConnectionStrings": { "Postgres": "Host=localhost;Database=mirqab" } }""");
 
-        var (service, project, target) = BuildCompose(github, websiteRoot: "client", composeServerDirectory: "src/Mirqab.Api");
+        var (service, project, target) = BuildCompose(github, websiteRoot: "client", composeServerDirectory: "src/Mirqab.Api",
+            layout: Read("src/Mirqab.Api", "src/Mirqab.Api", "src/Mirqab.Api/Mirqab.Api.csproj"));
 
         var profile = await service.DetectRequirementsAsync(project, target, Branch, CancellationToken.None);
 
@@ -152,7 +154,7 @@ public class RailwayDatabaseProvisioningServiceTests
         StubFile(github, "apps/api/prisma/schema.prisma",
             """datasource db { provider = "postgresql" url = env("DATABASE_URL") }""");
 
-        var profile = await Detect(github, serviceDirectory: "apps/api");
+        var profile = await Detect(github, serviceDirectory: "apps/api", Read("apps/api", "apps/api", "apps/api/package.json"));
 
         Assert.True(profile.RequiresPostgres);
         Assert.False(profile.IsInconclusive);
@@ -171,7 +173,7 @@ public class RailwayDatabaseProvisioningServiceTests
                 image: redis:7
             """);
 
-        var profile = await Detect(github, serviceDirectory: "backend/src");
+        var profile = await Detect(github, serviceDirectory: "backend/src", YemenHubApi);
 
         Assert.True(profile.RequiresRedis);
     }
@@ -247,7 +249,7 @@ public class RailwayDatabaseProvisioningServiceTests
         // A readable repo with no database evidence is not news, and a line every deploy for every
         // app is how a log stops being read.
         var github = Monorepo("""{ "Logging": { "LogLevel": { "Default": "Information" } } }""");
-        var (service, project, target) = Build(github);
+        var (service, project, target) = Build(github, layout: YemenHubApi);
 
         var note = await service.EnsureFromRepoAsync(project, target, Branch, CancellationToken.None);
 
@@ -392,7 +394,7 @@ public class RailwayDatabaseProvisioningServiceTests
             Mock.Of<IProviderServiceOperationsFactory>(),
             tokens.Object,
             Mock.Of<IBoundUnitLayoutSource>(),
-            new RepositoryLayoutResolver(Mock.Of<IGitHubService>()),
+            new RepositoryFileReader(Mock.Of<IGitHubService>()),
             Mock.Of<IEncryptionService>(),
             new DatabaseRequirementDetector(),
             NullLogger<RailwayDatabaseProvisioningService>.Instance);
@@ -413,9 +415,10 @@ public class RailwayDatabaseProvisioningServiceTests
 
     private static async Task<DeployAI.Core.Deployments.DatabaseRequirementProfile> Detect(
         Mock<IGitHubService> github,
-        string serviceDirectory)
+        string serviceDirectory,
+        RepositoryLayout? layout = null)
     {
-        var (service, project, target) = Build(github, serviceDirectory);
+        var (service, project, target) = Build(github, serviceDirectory, layout: layout);
         return await service.DetectRequirementsAsync(project, target, Branch, CancellationToken.None);
     }
 
@@ -443,7 +446,8 @@ public class RailwayDatabaseProvisioningServiceTests
     private static (RailwayDatabaseProvisioningService Service, Project Project, DeployTarget Target) Build(
         Mock<IGitHubService> github,
         string serviceDirectory = "backend/src",
-        Func<DeployTarget, BoundUnitLayout?>? bind = null)
+        Func<DeployTarget, BoundUnitLayout?>? bind = null,
+        RepositoryLayout? layout = null)
     {
         var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -490,15 +494,17 @@ public class RailwayDatabaseProvisioningServiceTests
             .Setup(f => f.GetProvisioning(It.IsAny<string>()))
             .Returns(Mock.Of<IProviderDatabaseProvisioning>());
 
-        var resolver = new RepositoryLayoutResolver(github.Object);
+        var reader = new RepositoryFileReader(github.Object);
 
-        // The source as the deploy sees it. Unless a test binds a unit, it is the resolver fallback
-        // over the directory the source would hand it -- the layout these tests always read through.
+        // The source as the deploy sees it. Unless a test binds a unit, it is the layout the test names,
+        // or one that read nothing at the directory the source would hand it. The layout resolver used
+        // to produce these from the mocked listings; plan item 1.45 deleted it, so each test writes out
+        // the layout it reads through.
         var source = new Mock<IBoundUnitLayoutSource>();
         source.Setup(s => s.ResolveAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), Branch, "gh-token", It.IsAny<CancellationToken>()))
-            .Returns(async (Project _, DeployTarget t, string gitRef, string token, CancellationToken ct) =>
+            .ReturnsAsync((Project _, DeployTarget t, string _, string _, CancellationToken _) =>
                 bind?.Invoke(t) ?? new BoundUnitLayout(
-                    await resolver.ResolveAsync(token, Owner, Repo, gitRef, FallbackDirectory(t), ct),
+                    layout ?? Blind(FallbackDirectory(t)),
                     BoundLayoutSource.Detection, null, "no unit in this test"));
 
         var service = new RailwayDatabaseProvisioningService(
@@ -508,7 +514,7 @@ public class RailwayDatabaseProvisioningServiceTests
             Mock.Of<IProviderServiceOperationsFactory>(),
             Mock.Of<IProviderCredentialTokenService>(),
             source.Object,
-            resolver,
+            reader,
             encryption.Object,
             new DatabaseRequirementDetector(),
             NullLogger<RailwayDatabaseProvisioningService>.Instance);
@@ -525,9 +531,10 @@ public class RailwayDatabaseProvisioningServiceTests
         Mock<IGitHubService> github,
         string websiteRoot,
         string composeServerDirectory,
-        Func<DeployTarget, BoundUnitLayout?>? bind = null)
+        Func<DeployTarget, BoundUnitLayout?>? bind = null,
+        RepositoryLayout? layout = null)
     {
-        var (service, project, target) = Build(github, serviceDirectory: websiteRoot, bind: bind);
+        var (service, project, target) = Build(github, serviceDirectory: websiteRoot, bind: bind, layout: layout);
         target.ConfigJson = $$"""
             {"role":"website","rootDirectory":"{{websiteRoot}}",
              "composeFileLocation":"docker-compose.coolify.yml",
@@ -536,12 +543,32 @@ public class RailwayDatabaseProvisioningServiceTests
         return (service, project, target);
     }
 
-    /// <summary>The directory <see cref="BoundUnitLayoutSource"/> hands its resolver fallback.</summary>
+    /// <summary>The directory <see cref="BoundUnitLayoutSource"/> names when it binds no unit.</summary>
     private static string? FallbackDirectory(DeployTarget target)
     {
         var config = DeployAI.Core.Deployments.DeployTargetConfig.Parse(target.ConfigJson);
         return config.IsComposeTarget ? config.ComposeServerDirectory : config.ServiceDirectory ?? config.RootDirectory;
     }
+
+    /// <summary>A layout that read nothing at <paramref name="directory"/>: the repository could not be listed.</summary>
+    private static RepositoryLayout Blind(string? directory)
+    {
+        var dir = directory?.Trim().Trim('/') ?? string.Empty;
+        return new RepositoryLayout(dir, dir, null, dir.Length == 0 ? [""] : [dir, ""], []);
+    }
+
+    /// <summary>
+    /// A layout read through an app's own folder: <paramref name="projectDirectory"/>, then the
+    /// <paramref name="buildRoot"/>, then the repository root, with <paramref name="entry"/> as its manifest.
+    /// </summary>
+    private static RepositoryLayout Read(string buildRoot, string projectDirectory, string entry) => new(
+        buildRoot, projectDirectory, entry,
+        new[] { projectDirectory, buildRoot, "" }.Distinct().ToList(),
+        new[] { buildRoot, projectDirectory }.Distinct().ToList());
+
+    /// <summary>yemenConnect's API, one level below the configured <c>backend/src</c>.</summary>
+    private static readonly RepositoryLayout YemenHubApi =
+        Read("backend/src", "backend/src/YemenHub.Api", "backend/src/YemenHub.Api/YemenHub.Api.csproj");
 
     /// <summary>A layout detection would produce for a server unit at <paramref name="appRoot"/>.</summary>
     private static BoundUnitLayout BoundUnit(string appRoot, string manifest) => new(

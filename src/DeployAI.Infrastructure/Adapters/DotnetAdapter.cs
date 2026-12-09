@@ -5,7 +5,7 @@ using DeployAI.Infrastructure.GitHub;
 namespace DeployAI.Infrastructure.Adapters;
 
 /// <summary>
-/// ASP.NET Core as a plugin. Wraps the csproj knowledge in <see cref="CsprojBuildAnalyzer"/>
+/// ASP.NET Core as a plugin. Reads the csproj it is handed for the app it builds
 /// and generates the multi-stage Dockerfile that previously lived in Dockerfile.api.tpl.
 /// </summary>
 public sealed class DotnetAdapter : IFrameworkAdapter

@@ -145,7 +145,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         Assert.Null((await harness.StoredConfigAsync()).BuildContextDirectory);
     }
 
-    // The shape ServerBuildDetector actually records when it sets a Dockerfile path: the build
+    // The shape the legacy server detector recorded when it set a Dockerfile path: the build
     // context is the repository root and the Dockerfile sits in the service's folder. The
     // provisioner's own file is <root>/Dockerfile -- a different file from the one Coolify builds.
     private const string ScanChoseApiDockerfile =

@@ -10,7 +10,7 @@ namespace DeployAI.Infrastructure.Detection.Dotnet;
 /// classic <c>.sln</c> and the XML <c>.slnx</c>.
 /// </summary>
 /// <remarks>
-/// <c>DotnetProjectLocator</c> only ever matched <c>.sln</c>, so a repository that had moved to
+/// The legacy .NET project locator only ever matched <c>.sln</c>, so a repository that had moved to
 /// <c>.slnx</c> read as having no solution at all, and setup refused it (D14 in
 /// <c>docs/research/deployat-current-detection.md</c>). Both formats are read here, and both answer in
 /// repository paths, so nothing downstream needs to know which one the repository used.

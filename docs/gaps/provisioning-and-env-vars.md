@@ -123,8 +123,8 @@ the server" message.
 One `OPTIONS` from the website origin to the API, checking for `Access-Control-Allow-Origin`,
 would settle it in a single request at the end of a deploy — that is the fix; the key list is a
 stopgap. Better still: read the key out of the repository (`GetSection("...")` in `Program.cs`)
-rather than guessing names at all, which `RepositoryLayoutResolver` (`docs/12-repository-scanning.md`)
-now makes possible.
+rather than guessing names at all, which reading through the unit detection bound
+(`BoundUnitLayoutSource`, `docs/12-repository-scanning.md`) now makes possible.
 
 **The pattern to copy already exists**: `ObjectStorageVerifier` sends exactly that preflight
 against the bucket and reports the result on every deploy. Doing the same from the website

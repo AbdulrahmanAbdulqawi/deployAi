@@ -480,7 +480,7 @@ public static class NodeFrameworkDetector
 
     /// <summary>
     /// A static bundle has no start command; its <c>start</c> script is a dev server (<c>ng serve</c>,
-    /// <c>vite</c>), which is what <c>ServerBuildDetector.IsFrontendSpaPackageJson</c> recognised.
+    /// <c>vite</c>), which is what the legacy server detector's front-end SPA check recognised.
     /// </summary>
     private static DetectedValue<string> StartCommand(UnitContext context, FrameworkRecord record, Evidence[] frameworkEvidence)
     {

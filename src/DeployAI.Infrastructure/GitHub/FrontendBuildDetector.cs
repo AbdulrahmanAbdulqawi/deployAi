@@ -3,12 +3,20 @@ using DeployAI.Core.Deployments;
 
 namespace DeployAI.Infrastructure.GitHub;
 
-public interface IFrontendBuildDetector
-{
-    FrontendBuildProfile Detect(string rootDirectory, string? angularJson, string? packageJson);
-}
-
-public sealed class FrontendBuildDetector : IFrontendBuildDetector
+/// <summary>
+/// A front end's build profile, from the <c>angular.json</c> and <c>package.json</c> it is handed.
+/// Reads no repository: it decides how a folder builds, never which folder is the app.
+/// </summary>
+/// <remarks>
+/// Its one remaining caller is <see cref="DeployAI.Infrastructure.Adapters.AngularAdapter"/>, which
+/// builds the compose graph's web node from the files the graph scanner already read. The website
+/// build-profile discovery that also took it — and listed directories to decide where the site was —
+/// was deleted in plan item 1.45; that question is the detection pipeline's
+/// (<c>NodeFrameworkDetector</c>, <c>AngularWorkspaceReader</c>). Its interface went with that caller,
+/// and <c>LayoutAnswerArchitectureTests</c> names this class as a content reader allowed outside the
+/// <c>Detection</c> namespace.
+/// </remarks>
+public sealed class FrontendBuildDetector
 {
     private static readonly (string Package, string Framework)[] FrameworkPackages =
     [

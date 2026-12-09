@@ -58,10 +58,11 @@ vars, so it must never appear in provider pickers or progress bars.
 
 ## How a deploy actually flows
 
-1. **Scan** — `GET /api/github/repos/{owner}/{repo}/deployment-plan`. `RepositoryLayoutResolver`
-   establishes where in the repo the app actually lives (see `docs/12-repository-scanning.md`);
-   `FrontendBuildDetector`, `ServerBuildDetector`, `EnvVarDetector`, `DatabaseRequirementDetector`
-   and `ObjectStorageNeedDetector` fill in what it needs. Every scan reports what it managed to
+1. **Scan** — `GET /api/github/repos/{owner}/{repo}/deployment-plan`. The detection pipeline
+   (`IDetectionService` over one repository snapshot, `docs/14-hosting-platform-design.md` Phase 1)
+   establishes where in the repo each app lives, its role and its build; nothing else may answer that
+   (`LayoutAnswerArchitectureTests`). `EnvVarDetector`, `DatabaseRequirementDetector` and
+   `ObjectStorageNeedDetector` read what it needs from the files of the unit detection found. Every scan reports what it managed to
    read — `IsInconclusive` exists so "found nothing" and "could not look" stay distinguishable.
 2. **Readiness and setup** — `DeploymentReadinessService` scores the repo against the chosen
    shape (`SplitOriginReadinessEvaluator` or `SingleOriginComposeReadinessEvaluator`).
@@ -471,29 +472,17 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   root of every target on the same provider~~ — closed; the save is merged through
   `DeployTargetConfig.MergeUpdate` (null or `""` clears a field, role never changes), the page sends
   only changed fields with the target's id, and a folder pick moves one target.
-- Where an app lives and what its build context is still have two or three independent answers each,
-  re-derived at deploy time — `docs/research/deployat-current-detection.md` §3. Deploy-time consumers
-  now read the one detection result at the pinned commit instead (plan 1.16 .NET server Dockerfile,
-  1.17 SSR/static build, 1.22 Coolify sync, 1.25 config check / storage / Railway DB, 1.26 preflight,
-  1.27 Coolify app creation, 1.32 single-origin compose setup, which since 1.39 refuses with the
-  reason when detection fails or the listing was cut short instead of listing directories itself,
-  1.34 compose readiness, whose structural and file checks both judge detection's compose file, with
-  contexts resolved against it, and which since 1.39 reports inconclusive when detection fails
-  instead of running a listing scan, 1.35 the build-profile, server-build-profile,
-  database-requirements and env-schema scan endpoints, which since 1.43 answer every value null (or
-  all false and `isInconclusive`) with the reason when detection finds no single unit at the
-  requested path, 1.28 the Claude fix-build plan, which since 1.39 uses the user's configured build command or
-  runs no build and says the fix was not verified, never a guessed one, 1.29 Railway's Docker
-  build settings, 1.31 the deployment plan); since 1.41 deploy time has no
-  fallback at all: a target with no bound unit builds on its current settings and the deploy log
-  says DeployAt could not tell which app it is, and the config check, storage and Railway database
-  readers report could-not-check with the reason. Since 1.43 scan time has none either: an unreadable
-  repository's plan is `detection.source = "unread"` with no parts and the reason, and a server
-  detection cannot read (PHP, Ruby, Java, Elixir) beside a website is one deploy question, not the
-  classifier's plan. `RepositoryClassifier` and the discovery helpers are now unreferenced by the API
-  and go in 1.45. The Coolify Dockerfile
-  build context is now persisted (`buildContextDirectory`) and the config sync sends it, so the
-  provisioners' choice is no longer undone (D9, D11); the other re-derivations remain. Railway's
+- ~~Where an app lives and what its build context still had two or three independent answers each,
+  re-derived at deploy time~~ — closed (plan 1.16, 1.17, 1.22, 1.25–1.29, 1.31, 1.32, 1.34, 1.35,
+  1.39, 1.41, 1.43, 1.45; `docs/research/deployat-current-detection.md` §3). Every scan and deploy
+  consumer reads the one detection result at the pinned commit; with no bound unit a deploy builds on
+  the target's current settings and the readers report could-not-check with the reason, and an
+  unreadable repository's plan is `detection.source = "unread"`. 1.45 deleted the classifier, both
+  build-profile discoveries and their rankers, the project locator, the layout resolver's
+  `ResolveAsync`, the compose signals reader and the Dockerfile/csproj analysers;
+  `LayoutAnswerArchitectureTests` fails CI if one comes back or a new GitHub directory listing appears
+  outside its named allowlist. The Coolify Dockerfile build context is persisted
+  (`buildContextDirectory`) and the config sync sends it (D9, D11). Railway's
   `DetachAllDeployTargetChanges` no longer restores job-start values (plan item 1.6), and keys
   `DeployTargetConfig` does not model (`coolifyGitBranch`, `coolifyBuildPack`) now survive every
   round-trip writer.
@@ -514,5 +503,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~Generated commit messages were generic~~ — closed; the real cause was silently-failing no-op detection.
 - `README.md` and `docs/00-README.md` describe a Vercel+Railway product still in "planning phase"; nothing keeps them honest as the code moves.
 
-### Repository scanning
-- Ranking which sibling directory is the server (`ServerBuildProfileDiscovery`'s whole-repository case) is still a separate answer from the shared resolver — see `docs/12-repository-scanning.md`'s "What did not move" section directly rather than a copy here.
+### Repository scanning — [docs/12-repository-scanning.md](docs/12-repository-scanning.md)
+- ~~Ranking which sibling directory is the server was a separate answer from the shared resolver~~ —
+  closed in plan 1.45: the ranking and the resolver are both deleted, detection answers every role,
+  and `LayoutAnswerArchitectureTests` holds it at zero — see the doc's "What did not move".

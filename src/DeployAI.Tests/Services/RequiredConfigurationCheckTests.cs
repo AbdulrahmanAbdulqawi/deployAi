@@ -341,7 +341,7 @@ public class RequiredConfigurationCheckTests
         github ??= new Mock<IGitHubService>();
         if (!repositoryUnreadable && !repository)
         {
-            // The nested shape the resolver exists for: backend/src holds project directories.
+            // The nested shape: backend/src holds project directories, the API one level down.
             github.Setup(g => g.ListAllContentsAsync(
                     It.IsAny<string>(), Owner, Repo, "backend/src", Branch, It.IsAny<CancellationToken>()))
                 .ReturnsAsync([new GitHubContentItem("YemenHub.Api", "backend/src/YemenHub.Api", "dir")]);
@@ -367,16 +367,20 @@ public class RequiredConfigurationCheckTests
                 .ReturnsAsync(appsettings ?? Appsettings);
         }
 
-        var resolver = new RepositoryLayoutResolver(github.Object);
+        var reader = new RepositoryFileReader(github.Object);
 
-        // The source as the deploy sees it. Unless a test binds a unit, it is the resolver fallback
-        // over the configured service directory -- the layout these tests always read through.
+        // The source as the deploy sees it. Unless a test binds a unit, it is the layout these tests
+        // always read through: the API one level below the configured backend/src, or -- when the
+        // repository cannot be read -- a layout that read nothing. These were produced by the layout
+        // resolver over the mocked listings until plan item 1.45 deleted it; they are written out now.
+        var layout = repositoryUnreadable
+            ? new RepositoryLayout("backend/src", "backend/src", null, ["backend/src", ""], [])
+            : new RepositoryLayout(
+                "backend/src", "backend/src/YemenHub.Api", "backend/src/YemenHub.Api/YemenHub.Api.csproj",
+                ["backend/src/YemenHub.Api", "backend/src", ""], ["backend/src", "backend/src/YemenHub.Api"]);
         var source = new Mock<IBoundUnitLayoutSource>();
         source.Setup(s => s.ResolveAsync(It.IsAny<Project>(), target, gitRef, "gh-token", It.IsAny<CancellationToken>()))
-            .Returns(async (Project _, DeployTarget _, string requested, string token, CancellationToken ct) =>
-                bound ?? new BoundUnitLayout(
-                    await resolver.ResolveAsync(token, Owner, Repo, requested, "backend/src", ct),
-                    BoundLayoutSource.Detection, null, fallbackReason));
+            .ReturnsAsync(bound ?? new BoundUnitLayout(layout, BoundLayoutSource.Detection, null, fallbackReason));
 
         var encryption = new Mock<IEncryptionService>();
         encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("gh-token");
@@ -403,7 +407,7 @@ public class RequiredConfigurationCheckTests
             .ReturnsAsync("token");
 
         var check = new RequiredConfigurationCheck(
-            db, source.Object, resolver, new EnvVarDetector(),
+            db, source.Object, reader, new EnvVarDetector(),
             factory.Object, tokens.Object, encryption.Object,
             NullLogger<RequiredConfigurationCheck>.Instance);
 

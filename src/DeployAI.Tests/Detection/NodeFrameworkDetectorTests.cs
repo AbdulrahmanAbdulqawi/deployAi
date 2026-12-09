@@ -712,7 +712,7 @@ public class NodeFrameworkDetectorTests
     [Fact]
     public void PlainNodeServerWithAStartScript_IsAServer()
     {
-        // ServerBuildDetector's Node rule: a package that is not a front end and can be started.
+        // The legacy server detector's Node rule: a package that is not a front end and can be started.
         var snapshot = SnapshotFixture.Repo("o/r")
             .File("worker/package.json", """{"name":"svc","scripts":{"start":"node index.js"},"dependencies":{"pg":"^8"}}""")
             .Build();
@@ -731,7 +731,7 @@ public class NodeFrameworkDetectorTests
     [InlineData("NEXT DEV")]
     public void StartScriptThatRunsADevServer_IsNotAPlainNodeServer(string start)
     {
-        // ServerBuildDetector.HasDevOnlyStartScript: a start script that runs a front end's dev server
+        // The legacy server detector's dev-only start guard: a start script that runs a front end's dev server
         // is not a server, and running it in production serves an unbuilt development bundle.
         var snapshot = SnapshotFixture.Repo("o/r")
             .File("package.json", "{\"name\":\"site\",\"scripts\":{\"start\":\"" + start + "\",\"build\":\"vite-ssg build\"},\"devDependencies\":{\"vite\":\"^5\"}}")

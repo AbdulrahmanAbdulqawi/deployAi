@@ -10,7 +10,7 @@ namespace DeployAI.Tests.Services;
 
 /// <summary>
 /// The wizard's deployment plan answered from one <see cref="DetectionResult"/> (plan item 1.31)
-/// instead of <c>RepositoryClassifier</c>'s two discoveries.
+/// instead of the scan-time classifier's two discoveries.
 /// </summary>
 /// <remarks>
 /// The D-numbers are incidents in <c>docs/research/deployat-current-detection.md</c>, each a plan the
