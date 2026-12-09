@@ -27,4 +27,6 @@ public class Project
     public User User { get; set; } = null!;
     public ICollection<DeployTarget> DeployTargets { get; set; } = [];
     public ICollection<Deployment> Deployments { get; set; } = [];
+    public ICollection<Service> Services { get; set; } = [];
+    public ICollection<DeployEnvironment> Environments { get; set; } = [];
 }

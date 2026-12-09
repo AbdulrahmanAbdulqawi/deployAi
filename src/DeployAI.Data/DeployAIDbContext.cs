@@ -27,6 +27,8 @@ public class DeployAIDbContext : DbContext
     public DbSet<TargetConfigManifest> TargetConfigManifests => Set<TargetConfigManifest>();
     public DbSet<RepositorySnapshotRecord> RepositorySnapshots => Set<RepositorySnapshotRecord>();
     public DbSet<ProjectSpecOverride> SpecOverrides => Set<ProjectSpecOverride>();
+    public DbSet<Service> Services => Set<Service>();
+    public DbSet<DeployEnvironment> Environments => Set<DeployEnvironment>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -68,6 +70,54 @@ public class DeployAIDbContext : DbContext
             entity.HasIndex(e => e.ProjectId);
             entity.HasOne(e => e.Project).WithMany(p => p.DeployTargets).HasForeignKey(e => e.ProjectId);
             entity.HasOne(e => e.Credential).WithMany(c => c.DeployTargets).HasForeignKey(e => e.CredentialId);
+            // A target outlives its service and environment rows: deleting either unlinks the target
+            // rather than deleting it (and losing track of the app it points at on the provider) or
+            // refusing the delete. Nullable because every target that predates the app model has
+            // neither until a deploy links it.
+            entity.HasOne(e => e.Service).WithMany(s => s.DeployTargets).HasForeignKey(e => e.ServiceId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(e => e.Environment).WithMany(v => v.DeployTargets).HasForeignKey(e => e.EnvironmentId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(e => e.ServiceId);
+            entity.HasIndex(e => e.EnvironmentId);
+            entity.Property(e => e.CoolifyProjectUuid).HasMaxLength(64);
+            entity.Property(e => e.CoolifyEnvironmentUuid).HasMaxLength(64);
+            entity.Property(e => e.CoolifyServerUuid).HasMaxLength(64);
+            entity.Property(e => e.CoolifyDestinationUuid).HasMaxLength(64);
+        });
+
+        modelBuilder.Entity<DeployEnvironment>(entity =>
+        {
+            entity.ToTable("environments");
+            entity.HasKey(e => e.Id);
+            // Two environments called "production" in one project would make "deploy to production"
+            // ambiguous.
+            entity.HasIndex(e => new { e.ProjectId, e.Name }).IsUnique();
+            entity.Property(e => e.Name).IsRequired().HasMaxLength(63);
+            entity.Property(e => e.Kind).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.State).IsRequired().HasMaxLength(32);
+            entity.HasOne(e => e.Project).WithMany(p => p.Environments).HasForeignKey(e => e.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Service>(entity =>
+        {
+            entity.ToTable("services");
+            entity.HasKey(e => e.Id);
+            // The name is what references resolve against; two services sharing one would make every
+            // reference to it ambiguous.
+            entity.HasIndex(e => new { e.ProjectId, e.Name }).IsUnique();
+            // How a deploy finds the service for a detected unit and process.
+            entity.HasIndex(e => new { e.ProjectId, e.UnitPath, e.ProcessName });
+            entity.Property(e => e.Name).IsRequired().HasMaxLength(63);
+            entity.Property(e => e.Kind).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.UnitPath).HasMaxLength(512);
+            entity.Property(e => e.Origin).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.ProcessName).HasMaxLength(128);
+            entity.Property(e => e.CronSchedule).HasMaxLength(128);
+            entity.Property(e => e.EnvBindingsJson).IsRequired().HasDefaultValue("[]");
+            entity.HasOne(e => e.Project).WithMany(p => p.Services).HasForeignKey(e => e.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Deployment>(entity =>

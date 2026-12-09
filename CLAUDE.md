@@ -124,7 +124,7 @@ migration with:
 dotnet ef migrations add <Name> --project src/DeployAI.Data --startup-project src/DeployAI.Api
 ```
 
-Migrations are few and long-lived (15 as of writing). `MigrationChainTests` fails CI on a
+Migrations are few and long-lived (16 as of writing). `MigrationChainTests` fails CI on a
 duplicated table, an out-of-order id, or a model change no migration captures. Before adding one,
 check the standing rule on validating the chain — a migration that duplicates a table or lands out of order applies to
 no database at all.
