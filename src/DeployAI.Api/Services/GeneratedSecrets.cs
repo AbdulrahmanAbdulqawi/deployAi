@@ -71,11 +71,25 @@ public static class GeneratedSecrets
     }
 
     /// <summary>
-    /// The value to offer for a key, by what the name implies. Passwords need every character
-    /// class; everything else is a plain high-entropy string.
+    /// Phoenix's signing key. Plug's cookie session store raises on a <c>secret_key_base</c> shorter
+    /// than 64 bytes, so the 48-character default offered for this key would have been accepted,
+    /// saved, and then crashed the app it was generated for (plan item 2.20).
     /// </summary>
-    public static string For(string keyName) =>
-        keyName.Contains("PASSWORD", StringComparison.OrdinalIgnoreCase)
-            ? Password()
+    internal const string SecretKeyBase = "SECRET_KEY_BASE";
+
+    private const int SecretKeyBaseLength = 64;
+
+    /// <summary>
+    /// The value to offer for a key, by what the name implies. Passwords need every character
+    /// class; Phoenix's <c>SECRET_KEY_BASE</c> needs 64 characters; everything else is a plain
+    /// high-entropy string.
+    /// </summary>
+    public static string For(string keyName)
+    {
+        if (keyName.Contains("PASSWORD", StringComparison.OrdinalIgnoreCase))
+            return Password();
+        return string.Equals(keyName, SecretKeyBase, StringComparison.OrdinalIgnoreCase)
+            ? Secret(SecretKeyBaseLength)
             : Secret();
+    }
 }

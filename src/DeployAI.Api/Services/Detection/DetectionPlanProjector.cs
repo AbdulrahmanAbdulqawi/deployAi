@@ -145,7 +145,7 @@ public static class DetectionPlanProjector
     /// deployable covers. The pipeline names them only when it found nothing else, so an API beside a
     /// Vite site vanished from the plan without a word; listing them here keeps "could not look"
     /// distinct from "found nothing". Which ecosystems are readable is the pipeline's one set, so an
-    /// ecosystem a detector learns (Python in 1.37, Go and Rust in 1.40, PHP in 2.8, Ruby in 2.11, Java in 2.13) stops being reported here with it.
+    /// ecosystem a detector learns (Python in 1.37, Go and Rust in 1.40, PHP in 2.8, Ruby in 2.11, Java in 2.13, Elixir in 2.20) stops being reported here with it.
     /// </summary>
     public static IReadOnlyList<Unit> UndetectableApplications(DetectionResult result)
     {

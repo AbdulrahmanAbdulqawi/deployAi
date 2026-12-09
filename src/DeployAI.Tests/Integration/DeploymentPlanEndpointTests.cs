@@ -275,6 +275,31 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         VerifyTheRepositoryWasNeverListed();
     }
 
+    /// <summary>
+    /// A Phoenix app (plan item 2.20): one server part, from detection, named as what it is. Before 2.20
+    /// mix.exs was never read and the same repository planned nothing.
+    /// </summary>
+    [Fact]
+    public async Task APhoenixApp_IsOneElixirServerPart_FromDetection()
+    {
+        var client = await SignedInClientAsync();
+
+        var response = await client.GetAsync("/api/github/repos/acme/phoenix/deployment-plan");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var root = body.RootElement;
+        var detection = root.GetProperty("detection");
+        Assert.Equal("detection", detection.GetProperty("source").GetString());
+        Assert.Empty(detection.GetProperty("unsupported").EnumerateArray());
+        var server = Assert.Single(root.GetProperty("parts").EnumerateArray());
+        Assert.Equal("server", server.GetProperty("role").GetString());
+        Assert.Equal("phoenix", server.GetProperty("framework").GetString());
+        Assert.Equal("", server.GetProperty("unitPath").GetString());
+        Assert.Contains("an Elixir server", root.GetProperty("plainSummary").GetString());
+        VerifyTheRepositoryWasNeverListed();
+    }
+
     /// <summary>A Vite site beside a Flask API: both parts, from detection, which reads Python now (1.37).</summary>
     [Fact]
     public async Task AViteSiteBesideAFlaskApi_IsTwoPartsFromDetection()
@@ -445,6 +470,14 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
                         .Build();
                     var railsResult = Pipeline.Detect(rails, []);
                     return Task.FromResult(new ProjectDetection(rails, railsResult, null, railsResult));
+                case "phoenix":
+                    var phoenix = SnapshotFixture.Repo($"{owner}/{repo}")
+                        .File("mix.exs", "defmodule Hello.MixProject do\n  use Mix.Project\n  def project, do: [app: :hello, elixir: \"~> 1.15\", deps: deps()]\n  defp deps, do: [{:phoenix, \"~> 1.7\"}, {:ecto_sql, \"~> 3.10\"}]\nend\n")
+                        .Path("mix.lock")
+                        .Path("priv/repo/migrations/20240101000000_create_users.exs")
+                        .Build();
+                    var phoenixResult = Pipeline.Detect(phoenix, []);
+                    return Task.FromResult(new ProjectDetection(phoenix, phoenixResult, null, phoenixResult));
                 case "flask":
                     var flask = SnapshotFixture.Repo($"{owner}/{repo}")
                         .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"devDependencies":{"vite":"^5"}}""")

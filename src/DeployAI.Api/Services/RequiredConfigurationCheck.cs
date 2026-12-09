@@ -1,5 +1,6 @@
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -189,10 +190,16 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
             ComposeContent: (await _reader.FindAsync(
                 token, parts[0], parts[1], gitRef, layout, "docker-compose.yml", cancellationToken))?.Content));
 
+        // What the framework itself refuses to start without (plan item 2.20). Known from the bound unit
+        // alone, so it is checked even when no configuration file could be read -- a Phoenix app reads its
+        // settings in config/runtime.exs, which the scan never sees.
+        var frameworkRequired = FrameworkRequirements(bound.Unit);
+
         if (scan.IsInconclusive)
         {
             capture.Blind($"found no configuration files under {layout.ProjectDirectory}");
-            return Unknown($"found no configuration files under {layout.ProjectDirectory}");
+            if (frameworkRequired.Count == 0)
+                return Unknown($"found no configuration files under {layout.ProjectDirectory}");
         }
 
         // A key the app declares with no value of its own is one it expects to be given. A key that
@@ -200,6 +207,7 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
         var required = scan.Variables
             .Where(v => !v.HasDefault && !SuppliedByTheRuntime.Contains(v.Name))
             .Select(v => v.Name)
+            .Concat(frameworkRequired.Keys)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
@@ -245,6 +253,10 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
             .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        // The framework's keys are all there, but nothing else could be read: still "could not check".
+        if (scan.IsInconclusive && missing.Count == 0)
+            return Unknown($"found no configuration files under {layout.ProjectDirectory}");
+
         if (missing.Count == 0 && unconfigured.Count == 0)
         {
             return new RequiredConfigurationResult([], Inconclusive: false,
@@ -268,9 +280,40 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
             $"This code declares {missing.Count} {noun} with no value, and the app has none set: "
             + $"{string.Join(", ", missing)}. It will still deploy — but if the app reads any of "
             + "them, it will fail once it starts. Add them on the app's settings screen."
+            + string.Concat(missing.Where(frameworkRequired.ContainsKey).Select(key => $" {frameworkRequired[key]}."))
+            + (scan.IsInconclusive
+                ? $" DeployAt found no configuration files under {layout.ProjectDirectory}, so it could not check anything else this code needs."
+                : string.Empty)
             + (unconfigured.Count > 0 ? " " + UnconfiguredSectionsMessage(unconfigured) : string.Empty),
             unconfigured);
     }
+
+    /// <summary>
+    /// Settings the bound unit's framework refuses to start without, keyed by name, with why in words a
+    /// user can read. Empty for a target with no detected unit or a framework that names none.
+    /// </summary>
+    /// <remarks>
+    /// Phoenix (plan item 2.20): the <c>config/runtime.exs</c> <c>mix phx.new</c> writes raises
+    /// "environment variable SECRET_KEY_BASE is missing" in production, so a deploy without it boot-loops.
+    /// The app's own config is Elixir code the env scan does not read; only the framework says so.
+    /// </remarks>
+    private static IReadOnlyDictionary<string, string> FrameworkRequirements(DeployableUnit? unit) =>
+        unit?.Framework.Value is { } framework
+        && FrameworkRequiredSettings.TryGetValue(framework, out var settings)
+            ? settings
+            : EmptyRequirements;
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyRequirements =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> FrameworkRequiredSettings =
+        new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal)
+        {
+            ["phoenix"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [GeneratedSecrets.SecretKeyBase] = "Phoenix refuses to start in production without SECRET_KEY_BASE",
+            },
+        };
 
     /// <summary>
     /// Configuration sections an environment-specific appsettings file sets up and the base file

@@ -53,6 +53,9 @@ public static class PackageManagerNames
 
     /// <summary>Gradle (<c>build.gradle</c> or <c>build.gradle.kts</c>).</summary>
     public const string Gradle = "gradle";
+
+    /// <summary>Mix, Elixir's build tool (<c>mix.exs</c>).</summary>
+    public const string Mix = "mix";
 }
 
 /// <summary>The values <see cref="WorkspaceRoot.Orchestrators"/> carries; wire values.</summary>

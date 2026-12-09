@@ -285,6 +285,59 @@ public class RequiredConfigurationCheckTests
 
     private const string BackendConfig = """{"role":"server","rootDirectory":"backend"}""";
 
+    // ---- What the framework itself requires (plan item 2.20) -------------------------------------
+
+    /// <summary>
+    /// A Phoenix app bound at the repository root. Phoenix reads its settings in config/runtime.exs, which
+    /// the env scan does not read, so nothing but the framework says SECRET_KEY_BASE is required -- and a
+    /// release without it raises at boot, every time.
+    /// </summary>
+    private static BoundUnitLayout BoundAt(string framework)
+    {
+        var unit = DetectionUnitBindingTests.Deployable("", UnitRole.Server) with
+        {
+            ManifestPath = "mix.exs",
+            Framework = DetectedValue<string>.Detected(framework, 0.9,
+                new Evidence("mix.exs", "test", "test", EvidenceTiers.OwnManifest)),
+        };
+        return new BoundUnitLayout(new RepositoryLayout("", "", "mix.exs", [""], [""]), BoundLayoutSource.Detection, unit, null);
+    }
+
+    [Fact]
+    public async Task APhoenixAppWithoutSecretKeyBase_ListsItAsMissing_WithWhy()
+    {
+        var result = await Check(present: ["DATABASE_URL"], github: new Mock<IGitHubService>(), bound: BoundAt("phoenix"));
+
+        Assert.Equal(["SECRET_KEY_BASE"], result.Missing);
+        Assert.False(result.Inconclusive, result.Message);
+        Assert.Contains("Phoenix refuses to start in production without SECRET_KEY_BASE", result.Message);
+    }
+
+    [Fact]
+    public async Task APhoenixAppWithSecretKeyBase_IsMissingNothing()
+    {
+        var result = await Check(present: ["SECRET_KEY_BASE"], github: new Mock<IGitHubService>(), bound: BoundAt("phoenix"));
+
+        Assert.Empty(result.Missing);
+        // SECRET_KEY_BASE is there, but no configuration file was read: "could not check the rest", never
+        // "nothing missing".
+        Assert.True(result.Inconclusive, result.Message);
+    }
+
+    [Fact]
+    public async Task ANonPhoenixApp_IsNeverAskedForSecretKeyBase()
+    {
+        var plug = await Check(present: [], github: new Mock<IGitHubService>(), bound: BoundAt("plug"));
+        var rails = await Check(present: [], github: new Mock<IGitHubService>(), bound: BoundAt("rails"));
+        var dotnet = await Check(present: []);
+
+        Assert.DoesNotContain("SECRET_KEY_BASE", plug.Missing);
+        Assert.DoesNotContain("SECRET_KEY_BASE", rails.Missing);
+        Assert.DoesNotContain("SECRET_KEY_BASE", dotnet.Missing);
+        // Nothing read and nothing the framework requires is still "could not check", never "nothing missing".
+        Assert.True(plug.Inconclusive);
+    }
+
     private static DeployAIDbContext NewDatabase() => new(new DbContextOptionsBuilder<DeployAIDbContext>()
         .UseInMemoryDatabase(Guid.NewGuid().ToString())
         .Options);

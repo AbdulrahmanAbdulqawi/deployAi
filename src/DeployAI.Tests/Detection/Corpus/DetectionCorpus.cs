@@ -1045,6 +1045,60 @@ public static class DetectionCorpus
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
 
+        new("elixir-phoenix", "Phoenix with Ecto migrations and the assets.deploy alias (plan item 2.20)",
+            () => Repo()
+                .File("mix.exs", """
+                    defmodule Hello.MixProject do
+                      use Mix.Project
+
+                      def project do
+                        [
+                          app: :hello,
+                          version: "0.1.0",
+                          elixir: "~> 1.15",
+                          start_permanent: Mix.env() == :prod,
+                          aliases: aliases(),
+                          deps: deps()
+                        ]
+                      end
+
+                      defp deps do
+                        [
+                          {:phoenix, "~> 1.7.14"},
+                          {:phoenix_ecto, "~> 4.5"},
+                          {:ecto_sql, "~> 3.10"},
+                          {:postgrex, ">= 0.0.0"},
+                          {:bandit, "~> 1.5"}
+                        ]
+                      end
+
+                      defp aliases do
+                        [
+                          setup: ["deps.get", "ecto.setup"],
+                          "assets.deploy": ["tailwind hello --minify", "esbuild hello --minify", "phx.digest"]
+                        ]
+                      end
+                    end
+                    """)
+                .Path("mix.lock")
+                .Path("config/runtime.exs")
+                .Path("lib/hello_web/endpoint.ex")
+                .Path("priv/repo/migrations/20240101000000_create_users.exs"),
+            new CorpusExpected
+            {
+                // Before 2.20 mix.exs was never read and this repository planned nothing. Nixpacks' Elixir
+                // provider builds it with MIX_ENV=prod; the migration runs through 2.5's wrapper before
+                // `mix phx.server` starts. Builder (Nixpacks, Defaulted) and port (4000, Defaulted) are
+                // pinned in ElixirDetectionTests, since this corpus records commands only.
+                Deployables =
+                [
+                    D("", UnitRole.Server, "phoenix", "", "",
+                        Def("mix deps.get --only prod"), Def("mix assets.deploy"), Det("mix phx.server"), null,
+                        release: Det("mix ecto.migrate")),
+                ],
+                PlanShape = DeploymentPlanKind.CoolifySingle,
+            }),
+
         new("35", "Procfile with web: and release:",
             () => Repo()
                 .File("package.json", """

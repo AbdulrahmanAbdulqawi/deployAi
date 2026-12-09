@@ -331,6 +331,28 @@ public class DetectionPlanProjectorTests
     }
 
     /// <summary>
+    /// Plan item 2.20: a Phoenix app is one Elixir server part on Coolify, with its migration settled, where
+    /// before mix.exs was never read and the repository planned nothing.
+    /// </summary>
+    [Fact]
+    public void APhoenixApp_IsOneElixirServerPart()
+    {
+        var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
+            .File("mix.exs", "defmodule Hello.MixProject do\n  use Mix.Project\n  def project, do: [app: :hello, deps: deps()]\n  defp deps, do: [{:phoenix, \"~> 1.7\"}, {:ecto_sql, \"~> 3.10\"}]\nend\n")
+            .Path("priv/repo/migrations/20240101000000_create_users.exs")
+            .Build(), []);
+        var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
+
+        var server = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("server", server.Role);
+        Assert.Equal("phoenix", server.Framework);
+        Assert.Equal(ProviderNameValues.Coolify, server.ProviderName);
+        Assert.Empty(projection.Detection.Unsupported);
+        Assert.DoesNotContain(projection.Detection.Ambiguities, a => a.Field == SpecOverrideFields.Deploy);
+        Assert.Contains("an Elixir server", projection.Plan.PlainSummary);
+    }
+
+    /// <summary>
     /// Plan item 1.43: the classifier used to answer this shape, as a second plan that disagreed with
     /// detection's. Now detection's plan keeps the website and asks one question about the server it
     /// cannot read — deploy the website alone, or point at the server's folder — and the plan stays low

@@ -555,7 +555,7 @@ public class DetectionPipelineTests
             .Path("config/application.rb")
             .Build());
 
-        Assert.Equal(9, result.PipelineVersion);
+        Assert.Equal(10, result.PipelineVersion);
         Assert.Equal("rails", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -573,11 +573,24 @@ public class DetectionPipelineTests
     }
 
     [Fact]
-    public void DetectableEcosystems_IncludeGoRustPhpRubyAndJava()
+    public void DetectableEcosystems_IncludeGoRustPhpRubyJavaAndElixir()
     {
         Assert.Equal(
-            new[] { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Ruby, Ecosystem.Java, Ecosystem.Static }.Order(),
+            new[] { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Ruby, Ecosystem.Java, Ecosystem.Elixir, Ecosystem.Static }.Order(),
             DetectionPipeline.DetectableEcosystems.Order());
+    }
+
+    [Fact]
+    public void APhoenixApp_IsNoLongerAnEcosystemDeployAtCannotDetect()
+    {
+        // Version 9 never read mix.exs: a Phoenix repository planned nothing, with no word why (plan item 2.20).
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("mix.exs", "defmodule Hello.MixProject do\n  use Mix.Project\n  def project, do: [app: :hello, deps: deps()]\n  defp deps, do: [{:phoenix, \"~> 1.7\"}]\nend\n")
+            .Build());
+
+        Assert.Equal(10, result.PipelineVersion);
+        Assert.Equal("phoenix", Assert.Single(result.Deployables).Framework.Value);
+        Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -593,7 +606,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(9, result.PipelineVersion);
+        Assert.Equal(10, result.PipelineVersion);
         Assert.Equal("spring-boot", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -632,7 +645,7 @@ public class DetectionPipelineTests
         Assert.Equal(UnitKind.Tooling, node.Kind);
         Assert.Equal("builds the Laravel app's front-end assets; the PHP app's build runs it", node.NotDeployedReason);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
-        Assert.Equal(9, result.PipelineVersion);
+        Assert.Equal(10, result.PipelineVersion);
         AssertSettled(result);
     }
 
@@ -984,7 +997,7 @@ public class DetectionPipelineTests
         var result = Detect(Fixture35WithMigrations("web: node server.js\n").Build());
 
         var app = Assert.Single(result.Deployables);
-        Assert.Equal(9, result.PipelineVersion);
+        Assert.Equal(10, result.PipelineVersion);
         Assert.NotNull(app.Run.ReleaseCommand);
         AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
         Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "package.json");
@@ -1463,7 +1476,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(9, result.PipelineVersion);
+        Assert.Equal(10, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1563,7 +1576,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(9, pipeline.Version);
+        Assert.Equal(10, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 

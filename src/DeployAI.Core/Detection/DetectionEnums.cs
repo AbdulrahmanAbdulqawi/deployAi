@@ -106,6 +106,12 @@ public enum Ecosystem
     /// <summary>Java or another JVM language.</summary>
     Java,
 
+    /// <summary>
+    /// Elixir with a <c>mix.exs</c> (plan item 2.20): Phoenix and Plug servers built by Nixpacks' Elixir
+    /// provider. Persisted by name inside a stored detection result, so it is appended, never reordered.
+    /// </summary>
+    Elixir,
+
     /// <summary>Plain static files with no build.</summary>
     Static,
 

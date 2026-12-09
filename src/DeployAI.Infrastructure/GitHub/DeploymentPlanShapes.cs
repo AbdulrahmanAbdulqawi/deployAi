@@ -225,6 +225,8 @@ public static class DeploymentPlanShapes
         "rails" or "rack" => "a Ruby server",
         // Detection's Java slugs (plan item 2.13).
         "spring-boot" or "java" => "a Java server",
+        // Detection's Elixir slugs (plan item 2.20).
+        "phoenix" or "plug" or "elixir" => "an Elixir server",
         "docker" => "a containerized service",
         _ => "a server"
     };

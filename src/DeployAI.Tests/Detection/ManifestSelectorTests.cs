@@ -63,6 +63,7 @@ public class ManifestSelectorTests
     [InlineData("build.gradle.kts")]
     [InlineData("settings.gradle")]
     [InlineData("settings.gradle.kts")]
+    [InlineData("mix.exs")]
     [InlineData("Procfile")]
     [InlineData("Dockerfile")]
     [InlineData("Dockerfile.prod")]

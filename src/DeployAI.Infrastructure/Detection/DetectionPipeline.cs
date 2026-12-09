@@ -3,6 +3,7 @@ using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection.Dotnet;
+using DeployAI.Infrastructure.Detection.Elixir;
 using DeployAI.Infrastructure.Detection.Explicit;
 using DeployAI.Infrastructure.Detection.Frameworks;
 using DeployAI.Infrastructure.Detection.Go;
@@ -88,8 +89,11 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// Boot servers on Nixpacks, multi-module builds left undecided with why (plan item 2.13); a version-8
     /// result never saw a Java unit at all and reported a Spring Boot repository as nothing to deploy, so it
     /// is stale.
+    /// 10: <c>mix.exs</c> is read and Elixir units detected — Phoenix and Plug servers on Nixpacks, Phoenix's
+    /// <c>mix ecto.migrate</c> release, umbrella apps left undecided with why (plan item 2.20); a version-9
+    /// result never saw an Elixir unit and reported a Phoenix repository as nothing to deploy, so it is stale.
     /// </remarks>
-    public int Version => 9;
+    public int Version => 10;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -97,7 +101,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// pipeline and whatever reports undetectable units cannot disagree on which they are.
     /// </summary>
     public static IReadOnlySet<Ecosystem> DetectableEcosystems { get; } =
-        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Ruby, Ecosystem.Java, Ecosystem.Static };
+        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Ruby, Ecosystem.Java, Ecosystem.Elixir, Ecosystem.Static };
 
     /// <inheritdoc />
     public DetectionResult Detect(RepositorySnapshot snapshot, IReadOnlyList<SpecOverride> overrides)
@@ -212,6 +216,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             Ecosystem.Php => DetectPhp(run, unit, context),
             Ecosystem.Ruby => DetectRuby(run, unit, context),
             Ecosystem.Java => DetectJava(run, unit, context),
+            Ecosystem.Elixir => DetectElixir(run, unit, context),
             Ecosystem.Static => DetectStatic(unit),
             _ => null,
         };
@@ -580,6 +585,42 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
                 DockerfilePathFor(builder)),
             new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath, detection.ReleaseCommand),
             detection.Confidence,
+            unit.ManifestPath);
+    }
+
+    /// <summary>
+    /// A <c>mix.exs</c> unit (plan item 2.20): a Phoenix or Plug server, or an OTP worker, built by Nixpacks'
+    /// Elixir provider. An umbrella app is undecided with why, never deployed from its own directory, which
+    /// cannot compile without the umbrella's shared deps.
+    /// </summary>
+    private static DeployableUnit? DetectElixir(Run run, Unit unit, ResolvedBuildContext context)
+    {
+        var detection = ElixirUnitDetector.Detect(unit, run.Snapshot);
+        if (detection.Unread is { } unread)
+            run.Reasons.Add(unread);
+        if (detection.NotDeployedKind is { } kind && detection.NotDeployedReason is { } reason)
+            run.NotDeployed[unit.ManifestPath] = (kind, reason);
+        if (detection.Role is not { } role)
+            return null;
+
+        var builder = DetectedValue<Builder>.Defaulted(Builder.Nixpacks,
+            "no Dockerfile; Nixpacks' Elixir provider builds with MIX_ENV=prod",
+            detection.Framework.Evidence?.ToArray() ?? []);
+        return new DeployableUnit(
+            unit.AppRoot,
+            role,
+            detection.Framework,
+            detection.RuntimeVersion,
+            new DetectedBuild(
+                builder,
+                context.BuildContext,
+                context.WorkingDirectory,
+                detection.InstallCommand,
+                detection.BuildCommand,
+                DetectedValue<string>.NotApplicable("an Elixir app runs from its compiled build; there is no output directory to serve"),
+                DockerfilePathFor(builder)),
+            new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath, detection.ReleaseCommand),
+            detection.Framework.Confidence,
             unit.ManifestPath);
     }
 
@@ -1004,6 +1045,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     {
         Ecosystem.Php => "PHP",
         Ecosystem.DotNet => ".NET",
+        Ecosystem.Elixir => "Elixir",
         Ecosystem.Unknown => "unrecognised",
         _ => ecosystem.ToString(),
     };

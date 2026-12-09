@@ -39,6 +39,8 @@ public static class ManifestSelector
         // JVM builds. settings.gradle* says whether a Gradle build is multi-project. `build`/`target` stay
         // readable directories: excluding them would hide a source package someone named build.
         "pom.xml", "build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts",
+        // Elixir's Mix project (plan item 2.20): deps, aliases, the elixir requirement and umbrella keys.
+        "mix.exs",
         // How the repository says it wants to be built and run
         "Procfile", "Dockerfile", "compose.yml", "compose.yaml", "render.yaml", "railway.json",
         "railway.toml", "vercel.json", "netlify.toml", "nixpacks.toml", "railpack.json", "app.json",

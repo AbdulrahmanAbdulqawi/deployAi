@@ -17,7 +17,7 @@ namespace DeployAI.Infrastructure.Detection;
 /// <item><c>pyproject.toml</c>, <c>requirements.txt</c>, <c>Pipfile</c> in one directory → one Python
 /// unit.</item>
 /// <item><c>go.mod</c> → Go, <c>Cargo.toml</c> → Rust, <c>composer.json</c> → PHP, <c>Gemfile</c> →
-/// Ruby.</item>
+/// Ruby, <c>mix.exs</c> → Elixir (plan item 2.20).</item>
 /// <item><c>pom.xml</c> → Java on Maven, <c>build.gradle</c> / <c>build.gradle.kts</c> → Java on Gradle (plan
 /// item 2.13): one unit per directory, Maven's manifest when both are there, the other build files claimed
 /// with it. <c>settings.gradle*</c> is always claimed and never a unit: it configures a build, it is not
@@ -51,6 +51,7 @@ internal sealed class ManifestFallback : IWorkspaceMapper
             ["Cargo.toml"] = (Ecosystem.Rust, PackageManagerNames.Cargo),
             ["composer.json"] = (Ecosystem.Php, PackageManagerNames.Composer),
             ["Gemfile"] = (Ecosystem.Ruby, PackageManagerNames.Bundler),
+            ["mix.exs"] = (Ecosystem.Elixir, PackageManagerNames.Mix),
         };
 
     /// <inheritdoc />
