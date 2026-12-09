@@ -345,6 +345,29 @@ public class CoolifyProviderManagementTests
         Assert.False(body.GetProperty("is_shown_once").GetBoolean());
     }
 
+    [Fact]
+    public async Task UpsertEnvVarAsync_NixpacksAptPackagesReachTheBuild_ButNotThePreviewCopy()
+    {
+        // Plan item 2.7: curl is added to NIXPACKS_APT_PKGS so a health-gated Nixpacks image can run
+        // Coolify's check. Coolify passes NIXPACKS_* to the build only from a build-time variable, and
+        // the production row is the one written -- a preview twin would leave production without curl.
+        var handler = new MockHttpMessageHandler();
+        var sent = CaptureEnvVarBulk(handler, "env-3", "NIXPACKS_APT_PKGS");
+
+        var provider = CreateProvider(handler);
+        await provider.UpsertEnvVarAsync(
+            Credentials,
+            "app-1",
+            new UpsertProviderEnvVarRequest("NIXPACKS_APT_PKGS", "ffmpeg curl", ProviderEnvVarTypes.BuildTime, []),
+            CancellationToken.None);
+
+        var body = FirstBulkEntry(sent);
+        Assert.Equal("NIXPACKS_APT_PKGS", body.GetProperty("key").GetString());
+        Assert.Equal("ffmpeg curl", body.GetProperty("value").GetString());
+        Assert.True(body.GetProperty("is_buildtime").GetBoolean());
+        Assert.False(body.TryGetProperty("is_preview", out _));
+    }
+
     private sealed class SentBody
     {
         public string? Body { get; set; }

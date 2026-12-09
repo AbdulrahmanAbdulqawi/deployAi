@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 
 namespace DeployAI.Api.Services;
@@ -21,9 +22,12 @@ public sealed record ReleaseHealthGateDecision(ApplicationHealthCheck? HealthChe
 /// soon as it starts: one that crashes seconds later has already replaced the version that worked.
 /// Turning it on is only safe where DeployAt knows two things -- a path the app answers on, and that
 /// the image carries curl or wget, because Coolify runs the check inside the container and treats a
-/// missing client as unhealthy. A guess at either fails every deploy instead. So the gate is on only
-/// for an image DeployAt generated and the target actually builds from, on a path DeployAt knows
-/// exists; everything else is turned off and told why.
+/// missing client as unhealthy. A guess at either fails every deploy instead. So the gate is on for
+/// an image DeployAt generated and the target actually builds from, on a path DeployAt knows exists;
+/// for a Nixpacks image on a path the repository declares (render.yaml, railway.json, deployat.json)
+/// or the user set, once the orchestrator has put curl into its build (plan item 2.7); and for the
+/// user's own Dockerfile only on a path the user set, since only the user can vouch for what that
+/// image contains. Everything else is turned off and told why.
 /// </remarks>
 public static class ReleaseHealthGate
 {
@@ -35,8 +39,172 @@ public static class ReleaseHealthGate
     /// <param name="build">What this deploy's Dockerfile step answered; null when it answered nothing.</param>
     /// <param name="dockerfileStepFailed">The step threw, so <paramref name="build"/> is null because
     /// DeployAt could not look -- not because there was nothing to find.</param>
+    /// <param name="unit">The unit detection bound to the target at the commit being built, when it
+    /// bound one: where a declared or user-set health path comes from.</param>
+    /// <param name="sentBuildPack">The build pack the config sync sends for this deploy, when it sends
+    /// one from the unit (<see cref="CoolifyBuildPackValues"/>).</param>
+    /// <param name="sentPort">The port the config sync sends, when it sends one.</param>
+    /// <remarks>
+    /// A Nixpacks decision that comes back on assumes curl is in the image: the caller must make sure
+    /// of it (NIXPACKS_APT_PKGS) or replace the decision with <see cref="WithoutCurl"/>.
+    /// </remarks>
     public static ReleaseHealthGateDecision Decide(
-        DeployTargetConfig config, ServerDockerfileResult? build, bool dockerfileStepFailed = false)
+        DeployTargetConfig config,
+        ServerDockerfileResult? build,
+        bool dockerfileStepFailed = false,
+        DeployableUnit? unit = null,
+        string? sentBuildPack = null,
+        string? sentPort = null)
+    {
+        var onDeployAtsImage = DecideOnDeployAtsImage(config, build, dockerfileStepFailed);
+        if (onDeployAtsImage.HealthCheck is not null || unit is null)
+        {
+            return onDeployAtsImage;
+        }
+
+        // Sent from the unit only where the target records no DeployAt Dockerfile build
+        // (CoolifyUnitBuild.From), so Nixpacks here is the image Coolify builds, whatever the
+        // Dockerfile step said about a file Coolify will not use.
+        if (IsPack(sentBuildPack, CoolifyBuildPackValues.Nixpacks))
+        {
+            return DecideOnNixpacks(config, unit, sentPort);
+        }
+
+        if (BuildsFromTheUsersDockerfile(config, build, unit, sentBuildPack))
+        {
+            return DecideOnTheUsersDockerfile(config, build, unit, sentPort) ?? onDeployAtsImage;
+        }
+
+        return onDeployAtsImage;
+    }
+
+    /// <summary>
+    /// The decision for a Nixpacks release whose image DeployAt could not make sure has curl: off,
+    /// with <paramref name="why"/>. Gating an image that may lack curl fails every release.
+    /// </summary>
+    public static ReleaseHealthGateDecision WithoutCurl(string why) => Off(why);
+
+    private static ReleaseHealthGateDecision DecideOnNixpacks(DeployTargetConfig config, DeployableUnit unit, string? sentPort)
+    {
+        // A defaulted "/" or a path read off a framework's conventions is a guess, and a guess fails
+        // every release of an app that does not serve it.
+        if (TrustedPath(unit) is not { } path)
+        {
+            return Off(
+                "DeployAt knows no path this app answers on; declare one (render.yaml healthCheckPath or "
+                + "Settings) to gate releases.");
+        }
+
+        if (PortOf(sentPort, config, unit, build: null) is not { } port)
+        {
+            return Off(
+                $"DeployAt knows the path GET {path.Value} ({path.Source}) but not the port this app listens "
+                + "on, so Coolify would check the wrong one. Set the port in Settings to gate releases.");
+        }
+
+        return On(path, port, caveat: null);
+    }
+
+    private static bool BuildsFromTheUsersDockerfile(
+        DeployTargetConfig config, ServerDockerfileResult? build, DeployableUnit unit, string? sentBuildPack) =>
+        (IsPack(sentBuildPack, CoolifyBuildPackValues.Dockerfile)
+         && unit.Build.Builder.Status is DetectionStatus.Detected or DetectionStatus.UserSet
+         && unit.Build.Builder.Value == Builder.UserDockerfile)
+        || (build is not null
+            && (build.Outcome == DockerfileProvisionOutcome.UserOwned || config.BuildContextDirectory is null));
+
+    /// <summary>Null when the unit names no path, so today's reason stands.</summary>
+    private static ReleaseHealthGateDecision? DecideOnTheUsersDockerfile(
+        DeployTargetConfig config, ServerDockerfileResult? build, DeployableUnit unit, string? sentPort)
+    {
+        var health = unit.Run.HealthPath;
+        if (health.Status == DetectionStatus.UserSet && !string.IsNullOrWhiteSpace(health.Value))
+        {
+            var path = new TrustedHealthPath(health.Value!, "you set it in Settings");
+            if (PortOf(sentPort, config, unit, build) is not { } port)
+            {
+                return Off(
+                    $"you set GET {path.Value} as the health path, but DeployAt knows no port this app listens "
+                    + "on, so Coolify would check the wrong one. Set the port in Settings too.");
+            }
+
+            return On(
+                path,
+                port,
+                "Because this app builds from your own Dockerfile, your image must contain curl or wget for "
+                + "Coolify to run this check.");
+        }
+
+        if (DeclaredIn(health) is not null)
+        {
+            return Off(
+                "it builds from your own Dockerfile: the path is declared, but DeployAt cannot tell whether "
+                + "your image has curl or wget; set it as your health path in Settings to turn the check on.");
+        }
+
+        return null;
+    }
+
+    private sealed record TrustedHealthPath(string Value, string Source);
+
+    /// <summary>A path the user set or the repository states outright; never one detection inferred.</summary>
+    private static TrustedHealthPath? TrustedPath(DeployableUnit unit)
+    {
+        var health = unit.Run.HealthPath;
+        if (string.IsNullOrWhiteSpace(health.Value))
+        {
+            return null;
+        }
+
+        if (health.Status == DetectionStatus.UserSet)
+        {
+            return new TrustedHealthPath(health.Value!, "you set it in Settings");
+        }
+
+        return DeclaredIn(health) is { } file ? new TrustedHealthPath(health.Value!, $"declared in {file}") : null;
+    }
+
+    /// <summary>The file that states the path, when a config file does (the explicit-config tier).</summary>
+    private static string? DeclaredIn(DetectedValue<string> health) =>
+        health.Status == DetectionStatus.Detected && !string.IsNullOrWhiteSpace(health.Value)
+            ? (health.Evidence ?? []).FirstOrDefault(e => e.Tier >= EvidenceTiers.ExplicitConfig)?.Path
+            : null;
+
+    private static string? PortOf(string? sentPort, DeployTargetConfig config, DeployableUnit unit, ServerDockerfileResult? build)
+    {
+        if (!string.IsNullOrWhiteSpace(sentPort))
+        {
+            return sentPort.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(config.ExposedPort))
+        {
+            return config.ExposedPort.Trim();
+        }
+
+        var port = unit.Run.Port;
+        if (port.Status is DetectionStatus.Detected or DetectionStatus.UserSet && port.Value > 0)
+        {
+            return port.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        return build is { ExposedPort: > 0 }
+            ? build.ExposedPort.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : null;
+    }
+
+    private static ReleaseHealthGateDecision On(TrustedHealthPath path, string port, string? caveat) =>
+        new(
+            new ApplicationHealthCheck(path.Value, port),
+            $"Health-gated release: the current version keeps serving until GET {path.Value} ({path.Source}) "
+            + $"on port {port} answers inside the new container. If it never does, the new version is "
+            + "removed and the current one stays live." + (caveat is null ? string.Empty : " " + caveat));
+
+    private static bool IsPack(string? sent, string pack) =>
+        string.Equals(sent?.Trim(), pack, StringComparison.OrdinalIgnoreCase);
+
+    private static ReleaseHealthGateDecision DecideOnDeployAtsImage(
+        DeployTargetConfig config, ServerDockerfileResult? build, bool dockerfileStepFailed)
     {
         // Three different absences share a null build, and each used to be told to the user as the
         // third. Coolify keeps building whatever Dockerfile the target records, so a step that failed

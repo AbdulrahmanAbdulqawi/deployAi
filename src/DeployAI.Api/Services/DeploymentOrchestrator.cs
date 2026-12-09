@@ -795,23 +795,13 @@ public sealed class DeploymentJobRunner
                 // push current config before every deploy rather than relying on whatever was set at
                 // creation time.
                 //
-                // The health check rides on the same request (doc 14, DD-9). Coolify's is off by
-                // default, so a container that crashed seconds after starting replaced the one that
-                // worked; on, the old version keeps serving until the new one answers. Decided here,
-                // every deploy, from what the Dockerfile step just learned -- a decision stored at
-                // creation would never reach an app whose image or endpoint changed since. A compose
-                // app is left out: Coolify stops its containers first and ignores the check.
-                var healthGate = targetConfig.IsComposeTarget
-                    ? null
-                    : ReleaseHealthGate.Decide(targetConfig, dockerfileBuild, dockerfileStepFailed);
-
                 // How detection says the unit bound to this target builds, at the commit Coolify is
                 // about to build (plan item 1.22). The stored target alone sent a user's
                 // apps/api/Dockerfile, whose COPY lines need packages/shared, with base_directory set
                 // to the configured apps/api -- a context without packages/ -- so the build failed on
                 // a path it could not see (D8/D12). Per deploy and never written to ConfigJson (DD-7).
-                var unitBuild = targetConfig.IsComposeTarget
-                    ? null
+                var (unitDetection, unitBuild) = targetConfig.IsComposeTarget
+                    ? (null, null)
                     : await DescribeUnitBuildAsync(project, deployTarget, deployment, targetConfig, cancellationToken);
 
                 var syncRequest = new UpdateProviderApplicationConfigRequest(
@@ -840,7 +830,7 @@ public sealed class DeploymentJobRunner
                     // target. Re-deriving it here from the configured root is what moved a
                     // Next.js app's build from apps/web back to apps in the same deploy.
                     BuildContextDirectory: targetConfig.BuildContextDirectory,
-                    HealthCheck: healthGate?.HealthCheck);
+                    HealthCheck: null);
 
                 if (unitBuild is not null)
                 {
@@ -866,6 +856,36 @@ public sealed class DeploymentJobRunner
                         await NextSequenceAsync(target.Id, cancellationToken),
                         unitBuild.LogLine,
                         cancellationToken);
+                }
+
+                // The health check rides on the same request (doc 14, DD-9). Coolify's is off by
+                // default, so a container that crashed seconds after starting replaced the one that
+                // worked; on, the old version keeps serving until the new one answers. Decided here,
+                // every deploy, from what the Dockerfile step just learned and the pack and port this
+                // request sends -- a decision stored at creation would never reach an app whose image
+                // or endpoint changed since. A compose app is left out: Coolify stops its containers
+                // first and ignores the check.
+                ReleaseHealthGateDecision? healthGate = null;
+                if (!targetConfig.IsComposeTarget)
+                {
+                    healthGate = ReleaseHealthGate.Decide(
+                        targetConfig,
+                        dockerfileBuild,
+                        dockerfileStepFailed,
+                        unitDetection?.Unit,
+                        unitBuild?.BuildPack,
+                        syncRequest.ExposedPort);
+
+                    // Plan item 2.7: a Nixpacks image carries neither curl nor wget, and Coolify runs
+                    // the check inside the container -- gating it as built would fail every release.
+                    if (healthGate.HealthCheck is not null &&
+                        string.Equals(unitBuild?.BuildPack, CoolifyBuildPackValues.Nixpacks, StringComparison.OrdinalIgnoreCase))
+                    {
+                        healthGate = await EnsureCurlInNixpacksImageAsync(
+                            target, deployTarget, deployment, credentials, healthGate, cancellationToken);
+                    }
+
+                    syncRequest = syncRequest with { HealthCheck = healthGate.HealthCheck };
                 }
 
                 await configSync.UpdateApplicationConfigAsync(
@@ -1333,11 +1353,12 @@ public sealed class DeploymentJobRunner
 
     /// <summary>
     /// The Coolify build the config sync should send for the unit bound to <paramref name="deployTarget"/>
-    /// at the deployment's pinned commit, or <c>null</c> to send what the target records. Advisory: a
+    /// at the deployment's pinned commit, or <c>null</c> to send what the target records, with the
+    /// detection it came from (null when detection threw) so the health gate reads the same unit. Advisory: a
     /// detection that fails leaves the sync exactly as it was before detection was consulted. Memoised
     /// per (project, ref), so the server Dockerfile step's detection is reused rather than repeated.
     /// </summary>
-    private async Task<CoolifyUnitBuild?> DescribeUnitBuildAsync(
+    private async Task<(TargetDetection? Detection, CoolifyUnitBuild? Build)> DescribeUnitBuildAsync(
         Data.Entities.Project project,
         DeployTarget deployTarget,
         Deployment deployment,
@@ -1353,7 +1374,7 @@ public sealed class DeploymentJobRunner
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "Detection failed before the config sync for target {TargetId}; syncing the stored config.", deployTarget.Id);
-            return null;
+            return (null, null);
         }
         finally
         {
@@ -1364,7 +1385,7 @@ public sealed class DeploymentJobRunner
 
         if (detection.Unit is not { } unit)
         {
-            return null;
+            return (detection, null);
         }
 
         var build = CoolifyUnitBuild.From(
@@ -1374,7 +1395,7 @@ public sealed class DeploymentJobRunner
             _logger.LogDebug("No unit build for target {TargetId}: {Why}", deployTarget.Id, why);
         }
 
-        return build;
+        return (detection, build);
     }
 
     /// <summary>
@@ -1987,6 +2008,93 @@ public sealed class DeploymentJobRunner
         }
 
         return isStatic ? null : port;
+    }
+
+    /// <summary>The build-time variable Nixpacks reads extra apt packages from.</summary>
+    internal const string NixpacksAptPackagesVariable = "NIXPACKS_APT_PKGS";
+
+    internal const string CurlAddedLine =
+        "Added curl to this app's Nixpacks packages so Coolify can run the health check inside the container.";
+
+    /// <summary>
+    /// Makes sure the Nixpacks image this deploy builds carries curl, so the health gate
+    /// <paramref name="gate"/> turned on can run (plan item 2.7); otherwise turns the gate off and says why.
+    /// </summary>
+    /// <remarks>
+    /// Coolify runs its health check inside the new container with curl or wget, and treats an image
+    /// with neither as unhealthy -- which a Nixpacks Node or Python image is by default. A gate on such
+    /// an image removes every release, the working ones included. Coolify passes its own NIXPACKS_*
+    /// variables to the build, so curl goes into <c>NIXPACKS_APT_PKGS</c> as a build-time variable,
+    /// appended to whatever packages the user already lists and never in place of them. Checked on
+    /// every deploy, so an app created before this, or one whose variable a user edited, is put right
+    /// on its next deploy; already holding curl, nothing is written.
+    /// </remarks>
+    private async Task<ReleaseHealthGateDecision> EnsureCurlInNixpacksImageAsync(
+        DeploymentTarget target,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        ProviderCredentials credentials,
+        ReleaseHealthGateDecision gate,
+        CancellationToken cancellationToken)
+    {
+        const string CouldNotAdd =
+            "DeployAt could not make sure this app's Nixpacks image has curl to run the check with ";
+
+        var management = _providerManagementFactory.GetManagement(target.ProviderName);
+        if (management is null || string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId))
+        {
+            return ReleaseHealthGate.WithoutCurl(
+                CouldNotAdd + "(this provider's settings cannot be written). The next deploy tries again.");
+        }
+
+        try
+        {
+            var appId = deployTarget.ProviderProjectId!;
+            var existing = (await management.ListEnvVarsAsync(credentials, appId, cancellationToken))
+                .FirstOrDefault(v => string.Equals(v.Key, NixpacksAptPackagesVariable, StringComparison.Ordinal));
+
+            if (existing is { ValueHidden: true })
+            {
+                // A secret's value cannot be read back, so appending would replace the user's packages.
+                return ReleaseHealthGate.WithoutCurl(
+                    CouldNotAdd + $"({NixpacksAptPackagesVariable} is a secret, so DeployAt cannot read it to add "
+                    + "curl beside your packages). Add curl to it yourself to gate releases.");
+            }
+
+            var packages = existing?.Value?.Trim() ?? string.Empty;
+            var hasCurl = packages
+                .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+                .Contains("curl", StringComparer.Ordinal);
+            var runtimeOnly = existing is { IsBuildTime: false };
+            if (hasCurl && !runtimeOnly)
+            {
+                return gate;
+            }
+
+            // A runtime-only record never reaches the build, and Coolify's update path cannot promote
+            // it (it guards is_buildtime with has()): remove it and write a build-time one, as the
+            // frontend wiring does for the same reason.
+            if (runtimeOnly)
+            {
+                await management.DeleteEnvVarAsync(credentials, appId, existing!.Id, cancellationToken);
+            }
+
+            var value = hasCurl ? packages : packages.Length == 0 ? "curl" : packages + " curl";
+            await management.UpsertEnvVarAsync(
+                credentials,
+                appId,
+                new UpsertProviderEnvVarRequest(NixpacksAptPackagesVariable, value, ProviderEnvVarTypes.BuildTime, []),
+                cancellationToken);
+
+            await LogAsync(target, deployment.Id, CurlAddedLine, cancellationToken);
+            return gate;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not add curl to NIXPACKS_APT_PKGS for target {TargetId}; release not gated.", target.Id);
+            return ReleaseHealthGate.WithoutCurl(
+                CouldNotAdd + $"(writing {NixpacksAptPackagesVariable} failed: {ex.Message}). The next deploy tries again.");
+        }
     }
 
     private static bool IsDotnetFramework(string? framework) =>

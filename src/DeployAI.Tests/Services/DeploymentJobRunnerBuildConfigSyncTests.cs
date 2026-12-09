@@ -705,6 +705,181 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         Assert.DoesNotContain(lines, line => line.StartsWith("Preflight", StringComparison.Ordinal));
     }
 
+    // Plan item 2.7: the gate reaches a Nixpacks app that declares a health path, with curl
+    // guaranteed in its image, and a user's Dockerfile only on a path the user set. Coolify runs the
+    // check inside the container with curl or wget and fails a release whose image has neither, so a
+    // Nixpacks image -- which carries neither by default -- is gated only once NIXPACKS_APT_PKGS says
+    // curl, and never on a deploy where DeployAt could not make sure of that.
+
+    private const string NodeServerAtApi = """{"role":"server","rootDirectory":"api","framework":"node"}""";
+
+    private const string AptPackages = "NIXPACKS_APT_PKGS";
+
+    private static DeployableUnit NixpacksUnitDeclaringHealthz() =>
+        ReleaseHealthGateTests.Unit(Builder.Nixpacks, ReleaseHealthGateTests.Declared("/healthz"));
+
+    /// <summary>
+    /// Env-var management over <paramref name="existing"/>, recording every upsert;
+    /// <paramref name="upsertFails"/> makes the NIXPACKS_APT_PKGS write throw.
+    /// </summary>
+    private static List<UpsertProviderEnvVarRequest> ManageEnvVars(
+        Harness harness, IReadOnlyList<ProviderEnvVar> existing, bool upsertFails = false, List<string>? deletes = null)
+    {
+        var upserts = new List<UpsertProviderEnvVarRequest>();
+        var management = new Mock<IProviderManagement>();
+        management
+            .Setup(m => m.DeleteEnvVarAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback((ProviderCredentials _, string _, string id, CancellationToken _) => deletes?.Add(id))
+            .Returns(Task.CompletedTask);
+        management
+            .Setup(m => m.ListEnvVarsAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(existing);
+        management
+            .Setup(m => m.UpsertEnvVarAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<UpsertProviderEnvVarRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((ProviderCredentials _, string _, UpsertProviderEnvVarRequest request, CancellationToken _) =>
+            {
+                upserts.Add(request);
+                if (upsertFails && request.Key == AptPackages)
+                {
+                    throw new HttpRequestException("Coolify returned 500");
+                }
+
+                return Task.FromResult(new ProviderEnvVar("env-1", request.Key, request.Value, request.Type, [], false));
+            });
+        harness.Management.Setup(f => f.GetManagement(It.IsAny<string>())).Returns(management.Object);
+        return upserts;
+    }
+
+    private static ProviderEnvVar AptVar(string value) =>
+        new("env-apt", AptPackages, value, ProviderEnvVarTypes.BuildTime, [], false, IsBuildTime: true);
+
+    [Fact]
+    public async Task ANixpacksAppThatDeclaresAHealthPathIsHealthGated_AndCurlIsAddedToItsBuildPackages()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtApi);
+        BindUnit(harness, NixpacksUnitDeclaringHealthz());
+        var upserts = ManageEnvVars(harness, []);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("nixpacks", sync.GetProperty("build_pack").GetString());
+        Assert.True(sync.GetProperty("health_check_enabled").GetBoolean());
+        Assert.Equal("/healthz", sync.GetProperty("health_check_path").GetString());
+        Assert.Equal("3000", sync.GetProperty("health_check_port").GetString());
+
+        var apt = Assert.Single(upserts, u => u.Key == AptPackages);
+        Assert.Equal("curl", apt.Value);
+        Assert.Equal(ProviderEnvVarTypes.BuildTime, apt.Type);
+
+        var lines = await harness.LogLinesAsync();
+        Assert.Single(lines, line =>
+            line == "Added curl to this app's Nixpacks packages so Coolify can run the health check inside the container.");
+        Assert.Single(lines, line =>
+            line.StartsWith("Health-gated release:", StringComparison.Ordinal) && line.Contains("(declared in render.yaml)"));
+    }
+
+    [Fact]
+    public async Task CurlIsAddedBesideTheUsersOwnNixpacksPackages_NeverInPlaceOfThem()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtApi);
+        BindUnit(harness, NixpacksUnitDeclaringHealthz());
+        var upserts = ManageEnvVars(harness, [AptVar("ffmpeg")]);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var apt = Assert.Single(upserts, u => u.Key == AptPackages);
+        Assert.Equal("ffmpeg curl", apt.Value);
+        Assert.Equal(ProviderEnvVarTypes.BuildTime, apt.Type);
+        Assert.True(LastBuildConfigBeforeDeploy(coolify).GetProperty("health_check_enabled").GetBoolean());
+    }
+
+    [Fact]
+    public async Task RuntimeOnlyNixpacksPackagesAreRewrittenBuildTime_BecauseTheBuildNeverSeesThem()
+    {
+        // Coolify's update path cannot promote a runtime-only record to build-time, so an upsert alone
+        // would leave curl out of the image while the gate waited on it.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtApi);
+        BindUnit(harness, NixpacksUnitDeclaringHealthz());
+        var deletes = new List<string>();
+        var upserts = ManageEnvVars(harness, [AptVar("curl") with { IsBuildTime = false }], deletes: deletes);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal(["env-apt"], deletes);
+        var apt = Assert.Single(upserts, u => u.Key == AptPackages);
+        Assert.Equal("curl", apt.Value);
+        Assert.Equal(ProviderEnvVarTypes.BuildTime, apt.Type);
+    }
+
+    [Fact]
+    public async Task NixpacksPackagesThatAlreadyHaveCurlAreLeftAlone()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtApi);
+        BindUnit(harness, NixpacksUnitDeclaringHealthz());
+        var upserts = ManageEnvVars(harness, [AptVar("curl ffmpeg")]);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.DoesNotContain(upserts, u => u.Key == AptPackages);
+        Assert.True(LastBuildConfigBeforeDeploy(coolify).GetProperty("health_check_enabled").GetBoolean());
+        Assert.DoesNotContain(await harness.LogLinesAsync(), line => line.StartsWith("Added curl", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ANixpacksAppWhoseCurlCouldNotBeAddedIsNotGated_AndTheLogSaysWhy()
+    {
+        // An image that may lack curl must never be gated: every release would fail its check.
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtApi);
+        BindUnit(harness, NixpacksUnitDeclaringHealthz());
+        ManageEnvVars(harness, [], upsertFails: true);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.False(sync.GetProperty("health_check_enabled").GetBoolean());
+        Assert.False(sync.TryGetProperty("health_check_path", out _));
+
+        var lines = await harness.LogLinesAsync();
+        var gateLine = Assert.Single(lines, line => line.Contains("not health-gated"));
+        Assert.Contains("curl", gateLine);
+        Assert.DoesNotContain(lines, line => line.StartsWith("Health-gated release:", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AUsersDockerfileIsHealthGatedOnAPathTheUserSet_WithNoNixpacksPackageWritten()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtAppsApi);
+        var unit = UserDockerfileUnit();
+        unit = unit with
+        {
+            Run = unit.Run with
+            {
+                HealthPath = ReleaseHealthGateTests.SetByTheUser("/ready"),
+                Port = DetectedValue<int>.Detected(4000, 0.95, CopyNeedsShared),
+            },
+        };
+        BindUnit(harness, unit);
+        var upserts = ManageEnvVars(harness, []);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var sync = LastBuildConfigBeforeDeploy(coolify);
+        Assert.Equal("dockerfile", sync.GetProperty("build_pack").GetString());
+        Assert.True(sync.GetProperty("health_check_enabled").GetBoolean());
+        Assert.Equal("/ready", sync.GetProperty("health_check_path").GetString());
+        Assert.Equal("4000", sync.GetProperty("health_check_port").GetString());
+        Assert.DoesNotContain(upserts, u => u.Key == AptPackages);
+        Assert.Single(await harness.LogLinesAsync(), line =>
+            line.StartsWith("Health-gated release:", StringComparison.Ordinal) && line.Contains("curl or wget"));
+    }
+
     /// <summary>
     /// The config sync's body: the last application PATCH carrying a build pack before the deploy
     /// was queued. The SSR provisioner's own switch also carries one, earlier; the sync is what

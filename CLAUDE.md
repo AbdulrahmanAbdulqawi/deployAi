@@ -488,9 +488,11 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   `DeployTargetConfig` does not model (`coolifyGitBranch`, `coolifyBuildPack`) now survive every
   round-trip writer.
 - Coolify health checks are now set every deploy for non-compose apps on a Dockerfile DeployAt
-  generated (.NET with the generated `/api/v1/health`, SSR/static sites on `/`); still off — and the
-  deploy log says why — for compose, a user's own Dockerfile, Nixpacks, Coolify's static build pack
-  and Node servers, where a crash after start still replaces a working container.
+  generated (.NET with the generated `/api/v1/health`, SSR/static sites on `/`), on a Nixpacks app
+  whose repository declares a health path or whose user set one (curl added to `NIXPACKS_APT_PKGS`
+  every deploy), and on a user's own Dockerfile only for a path the user set (plan 2.7, unverified
+  against a live Coolify); still off — and the deploy log says why — for compose, Coolify's static
+  build pack, and any app with no declared or user-set path.
 - Coolify creates a preview twin of every env var. Reads now return production rows only and the
   duplicate repair groups by key and `is_preview`, so twins are no longer deleted (the old repair
   could delete the production row); confirming twins are the whole duplicate cause needs a live app.
