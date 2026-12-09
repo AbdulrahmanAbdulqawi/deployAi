@@ -198,4 +198,85 @@ public class SnapshotSignalsTests
         Assert.False(result.Signals.HasDockerfile);
         Assert.Equal("backend/src/YemenHub.Api/Dockerfile", result.DockerfileNotUsed);
     }
+
+    // ---- ForContext: a compose service's context, where only the directory is known (plan item 1.34) ----
+
+    [Fact]
+    public void ForContext_UsesTheUnitDetectionBuildsFromThatDirectory()
+    {
+        var snapshot = YemenHub();
+        var result = new DetectionPipeline().Detect(snapshot, []);
+
+        var (signals, unreadable) = SnapshotSignals.ForContext(snapshot, result, "backend/src");
+
+        Assert.Empty(unreadable);
+        Assert.Equal("backend/src", signals.Directory);
+        Assert.Equal("YemenHub.Api.csproj", signals.CsprojFileName);
+        Assert.Equal("YemenHub.Api/YemenHub.Api.csproj", signals.ProjectFilePath);
+    }
+
+    [Fact]
+    public void ForContext_ReadsADirectoryNoUnitDeploysFrom_AsItsOwnAppRoot()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("worker/Worker.csproj", DotnetWorkspaceMapperTests.Lib())
+            .File("worker/Dockerfile", "FROM mcr.microsoft.com/dotnet/runtime:8.0\n")
+            .Build();
+        var result = new DetectionPipeline().Detect(snapshot, []);
+
+        var (signals, unreadable) = SnapshotSignals.ForContext(snapshot, result, "worker");
+
+        Assert.Empty(unreadable);
+        Assert.Equal("Worker.csproj", signals.CsprojFileName);
+        Assert.True(signals.HasDockerfile);
+        Assert.Null(signals.ProjectFilePath);
+    }
+
+    /// <summary>
+    /// Signals are keyed by directory, so two deployables building from one context resolve to one of
+    /// them: the more confident. Pinned so the choice is deliberate rather than list order — the known
+    /// limit of reading a compose context by directory alone (review of plan item 1.34).
+    /// </summary>
+    [Theory]
+    [InlineData(0.1, "YemenHub.Modules.csproj")]
+    [InlineData(-0.1, "YemenHub.Api.csproj")]
+    public void ForContext_TwoUnitsBuildingFromOneContext_TheMoreConfidentWins(double rivalDelta, string expectedProject)
+    {
+        var snapshot = YemenHub();
+        var result = new DetectionPipeline().Detect(snapshot, []);
+        var api = Assert.Single(result.Deployables, d => d.AppRoot == "backend/src/YemenHub.Api");
+        var rival = api with
+        {
+            AppRoot = "backend/src/YemenHub.Modules",
+            ManifestPath = "backend/src/YemenHub.Modules/YemenHub.Modules.csproj",
+            Confidence = api.Confidence + rivalDelta,
+        };
+        result = result with { Deployables = [rival, .. result.Deployables] };
+
+        var (signals, _) = SnapshotSignals.ForContext(snapshot, result, "backend/src");
+
+        Assert.Equal(expectedProject, signals.CsprojFileName);
+    }
+
+    /// <summary>
+    /// A file the listing names but could not read, and one a cut-short listing cannot vouch for, both
+    /// leave the adapters with less than is there — both are reported, so the context reads as unreadable.
+    /// </summary>
+    [Fact]
+    public void ForContext_ReportsUnreadAndUnlistedFilesAlike()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .Path("web/package.json")
+            .Unreadable("web/package.json", UnreadableReason.TooLarge)
+            .Dir("api")
+            .Truncated("api")
+            .Build();
+        var result = new DetectionPipeline().Detect(snapshot, []);
+
+        var (_, web) = SnapshotSignals.ForContext(snapshot, result, "web");
+        var (_, api) = SnapshotSignals.ForContext(snapshot, result, "api");
+
+        Assert.Contains("web/package.json", web);
+        Assert.NotEmpty(api);
+    }
 }

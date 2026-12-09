@@ -38,6 +38,37 @@ public static class ComposeGraphBuilder
         ("memcached", ServiceCapability.Cache)
     ];
 
+    /// <summary>
+    /// <see cref="Build(ComposeFile, IReadOnlyDictionary{string, RepositorySignals}, IReadOnlyList{IFrameworkAdapter})"/>
+    /// with each service's build context replaced by the caller's already-resolved one, keyed by
+    /// service name. A service missing from the map keeps the context the file wrote.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 1.34 (D13). The file writes contexts relative to itself; this builder's own rule
+    /// (<see cref="NormalizeContext"/>) only tidies spelling, so a nested file's <c>build: .</c> became
+    /// the repository root. The caller that knows where the file is resolves them, and this keeps
+    /// building from what it is handed.
+    /// </remarks>
+    public static DeploymentGraph Build(
+        ComposeFile compose,
+        IReadOnlyDictionary<string, string> contextsByService,
+        IReadOnlyDictionary<string, RepositorySignals> signalsByDirectory,
+        IReadOnlyList<IFrameworkAdapter> adapters)
+    {
+        var resolved = compose with
+        {
+            Services = compose.Services
+                .Select(service => service.BuildContext is not null
+                                   && contextsByService.TryGetValue(service.Name, out var context)
+                    // The root is "" in repository form, and an empty context reads below as "this
+                    // service is pulled, not built" — "." keeps it built and normalises to "".
+                    ? service with { BuildContext = context.Length == 0 ? "." : context }
+                    : service)
+                .ToList()
+        };
+        return Build(resolved, signalsByDirectory, adapters);
+    }
+
     public static DeploymentGraph Build(
         ComposeFile compose,
         IReadOnlyDictionary<string, RepositorySignals> signalsByDirectory,

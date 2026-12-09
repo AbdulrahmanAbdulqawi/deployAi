@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text;
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -15,19 +16,25 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
     private readonly DeployAIDbContext _db;
     private readonly IGitHubService _gitHubService;
     private readonly IRepositoryGraphScanner _graphScanner;
+    private readonly IDetectionService _detection;
     private readonly IEncryptionService _encryption;
     private readonly HttpClient _httpClient;
+    private readonly ILogger<DeploymentReadinessService> _logger;
 
     public DeploymentReadinessService(
         DeployAIDbContext db,
         IGitHubService gitHubService,
         IRepositoryGraphScanner graphScanner,
+        IDetectionService detection,
         IEncryptionService encryption,
-        IHttpClientFactory httpClientFactory)
+        IHttpClientFactory httpClientFactory,
+        ILogger<DeploymentReadinessService> logger)
     {
+        _logger = logger;
         _db = db;
         _gitHubService = gitHubService;
         _graphScanner = graphScanner;
+        _detection = detection;
         _encryption = encryption;
         _httpClient = httpClientFactory.CreateClient();
         _httpClient.Timeout = TimeSpan.FromSeconds(10);
@@ -209,8 +216,7 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
         RepositoryGraphScan? composeStructure = null;
         if (usesCompose)
         {
-            composeStructure = await _graphScanner.ScanAsync(
-                token, owner, repo, gitRef, composePathOverride: null, cancellationToken);
+            composeStructure = await ScanComposeStructureAsync(token, owner, repo, gitRef, warnings, cancellationToken);
 
             // Inconclusive must not read as "nothing wrong with it". The file checks still run and
             // can still block, but the structural questions went unasked and the user is told so.
@@ -238,6 +244,65 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
         }
 
         return (missing, warnings);
+    }
+
+    /// <summary>
+    /// The compose deployment's structure, judged from the compose file detection found and the
+    /// snapshot it read (plan item 1.34); the listing scan only when detection could not read the
+    /// repository, and then the user is told which one answered.
+    /// </summary>
+    /// <remarks>
+    /// D15: readiness searched for a compose file on its own and judged whichever it reached first —
+    /// the root development stack, usually — while the deployment was described by another. D13: it
+    /// read a nested file's <c>build:</c> contexts as if written from the repository root.
+    /// </remarks>
+    private async Task<RepositoryGraphScan> ScanComposeStructureAsync(
+        string token,
+        string owner,
+        string repo,
+        string gitRef,
+        List<string> warnings,
+        CancellationToken cancellationToken)
+    {
+        string failure;
+        try
+        {
+            var detected = await _detection.DetectRepositoryAsync(token, owner, repo, gitRef, cancellationToken);
+            if (detected is { Snapshot: { } snapshot, Result: { } result })
+            {
+                var scan = _graphScanner.ScanSnapshot(
+                    snapshot,
+                    result.ComposePath,
+                    context => SnapshotSignals.ForContext(snapshot, result, context));
+
+                // The evaluator says a service's context could not be read; this says why — outside the
+                // repository, under a listing cut short, a file too large — which only this scan knows.
+                foreach (var (directory, reason) in scan.UnreadableReasons)
+                {
+                    warnings.Add($"Could not read what `{(directory.Length == 0 ? "/" : directory)}` builds from: {reason}.");
+                }
+
+                return scan;
+            }
+
+            failure = detected?.FailureReason ?? "the repository could not be read";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Advisory like every other consumer of detection: failing costs the detected structure,
+            // never the readiness answer. The exception text can name internal hosts, so it is not shown
+            // to the user — but it is logged, or a bug in the snapshot scan would read as nothing more
+            // than a quiet return to the listing scan.
+            _logger.LogWarning(ex,
+                "Compose readiness for {Owner}/{Repo}@{GitRef} could not use detection; falling back to the listing scan",
+                owner, repo, gitRef);
+            failure = "it failed while reading the repository";
+        }
+
+        warnings.Add(
+            $"Detection could not be used ({failure}), so this deployment's structure came from the older " +
+            "directory-listing scan, which searches for the compose file itself and reads its build contexts from the repository root.");
+        return await _graphScanner.ScanAsync(token, owner, repo, gitRef, composePathOverride: null, cancellationToken);
     }
 
     private async Task<DeploymentReadinessResult> EvaluatePairsAsync(

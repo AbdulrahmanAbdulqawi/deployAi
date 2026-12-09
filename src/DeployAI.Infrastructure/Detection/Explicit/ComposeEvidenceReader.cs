@@ -63,12 +63,9 @@ public static class ComposeEvidenceReader
                 ? $"the service pulls {image}; it is not built from the repository"
                 : "the service declares no build");
 
-        if (declared.Contains("://", StringComparison.Ordinal) || declared.StartsWith("git@", StringComparison.Ordinal))
-            return DetectedValue<string>.Inconclusive($"the service builds from {declared}, which is not in this repository");
-
-        if (ExplicitConfig.Resolve(directory, declared, RepositoryPath.Root) is not { } context)
-            return DetectedValue<string>.Inconclusive(
-                $"build: {declared} in {path} reaches above the repository root");
+        var (resolved, notInRepository) = ResolveBuildContext(path, declared);
+        if (resolved is not { } context)
+            return DetectedValue<string>.Inconclusive(notInRepository!);
 
         var evidence = ExplicitConfig.Evidence(path,
             $"build: {declared} in {path} is {ExplicitConfig.Label(context)}, resolved from {ExplicitConfig.Label(directory)}");
@@ -83,6 +80,28 @@ public static class ComposeEvidenceReader
                 $"build: {declared} in {path} is {context}, a file rather than a directory", evidence),
             _ => DetectedValue<string>.Detected(context, 1.0, evidence),
         };
+    }
+
+    /// <summary>
+    /// The repository directory <c>build: <paramref name="declared"/></c> names, read the way compose
+    /// reads it: against the directory of the compose file at <paramref name="composePath"/>. The one
+    /// rule for this — readiness's graph scan (plan 1.34) and detection's evidence both use it, so a
+    /// nested compose file cannot be read one way to detect and another way to judge (D13).
+    /// </summary>
+    /// <returns>
+    /// The repo-relative context, or <c>null</c> with the reason when it is not in this repository: a
+    /// remote build context, or one that climbs outside the repository. Never the root in its place.
+    /// </returns>
+    public static (string? Context, string? Reason) ResolveBuildContext(string composePath, string declared)
+    {
+        if (declared.Contains("://", StringComparison.Ordinal) || declared.StartsWith("git@", StringComparison.Ordinal))
+            return (null, $"the service builds from {declared}, which is not in this repository");
+
+        var path = RepositoryPath.Normalize(composePath) ?? composePath;
+        var directory = RepositoryPath.Parent(path) ?? RepositoryPath.Root;
+        return ExplicitConfig.Resolve(directory, declared, RepositoryPath.Root) is { } context
+            ? (context, null)
+            : (null, $"build: {declared} in {path} reaches outside the repository");
     }
 
     /// <summary>

@@ -115,10 +115,26 @@ internal static class SingleOriginComposeReadinessEvaluator
         var healthControllerPath = $"{ServerSourcePrefix(serverPart)}Controllers/HealthController.cs";
         var programPath = $"{ServerSourcePrefix(serverPart)}Program.cs";
 
-        var composePath = ComposeFileCandidates.FirstOrDefault(
-            candidate => !IsMissing(fileContentsByPath, candidate));
+        // The file the structure came from is the file judged. Searching the root candidates here as
+        // well judged two files in one answer: detection named deploy/docker-compose.yml, the graph
+        // was built from it, and the root dev stack's host ports still blocked the deploy — while a
+        // repository whose only compose file was nested was told it had none (review of plan 1.34).
+        // The root search stays for the case with no structure to go on.
+        string? composePath;
+        string? composeText;
+        if (structure is { HasCompose: true, ComposeText: { } structureText })
+        {
+            composePath = structure.ComposePath;
+            composeText = structureText;
+        }
+        else
+        {
+            composePath = ComposeFileCandidates.FirstOrDefault(
+                candidate => !IsMissing(fileContentsByPath, candidate));
+            composeText = composePath is null ? null : fileContentsByPath[composePath];
+        }
 
-        if (composePath is null)
+        if (composePath is null || composeText is null)
         {
             missing.Add(new MissingDeploymentFile(
                 ComposeFileName,
@@ -127,7 +143,7 @@ internal static class SingleOriginComposeReadinessEvaluator
         }
         else
         {
-            missing.AddRange(EvaluateComposeFile(composePath, fileContentsByPath[composePath]!));
+            missing.AddRange(EvaluateComposeFile(composePath, composeText));
 
             if (structure is { HasCompose: true })
             {

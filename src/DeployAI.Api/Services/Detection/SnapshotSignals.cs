@@ -131,6 +131,71 @@ public static class SnapshotSignals
     }
 
     /// <summary>
+    /// The signals for a compose service's build context, <paramref name="contextDirectory"/>, when the
+    /// caller knows only the directory (plan item 1.34: readiness's graph scan). The deployable detection
+    /// builds from that directory supplies the manifests; where none does, the directory is read as its
+    /// own app root, which is what the listing reader did.
+    /// </summary>
+    /// <returns>The signals, and every file they could not be built from: read failures and paths under
+    /// a listing cut short alike, because either way the adapters were handed less than is there.</returns>
+    public static (RepositorySignals Signals, IReadOnlyList<string> Unreadable) ForContext(
+        RepositorySnapshot snapshot, DetectionResult result, string contextDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(result);
+
+        var context = RepositoryPath.Normalize(contextDirectory) ?? RepositoryPath.Root;
+        var unit = UnitBuildingFrom(result, context) ?? DirectoryAsUnit(snapshot, context);
+        var read = For(snapshot, unit, context);
+        return (read.Signals, read.Unreadable.Concat(read.Unlisted).Distinct(StringComparer.Ordinal).ToList());
+    }
+
+    /// <summary>
+    /// The deployable whose app root is <paramref name="context"/>, else the one detection builds from it
+    /// (a .NET API whose context is the folder holding its sibling projects).
+    /// </summary>
+    private static DeployableUnit? UnitBuildingFrom(DetectionResult result, string context) =>
+        result.Deployables.FirstOrDefault(d =>
+            string.Equals(RepositoryPath.Normalize(d.AppRoot), context, StringComparison.Ordinal))
+        ?? result.Deployables
+            .Where(d => d.Build.BuildContext is { Status: DetectionStatus.Detected or DetectionStatus.UserSet or DetectionStatus.Defaulted, Value: { } built }
+                        && string.Equals(RepositoryPath.Normalize(built), context, StringComparison.Ordinal))
+            .OrderByDescending(d => d.Confidence)
+            .FirstOrDefault();
+
+    /// <summary>
+    /// <paramref name="context"/> standing in for a unit detection did not deploy from it: its own
+    /// manifests, and the project file directly inside it when there is exactly one.
+    /// </summary>
+    private static DeployableUnit DirectoryAsUnit(RepositorySnapshot snapshot, string context)
+    {
+        var projects = snapshot.Tree.Children(context)
+            .Where(e => e.Kind == PathEntryKind.File
+                        && ProjectFileExtensions.Any(ext => e.Path.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+        const string reason = "no detected unit builds from this directory";
+        return new DeployableUnit(
+            context,
+            UnitRole.Server,
+            DetectedValue<string>.NotApplicable(reason),
+            DetectedValue<string>.NotApplicable(reason),
+            new DetectedBuild(
+                DetectedValue<Builder>.NotApplicable(reason),
+                DetectedValue<string>.NotApplicable(reason),
+                DetectedValue<string>.NotApplicable(reason),
+                DetectedValue<string>.NotApplicable(reason),
+                DetectedValue<string>.NotApplicable(reason),
+                DetectedValue<string>.NotApplicable(reason),
+                DetectedValue<string>.NotApplicable(reason)),
+            new DetectedRun(
+                DetectedValue<string>.NotApplicable(reason),
+                DetectedValue<int>.NotApplicable(reason),
+                DetectedValue<string>.NotApplicable(reason)),
+            Confidence: 0,
+            ManifestPath: projects.Count == 1 ? projects[0].Path : null);
+    }
+
+    /// <summary>
     /// The project file the unit is built from, and its path from the context when the context is above
     /// the app root — the "through solution" shape the adapter builds with the root-context image.
     /// </summary>

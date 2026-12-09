@@ -1,0 +1,264 @@
+using DeployAI.Api.Services;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Adapters;
+using DeployAI.Core.Deployments.Graph;
+using DeployAI.Core.Detection;
+using DeployAI.Core.Security;
+using DeployAI.Data;
+using DeployAI.Infrastructure.Adapters;
+using DeployAI.Infrastructure.Detection;
+using DeployAI.Infrastructure.GitHub;
+using DeployAI.Tests.Detection;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+
+namespace DeployAI.Tests.Services;
+
+/// <summary>
+/// Plan item 1.34: single-origin compose readiness judges the compose file detection found, read from
+/// the snapshot detection took, with every build context resolved against that file's own directory.
+/// </summary>
+/// <remarks>
+/// D15 is the incident: readiness searched for a compose file on its own, so a repository whose
+/// deployment lives at <c>deploy/docker-compose.yml</c> was judged by whatever the search found first
+/// — usually the root dev stack — while the deploy built something else. D13 is the other half: the
+/// contexts in a nested file were read as if written from the repository root.
+/// </remarks>
+public class DeploymentReadinessComposeDetectionTests
+{
+    private const string Token = "gh-token";
+    private const string Sha = SnapshotFixture.DefaultSha;
+
+    private static readonly DeploymentPlanPart[] Parts =
+    [
+        new("website", "coolify", RootDirectory: "client", Framework: "angular"),
+        new("server", "coolify", RootDirectory: "server", Framework: "dotnet")
+    ];
+
+    /// <summary>The root dev stack: what a search of the root finds, and not what deploys.</summary>
+    private const string RootDevCompose = """
+        services:
+          api:
+            build: ./server
+            expose:
+              - '8080'
+          web:
+            build: ./client
+            expose:
+              - '80'
+        """;
+
+    /// <summary>The deployment detection found. Only this file has an <c>edge</c> service.</summary>
+    private const string DeployCompose = """
+        services:
+          edge:
+            image: nginx:1.27
+            ports:
+              - '8081:80'
+          api:
+            build: ../server
+            expose:
+              - '8080'
+          web:
+            build: ../client
+            expose:
+              - '80'
+        """;
+
+    private static RepositorySnapshot Snapshot() => SnapshotFixture.Repo("acme/app")
+        .File("docker-compose.yml", RootDevCompose)
+        .File("deploy/docker-compose.yml", DeployCompose)
+        .File("server/Api.csproj",
+            "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>")
+        .File("server/Program.cs", "var app = WebApplication.CreateBuilder(args).Build(); app.Run();")
+        .File("client/package.json", """{ "name": "web", "dependencies": { "@angular/core": "19.0.0" } }""")
+        .File("client/angular.json", """{ "projects": {} }""")
+        .Build();
+
+    /// <summary>
+    /// GitHub as readiness may use it: the branch head and single files, nothing else. Strict, so a
+    /// directory listing on the detected path fails the test.
+    /// </summary>
+    private static Mock<IGitHubService> GitHub()
+    {
+        var gitHub = new Mock<IGitHubService>(MockBehavior.Strict);
+        gitHub.Setup(g => g.GetBranchHeadShaAsync(Token, "acme", "app", "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Sha);
+        gitHub.Setup(g => g.GetFileContentAsync(Token, "acme", "app", It.IsAny<string>(), Sha, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string _, string _, string path, string? _, CancellationToken _) =>
+                path == "docker-compose.yml" ? RootDevCompose : null);
+        return gitHub;
+    }
+
+    /// <summary>The real scanner with its listing collaborators strict and unset: any listing throws.</summary>
+    private static RepositoryGraphScanner SnapshotOnlyScanner() =>
+        new(
+            new Mock<IRepositoryLayoutResolver>(MockBehavior.Strict).Object,
+            new Mock<IRepositoryReader>(MockBehavior.Strict).Object,
+            new Mock<IComposeSignalsReader>(MockBehavior.Strict).Object,
+            new FrameworkAdapterFactory([new AngularAdapter(), new ViteAdapter(), new DotnetAdapter(), new NodeExpressAdapter()]));
+
+    private static DeploymentReadinessService Service(
+        Mock<IGitHubService> gitHub, IRepositoryGraphScanner scanner, Mock<IDetectionService> detection)
+    {
+        var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options);
+        var httpFactory = new Mock<IHttpClientFactory>();
+        httpFactory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(new HttpClient());
+        return new DeploymentReadinessService(
+            db, gitHub.Object, scanner, detection.Object, new Mock<IEncryptionService>().Object, httpFactory.Object,
+            NullLogger<DeploymentReadinessService>.Instance);
+    }
+
+    [Fact]
+    public async Task Readiness_JudgesTheComposeFileDetectionFound_FromTheSnapshot()
+    {
+        var snapshot = Snapshot();
+        var result = new DetectionPipeline().Detect(snapshot, []) with
+        {
+            PlanShape = DeploymentPlanKind.CoolifyCompose,
+            ComposePath = "deploy/docker-compose.yml",
+        };
+        var detection = new Mock<IDetectionService>();
+        detection.Setup(d => d.DetectRepositoryAsync(Token, "acme", "app", Sha, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProjectDetection(snapshot, result, null, result));
+
+        var readiness = await Service(GitHub(), SnapshotOnlyScanner(), detection)
+            .ScanRepositoryAsync(Token, "acme", "app", "main", Parts, CancellationToken.None);
+
+        // Only deploy/docker-compose.yml publishes a host port, on a service only it declares.
+        Assert.Contains(readiness.MissingFiles, f => f.Reason.Contains("`edge` publishes host ports", StringComparison.Ordinal));
+        // Its contexts resolve to the directories they name; ../server read from the root would be unreadable.
+        Assert.DoesNotContain(readiness.MissingFiles, f => f.Reason.Contains("could not be read", StringComparison.Ordinal));
+        Assert.DoesNotContain(readiness.Warnings, w => w.Contains("older", StringComparison.OrdinalIgnoreCase));
+        detection.Verify(d => d.DetectRepositoryAsync(Token, "acme", "app", Sha, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>A root dev stack that publishes host ports: correct for a laptop, refused by Coolify.</summary>
+    private const string RootDevComposeWithPorts = """
+        services:
+          api:
+            build: ./server
+            ports:
+              - '5000:8080'
+          web:
+            build: ./client
+            ports:
+              - '4200:80'
+        """;
+
+    /// <summary>A deployment file with nothing the file checks object to: no host ports, restart set.</summary>
+    private const string CleanDeployCompose = """
+        services:
+          api:
+            build: ../server
+            restart: unless-stopped
+            expose:
+              - '8080'
+          web:
+            build: ../client
+            restart: unless-stopped
+            expose:
+              - '80'
+        """;
+
+    private static RepositorySnapshot SnapshotWith(string? rootCompose, string deployCompose)
+    {
+        var builder = SnapshotFixture.Repo("acme/app");
+        if (rootCompose is not null)
+            builder = builder.File("docker-compose.yml", rootCompose);
+        return builder
+            .File("deploy/docker-compose.yml", deployCompose)
+            .File("server/Dockerfile", "FROM mcr.microsoft.com/dotnet/aspnet:8.0\nEXPOSE 8080\n")
+            .File("client/Dockerfile", "FROM nginx:1.27\nCOPY nginx.conf /etc/nginx/conf.d/default.conf\nEXPOSE 80\n")
+            .File("server/Api.csproj",
+                "<Project Sdk=\"Microsoft.NET.Sdk.Web\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>")
+            .File("server/Program.cs", "var app = WebApplication.CreateBuilder(args).Build(); app.Run();")
+            .File("client/package.json", """{ "name": "web", "dependencies": { "@angular/core": "19.0.0" } }""")
+            .File("client/angular.json", """{ "projects": {} }""")
+            .Build();
+    }
+
+    private static Mock<IDetectionService> DetectionNaming(RepositorySnapshot snapshot, string composePath)
+    {
+        var result = new DetectionPipeline().Detect(snapshot, []) with
+        {
+            PlanShape = DeploymentPlanKind.CoolifyCompose,
+            ComposePath = composePath,
+        };
+        var detection = new Mock<IDetectionService>();
+        detection.Setup(d => d.DetectRepositoryAsync(Token, "acme", "app", Sha, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProjectDetection(snapshot, result, null, result));
+        return detection;
+    }
+
+    private static Mock<IGitHubService> GitHubServing(string? rootCompose)
+    {
+        var gitHub = new Mock<IGitHubService>(MockBehavior.Strict);
+        gitHub.Setup(g => g.GetBranchHeadShaAsync(Token, "acme", "app", "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Sha);
+        gitHub.Setup(g => g.GetFileContentAsync(Token, "acme", "app", It.IsAny<string>(), Sha, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string _, string _, string path, string? _, CancellationToken _) =>
+                path == "docker-compose.yml" ? rootCompose : null);
+        return gitHub;
+    }
+
+    /// <summary>
+    /// The D15 incident itself, and the review finding on 1.34: the structure came from the file
+    /// detection named while the file checks still judged the first root candidate, so one answer
+    /// judged two files and the root dev stack's host ports blocked a deployment that does not use it.
+    /// </summary>
+    [Fact]
+    public async Task Readiness_DoesNotBlockOnTheRootDevStack_WhenDetectionNamedAnotherComposeFile()
+    {
+        var snapshot = SnapshotWith(RootDevComposeWithPorts, CleanDeployCompose);
+
+        var readiness = await Service(GitHubServing(RootDevComposeWithPorts), SnapshotOnlyScanner(),
+                DetectionNaming(snapshot, "deploy/docker-compose.yml"))
+            .ScanRepositoryAsync(Token, "acme", "app", "main", Parts, CancellationToken.None);
+
+        Assert.DoesNotContain(readiness.MissingFiles, f => f.Reason.Contains("publishes host ports", StringComparison.Ordinal));
+        Assert.DoesNotContain(readiness.MissingFiles, f => f.Reason.Contains("`docker-compose.yml`", StringComparison.Ordinal));
+        Assert.DoesNotContain(readiness.MissingFiles, f => f.Severity == DeploymentFileSeverity.Blocking);
+        Assert.True(readiness.IsReady);
+    }
+
+    /// <summary>
+    /// A repository whose only compose file is nested was told it needed one, and the structure
+    /// detection had read from that very file was thrown away.
+    /// </summary>
+    [Fact]
+    public async Task Readiness_AcceptsANestedOnlyComposeFile_WhenDetectionFoundIt()
+    {
+        var snapshot = SnapshotWith(rootCompose: null, CleanDeployCompose);
+
+        var readiness = await Service(GitHubServing(rootCompose: null), SnapshotOnlyScanner(),
+                DetectionNaming(snapshot, "deploy/docker-compose.yml"))
+            .ScanRepositoryAsync(Token, "acme", "app", "main", Parts, CancellationToken.None);
+
+        Assert.DoesNotContain(readiness.MissingFiles, f => f.Reason.Contains("A Docker Compose file is required", StringComparison.Ordinal));
+        Assert.True(readiness.IsReady);
+    }
+
+    [Fact]
+    public async Task Readiness_FallsBackToTheListingScan_WhenDetectionCannotReadTheRepository()
+    {
+        var detection = new Mock<IDetectionService>();
+        detection.Setup(d => d.DetectRepositoryAsync(Token, "acme", "app", Sha, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProjectDetection(null, null, "the repository could not be read"));
+        var scanner = new Mock<IRepositoryGraphScanner>(MockBehavior.Strict);
+        scanner.Setup(s => s.ScanAsync(Token, "acme", "app", Sha, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RepositoryGraphScan(DeploymentGraph.Empty, null, false, [], null));
+
+        var readiness = await Service(GitHub(), scanner.Object, detection)
+            .ScanRepositoryAsync(Token, "acme", "app", "main", Parts, CancellationToken.None);
+
+        scanner.Verify(s => s.ScanAsync(Token, "acme", "app", Sha, null, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Contains(readiness.Warnings, w =>
+            w.Contains("older", StringComparison.OrdinalIgnoreCase)
+            && w.Contains("the repository could not be read", StringComparison.Ordinal));
+    }
+}
