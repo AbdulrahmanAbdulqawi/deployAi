@@ -735,8 +735,10 @@ public sealed class DeploymentJobRunner
             {
                 await ApplyResolvedDockerBuildEnvironmentAsync(
                     project,
+                    deployTarget,
+                    deployment,
+                    target,
                     targetConfig,
-                    deployment.Branch,
                     environment,
                     cancellationToken);
             }
@@ -2065,13 +2067,81 @@ public sealed class DeploymentJobRunner
         return await _gitHubService.GetBranchHeadShaAsync(token, parts[0], parts[1], branch, cancellationToken);
     }
 
+    /// <summary>
+    /// Where Railway builds a Docker target from: the unit detection bound to it at the deployment's
+    /// pinned commit when that unit settles its Dockerfile and build context (plan item 1.29), else
+    /// the heuristic over the Dockerfile's COPY lines, read at that same commit.
+    /// </summary>
+    /// <remarks>
+    /// D12: <c>apps/api/Dockerfile</c> with <c>COPY apps/api/package.json ./</c> was given the build
+    /// context <c>apps/api</c> by the heuristic -- a context in which <c>apps/api/package.json</c> does
+    /// not exist -- and the Railway build failed on it, while detection had already worked out that
+    /// the context is the repository root. The heuristic also read the Dockerfile at the branch, so a
+    /// deploy pinned to an older commit was configured from whatever the branch held now (DD-1).
+    /// Per deploy and never written to ConfigJson (DD-7). Advisory: a detection that fails falls back
+    /// to the heuristic rather than failing the deploy.
+    /// </remarks>
     private async Task ApplyResolvedDockerBuildEnvironmentAsync(
         Project project,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        DeploymentTarget target,
         DeployTargetConfig config,
-        string branch,
         IDictionary<string, string> environment,
         CancellationToken cancellationToken)
     {
+        var buildRef = deployment.GitCommitSha ?? deployment.Branch;
+
+        string why;
+        try
+        {
+            var detection = await _detection.DetectForTargetAsync(project, deployTarget, buildRef, cancellationToken);
+            if (detection.Unit is { } unit && DockerBuildEnvironmentResolver.FromUnit(unit) is { } unitEntries)
+            {
+                foreach (var entry in unitEntries)
+                {
+                    environment[entry.Key] = entry.Value;
+                }
+
+                // A unit at the repository root has no service folder; the stored one would otherwise
+                // ride along and steer the provider's own path resolution.
+                if (!unitEntries.ContainsKey("serviceDirectory"))
+                {
+                    environment.Remove("serviceDirectory");
+                }
+
+                var context = unitEntries["rootDirectory"];
+                var dockerfile = unitEntries["dockerUsesRepositoryRoot"] == "true"
+                    ? unitEntries["dockerfilePath"]
+                    : InDirectory(context, unitEntries["dockerfilePath"]);
+                await LogAsync(
+                    target,
+                    deployment.Id,
+                    $"Building from {dockerfile} with context {DisplayDirectory(context == "." ? string.Empty : context)} (detected).",
+                    cancellationToken);
+                return;
+            }
+
+            why = detection.Unit is null
+                ? detection.Reason ?? "no deployable unit is bound to this target"
+                : "the bound unit does not settle a Dockerfile build and its context";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            why = $"detection failed: {ex.Message}";
+        }
+        finally
+        {
+            // Detection may store a new unit binding on the target; it must not ride along as a
+            // pending change for a later SaveChanges.
+            DetachDeployTargetChanges();
+        }
+
+        _logger.LogInformation(
+            "Railway Docker target {TargetId} resolves its build from the Dockerfile, not detection: {Why}",
+            deployTarget.Id,
+            why);
+
         var serviceDirectory = config.ServiceDirectory?.Trim().Trim('/')
             ?? config.RootDirectory?.Trim().Trim('/')
             ?? string.Empty;
@@ -2097,7 +2167,7 @@ public sealed class DeploymentJobRunner
             parts[0],
             parts[1],
             dockerfilePathInRepo,
-            branch,
+            buildRef,
             cancellationToken);
 
         if (string.IsNullOrWhiteSpace(dockerfileContent))
