@@ -135,18 +135,46 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
         Assert.Empty(body.RootElement.GetProperty("overrides").EnumerateArray());
     }
 
+    /// <summary>
+    /// Fixture 7, one Angular workspace with two applications, through the real pipeline: the choice is
+    /// stored over HTTP and the project's next detection builds the application chosen (plan item 1.42).
+    /// </summary>
     [Fact]
-    public async Task PuttingASolution_IsABadRequest_ThatSaysItIsNotSupportedYet()
+    public async Task PuttingAnAngularProject_ThenDetecting_BuildsTheChosenApplication()
     {
-        var (client, projectId, _) = await SeedAsync();
+        var (client, projectId, _) = await SeedAsync(_app, FakeDetection.AngularRepo);
 
         var put = await client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
-            new { unitPath = "api", field = "solution", value = "App.sln" });
+            new { unitPath = "", field = "angularProject", value = "backoffice" });
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+
+        using var scope = _app.Services.CreateScope();
+        var project = await scope.ServiceProvider.GetRequiredService<DeployAIDbContext>().Projects.SingleAsync(p => p.Id == projectId);
+        var detection = await scope.ServiceProvider.GetRequiredService<IDetectionService>().DetectAsync(project, "main", CancellationToken.None);
+        var site = Assert.Single(detection.Result!.Deployables);
+        Assert.Equal("dist/backoffice/browser", site.Build.OutputDirectory.Value);
+        Assert.Equal(DetectionStatus.UserSet, site.Build.OutputDirectory.Status);
+        Assert.Equal("npm exec -- ng build backoffice", site.Build.BuildCommand.Value);
+        Assert.DoesNotContain(detection.Result.Ambiguities, a => a.Field == SpecOverrideFields.AngularProject);
+
+        using var body = JsonDocument.Parse(await (await client.GetAsync($"/api/projects/{projectId}/spec-overrides")).Content.ReadAsStringAsync());
+        var item = Assert.Single(body.RootElement.GetProperty("overrides").EnumerateArray());
+        Assert.True(item.GetProperty("stillApplies").GetBoolean());
+        Assert.False(item.GetProperty("repositoryChangedSinceChosen").GetBoolean());
+    }
+
+    [Fact]
+    public async Task PuttingAnAngularProjectThatIsNotACandidate_IsABadRequest_NamingTheCandidates()
+    {
+        var (client, projectId, _) = await SeedAsync(_app, FakeDetection.AngularRepo);
+
+        var put = await client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
+            new { unitPath = "", field = "angularProject", value = "shared" });
 
         Assert.Equal(HttpStatusCode.BadRequest, put.StatusCode);
         using var body = JsonDocument.Parse(await put.Content.ReadAsStringAsync());
         Assert.Equal("invalid_override", body.RootElement.GetProperty("error").GetProperty("code").GetString());
-        Assert.Contains("not supported yet", body.RootElement.GetProperty("error").GetProperty("message").GetString());
+        Assert.Contains("storefront", body.RootElement.GetProperty("error").GetProperty("message").GetString());
     }
 
     [Fact]
@@ -164,7 +192,8 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
 
     private Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync() => SeedAsync(_app);
 
-    private static async Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync(WebApplicationFactory<Program> app)
+    private static async Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync(
+        WebApplicationFactory<Program> app, string repository = "acme/shop")
     {
         var userId = Guid.NewGuid();
         var projectId = Guid.NewGuid();
@@ -185,7 +214,7 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
                 Id = projectId,
                 UserId = userId,
                 Name = "Shop",
-                GitHubRepoFullName = "acme/shop",
+                GitHubRepoFullName = repository,
                 DefaultBranch = "main",
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow,
@@ -237,6 +266,12 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
     /// </summary>
     private sealed class FakeDetection(DeployAIDbContext db) : IDetectionService
     {
+        /// <summary>The repository detected by the real pipeline, as fixture 7.</summary>
+        public const string AngularRepo = "acme/angular";
+
+        private static readonly DetectionResult AngularRaw =
+            new DeployAI.Infrastructure.Detection.DetectionPipeline().Detect(NodeFrameworkDetectorTests.Fixture7(), []);
+
         private static Evidence Ev(string path, string fact) => new(path, fact, "test", EvidenceTiers.OwnManifest);
 
         public static DetectionResult Raw { get; } = new(
@@ -276,7 +311,8 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
                 .Where(o => o.ProjectId == project.Id)
                 .Select(o => new SpecOverride(o.UnitPath, o.Field, o.Value, o.EvidenceFingerprint, o.SetBy, o.SetAt))
                 .ToListAsync(ct);
-            return new ProjectDetection(null, DetectionOverrides.Apply(Raw, overrides), null);
+            var raw = project.GitHubRepoFullName == AngularRepo ? AngularRaw : Raw;
+            return new ProjectDetection(null, DetectionOverrides.Apply(raw, overrides), null, raw);
         }
 
         public Task<TargetDetection> DetectForTargetAsync(Project project, DeployTarget target, string gitRef, CancellationToken ct) =>

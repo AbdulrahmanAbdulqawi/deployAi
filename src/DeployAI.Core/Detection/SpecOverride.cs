@@ -65,7 +65,8 @@ public static class SpecOverrideFields
 
     /// <summary>
     /// Which .NET solution groups the projects, when two solutions overlap and neither contains the
-    /// other. The value is the solution's path.
+    /// other. The value is the solution's path; choosing it moves each shared project's workspace (and
+    /// any build context that came from it) to that solution's directory.
     /// </summary>
     public const string Solution = "solution";
 
@@ -75,6 +76,12 @@ public static class SpecOverrideFields
     /// keeps the unit out of the deployables while leaving it in the result's units.
     /// </summary>
     public const string Deploy = "deploy";
+
+    /// <summary>
+    /// Which application of an Angular workspace with more than one deploys. The value is the project's
+    /// name in <c>angular.json</c>; choosing it sets the unit's output directory and build command.
+    /// </summary>
+    public const string AngularProject = "angularProject";
 
     /// <summary>The <see cref="Deploy"/> value that confirms a unit deploys.</summary>
     public const string DeployTrue = "true";
@@ -86,8 +93,14 @@ public static class SpecOverrideFields
     public static IReadOnlyList<string> All { get; } =
     [
         Framework, BuildContext, WorkingDirectory, InstallCommand, BuildCommand, OutputDirectory,
-        DockerfilePath, StartCommand, Port, HealthPath, ReleaseCommand, Role, Solution, Deploy,
+        DockerfilePath, StartCommand, Port, HealthPath, ReleaseCommand, Role, Solution, Deploy, AngularProject,
     ];
+
+    /// <summary>
+    /// The fields whose answer is not a value of the unit but a choice between candidates, each of which
+    /// sets other fields: applied through <see cref="Ambiguity.Alternatives"/>.
+    /// </summary>
+    public static bool IsQuestionField(string? field) => field is Solution or AngularProject;
 }
 
 /// <summary>Applies a user's override to a freshly detected value (DD-5).</summary>

@@ -49,10 +49,10 @@ public static class NodeFrameworkDetector
     public const string DetectorName = "node-frameworks";
 
     /// <summary>
-    /// The <see cref="Ambiguity.Field"/> for an Angular workspace with more than one application.
-    /// Not yet a <see cref="SpecOverrideFields"/> value: the answer is stored once the wizard asks it.
+    /// The <see cref="Ambiguity.Field"/> for an Angular workspace with more than one application:
+    /// <see cref="SpecOverrideFields.AngularProject"/>, answered through the question's alternatives.
     /// </summary>
-    public const string AngularProjectField = "angularProject";
+    public const string AngularProjectField = SpecOverrideFields.AngularProject;
 
     private const string PackageJson = "package.json";
 
@@ -559,7 +559,13 @@ public static class NodeFrameworkDetector
             var names = applications.Select(a => a.Name).ToList();
             var reason = $"'{workspace.Path}' has {names.Count} applications ({string.Join(", ", names)}); "
                          + "which one deploys decides the output directory";
-            ambiguities.Add(new Ambiguity(AngularProjectField, appRoot, names, reason));
+            // Choosing one of these still leaves the output unknown, and this reason is what the field
+            // keeps once the question is answered: it has to say why, not ask a question that is gone.
+            var outside = applications.Where(a => a.OutputDirectory is null).Select(a => $"'{a.Name}'").ToList();
+            if (outside.Count > 0)
+                reason += $"; {string.Join(" and ", outside)} {(outside.Count == 1 ? "builds" : "build")} outside the repository, "
+                          + "so choosing it leaves the output directory unknown";
+            ambiguities.Add(new Ambiguity(AngularProjectField, appRoot, names, reason, AngularAlternatives(context, workspace)));
             return DetectedValue<string>.Inconclusive(reason, evidence);
         }
 
@@ -572,6 +578,78 @@ public static class NodeFrameworkDetector
             ? DetectedValue<string>.Defaulted(app.OutputDirectory,
                 $"project '{app.Name}' sets no outputPath, so Angular's default is used", evidence)
             : DetectedValue<string>.Detected(app.OutputDirectory, 0.95, evidence);
+    }
+
+    /// <summary>
+    /// What choosing each application sets: its output directory and a build command that names it
+    /// (plan item 1.42). The answer is applied after detection, which cannot read angular.json again, so
+    /// the question carries both. A bare <c>ng build</c> builds the workspace's default project, which is
+    /// how a workspace with a library listed first came to publish the library (D17).
+    /// </summary>
+    private static IReadOnlyDictionary<string, IReadOnlyList<CandidateValue>> AngularAlternatives(UnitContext context, AngularWorkspaceRead workspace)
+    {
+        var appRoot = context.Unit.AppRoot;
+        var names = workspace.Applications.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
+        var alternatives = new Dictionary<string, IReadOnlyList<CandidateValue>>(StringComparer.Ordinal);
+        foreach (var app in workspace.Applications.OrderBy(a => a.Name, StringComparer.Ordinal))
+        {
+            var values = new List<CandidateValue>();
+            // An application that builds outside the repository sets no output: the field stays the
+            // question it is, and is asked as one.
+            if (app.OutputDirectory is { } output)
+                values.Add(new CandidateValue(appRoot, SpecOverrideFields.OutputDirectory, output,
+                    new Evidence(workspace.Path, app.Fact, DetectorName, EvidenceTiers.ExplicitConfig)));
+            var (command, fact, source) = AngularBuildCommand(context, app.Name, names, workspace.Path);
+            values.Add(new CandidateValue(appRoot, SpecOverrideFields.BuildCommand, command,
+                new Evidence(source, fact, DetectorName, EvidenceTiers.ExplicitConfig)));
+            alternatives[app.Name] = values;
+        }
+
+        return alternatives;
+    }
+
+    /// <summary>
+    /// The command that builds application <paramref name="name"/> in the image DeployAI generates. A
+    /// bare <c>ng build admin</c> cannot run there: the image installs with <c>npm ci</c> and never puts
+    /// <c>node_modules/.bin</c> on <c>PATH</c>, so it fails with "ng: not found"; and the website
+    /// provisioner keeps only a command that starts with <c>npm </c>, so it was dropped for
+    /// <c>npm run build</c>, which built the default project while the output directory named the chosen
+    /// one. A <c>scripts.build</c> that ends in <c>ng build</c> takes the name as its argument
+    /// (<c>npm run build -- admin</c>), keeping whatever runs before it; otherwise the package manager
+    /// runs the workspace's own <c>ng</c> (<c>npm exec -- ng build admin</c>).
+    /// </summary>
+    private static (string Command, string Fact, string Source) AngularBuildCommand(
+        UnitContext context, string name, IReadOnlySet<string> applications, string workspacePath)
+    {
+        if (context.Script("build") is { } script && EndsInBareNgBuild(script, applications))
+            return ($"{context.Runner} run build -- {name}",
+                $"scripts.build is '{script}', and project '{name}' is an application",
+                context.Unit.ManifestPath);
+
+        var exec = context.Runner switch
+        {
+            "pnpm" => "pnpm exec ng",
+            "yarn" => "yarn ng",
+            "bun" => "bunx ng",
+            _ => "npm exec -- ng",
+        };
+        return ($"{exec} build {name}", $"project '{name}' is an application", workspacePath);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="script"/>'s last command is <c>ng build</c> naming no project, so an
+    /// argument appended by <c>run build -- name</c> reaches it. One that already names a project, or
+    /// runs something after the build, would receive the name somewhere it means something else.
+    /// </summary>
+    private static bool EndsInBareNgBuild(string script, IReadOnlySet<string> applications)
+    {
+        var last = script.Split(["&&", "||", ";", "|"], StringSplitOptions.None)[^1].Trim();
+        var tokens = last.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var start = tokens.Length > 0 && tokens[0] == "npx" ? 1 : 0;
+        return tokens.Length >= start + 2
+               && tokens[start] == "ng"
+               && tokens[start + 1] == "build"
+               && !tokens.Skip(start + 2).Any(applications.Contains);
     }
 
     // ---- Whole-unit answers -------------------------------------------------------------------------

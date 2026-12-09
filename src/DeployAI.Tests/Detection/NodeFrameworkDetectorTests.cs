@@ -212,19 +212,112 @@ public class NodeFrameworkDetectorTests
         AssertDetected(Detect(snapshot, "").OutputDirectory, "dist/legacy", "angular.json");
     }
 
+    /// <summary>Fixture 7: one Angular workspace with two applications and a library.</summary>
+    internal static RepositorySnapshot Fixture7() => SnapshotFixture.Repo("o/r")
+        .File("package.json", """{"name":"ws","dependencies":{"@angular/core":"^18.0.0"}}""")
+        .Path("package-lock.json")
+        .File("angular.json", """
+            {"projects":{
+              "storefront":{"projectType":"application","architect":{"build":{"builder":"@angular-devkit/build-angular:application","options":{"outputPath":"dist/storefront"}}}},
+              "backoffice":{"projectType":"application","architect":{"build":{"builder":"@angular-devkit/build-angular:application","options":{"outputPath":"dist/backoffice"}}}},
+              "shared":{"projectType":"library","architect":{"build":{"builder":"@angular-devkit/build-angular:ng-packagr"}}}}}
+            """)
+        .Build();
+
     [Fact]
-    public void Fixture7_TwoAngularApplications_FrameworkIsKnown_OutputIsAQuestion()
+    public void Fixture7_TheQuestion_CarriesWhatEachApplicationWouldSet()
     {
+        // The answer cannot be applied by detecting again (Detect(s, o) == Apply(Detect(s, []), o)), so
+        // the question itself carries each application's output and build command (plan item 1.42).
+        var ambiguity = Assert.Single(Detect(Fixture7(), "").Ambiguities);
+
+        Assert.NotNull(ambiguity.Alternatives);
+        Assert.Equal(["backoffice", "storefront"], ambiguity.Alternatives!.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        foreach (var name in ambiguity.Candidates)
+        {
+            var values = ambiguity.Alternatives[name];
+            var output = Assert.Single(values, v => v.Field == SpecOverrideFields.OutputDirectory);
+            Assert.Equal("", output.UnitPath);
+            Assert.Equal($"dist/{name}/browser", output.Value);
+            Assert.Equal("angular.json", output.Evidence.Path);
+            Assert.Contains(name, output.Evidence.Fact);
+            var build = Assert.Single(values, v => v.Field == SpecOverrideFields.BuildCommand);
+            Assert.Equal("", build.UnitPath);
+            // A bare "ng build" is not on PATH in the generated image, and the website provisioner keeps
+            // only npm commands: the package manager runs the workspace's own ng.
+            Assert.Equal($"npm exec -- ng build {name}", build.Value);
+            Assert.Equal("angular.json", build.Evidence.Path);
+        }
+    }
+
+    /// <summary>Fixture 7 with a build script, the shape most Angular workspaces have.</summary>
+    private static RepositorySnapshot Fixture7WithBuildScript(string build, string lockFile = "package-lock.json") => SnapshotFixture.Repo("o/r")
+        .File("package.json", $$$"""{"name":"ws","scripts":{"build":"{{{build}}}"},"dependencies":{"@angular/core":"^18.0.0"}}""")
+        .Path(lockFile)
+        .File("angular.json", """
+            {"projects":{
+              "storefront":{"projectType":"application","architect":{"build":{"builder":"@angular-devkit/build-angular:application","options":{"outputPath":"dist/storefront"}}}},
+              "backoffice":{"projectType":"application","architect":{"build":{"builder":"@angular-devkit/build-angular:application","options":{"outputPath":"dist/backoffice"}}}}}}
+            """)
+        .Build();
+
+    private static string AlternativeBuild(RepositorySnapshot snapshot, string name) =>
+        Assert.Single(Assert.Single(Detect(snapshot, "").Ambiguities).Alternatives![name],
+            v => v.Field == SpecOverrideFields.BuildCommand).Value;
+
+    [Theory]
+    [InlineData("ng build", "npm run build -- backoffice")]
+    [InlineData("ng build --configuration production", "npm run build -- backoffice")]
+    [InlineData("node scripts/write-api-env.mjs && ng build", "npm run build -- backoffice")]
+    [InlineData("npx ng build", "npm run build -- backoffice")]
+    // The name would land on something that is not ng build, or beside a project already named.
+    [InlineData("ng build && node scripts/post.js", "npm exec -- ng build backoffice")]
+    [InlineData("ng build storefront", "npm exec -- ng build backoffice")]
+    [InlineData("vite build", "npm exec -- ng build backoffice")]
+    public void Fixture7_WithABuildScript_TheChoiceBuildsThroughIt_WhenTheNameReachesNgBuild(string script, string expected)
+    {
+        // Review of 1.42: "ng build backoffice" was dropped by the website provisioner, which keeps only
+        // npm commands, for "npm run build", which built the default project while the output directory
+        // named the chosen one; reaching a Dockerfile, it failed with "ng: not found".
+        Assert.Equal(expected, AlternativeBuild(Fixture7WithBuildScript(script), "backoffice"));
+    }
+
+    [Theory]
+    [InlineData("pnpm-lock.yaml", "ng build", "pnpm run build -- backoffice")]
+    [InlineData("pnpm-lock.yaml", "vite build", "pnpm exec ng build backoffice")]
+    [InlineData("yarn.lock", "vite build", "yarn ng build backoffice")]
+    public void Fixture7_TheChoicesBuildCommand_RunsUnderTheWorkspacesPackageManager(string lockFile, string script, string expected)
+    {
+        Assert.Equal(expected, AlternativeBuild(Fixture7WithBuildScript(script, lockFile), "backoffice"));
+    }
+
+    [Fact]
+    public void AnApplicationThatBuildsOutsideTheRepository_IsNamedInTheReason_ItsChoiceSetsNoOutput()
+    {
+        // Review of 1.42: choosing such an application closes the question but leaves the output
+        // unknown, so the reason the field keeps must say why rather than ask a question that is gone.
         var snapshot = SnapshotFixture.Repo("o/r")
             .File("package.json", """{"name":"ws","dependencies":{"@angular/core":"^18.0.0"}}""")
             .Path("package-lock.json")
             .File("angular.json", """
                 {"projects":{
-                  "storefront":{"projectType":"application","architect":{"build":{"builder":"@angular-devkit/build-angular:application","options":{"outputPath":"dist/storefront"}}}},
-                  "backoffice":{"projectType":"application","architect":{"build":{"builder":"@angular-devkit/build-angular:application","options":{"outputPath":"dist/backoffice"}}}},
-                  "shared":{"projectType":"library","architect":{"build":{"builder":"@angular-devkit/build-angular:ng-packagr"}}}}}
+                  "shop":{"projectType":"application","architect":{"build":{"builder":"@angular-devkit/build-angular:application","options":{"outputPath":"dist/shop"}}}},
+                  "admin":{"projectType":"application","architect":{"build":{"builder":"@angular-devkit/build-angular:application","options":{"outputPath":"/srv/admin"}}}}}}
                 """)
             .Build();
+
+        var result = Detect(snapshot, "");
+
+        Assert.Contains("'admin' builds outside the repository", result.OutputDirectory.Reason);
+        var ambiguity = Assert.Single(result.Ambiguities);
+        Assert.DoesNotContain(ambiguity.Alternatives!["admin"], v => v.Field == SpecOverrideFields.OutputDirectory);
+        Assert.Contains(ambiguity.Alternatives["shop"], v => v.Field == SpecOverrideFields.OutputDirectory);
+    }
+
+    [Fact]
+    public void Fixture7_TwoAngularApplications_FrameworkIsKnown_OutputIsAQuestion()
+    {
+        var snapshot = Fixture7();
 
         var result = Detect(snapshot, "");
 

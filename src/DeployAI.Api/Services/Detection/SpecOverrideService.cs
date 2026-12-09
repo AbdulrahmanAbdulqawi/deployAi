@@ -147,8 +147,18 @@ public sealed class SpecOverrideService : ISpecOverrideService
                 $"Your choice was not saved: DeployAI needs to read the repository to remember what it looked like when you chose. "
                 + (detection.FailureReason ?? $"Could not read the repository at {at}."));
 
+        var raw = detection.RawResult ?? result;
+
+        // A solution or angularProject choice answers a question, and must be one of its candidates; the
+        // overlapping-solution question sits on the folder the solutions share, which need not be a unit.
+        var question = SpecOverrideFields.IsQuestionField(field) ? Question(raw, unit, field) : null;
+        if (question is not null && DetectionOverrides.CandidateNamed(question, value) is null)
+            throw new DeployAIException("invalid_override",
+                $"'{value}' is not one of the choices for {field} at '{UnitName(unit)}': choose one of "
+                + string.Join(", ", question.Candidates.Select(c => $"'{c}'")) + ".");
+
         // Units are the same in the raw and the applied result: choices never add or remove one.
-        if (!result.Units.Any(u => RepositoryPath.Normalize(u.AppRoot) == unit))
+        if (question is null && !result.Units.Any(u => RepositoryPath.Normalize(u.AppRoot) == unit))
         {
             if (result.IsInconclusive)
                 throw new DeployAIException("detection_unavailable",
@@ -158,8 +168,10 @@ public sealed class SpecOverrideService : ISpecOverrideService
                 $"There is no app at '{UnitName(unit)}' in the repository at {at}.");
         }
 
-        var deployable = Deployable(detection.RawResult ?? result, unit);
-        var evidence = deployable is null ? Array.Empty<Evidence>() : DetectionOverrides.EvidenceFor(deployable, field);
+        var deployable = Deployable(raw, unit);
+        var evidence = question is not null ? DetectionOverrides.EvidenceFor(question, value)
+            : deployable is null ? Array.Empty<Evidence>()
+            : DetectionOverrides.EvidenceFor(deployable, field);
         var fingerprint = EvidenceFingerprint.Compute(evidence);
 
         var row = await FindAsync(project.Id, unit, field, ct);
@@ -235,6 +247,9 @@ public sealed class SpecOverrideService : ISpecOverrideService
                 detection.FailureReason ?? "The repository could not be read.");
 
         var unit = RepositoryPath.Normalize(row.UnitPath) ?? row.UnitPath;
+        if (SpecOverrideFields.IsQuestionField(row.Field))
+            return ReadAnswer(row, detection, result, unit);
+
         var deployable = Deployable(result, unit);
         var state = deployable is null || !IsKnownField(row.Field) ? null : DetectionOverrides.FieldState(deployable, row.Field);
         var evidence = state?.Evidence ?? [];
@@ -267,6 +282,37 @@ public sealed class SpecOverrideService : ISpecOverrideService
             ?? !string.Equals(row.EvidenceFingerprint, EvidenceFingerprint.Compute(evidence), StringComparison.Ordinal);
         return Item(row, changed, state?.Status ?? DetectionStatus.UserSet, evidence, stillApplies: true, null, null);
     }
+
+    /// <summary>
+    /// A solution or angularProject choice, read against the question it answers: it rests on that
+    /// question's evidence in the raw result (the applied result has closed the question), not on any
+    /// one field of the unit.
+    /// </summary>
+    private static SpecOverrideItem ReadAnswer(ProjectSpecOverride row, ProjectDetection detection, DetectionResult result, string unit)
+    {
+        var applied = result.OverridesApplied.Any(o =>
+            RepositoryPath.Normalize(o.UnitPath) == unit && string.Equals(o.Field, row.Field, StringComparison.Ordinal));
+        if (!applied)
+        {
+            if (result.IsInconclusive && Question(result, unit, row.Field) is null)
+                return Item(row, changed: null, status: null, [], stillApplies: null, notApplied: null,
+                    $"DeployAI could not read enough of the repository at {result.CommitSha} to check this choice. "
+                    + string.Join(" ", result.InconclusiveReasons));
+            return Item(row, changed: null, status: null, [], stillApplies: false, NotAppliedReason(result, unit, row), null);
+        }
+
+        // Without the raw result the question is gone from view, and "could not check" is not "changed".
+        var question = detection.RawResult is { } raw ? Question(raw, unit, row.Field) : null;
+        var evidence = question is null ? Array.Empty<Evidence>() : DetectionOverrides.EvidenceFor(question, row.Value);
+        bool? changed = question is null
+            ? null
+            : !string.Equals(row.EvidenceFingerprint, EvidenceFingerprint.Compute(evidence), StringComparison.Ordinal);
+        return Item(row, changed, DetectionStatus.UserSet, evidence, stillApplies: true, null, null);
+    }
+
+    private static Ambiguity? Question(DetectionResult result, string unit, string field) =>
+        result.Ambiguities.FirstOrDefault(a =>
+            string.Equals(a.Field, field, StringComparison.Ordinal) && RepositoryPath.Normalize(a.UnitPath) == unit);
 
     private static string NotAppliedReason(DetectionResult result, string unit, ProjectSpecOverride row)
     {

@@ -49,9 +49,13 @@ public static class DetectionOverrides
     /// <item>The plan shape is chosen again (<see cref="DetectionPlan.Choose"/>) over the deployables the
     /// overrides leave, with every unit given <c>deploy=true</c> taken as the answer for its role. The
     /// plan questions detection raised are replaced by the ones this choice raises.</item>
-    /// <item><see cref="SpecOverrideFields.Solution"/> is not applied yet: choosing a solution means
-    /// re-mapping the .NET projects into units, which lands in a later change. It is recorded as a
-    /// question that says so.</item>
+    /// <item><see cref="SpecOverrideFields.Solution"/> and <see cref="SpecOverrideFields.AngularProject"/>
+    /// answer the open question on their unit by one of its candidates. Detection cannot run again here,
+    /// so the question carries what each candidate sets (<see cref="Ambiguity.Alternatives"/>), and those
+    /// values are applied as <see cref="DetectionStatus.UserSet"/>, compared against the question's
+    /// evidence (<see cref="EvidenceFor(Ambiguity, string)"/>). They are applied before every other field, so a
+    /// choice made for one of those fields directly still wins. A value that is not a candidate, or a
+    /// question with no alternatives (a result cached before they were recorded), stays a question.</item>
     /// </list>
     /// </remarks>
     /// <exception cref="ArgumentException">
@@ -84,10 +88,11 @@ public static class DetectionOverrides
                         && string.Equals(o.Value?.Trim(), SpecOverrideFields.DeployTrue, StringComparison.OrdinalIgnoreCase))
             .Select(o => PathKey(o.UnitPath))
             .ToHashSet(StringComparer.Ordinal);
-        var plan = DetectionPlan.Choose(state.Deployables, raw.Units, open, chosenByUser, covering);
+        var plan = DetectionPlan.Choose(state.Deployables, state.Units, open, chosenByUser, covering);
 
         return raw with
         {
+            Units = state.Units.ToArray(),
             Deployables = state.Deployables.ToArray(),
             Ambiguities = open.Concat(plan.Ambiguities).ToArray(),
             OverridesApplied = state.Applied.ToArray(),
@@ -104,8 +109,9 @@ public static class DetectionOverrides
     /// </summary>
     /// <remarks>
     /// <see cref="SpecOverrideFields.Role"/> and <see cref="SpecOverrideFields.Deploy"/> carry no evidence
-    /// of their own on a <see cref="DeployableUnit"/>, so they rest on none, and
-    /// <see cref="SpecOverrideFields.Solution"/> is not applied yet. One map, used at set time and at
+    /// of their own on a <see cref="DeployableUnit"/>, so they rest on none. A question field
+    /// (<see cref="SpecOverrideFields.IsQuestionField"/>) is not a field of the unit either: it rests on
+    /// its question's evidence, <see cref="EvidenceFor(Ambiguity, string)"/>. One map, used at set time and at
     /// apply time: two would drift, and every choice would read "your repository changed" forever.
     /// </remarks>
     /// <exception cref="ArgumentException"><paramref name="field"/> is not a <see cref="SpecOverrideFields"/> field.</exception>
@@ -133,10 +139,49 @@ public static class DetectionOverrides
             SpecOverrideFields.DockerfilePath => Of(unit.Build.DockerfilePath),
             SpecOverrideFields.StartCommand => Of(unit.Run.StartCommand),
             SpecOverrideFields.HealthPath => Of(unit.Run.HealthPath),
-            SpecOverrideFields.Role or SpecOverrideFields.Deploy or SpecOverrideFields.Solution =>
+            SpecOverrideFields.Role or SpecOverrideFields.Deploy or SpecOverrideFields.Solution or SpecOverrideFields.AngularProject =>
                 new DetectedFieldState(Array.Empty<Evidence>(), null, null),
             _ => throw new ArgumentException($"'{field}' is not a field a choice can be made for.", nameof(field)),
         };
+    }
+
+    /// <summary>
+    /// The evidence a choice of <paramref name="value"/> answering <paramref name="question"/> is
+    /// compared against: the facts that candidate's <see cref="Ambiguity.Alternatives"/> rest on, and
+    /// only those. An edit to an application the user did not choose (another app's <c>outputPath</c>)
+    /// changes nothing the choice sets, so it must not read "your repository changed since you chose
+    /// this"; a candidate that is gone is caught by <see cref="Apply"/>, which asks again. Empty when
+    /// the value is not a candidate or the question records no alternatives.
+    /// </summary>
+    public static IReadOnlyList<Evidence> EvidenceFor(Ambiguity question, string? value)
+    {
+        ArgumentNullException.ThrowIfNull(question);
+        if (question.Alternatives is not { } alternatives
+            || CandidateNamed(question, value) is not { } candidate
+            || !alternatives.TryGetValue(candidate, out var values)
+            || values is null)
+        {
+            return Array.Empty<Evidence>();
+        }
+
+        return values
+            .Where(v => v?.Evidence is not null)
+            .Select(v => v.Evidence)
+            .Distinct()
+            .ToArray();
+    }
+
+    /// <summary>
+    /// The candidate of <paramref name="question"/> that <paramref name="value"/> names, or <c>null</c>.
+    /// A solution is a path, so it is compared in <see cref="RepositoryPath"/> form; anything else exactly.
+    /// </summary>
+    public static string? CandidateNamed(Ambiguity question, string? value)
+    {
+        ArgumentNullException.ThrowIfNull(question);
+        var text = value?.Trim() ?? string.Empty;
+        return (question.Candidates ?? []).FirstOrDefault(c => question.Field == SpecOverrideFields.Solution
+            ? string.Equals(PathKey(c), PathKey(text), StringComparison.Ordinal)
+            : string.Equals(c, text, StringComparison.Ordinal));
     }
 
     private static DetectedFieldState Of<T>(DetectedValue<T> value) =>
@@ -153,13 +198,6 @@ public static class DetectionOverrides
         if (field is null || IndexOf(SpecOverrideFields.All, field) < 0)
         {
             error = $"'{field}' is not a setting a choice can be made for; it is one of {string.Join(", ", SpecOverrideFields.All)}.";
-            return false;
-        }
-
-        if (field == SpecOverrideFields.Solution)
-        {
-            error = "Choosing a solution is not supported yet: applying it means re-mapping the .NET projects into units, "
-                    + "which lands in a later change.";
             return false;
         }
 
@@ -219,7 +257,9 @@ public static class DetectionOverrides
 
     /// <summary>
     /// One override per unit and field, the most recently set winning, in an order that does not
-    /// depend on how they arrived: by unit, then deploy, then role, then the other fields.
+    /// depend on how they arrived: question answers first (they set other units' fields, and a choice
+    /// made for one of those fields directly must win over them), then by unit, then deploy, then role,
+    /// then the other fields.
     /// </summary>
     private static IEnumerable<SpecOverride> Order(IReadOnlyList<SpecOverride> overrides) =>
         overrides
@@ -231,7 +271,8 @@ public static class DetectionOverrides
                 .ThenBy(o => o.EvidenceFingerprint, StringComparer.Ordinal)
                 .ThenBy(o => o.SetBy, StringComparer.Ordinal)
                 .First())
-            .OrderBy(o => PathKey(o.UnitPath), StringComparer.Ordinal)
+            .OrderBy(o => SpecOverrideFields.IsQuestionField(o.Field) ? 0 : 1)
+            .ThenBy(o => PathKey(o.UnitPath), StringComparer.Ordinal)
             .ThenBy(o => FieldRank(o.Field))
             .ThenBy(o => o.Field, StringComparer.Ordinal);
 
@@ -315,6 +356,9 @@ public static class DetectionOverrides
 
         private readonly HashSet<string> _notDeployed = new(StringComparer.Ordinal);
 
+        /// <summary>The units; only a solution choice changes one, and only its workspace root.</summary>
+        public List<Unit> Units { get; } = raw.Units.ToList();
+
         public List<DeployableUnit> Deployables { get; } = raw.Deployables.ToList();
 
         public List<Ambiguity> Ambiguities { get; } = ambiguities.ToList();
@@ -328,11 +372,9 @@ public static class DetectionOverrides
             var unit = PathKey(ov.UnitPath);
             var field = ov.Field ?? string.Empty;
 
-            if (field == SpecOverrideFields.Solution)
+            if (SpecOverrideFields.IsQuestionField(field))
             {
-                Ask(field, unit, [ov.Value],
-                    $"You chose the solution '{ov.Value}', which is not supported yet: applying it means re-mapping "
-                    + "the .NET projects into units, which lands in a later change. It was not applied.");
+                ApplyAnswer(ov, unit, field);
                 return;
             }
 
@@ -500,6 +542,95 @@ public static class DetectionOverrides
                 : Array.Empty<string>();
             Ask(ov.Field, unit, candidates, value.Reason!);
         }
+
+        /// <summary>
+        /// A <see cref="SpecOverrideFields.IsQuestionField"/> choice: the open question it answers, applied
+        /// by the chosen candidate's <see cref="Ambiguity.Alternatives"/>, all of them or none.
+        /// </summary>
+        private void ApplyAnswer(SpecOverride ov, string unit, string field)
+        {
+            var question = Ambiguities.FirstOrDefault(a =>
+                a.Field == field && string.Equals(PathKey(a.UnitPath), unit, StringComparison.Ordinal));
+            if (question is null)
+            {
+                Ask(field, unit, [ov.Value],
+                    $"You chose '{ov.Value}' for {field} at {Label(unit)}, but at this commit there is no such choice to make. It was not applied.");
+                return;
+            }
+
+            var candidate = CandidateNamed(question, ov.Value);
+            string? why = null;
+            IReadOnlyList<CandidateValue>? values = null;
+            if (candidate is null)
+                why = $"which is not one of the choices DeployAt offers now ({string.Join(", ", question.Candidates.Select(c => $"'{c}'"))})";
+            else if (question.Alternatives is null || !question.Alternatives.TryGetValue(candidate, out values) || values is null)
+                why = "but this detection did not record what that choice sets";
+            else if (values.Any(v => v is null || !CanSet(v.Field)))
+                why = "but DeployAI cannot apply everything that choice sets";
+
+            if (why is not null)
+            {
+                // Asked again with the same candidates and alternatives, so the next answer can apply.
+                Ambiguities.Remove(question);
+                Added.Add(question with { Reason = $"You chose '{ov.Value}', {why}: DeployAt's answer changed, so pick again. {question.Reason}" });
+                return;
+            }
+
+            var evidence = EvidenceFor(question, candidate);
+            foreach (var value in values!)
+                SetFromAnswer(ov, value, evidence);
+            Ambiguities.Remove(question);
+            Applied.Add(ov);
+        }
+
+        private void SetFromAnswer(SpecOverride ov, CandidateValue value, IReadOnlyList<Evidence> questionEvidence)
+        {
+            var target = PathKey(value.UnitPath);
+            if (value.Field == CandidateValue.WorkspaceRootField)
+            {
+                for (var i = 0; i < Units.Count; i++)
+                {
+                    if (string.Equals(PathKey(Units[i].AppRoot), target, StringComparison.Ordinal))
+                        Units[i] = Units[i] with { WorkspaceRootPath = value.Value };
+                }
+
+                return;
+            }
+
+            // A shared library is a unit but not a deployable: nothing of it builds on its own.
+            var index = Deployables.FindIndex(d => string.Equals(PathKey(d.AppRoot), target, StringComparison.Ordinal));
+            if (index < 0)
+                return;
+
+            // The choice was fingerprinted against the question's evidence, so that is what tells whether
+            // the repository moved; the value itself carries the one fact it rests on.
+            var basis = new DetectedValue<string>(value.Value, DetectionStatus.Detected, 1, questionEvidence, null, false);
+            var chosen = OverrideApplication.Apply(basis, ov with { UnitPath = value.UnitPath, Field = value.Field, Value = value.Value }, ParseString);
+            var set = DetectedValue<string>.UserSet(value.Value, [value.Evidence], chosen.RepositoryChangedSinceChosen);
+            Deployables[index] = StringFields[value.Field](Deployables[index], set);
+            Answered(value.Field, target);
+        }
+
+        private static bool CanSet(string? field) =>
+            field is not null && (field == CandidateValue.WorkspaceRootField || StringFields.ContainsKey(field));
+
+        /// <summary>The text fields of a deployable an answer's values can set.</summary>
+        private static readonly IReadOnlyDictionary<string, Func<DeployableUnit, DetectedValue<string>, DeployableUnit>> StringFields =
+            new Dictionary<string, Func<DeployableUnit, DetectedValue<string>, DeployableUnit>>(StringComparer.Ordinal)
+            {
+                [SpecOverrideFields.Framework] = (d, v) => d with { Framework = v },
+                [SpecOverrideFields.BuildContext] = (d, v) => d with { Build = d.Build with { BuildContext = v } },
+                [SpecOverrideFields.WorkingDirectory] = (d, v) => d with { Build = d.Build with { WorkingDirectory = v } },
+                [SpecOverrideFields.InstallCommand] = (d, v) => d with { Build = d.Build with { InstallCommand = v } },
+                [SpecOverrideFields.BuildCommand] = (d, v) => d with { Build = d.Build with { BuildCommand = v } },
+                [SpecOverrideFields.OutputDirectory] = (d, v) => d with { Build = d.Build with { OutputDirectory = v } },
+                [SpecOverrideFields.DockerfilePath] = (d, v) => d with { Build = d.Build with { DockerfilePath = v } },
+                [SpecOverrideFields.StartCommand] = (d, v) => d with { Run = d.Run with { StartCommand = v } },
+                [SpecOverrideFields.HealthPath] = (d, v) => d with { Run = d.Run with { HealthPath = v } },
+                [SpecOverrideFields.ReleaseCommand] = (d, v) => d with { Run = d.Run with { ReleaseCommand = v } },
+            };
+
+        private static string Label(string unit) => unit.Length == 0 ? "the repository root" : $"'{unit}'";
 
         private void Answered(string field, string unit) =>
             Ambiguities.RemoveAll(a => a.Field == field && string.Equals(PathKey(a.UnitPath), unit, StringComparison.Ordinal));

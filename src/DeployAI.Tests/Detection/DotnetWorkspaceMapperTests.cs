@@ -221,6 +221,42 @@ public class DotnetWorkspaceMapperTests
         Assert.Equal(["src/Api", "src/Domain", "src/Worker"], result.Units.Select(u => u.AppRoot));
     }
 
+    /// <summary>
+    /// Fixture 12, disjoint folders that overlap: <c>a/A.sln</c> and <c>b/B.sln</c> live apart, and both
+    /// list <c>shared/Domain</c>.
+    /// </summary>
+    internal static RepositorySnapshot Fixture12DisjointOverlap() => SnapshotFixture.Repo("o/r")
+        .File("a/A.sln", Sln(@"Web\Web.csproj", @"..\shared\Domain\Domain.csproj"))
+        .File("b/B.sln", Sln(@"Worker\Worker.csproj", @"..\shared\Domain\Domain.csproj"))
+        .File("a/Web/Web.csproj", Web(@"..\..\shared\Domain\Domain.csproj"))
+        .File("b/Worker/Worker.csproj", Worker(@"..\..\shared\Domain\Domain.csproj"))
+        .File("shared/Domain/Domain.csproj", Lib())
+        .Build();
+
+    [Fact]
+    public void Fixture12_DisjointFoldersThatOverlap_TheQuestionCarriesWhereEachSolutionPutsTheSharedProject()
+    {
+        var result = WorkspaceMap.Build(Fixture12DisjointOverlap());
+
+        var ambiguity = Assert.Single(result.Ambiguities);
+        Assert.Equal(SpecOverrideFields.Solution, ambiguity.Field);
+        Assert.Equal("", ambiguity.UnitPath);
+        Assert.Equal(["a/A.sln", "b/B.sln"], ambiguity.Candidates);
+        Assert.Equal("a", UnitFor(result, "shared/Domain/Domain.csproj").WorkspaceRootPath);
+
+        Assert.NotNull(ambiguity.Alternatives);
+        Assert.Equal(["a/A.sln", "b/B.sln"], ambiguity.Alternatives!.Keys.OrderBy(k => k, StringComparer.Ordinal));
+        foreach (var (solution, directory) in new[] { ("a/A.sln", "a"), ("b/B.sln", "b") })
+        {
+            var value = Assert.Single(ambiguity.Alternatives[solution]);
+            Assert.Equal("shared/Domain", value.UnitPath);
+            Assert.Equal(CandidateValue.WorkspaceRootField, value.Field);
+            Assert.Equal(directory, value.Value);
+            Assert.Equal(solution, value.Evidence.Path);
+            Assert.Contains("shared/Domain/Domain.csproj", value.Evidence.Fact);
+        }
+    }
+
     [Fact]
     public void DisjointSolutions_AreTwoWorkspaces_WithNoQuestion()
     {

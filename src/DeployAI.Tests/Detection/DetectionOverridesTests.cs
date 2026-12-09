@@ -372,16 +372,256 @@ public class DetectionOverridesTests
     }
 
     [Fact]
-    public void SolutionOverride_IsNotAppliedYet_AndSaysSo()
+    public void ASolutionChoice_WhereThereIsNoSuchQuestion_IsAQuestion_NotApplied()
     {
         var ov = Ov("", SpecOverrideFields.Solution, "src/App.sln");
 
         var applied = DetectionOverrides.Apply(Raw(), [ov]);
 
         var question = Assert.Single(applied.Ambiguities, a => a.Field == SpecOverrideFields.Solution);
-        Assert.Equal(["src/App.sln"], question.Candidates);
-        Assert.Contains("not supported yet", question.Reason);
+        Assert.Contains("'src/App.sln'", question.Reason);
+        Assert.DoesNotContain("not supported yet", question.Reason);
         Assert.Empty(applied.OverridesApplied);
+    }
+
+    // ---- questions answered through their alternatives (plan item 1.42) ----------------------
+
+    private static Evidence AngularEv(string fact) => new("web/angular.json", fact, "test", EvidenceTiers.ExplicitConfig);
+
+    /// <summary>Fixture 7's question on <c>web</c>: two Angular applications, each with what it sets.</summary>
+    private static Ambiguity AngularQuestion(bool withAlternatives = true) => new(
+        SpecOverrideFields.AngularProject,
+        "web",
+        ["admin", "shop"],
+        "'web/angular.json' has 2 applications (admin, shop); which one deploys decides the output directory",
+        withAlternatives
+            ? new Dictionary<string, IReadOnlyList<CandidateValue>>
+            {
+                ["admin"] =
+                [
+                    new("web", SpecOverrideFields.OutputDirectory, "web/dist/admin/browser", AngularEv("project 'admin' builds to dist/admin")),
+                    new("web", SpecOverrideFields.BuildCommand, "ng build admin", AngularEv("project 'admin' is an application")),
+                ],
+                ["shop"] =
+                [
+                    new("web", SpecOverrideFields.OutputDirectory, "web/dist/shop/browser", AngularEv("project 'shop' builds to dist/shop")),
+                    new("web", SpecOverrideFields.BuildCommand, "ng build shop", AngularEv("project 'shop' is an application")),
+                ],
+            }
+            : null);
+
+    /// <summary>The fingerprint the service stores for <paramref name="chosen"/>: that candidate's evidence alone.</summary>
+    private static string QuestionFingerprint(Ambiguity question, string chosen) =>
+        EvidenceFingerprint.Compute(question.Alternatives![chosen].Select(v => v.Evidence));
+
+    [Fact]
+    public void AngularProject_SetsTheChosenApplicationsOutputAndBuildCommand_AsUserSet_AndClosesTheQuestion()
+    {
+        var question = AngularQuestion();
+        var ov = Ov("web", SpecOverrideFields.AngularProject, "admin", QuestionFingerprint(question, "admin"));
+
+        var applied = DetectionOverrides.Apply(Raw(question), [ov]);
+
+        var web = Unit(applied, "web");
+        Assert.Equal("web/dist/admin/browser", web.Build.OutputDirectory.Value);
+        Assert.Equal(DetectionStatus.UserSet, web.Build.OutputDirectory.Status);
+        Assert.False(web.Build.OutputDirectory.RepositoryChangedSinceChosen);
+        Assert.Equal(["project 'admin' builds to dist/admin"], web.Build.OutputDirectory.Evidence.Select(e => e.Fact));
+        Assert.Equal("ng build admin", web.Build.BuildCommand.Value);
+        Assert.Equal(DetectionStatus.UserSet, web.Build.BuildCommand.Status);
+        Assert.DoesNotContain(applied.Ambiguities, a => a.Field == SpecOverrideFields.AngularProject);
+        Assert.Equal([ov], applied.OverridesApplied);
+        // Nothing else about the unit moved.
+        Assert.Equal(Json(Unit(Raw(), "web").Run), Json(web.Run));
+        Assert.Equal(Json(Unit(Raw(), "web").Build.InstallCommand), Json(web.Build.InstallCommand));
+    }
+
+    [Fact]
+    public void AngularProject_ChosenAgainstOtherEvidence_SaysTheRepositoryChanged()
+    {
+        var applied = DetectionOverrides.Apply(Raw(AngularQuestion()), [Ov("web", SpecOverrideFields.AngularProject, "shop", "stale")]);
+
+        var web = Unit(applied, "web");
+        Assert.Equal("web/dist/shop/browser", web.Build.OutputDirectory.Value);
+        Assert.True(web.Build.OutputDirectory.RepositoryChangedSinceChosen);
+        Assert.True(web.Build.BuildCommand.RepositoryChangedSinceChosen);
+    }
+
+    [Fact]
+    public void AnEditToAnApplicationNotChosen_DoesNotSayTheRepositoryChanged()
+    {
+        // Review of 1.42: the fingerprint once covered every candidate, so editing the shop app's
+        // outputPath told a user who chose admin that their choice rested on a changed repository.
+        var chosenAgainst = AngularQuestion();
+        var ov = Ov("web", SpecOverrideFields.AngularProject, "admin", QuestionFingerprint(chosenAgainst, "admin"));
+        var shopEdited = chosenAgainst with
+        {
+            Alternatives = new Dictionary<string, IReadOnlyList<CandidateValue>>(chosenAgainst.Alternatives!)
+            {
+                ["shop"] =
+                [
+                    new("web", SpecOverrideFields.OutputDirectory, "web/build/shop", AngularEv("project 'shop' builds to build/shop")),
+                    new("web", SpecOverrideFields.BuildCommand, "ng build shop", AngularEv("project 'shop' is an application")),
+                ],
+            },
+        };
+
+        var web = Unit(DetectionOverrides.Apply(Raw(shopEdited), [ov]), "web");
+
+        Assert.Equal("web/dist/admin/browser", web.Build.OutputDirectory.Value);
+        Assert.False(web.Build.OutputDirectory.RepositoryChangedSinceChosen);
+        Assert.False(web.Build.BuildCommand.RepositoryChangedSinceChosen);
+    }
+
+    [Fact]
+    public void AnExplicitFieldChoice_WinsOverWhatTheAngularProjectChoiceSets()
+    {
+        var applied = DetectionOverrides.Apply(Raw(AngularQuestion()),
+        [
+            Ov("web", SpecOverrideFields.OutputDirectory, "web/out"),
+            Ov("web", SpecOverrideFields.AngularProject, "admin"),
+        ]);
+
+        var web = Unit(applied, "web");
+        Assert.Equal("web/out", web.Build.OutputDirectory.Value);
+        Assert.Equal("ng build admin", web.Build.BuildCommand.Value);
+        Assert.Equal(2, applied.OverridesApplied.Count);
+    }
+
+    [Fact]
+    public void AChoiceThatIsNotACandidate_StaysAQuestion_ThatSaysPickAgain()
+    {
+        var applied = DetectionOverrides.Apply(Raw(AngularQuestion()), [Ov("web", SpecOverrideFields.AngularProject, "storefront")]);
+
+        var question = Assert.Single(applied.Ambiguities, a => a.Field == SpecOverrideFields.AngularProject);
+        Assert.Equal(["admin", "shop"], question.Candidates);
+        Assert.Contains("'storefront'", question.Reason);
+        Assert.Contains("pick again", question.Reason);
+        Assert.NotNull(question.Alternatives);
+        Assert.Equal(Json(Unit(Raw(), "web").Build), Json(Unit(applied, "web").Build));
+        Assert.Empty(applied.OverridesApplied);
+    }
+
+    [Fact]
+    public void AQuestionWithNoAlternatives_ACachedResultFromBefore_StaysAQuestion()
+    {
+        var applied = DetectionOverrides.Apply(Raw(AngularQuestion(withAlternatives: false)),
+            [Ov("web", SpecOverrideFields.AngularProject, "admin")]);
+
+        var question = Assert.Single(applied.Ambiguities, a => a.Field == SpecOverrideFields.AngularProject);
+        Assert.Equal(["admin", "shop"], question.Candidates);
+        Assert.Contains("pick again", question.Reason);
+        Assert.Equal(Json(Unit(Raw(), "web").Build), Json(Unit(applied, "web").Build));
+        Assert.Empty(applied.OverridesApplied);
+    }
+
+    /// <summary>
+    /// Two solutions in different folders share <c>shared/Api</c>; by default it belongs to
+    /// <c>a/A.sln</c>, and choosing <c>b/B.sln</c> moves its workspace and build context.
+    /// </summary>
+    private static DetectionResult OverlappingSolutions()
+    {
+        Evidence Sln(string path) => new(path, $"{path} lists 'shared/Api/Api.csproj'", "test", EvidenceTiers.ExplicitConfig);
+        var api = Deployable("shared/Api", UnitRole.Server);
+        api = api with { Build = api.Build with { BuildContext = Str("a", "a/A.sln") } };
+        return new DetectionResult(
+            SnapshotFixture.DefaultSha,
+            PipelineVersion: 5,
+            Workspaces: [],
+            Units: [UnitAt("shared/Api") with { Ecosystem = Ecosystem.DotNet, ManifestPath = "shared/Api/Api.csproj", WorkspaceRootPath = "a" }],
+            Deployables: [api],
+            Ambiguities:
+            [
+                new Ambiguity(SpecOverrideFields.Solution, "", ["a/A.sln", "b/B.sln"], "a/A.sln and b/B.sln share shared/Api",
+                    new Dictionary<string, IReadOnlyList<CandidateValue>>
+                    {
+                        ["a/A.sln"] =
+                        [
+                            new("shared/Api", CandidateValue.WorkspaceRootField, "a", Sln("a/A.sln")),
+                            new("shared/Api", SpecOverrideFields.BuildContext, "a", Sln("a/A.sln")),
+                        ],
+                        ["b/B.sln"] =
+                        [
+                            new("shared/Api", CandidateValue.WorkspaceRootField, "b", Sln("b/B.sln")),
+                            new("shared/Api", SpecOverrideFields.BuildContext, "b", Sln("b/B.sln")),
+                        ],
+                    }),
+            ],
+            OverridesApplied: [],
+            IsInconclusive: false,
+            InconclusiveReasons: []);
+    }
+
+    [Fact]
+    public void Solution_MovesTheSharedProjectsWorkspaceAndBuildContext_AndClosesTheQuestion()
+    {
+        var raw = OverlappingSolutions();
+        var ov = Ov("", SpecOverrideFields.Solution, "b/B.sln", QuestionFingerprint(raw.Ambiguities[0], "b/B.sln"));
+
+        var applied = DetectionOverrides.Apply(raw, [ov]);
+
+        var api = Unit(applied, "shared/Api");
+        Assert.Equal("b", api.Build.BuildContext.Value);
+        Assert.Equal(DetectionStatus.UserSet, api.Build.BuildContext.Status);
+        Assert.False(api.Build.BuildContext.RepositoryChangedSinceChosen);
+        Assert.Equal("b", Assert.Single(applied.Units).WorkspaceRootPath);
+        Assert.DoesNotContain(applied.Ambiguities, a => a.Field == SpecOverrideFields.Solution);
+        Assert.Equal([ov], applied.OverridesApplied);
+        Assert.Equal("a", Assert.Single(raw.Units).WorkspaceRootPath);
+    }
+
+    [Fact]
+    public void Solution_ThatIsNotACandidate_StaysAQuestion()
+    {
+        var raw = OverlappingSolutions();
+
+        var applied = DetectionOverrides.Apply(raw, [Ov("", SpecOverrideFields.Solution, "c/C.sln")]);
+
+        var question = Assert.Single(applied.Ambiguities, a => a.Field == SpecOverrideFields.Solution);
+        Assert.Equal(["a/A.sln", "b/B.sln"], question.Candidates);
+        Assert.Contains("pick again", question.Reason);
+        Assert.Equal("a", Unit(applied, "shared/Api").Build.BuildContext.Value);
+        Assert.Equal("a", Assert.Single(applied.Units).WorkspaceRootPath);
+        Assert.Empty(applied.OverridesApplied);
+    }
+
+    [Fact]
+    public void DetectWithAnAngularProjectChoice_IsApplyOverTheOverrideFreeResult()
+    {
+        var snapshot = NodeFrameworkDetectorTests.Fixture7();
+        var pipeline = new DeployAI.Infrastructure.Detection.DetectionPipeline();
+        var raw = pipeline.Detect(snapshot, []);
+        var question = Assert.Single(raw.Ambiguities, a => a.Field == SpecOverrideFields.AngularProject);
+        SpecOverride[] overrides = [Ov("", SpecOverrideFields.AngularProject, "backoffice", QuestionFingerprint(question, "backoffice"))];
+
+        var result = pipeline.Detect(snapshot, overrides);
+
+        Assert.Equal(DetectionJson.SerializeResult(DetectionOverrides.Apply(raw, overrides)), DetectionJson.SerializeResult(result));
+        var site = Assert.Single(result.Deployables);
+        Assert.Equal("dist/backoffice/browser", site.Build.OutputDirectory.Value);
+        Assert.Equal(DetectionStatus.UserSet, site.Build.OutputDirectory.Status);
+        Assert.False(site.Build.OutputDirectory.RepositoryChangedSinceChosen);
+        Assert.Equal("npm exec -- ng build backoffice", site.Build.BuildCommand.Value);
+        Assert.Equal(overrides, result.OverridesApplied);
+        Assert.DoesNotContain(result.Ambiguities, a => a.Field == SpecOverrideFields.AngularProject);
+    }
+
+    [Fact]
+    public void DetectWithASolutionChoice_IsApplyOverTheOverrideFreeResult()
+    {
+        var snapshot = DotnetWorkspaceMapperTests.Fixture12DisjointOverlap();
+        var pipeline = new DeployAI.Infrastructure.Detection.DetectionPipeline();
+        var raw = pipeline.Detect(snapshot, []);
+        var question = Assert.Single(raw.Ambiguities, a => a.Field == SpecOverrideFields.Solution);
+        SpecOverride[] overrides = [Ov(question.UnitPath, SpecOverrideFields.Solution, "b/B.sln", QuestionFingerprint(question, "b/B.sln"))];
+
+        var result = pipeline.Detect(snapshot, overrides);
+
+        Assert.Equal(DetectionJson.SerializeResult(DetectionOverrides.Apply(raw, overrides)), DetectionJson.SerializeResult(result));
+        Assert.Equal("a", raw.Units.Single(u => u.AppRoot == "shared/Domain").WorkspaceRootPath);
+        Assert.Equal("b", result.Units.Single(u => u.AppRoot == "shared/Domain").WorkspaceRootPath);
+        Assert.Equal(overrides, result.OverridesApplied);
+        Assert.DoesNotContain(result.Ambiguities, a => a.Field == SpecOverrideFields.Solution);
     }
 
     [Fact]
@@ -590,7 +830,9 @@ public class DetectionOverridesTests
     [InlineData(SpecOverrideFields.Deploy, "yes", false)]
     [InlineData(SpecOverrideFields.StartCommand, "node server.js", true)]
     [InlineData("colour", "blue", false)]
-    [InlineData(SpecOverrideFields.Solution, "App.sln", false)]
+    [InlineData(SpecOverrideFields.Solution, "App.sln", true)]
+    [InlineData(SpecOverrideFields.AngularProject, "admin", true)]
+    [InlineData(SpecOverrideFields.AngularProject, "  ", false)]
     public void TryValidate_UsesTheParsersApplyUses(string field, string value, bool valid)
     {
         var ok = DetectionOverrides.TryValidate(field, value, out var error);
@@ -603,9 +845,11 @@ public class DetectionOverridesTests
     }
 
     [Fact]
-    public void TryValidate_SaysASolutionIsNotSupportedYet()
+    public void AngularProject_IsAFieldAChoiceCanBeMadeFor()
     {
-        Assert.False(DetectionOverrides.TryValidate(SpecOverrideFields.Solution, "App.sln", out var error));
-        Assert.Contains("not supported yet", error);
+        Assert.Contains(SpecOverrideFields.AngularProject, SpecOverrideFields.All);
+        Assert.Equal(SpecOverrideFields.AngularProject, DeployAI.Infrastructure.Detection.Frameworks.NodeFrameworkDetector.AngularProjectField);
     }
+
+    private static string Json<T>(T value) => System.Text.Json.JsonSerializer.Serialize(value, DetectionJson.Options);
 }

@@ -219,10 +219,36 @@ internal sealed class DotnetWorkspaceMapper : IWorkspaceMapper
                 candidates,
                 $"{string.Join(" and ", candidates.Select(c => $"'{c}'"))} share {Count(shared.Count, "project")} "
                 + $"({string.Join(", ", shared.Select(p => $"'{p}'"))}) and neither contains the other, so which one groups "
-                + $"the projects is a choice. Until it is made, each shared project belongs to '{group[0].Path}'."));
+                + $"the projects is a choice. Until it is made, each shared project belongs to '{group[0].Path}'.",
+                SolutionAlternatives(group, shared)));
         }
 
         return kept;
+    }
+
+    /// <summary>
+    /// What choosing each solution of an overlapping group sets: every shared project it lists moves into
+    /// its workspace (plan item 1.42). The pipeline adds any build context that moves with it. Recorded
+    /// here because the answer is applied after detection, which cannot map the projects again.
+    /// </summary>
+    private static IReadOnlyDictionary<string, IReadOnlyList<CandidateValue>> SolutionAlternatives(
+        IReadOnlyList<Solution> group, IReadOnlyList<string> shared)
+    {
+        var alternatives = new Dictionary<string, IReadOnlyList<CandidateValue>>(StringComparer.Ordinal);
+        foreach (var solution in group.OrderBy(s => s.Path, StringComparer.Ordinal))
+        {
+            alternatives[solution.Path] = shared
+                .Where(solution.ProjectSet.Contains)
+                .Select(project => new CandidateValue(
+                    RepositoryPath.Parent(project)!,
+                    CandidateValue.WorkspaceRootField,
+                    solution.Directory,
+                    new Evidence(solution.Path, $"{RepositoryPath.FileName(solution.Path)} lists '{project}'",
+                        SnapshotManifests.Detector, EvidenceTiers.ExplicitConfig)))
+                .ToList();
+        }
+
+        return alternatives;
     }
 
     private static CsprojFacts? ReadFacts(RepositorySnapshot snapshot, string project, List<string> reasons)

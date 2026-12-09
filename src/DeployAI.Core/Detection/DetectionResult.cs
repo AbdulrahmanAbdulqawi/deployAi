@@ -186,4 +186,34 @@ public sealed record DeployableUnit(
 /// <param name="UnitPath">The unit's app root.</param>
 /// <param name="Candidates">The values it could be.</param>
 /// <param name="Reason">Why detection could not pick, in words a user can read.</param>
-public sealed record Ambiguity(string Field, string UnitPath, IReadOnlyList<string> Candidates, string Reason);
+/// <param name="Alternatives">
+/// What each candidate would change, keyed by candidate: the values the answer sets, unit by unit and
+/// field by field. A question whose answer is not itself a field of a deployable — which .NET solution
+/// groups the projects, which Angular application deploys — can only be applied this way, because
+/// <c>Detect(s, o) == Apply(Detect(s, []), o)</c> forbids <see cref="DetectionOverrides.Apply"/> from
+/// detecting again. <c>null</c> for a question whose answer is the field's own value, and on a result
+/// from a pipeline that did not record them (version 4 and earlier); such a question cannot be answered
+/// by a <see cref="SpecOverrideFields.Solution"/> or <see cref="SpecOverrideFields.AngularProject"/>
+/// choice and is asked again.
+/// </param>
+public sealed record Ambiguity(
+    string Field,
+    string UnitPath,
+    IReadOnlyList<string> Candidates,
+    string Reason,
+    IReadOnlyDictionary<string, IReadOnlyList<CandidateValue>>? Alternatives = null);
+
+/// <summary>One value an <see cref="Ambiguity"/>'s candidate sets when the user chooses it.</summary>
+/// <param name="UnitPath">The app root of the unit the value is for.</param>
+/// <param name="Field">
+/// The field it sets: a <see cref="SpecOverrideFields"/> field of the deployable at
+/// <paramref name="UnitPath"/>, or <see cref="WorkspaceRootField"/> for the unit's
+/// <see cref="Unit.WorkspaceRootPath"/>.
+/// </param>
+/// <param name="Value">The value, as text.</param>
+/// <param name="Evidence">The fact in the repository the value rests on.</param>
+public sealed record CandidateValue(string UnitPath, string Field, string Value, Evidence Evidence)
+{
+    /// <summary>The <see cref="Field"/> that sets <see cref="Unit.WorkspaceRootPath"/>. Persisted: do not rename.</summary>
+    public const string WorkspaceRootField = "workspaceRoot";
+}

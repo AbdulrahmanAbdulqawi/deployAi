@@ -220,7 +220,6 @@ public sealed class SpecOverrideServiceTests : IDisposable
     [InlineData(SpecOverrideFields.Role, "database")]
     [InlineData(SpecOverrideFields.Deploy, "maybe")]
     [InlineData("colour", "blue")]
-    [InlineData(SpecOverrideFields.Solution, "App.sln")]
     [InlineData(SpecOverrideFields.StartCommand, "   ")]
     public async Task AnInvalidChoice_IsRefused_AndNothingIsStored(string field, string value)
     {
@@ -481,6 +480,128 @@ public sealed class SpecOverrideServiceTests : IDisposable
             Service().DeleteAsync(_project, "api", SpecOverrideFields.Port, CancellationToken.None));
 
         Assert.Equal("override_not_found", ex.ErrorCode);
+    }
+
+    // ---- questions answered through their alternatives (plan item 1.42) ---------------------
+
+    private static Evidence NgEv(string fact) => new("web/angular.json", fact, "test", EvidenceTiers.ExplicitConfig);
+
+    private static readonly Ambiguity AngularQuestion = new(
+        SpecOverrideFields.AngularProject, "web", ["admin", "shop"], "two Angular applications",
+        new Dictionary<string, IReadOnlyList<CandidateValue>>
+        {
+            ["admin"] =
+            [
+                new("web", SpecOverrideFields.OutputDirectory, "web/dist/admin/browser", NgEv("project 'admin' builds to dist/admin")),
+                new("web", SpecOverrideFields.BuildCommand, "ng build admin", NgEv("project 'admin' is an application")),
+            ],
+            ["shop"] =
+            [
+                new("web", SpecOverrideFields.OutputDirectory, "web/dist/shop/browser", NgEv("project 'shop' builds to dist/shop")),
+                new("web", SpecOverrideFields.BuildCommand, "ng build shop", NgEv("project 'shop' is an application")),
+            ],
+        });
+
+    private static readonly Ambiguity SolutionQuestion = new(
+        SpecOverrideFields.Solution, "", ["a/A.sln", "b/B.sln"], "both list shared/Domain",
+        new Dictionary<string, IReadOnlyList<CandidateValue>>
+        {
+            ["a/A.sln"] = [new("tools", CandidateValue.WorkspaceRootField, "a", NgEv("a"))],
+            ["b/B.sln"] = [new("tools", CandidateValue.WorkspaceRootField, "b", NgEv("b"))],
+        });
+
+    /// <summary>The chosen candidate's evidence alone: an edit to another candidate is not a change to this choice.</summary>
+    private static string QuestionFingerprint(Ambiguity question, string chosen) =>
+        EvidenceFingerprint.Compute(question.Alternatives![chosen].Select(v => v.Evidence));
+
+    private static DetectionResult WithQuestions() => Raw() with
+    {
+        Units = [UnitAt("api"), UnitAt("tools"), UnitAt("web")],
+        Deployables = [Api(), Api() with { AppRoot = "web", Role = UnitRole.Website }],
+        Ambiguities = [AngularQuestion, SolutionQuestion],
+    };
+
+    [Fact]
+    public async Task AnAngularProjectChoice_IsStored_AgainstTheQuestionsEvidence()
+    {
+        _raw = WithQuestions();
+
+        var item = await Service().SetAsync(_project, "web", SpecOverrideFields.AngularProject, "admin", "user-1", null, CancellationToken.None);
+
+        var row = await _db.SpecOverrides.AsNoTracking().SingleAsync();
+        Assert.Equal((SpecOverrideFields.AngularProject, "web", "admin"), (row.Field, row.UnitPath, row.Value));
+        Assert.Equal(QuestionFingerprint(AngularQuestion, "admin"), row.EvidenceFingerprint);
+        Assert.Contains(item.Evidence, e => e.Fact == "project 'admin' builds to dist/admin");
+        Assert.DoesNotContain(item.Evidence, e => e.Fact.Contains("shop", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnAngularProjectChoice_ThatIsNotOneOfTheQuestionsCandidates_IsRefused()
+    {
+        _raw = WithQuestions();
+
+        var ex = await Assert.ThrowsAsync<DeployAIException>(() =>
+            Service().SetAsync(_project, "web", SpecOverrideFields.AngularProject, "storefront", "user-1", null, CancellationToken.None));
+
+        Assert.Equal("invalid_override", ex.ErrorCode);
+        Assert.Contains("admin", ex.Message);
+        Assert.Contains("shop", ex.Message);
+        Assert.Empty(await _db.SpecOverrides.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ASolutionChoice_IsStoredOnTheQuestionsPath_EvenWhereThereIsNoUnit()
+    {
+        // The overlapping-solution question sits on the folder the solutions share, which need not be a
+        // unit of its own: the repository root here.
+        _raw = WithQuestions();
+
+        await Service().SetAsync(_project, "", SpecOverrideFields.Solution, "b/B.sln", "user-1", null, CancellationToken.None);
+
+        var row = await _db.SpecOverrides.AsNoTracking().SingleAsync();
+        Assert.Equal(("", "b/B.sln"), (row.UnitPath, row.Value));
+        Assert.Equal(QuestionFingerprint(SolutionQuestion, "b/B.sln"), row.EvidenceFingerprint);
+    }
+
+    [Fact]
+    public async Task List_AfterAngularProjectAndSolutionChoices_ReadsBothApplied_AndUnchanged()
+    {
+        _raw = WithQuestions();
+        await Service().SetAsync(_project, "web", SpecOverrideFields.AngularProject, "shop", "user-1", null, CancellationToken.None);
+        await Service().SetAsync(_project, "", SpecOverrideFields.Solution, "a/A.sln", "user-1", null, CancellationToken.None);
+        _db.ChangeTracker.Clear();
+
+        var items = await Service().ListAsync(_project, null, CancellationToken.None);
+
+        Assert.Equal(2, items.Count);
+        Assert.All(items, i =>
+        {
+            Assert.True(i.StillApplies, i.NotAppliedReason);
+            Assert.False(i.RepositoryChangedSinceChosen);
+            Assert.Equal(DetectionStatus.UserSet, i.Status);
+            Assert.NotEmpty(i.Evidence);
+        });
+    }
+
+    [Fact]
+    public async Task List_AfterAnEditToAnApplicationNotChosen_ReadsTheChoiceUnchanged()
+    {
+        _raw = WithQuestions();
+        await Service().SetAsync(_project, "web", SpecOverrideFields.AngularProject, "admin", "user-1", null, CancellationToken.None);
+        _db.ChangeTracker.Clear();
+        var shopEdited = AngularQuestion with
+        {
+            Alternatives = new Dictionary<string, IReadOnlyList<CandidateValue>>(AngularQuestion.Alternatives!)
+            {
+                ["shop"] = [new("web", SpecOverrideFields.OutputDirectory, "web/build/shop", NgEv("project 'shop' builds to build/shop"))],
+            },
+        };
+        _raw = WithQuestions() with { Ambiguities = [shopEdited, SolutionQuestion] };
+
+        var item = Assert.Single(await Service().ListAsync(_project, null, CancellationToken.None));
+
+        Assert.True(item.StillApplies, item.NotAppliedReason);
+        Assert.False(item.RepositoryChangedSinceChosen);
     }
 
     /// <summary>Commits the competing writer's row the first time this context is about to insert one.</summary>

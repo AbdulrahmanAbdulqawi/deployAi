@@ -71,11 +71,19 @@ public static class DetectionJson
         && r.Workspaces is not null && r.Workspaces.All(w => w is not null && w.Path is not null && IsWhole(w.Manager) && w.MemberGlobs is not null && w.Orchestrators is not null)
         && r.Units is not null && r.Units.All(u => u is not null && u.AppRoot is not null && u.ManifestPath is not null && u.DependsOn is not null)
         && r.Deployables is not null && r.Deployables.All(IsWhole)
-        && r.Ambiguities is not null && r.Ambiguities.All(a => a is not null && a.Candidates is not null)
+        && r.Ambiguities is not null && r.Ambiguities.All(a => a is not null && a.Candidates is not null && IsWhole(a.Alternatives))
         && r.OverridesApplied is not null && r.OverridesApplied.All(o => o is not null)
         && r.InconclusiveReasons is not null
         && (r.Processes is null || r.Processes.All(p => p is not null && p.UnitPath is not null && p.Name is not null
                                                         && p.Command is not null && p.Evidence is not null && p.Evidence.All(e => e is not null)));
+
+    // A question's alternatives are what applying its answer writes; one with a hole in it would apply a
+    // value with no evidence behind it, so the row is a cache miss instead. Absent (a version-4 row) is fine.
+    private static bool IsWhole(IReadOnlyDictionary<string, IReadOnlyList<CandidateValue>>? alternatives) =>
+        alternatives is null
+        || alternatives.Values.All(values => values is not null && values.All(v =>
+            v is not null && v.UnitPath is not null && v.Field is not null && v.Value is not null
+            && v.Evidence is not null && v.Evidence.Path is not null && v.Evidence.Fact is not null));
 
     private static bool IsWhole(DeployableUnit d) =>
         d is not null

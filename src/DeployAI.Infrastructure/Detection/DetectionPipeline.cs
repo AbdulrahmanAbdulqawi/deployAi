@@ -63,8 +63,11 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// template's <c>ClientApp</c> is part of its web project rather than a website of its own (plan item
     /// 1.40); a version-3 result called every Go and Rust unit undetectable and made fixture 10 two
     /// targets, so it is stale.
+    /// 5: the overlapping-solution and Angular two-application questions carry what each candidate sets
+    /// (<see cref="Ambiguity.Alternatives"/>, plan item 1.42); a version-4 result's questions carry none,
+    /// so a solution or angularProject choice could never apply to it, and it is stale.
     /// </remarks>
-    public int Version => 4;
+    public int Version => 5;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -111,6 +114,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             .ToList();
 
         AskWhereInconclusiveContextsBuild(run, deployables);
+        AddBuildContextsToSolutionAlternatives(run, deployables);
 
         // A unit a detector read and decided does not deploy says what it is and why (plan item 1.37):
         // fixture 14's MkDocs requirements file is tooling, not "a Python app DeployAt cannot detect".
@@ -649,6 +653,48 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             run.Reasons.Add($"{Label(deployable.AppRoot)}: {reason}");
             Ask(run, SpecOverrideFields.BuildContext, deployable.AppRoot,
                 new[] { deployable.AppRoot, RepositoryPath.Root }.Distinct(StringComparer.Ordinal).ToArray(), reason);
+        }
+    }
+
+    /// <summary>
+    /// Plan item 1.42: a solution choice moves each shared project into that solution's workspace, and a
+    /// build context resolved from the workspace moves with it. The mapper records the move; the build
+    /// context is only known here, after <see cref="BuildContextResolver"/>, so each shared deployable's
+    /// context is resolved again as if it were in that solution's workspace, and recorded when it differs.
+    /// </summary>
+    /// <remarks>
+    /// A .NET project's context is its reference closure widened to restore files, which no solution
+    /// changes, so today this records nothing for .NET; it is resolved rather than assumed so that the
+    /// day a context does depend on the workspace, the choice carries it.
+    /// </remarks>
+    private static void AddBuildContextsToSolutionAlternatives(Run run, IReadOnlyList<DeployableUnit> deployables)
+    {
+        for (var i = 0; i < run.Ambiguities.Count; i++)
+        {
+            var question = run.Ambiguities[i];
+            if (question.Field != SpecOverrideFields.Solution || question.Alternatives is not { } alternatives)
+                continue;
+
+            var extended = new Dictionary<string, IReadOnlyList<CandidateValue>>(StringComparer.Ordinal);
+            foreach (var (candidate, values) in alternatives)
+            {
+                var withContexts = values.ToList();
+                foreach (var move in values.Where(v => v.Field == CandidateValue.WorkspaceRootField))
+                {
+                    var deployable = deployables.FirstOrDefault(d => d.AppRoot == move.UnitPath);
+                    var unit = run.Map.Units.FirstOrDefault(u => u.AppRoot == move.UnitPath && u.ManifestPath == deployable?.ManifestPath);
+                    if (deployable is null || unit is null)
+                        continue;
+                    var moved = BuildContextResolver.Resolve(unit with { WorkspaceRootPath = move.Value }, run.Map, run.Snapshot).BuildContext;
+                    if (moved.Value is { } context && context != deployable.Build.BuildContext.Value)
+                        withContexts.Add(new CandidateValue(move.UnitPath, SpecOverrideFields.BuildContext, context,
+                            moved.Evidence.FirstOrDefault() ?? move.Evidence));
+                }
+
+                extended[candidate] = withContexts;
+            }
+
+            run.Ambiguities[i] = question with { Alternatives = extended };
         }
     }
 

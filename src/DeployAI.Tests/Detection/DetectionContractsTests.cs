@@ -589,6 +589,76 @@ public class DetectionContractsTests
     }
 
     [Fact]
+    public void AnAmbiguitysAlternatives_RoundTripThroughJson_KeyedByCandidate()
+    {
+        var a = Ev("a/A.sln", "A.sln lists 'shared/Domain/Domain.csproj'", "dotnet", EvidenceTiers.ExplicitConfig);
+        var b = Ev("b/B.sln", "B.sln lists 'shared/Domain/Domain.csproj'", "dotnet", EvidenceTiers.ExplicitConfig);
+        var result = new DetectionResult(
+            SnapshotFixture.DefaultSha, 5, [], [], [],
+            [
+                new Ambiguity(SpecOverrideFields.Solution, "", ["a/A.sln", "b/B.sln"], "both list shared/Domain",
+                    new Dictionary<string, IReadOnlyList<CandidateValue>>
+                    {
+                        ["a/A.sln"] = [new CandidateValue("shared/Domain", CandidateValue.WorkspaceRootField, "a", a)],
+                        ["b/B.sln"] =
+                        [
+                            new CandidateValue("shared/Domain", CandidateValue.WorkspaceRootField, "b", b),
+                            new CandidateValue("shared/Domain", SpecOverrideFields.BuildContext, "b", b),
+                        ],
+                    }),
+                new Ambiguity(SpecOverrideFields.Port, "api", ["3000", "8080"], "two ports"),
+            ],
+            [], false, []);
+
+        var json = DetectionJson.SerializeResult(result);
+        var back = DetectionJson.DeserializeResult(json);
+
+        Assert.NotNull(back);
+        // Candidate keys are paths and names, not properties: they keep their case and punctuation.
+        Assert.Contains("\"a/A.sln\":[", json);
+        var question = back!.Ambiguities[0];
+        Assert.NotNull(question.Alternatives);
+        Assert.Equal(["a/A.sln", "b/B.sln"], question.Alternatives!.Keys);
+        Assert.Equal(result.Ambiguities[0].Alternatives!["b/B.sln"], question.Alternatives["b/B.sln"]);
+        Assert.Null(back.Ambiguities[1].Alternatives);
+        Assert.Equal(json, DetectionJson.SerializeResult(back));
+    }
+
+    [Fact]
+    public void AnAmbiguityStoredBeforeAlternatives_ReadsBackWithNone()
+    {
+        var json = DetectionJson.SerializeResult(new DetectionResult(
+            SnapshotFixture.DefaultSha, 4, [], [], [], [new Ambiguity(SpecOverrideFields.Solution, "", ["A.sln", "B.sln"], "overlap")],
+            [], false, []));
+        var v4 = json.Replace(",\"alternatives\":null", "", StringComparison.Ordinal);
+        Assert.DoesNotContain("alternatives", v4);
+
+        var back = DetectionJson.DeserializeResult(v4);
+
+        Assert.NotNull(back);
+        Assert.Null(Assert.Single(back!.Ambiguities).Alternatives);
+    }
+
+    [Fact]
+    public void AResultWhoseAlternativesHoldANullValue_IsNotWhole()
+    {
+        var json = DetectionJson.SerializeResult(new DetectionResult(
+            SnapshotFixture.DefaultSha, 5, [], [], [],
+            [
+                new Ambiguity(SpecOverrideFields.Solution, "", ["A.sln"], "overlap",
+                    new Dictionary<string, IReadOnlyList<CandidateValue>>
+                    {
+                        ["A.sln"] = [new CandidateValue("lib", CandidateValue.WorkspaceRootField, "", Ev("A.sln", "lists lib"))],
+                    }),
+            ],
+            [], false, []));
+        var broken = json.Replace("\"evidence\":{", "\"evidence\":null,\"was\":{", StringComparison.Ordinal);
+        Assert.NotEqual(json, broken);
+
+        Assert.Null(DetectionJson.DeserializeResult(broken));
+    }
+
+    [Fact]
     public void ADetectionResultStoredBeforeReleaseCommandsAndProcesses_ReadsBackWithBothNull_MeaningNotLookedAt()
     {
         var json = DetectionJson.SerializeResult(new DetectionResult(
