@@ -51,6 +51,13 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// <summary>A static site is the weakest signal there is: one <c>index.html</c> with no manifest.</summary>
     internal const double StaticSiteConfidence = 0.6;
 
+    /// <summary>
+    /// The release command of a .NET server on DeployAt's own image: none, because that image's
+    /// ENTRYPOINT applies the EF Core migrations bundle before the app starts (doc 14 DD-10).
+    /// </summary>
+    internal const string DotnetMigratesInItsEntrypoint =
+        "DeployAt's own .NET image applies EF Core migrations in its entrypoint before the app starts, so no separate release command runs";
+
     /// <inheritdoc />
     /// <remarks>
     /// 1: the first pipeline (plan item 1.13). 2: Procfile, <c>render.yaml</c>, Railway and
@@ -66,8 +73,10 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// 5: the overlapping-solution and Angular two-application questions carry what each candidate sets
     /// (<see cref="Ambiguity.Alternatives"/>, plan item 1.42); a version-4 result's questions carry none,
     /// so a solution or angularProject choice could never apply to it, and it is stale.
+    /// 6: Prisma, Django and Alembic release commands are inferred (plan item 2.4); a version-5 result
+    /// never looked, so it is stale.
     /// </remarks>
-    public int Version => 5;
+    public int Version => 6;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -241,7 +250,9 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             new DetectedRun(
                 detection.StartCommand,
                 detection.Port,
-                DetectedValue<string>.NotApplicable("DeployAt knows no health endpoint for this Node app")),
+                DetectedValue<string>.NotApplicable("DeployAt knows no health endpoint for this Node app"),
+                // Only a server runs migrations before it starts; null leaves "nothing declares one".
+                role == UnitRole.Server ? NodeFrameworkDetector.ReleaseCommand(unit, workspace, run.Snapshot) : null),
             confidence,
             unit.ManifestPath);
     }
@@ -347,7 +358,10 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
                 detection.BuildCommand,
                 detection.OutputDirectory,
                 DockerfilePathFor(detection.Builder)),
-            new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath),
+            new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath,
+                detection.Builder.Value == Builder.OwnedDockerfile
+                    ? DetectedValue<string>.NotApplicable(DotnetMigratesInItsEntrypoint)
+                    : null),
             detection.Framework.Confidence,
             unit.ManifestPath);
     }
@@ -360,7 +374,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     {
         var workspace = run.Map.Workspaces.FirstOrDefault(w =>
             w.Ecosystem == Ecosystem.Python && unit.WorkspaceRootPath is not null && w.Path == unit.WorkspaceRootPath);
-        var detection = PythonUnitDetector.Detect(unit, workspace, run.Snapshot);
+        var detection = PythonUnitDetector.Detect(unit, workspace, run.Snapshot, context.WorkingDirectory.Value ?? unit.AppRoot);
         // A read failure repeats the map's reason word for word (deduplicated at the end); a parse
         // failure is the detector's alone, since the map only asks whether the text was read.
         run.Reasons.AddRange(detection.Unread ?? []);
@@ -388,7 +402,8 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             new DetectedRun(
                 detection.StartCommand,
                 detection.Port,
-                DetectedValue<string>.NotApplicable("DeployAt knows no health endpoint for this Python app")),
+                DetectedValue<string>.NotApplicable("DeployAt knows no health endpoint for this Python app"),
+                detection.ReleaseCommand),
             detection.Framework.Confidence,
             unit.ManifestPath);
     }
@@ -585,6 +600,8 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             {
                 StartCommand = DetectedValue<string>.NotApplicable($"{dockerfile.Path} says how the container starts"),
                 Port = dockerfile.Port.Status == DetectionStatus.Detected ? dockerfile.Port : deployable.Run.Port,
+                // The user's image has no migrations entrypoint of DeployAt's; that reason no longer holds.
+                ReleaseCommand = deployable.Run.ReleaseCommand?.Reason == DotnetMigratesInItsEntrypoint ? null : deployable.Run.ReleaseCommand,
             },
         };
     }

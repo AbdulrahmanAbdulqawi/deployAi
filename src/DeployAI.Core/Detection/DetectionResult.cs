@@ -149,7 +149,8 @@ public sealed record DetectedBuild(
 /// <param name="ReleaseCommand">
 /// The command run once per deploy before the new version starts (migrations): a Procfile's
 /// <c>release:</c>, Render's <c>preDeployCommand</c>, Railway's <c>deploy.preDeployCommand</c>,
-/// <c>deployat.json</c>'s <c>release</c>. <see cref="DetectionStatus.NotApplicable"/> when the pipeline
+/// <c>deployat.json</c>'s <c>release</c>; failing those, the migrate step detection infers from a
+/// Prisma, Django or Alembic setup (pipeline version 6). <see cref="DetectionStatus.NotApplicable"/> when the pipeline
 /// looked and nothing declares one; <c>null</c> on a result from a pipeline that did not look (version 1).
 /// </param>
 public sealed record DetectedRun(

@@ -145,6 +145,94 @@ public static class NodeFrameworkDetector
             ambiguities);
     }
 
+    /// <summary>Where Prisma looks for its schema when <c>package.json</c> names none.</summary>
+    private const string DefaultPrismaSchema = "prisma/schema.prisma";
+
+    /// <summary>
+    /// The release command a Node server's Prisma migrations need (plan item 2.4; doc 14 Phase 2's
+    /// migrate-then-start): <c>prisma migrate deploy</c>, run through the workspace's package manager,
+    /// when the unit depends on <c>prisma</c> or <c>@prisma/client</c> and commits at least one
+    /// <c>&lt;migration&gt;/migration.sql</c> beside its schema. Tree lookup only: no file is read
+    /// beyond the <c>package.json</c> the unit was detected from.
+    /// </summary>
+    /// <returns>
+    /// <c>null</c> when the unit does not use Prisma, so nothing is inferred and a declaration or the
+    /// pipeline's "nothing declares one" stands. A Prisma app with no migrations directory is
+    /// <see cref="DetectionStatus.NotApplicable"/> — it uses <c>db push</c>, which DeployAI does not run
+    /// on its own — and one whose migrations directory the listing could not see is
+    /// <see cref="DetectionStatus.Inconclusive"/>, never "nothing to apply".
+    /// </returns>
+    internal static DetectedValue<string>? ReleaseCommand(Unit unit, WorkspaceRoot workspace, RepositorySnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(unit);
+        ArgumentNullException.ThrowIfNull(workspace);
+        ArgumentNullException.ThrowIfNull(snapshot);
+
+        if (unit.Ecosystem != Ecosystem.Node
+            || !snapshot.TryReadText(unit.ManifestPath, out var text)
+            || SnapshotManifests.ParseJsonObject(text) is not { } package)
+            return null;
+
+        var dependency = new[] { "prisma", "@prisma/client" }
+            .Select(name => DependencyEvidence(FrameworkRule.Dependency(name), package, unit.ManifestPath))
+            .FirstOrDefault(e => e is not null);
+        if (dependency is null)
+            return null;
+
+        var evidence = new List<Evidence> { dependency };
+        var schema = DefaultPrismaSchema;
+        if (package.TryGetProperty("prisma", out var prisma) && prisma.ValueKind == JsonValueKind.Object
+            && SnapshotManifests.StringProperty(prisma, "schema") is { Length: > 0 } declared)
+        {
+            schema = declared.Trim().Replace('\\', '/');
+            if (schema.StartsWith("./", StringComparison.Ordinal))
+                schema = schema[2..];
+            evidence.Add(new Evidence(unit.ManifestPath, $"prisma.schema is '{declared}'", DetectorName, EvidenceTiers.OwnManifest));
+        }
+
+        var schemaPath = AppRootPath.Resolve(unit.AppRoot, schema);
+        if (schemaPath is null)
+            return DetectedValue<string>.Inconclusive(
+                $"prisma.schema in '{unit.ManifestPath}' ('{schema}') leaves the repository, so where its migrations are is unknown",
+                evidence.ToArray());
+
+        var migrations = RepositoryPath.Combine(RepositoryPath.Parent(schemaPath) ?? RepositoryPath.Root, "migrations")!;
+        var applied = SnapshotManifests.KnownFiles(snapshot)
+            .Where(f => RepositoryPath.FileName(f) == "migration.sql"
+                        && RepositoryPath.Parent(f) is { } dir
+                        && RepositoryPath.Parent(dir) == migrations)
+            .ToList();
+
+        if (applied.Count == 0)
+        {
+            // A probe below the directory: a truncated listing at or above it cannot vouch that no
+            // migration is committed there, and "could not look" must not read as "uses db push".
+            var probe = RepositoryPath.Combine(migrations, "migration/migration.sql")!;
+            if (snapshot.Lookup(probe) == PathState.Unreadable)
+                return DetectedValue<string>.Inconclusive(
+                    $"the repository listing could not show what '{migrations}' holds, so whether Prisma has migrations to apply is unknown",
+                    evidence.ToArray());
+            return DetectedValue<string>.NotApplicable(
+                "Prisma has no migrations directory, so there is nothing to apply (db push is not run automatically)");
+        }
+
+        evidence.Add(new Evidence(migrations,
+            $"{migrations} holds {applied.Count} migration{(applied.Count == 1 ? "" : "s")} ({RepositoryPath.Parent(applied[0])} first)",
+            DetectorName, EvidenceTiers.ConfigFileOnly));
+
+        var exec = RunnerFor(workspace) switch
+        {
+            "pnpm" => "pnpm exec prisma",
+            "yarn" => "yarn prisma",
+            "bun" => "bunx prisma",
+            _ => "npx prisma",
+        };
+        var command = $"{exec} migrate deploy";
+        if (schema != DefaultPrismaSchema)
+            command += $" --schema {schema}";
+        return DetectedValue<string>.Detected(command, 0.9, evidence.ToArray());
+    }
+
     // ---- Matching -----------------------------------------------------------------------------------
 
     /// <summary>The evidence for <paramref name="record"/> matching, or <c>null</c> when it does not.</summary>
@@ -182,10 +270,11 @@ public static class NodeFrameworkDetector
         _ => null,
     };
 
-    private static Evidence? DependencyEvidence(FrameworkRule rule, UnitContext context)
+    private static Evidence? DependencyEvidence(FrameworkRule rule, UnitContext context) =>
+        context.Package is { } pkg ? DependencyEvidence(rule, pkg, context.Unit.ManifestPath) : null;
+
+    private static Evidence? DependencyEvidence(FrameworkRule rule, JsonElement pkg, string manifestPath)
     {
-        if (context.Package is not { } pkg)
-            return null;
         var sections = rule.IncludeDev ? new[] { "dependencies", "devDependencies" } : ["dependencies"];
         foreach (var section in sections)
         {
@@ -194,7 +283,7 @@ public static class NodeFrameworkDetector
             {
                 var spec = version.ValueKind == JsonValueKind.String ? $"@{version.GetString()}" : "";
                 var where = section == "dependencies" ? "depends on" : "has a devDependency on";
-                return new Evidence(context.Unit.ManifestPath, $"{where} {rule.Value}{spec}", DetectorName, EvidenceTiers.OwnManifest);
+                return new Evidence(manifestPath, $"{where} {rule.Value}{spec}", DetectorName, EvidenceTiers.OwnManifest);
             }
         }
 
@@ -713,6 +802,15 @@ public static class NodeFrameworkDetector
         null,
         []);
 
+    /// <summary>The command that runs a package script under <paramref name="workspace"/>'s package manager.</summary>
+    private static string RunnerFor(WorkspaceRoot workspace) => workspace.Manager.Value switch
+    {
+        PackageManagerNames.Pnpm => "pnpm",
+        PackageManagerNames.Yarn or PackageManagerNames.YarnBerry => "yarn",
+        PackageManagerNames.Bun => "bun",
+        _ => "npm",
+    };
+
     /// <summary>One unit's manifest and files, read once.</summary>
     private sealed class UnitContext
     {
@@ -721,13 +819,7 @@ public static class NodeFrameworkDetector
             Unit = unit;
             Snapshot = snapshot;
             Package = package;
-            Runner = workspace.Manager.Value switch
-            {
-                PackageManagerNames.Pnpm => "pnpm",
-                PackageManagerNames.Yarn or PackageManagerNames.YarnBerry => "yarn",
-                PackageManagerNames.Bun => "bun",
-                _ => "npm",
-            };
+            Runner = RunnerFor(workspace);
             Scripts = package is { } pkg && pkg.TryGetProperty("scripts", out var scripts) && scripts.ValueKind == JsonValueKind.Object
                 ? scripts.EnumerateObject()
                     .Where(s => s.Value.ValueKind == JsonValueKind.String)

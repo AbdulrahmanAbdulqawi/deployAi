@@ -847,6 +847,53 @@ public class DetectionPipelineTests
         .Path("package-lock.json")
         .File("Procfile", procfile);
 
+    /// <summary>Fixture 35 with Prisma migrations committed, so detection has a release command of its own to infer.</summary>
+    private static SnapshotFixture Fixture35WithMigrations(string procfile) => Fixture35(procfile)
+        .Path("prisma/schema.prisma")
+        .Path("prisma/migrations/20240101000000_init/migration.sql");
+
+    [Fact]
+    public void Fixture35_WithPrismaMigrations_AndNoReleaseLine_InfersMigrateDeploy_WithItsEvidence()
+    {
+        var result = Detect(Fixture35WithMigrations("web: node server.js\n").Build());
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal(6, result.PipelineVersion);
+        Assert.NotNull(app.Run.ReleaseCommand);
+        AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
+        Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "package.json");
+        Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "prisma/migrations");
+        AssertSettled(result);
+    }
+
+    [Fact]
+    public void Fixture35_AProcfileReleaseLine_BeatsTheInferredPrismaCommand_AndReplacesItsEvidence()
+    {
+        var result = Detect(Fixture35WithMigrations("web: node server.js\nrelease: npm run db:deploy\n").Build());
+
+        var app = Assert.Single(result.Deployables);
+        AssertValue(app.Run.ReleaseCommand!, "npm run db:deploy", DetectionStatus.Detected);
+        Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "Procfile" && e.Tier == EvidenceTiers.ExplicitConfig);
+        Assert.DoesNotContain(app.Run.ReleaseCommand!.Evidence, e => e.Path == "prisma/migrations");
+        Assert.DoesNotContain(result.Ambiguities, a => a.Field == SpecOverrideFields.ReleaseCommand);
+    }
+
+    [Fact]
+    public void AReleaseCommandOverride_ReplacesAnInferredPrismaCommand()
+    {
+        var snapshot = Fixture35WithMigrations("web: node server.js\n").Build();
+        var inferred = Assert.Single(Detect(snapshot).Deployables).Run.ReleaseCommand!;
+        Assert.Equal(DetectionStatus.Detected, inferred.Status);
+        var ov = new SpecOverride("", SpecOverrideFields.ReleaseCommand, "npm run db:deploy", inferred.Fingerprint(), "user-1", At);
+
+        var result = Pipeline.Detect(snapshot, [ov]);
+
+        var app = Assert.Single(result.Deployables);
+        AssertValue(app.Run.ReleaseCommand!, "npm run db:deploy", DetectionStatus.UserSet);
+        Assert.False(app.Run.ReleaseCommand!.RepositoryChangedSinceChosen);
+        Assert.Equal([ov], result.OverridesApplied);
+    }
+
     [Fact]
     public void Fixture35_TheProcfilesWebLine_IsTheStartCommand_AndItsReleaseLine_TheReleaseCommand()
     {
@@ -1290,7 +1337,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(5, result.PipelineVersion);
+        Assert.Equal(6, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1298,7 +1345,12 @@ public class DetectionPipelineTests
         {
             Assert.NotNull(d.Run.ReleaseCommand);
             Assert.Equal(DetectionStatus.NotApplicable, d.Run.ReleaseCommand!.Status);
-            Assert.Equal("nothing in the repository declares a release command", d.Run.ReleaseCommand.Reason);
+            // DeployAt's own .NET image migrates in its entrypoint (plan item 2.4); everything else here
+            // has no ORM migrations to infer and declares none.
+            if (d.Build.Builder.Value == Builder.OwnedDockerfile && d.ManifestPath?.EndsWith(".csproj", StringComparison.Ordinal) == true)
+                Assert.Contains("entrypoint", d.Run.ReleaseCommand.Reason);
+            else
+                Assert.Equal("nothing in the repository declares a release command", d.Run.ReleaseCommand.Reason);
         });
     }
 
@@ -1385,7 +1437,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(5, pipeline.Version);
+        Assert.Equal(6, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 

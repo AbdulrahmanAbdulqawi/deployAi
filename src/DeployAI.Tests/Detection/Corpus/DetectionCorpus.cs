@@ -523,13 +523,17 @@ public static class DetectionCorpus
                     """)
                 .Path("src/mysite/settings.py")
                 .Path("src/mysite/wsgi.py")
+                .Path("src/polls/models.py")
+                .Path("src/polls/migrations/__init__.py")
+                .Path("src/polls/migrations/0001_initial.py")
                 .File("src/.python-version", "3.12\n"),
             new CorpusExpected
             {
                 Deployables =
                 [
                     D("src", UnitRole.Server, "django", "src", "src",
-                        Det("pip install -r requirements.txt"), Na(), Det("gunicorn mysite.wsgi --bind 0.0.0.0:$PORT"), null),
+                        Det("pip install -r requirements.txt"), Na(), Det("gunicorn mysite.wsgi --bind 0.0.0.0:$PORT"), null,
+                        release: Det("python manage.py migrate --noinput")),
                 ],
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
@@ -698,8 +702,10 @@ public static class DetectionCorpus
                 .File("client/vite.config.ts", "export default defineConfig({})")
                 .File("client/index.html", "<!doctype html><div id=root></div>")
                 .Path("client/package-lock.json")
-                .File("server/package.json", """{"name":"server","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
-                .Path("server/yarn.lock"),
+                .File("server/package.json", """{"name":"server","scripts":{"start":"node index.js"},"dependencies":{"express":"^4","@prisma/client":"^5"},"devDependencies":{"prisma":"^5"}}""")
+                .Path("server/yarn.lock")
+                .Path("server/prisma/schema.prisma")
+                .Path("server/prisma/migrations/20240101000000_init/migration.sql"),
             new CorpusExpected
             {
                 Deployables =
@@ -707,7 +713,8 @@ public static class DetectionCorpus
                     D("client", UnitRole.Website, "vite", "client", "client",
                         Det("npm ci"), Det("npm run build"), Na(), "client/dist"),
                     D("server", UnitRole.Server, "express", "server", "server",
-                        Det("yarn install --frozen-lockfile"), Na(), Det("yarn run start"), null),
+                        Det("yarn install --frozen-lockfile"), Na(), Det("yarn run start"), null,
+                        release: Det("yarn prisma migrate deploy")),
                 ],
                 PlanShape = DeploymentPlanKind.CoolifyFullStack,
             }),
@@ -980,14 +987,17 @@ public static class DetectionCorpus
                      "dependencies":{"express":"^4.19.0","@prisma/client":"^5"},"devDependencies":{"prisma":"^5"}}
                     """)
                 .Path("package-lock.json")
-                .File("Procfile", "web: node server.js\nrelease: npx prisma migrate deploy\n"),
+                .Path("prisma/schema.prisma")
+                .Path("prisma/migrations/20240101000000_init/migration.sql")
+                .File("Procfile", "web: node server.js\nrelease: npm run db:deploy\n"),
             new CorpusExpected
             {
                 Deployables =
                 [
                     D("", UnitRole.Server, "express", "", "",
                         Det("npm ci"), Na(), Det("node server.js"), null,
-                        release: Det("npx prisma migrate deploy")),
+                        // Declared beats inferred: detection would say 'npx prisma migrate deploy'.
+                        release: Det("npm run db:deploy")),
                 ],
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),

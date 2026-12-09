@@ -20,6 +20,11 @@ namespace DeployAI.Infrastructure.Detection.Python;
 /// One reason per manifest in the unit that could not be read or parsed. Any at all means the detector
 /// could not look at everything, so the unit is never called a library or documentation on what remains.
 /// </param>
+/// <param name="ReleaseCommand">
+/// The migrate step a web server's ORM needs before it starts (plan item 2.4): Django's
+/// <c>manage.py migrate</c> or Alembic's <c>upgrade head</c>. <c>null</c> when nothing points at one,
+/// so a declaration or the pipeline's "nothing declares one" stands.
+/// </param>
 internal sealed record PythonUnitDetection(
     UnitRole? Role,
     DetectedValue<string> Framework,
@@ -29,7 +34,8 @@ internal sealed record PythonUnitDetection(
     DetectedValue<int> Port,
     UnitKind? NotDeployedKind = null,
     string? NotDeployedReason = null,
-    IReadOnlyList<string>? Unread = null);
+    IReadOnlyList<string>? Unread = null,
+    DetectedValue<string>? ReleaseCommand = null);
 
 /// <summary>
 /// The Python detector (plan item 1.37; research §4): Django, FastAPI and Flask servers, Celery,
@@ -67,13 +73,23 @@ internal static class PythonUnitDetector
         @"DJANGO_SETTINGS_MODULE['""]\s*,\s*['""]([A-Za-z_][\w.]*)['""]", RegexOptions.CultureInvariant);
 
     /// <summary>Detects <paramref name="unit"/>, a member of <paramref name="workspace"/> when it has one.</summary>
-    public static PythonUnitDetection Detect(Unit unit, WorkspaceRoot? workspace, RepositorySnapshot snapshot)
+    /// <param name="unit">The unit.</param>
+    /// <param name="workspace">Its Python workspace, when it has one.</param>
+    /// <param name="snapshot">The snapshot the unit was mapped from.</param>
+    /// <param name="workingDirectory">
+    /// Where its commands run (<see cref="DetectedBuild.WorkingDirectory"/>); the app root when omitted.
+    /// A release command names files relative to it.
+    /// </param>
+    public static PythonUnitDetection Detect(Unit unit, WorkspaceRoot? workspace, RepositorySnapshot snapshot, string? workingDirectory = null)
     {
         ArgumentNullException.ThrowIfNull(unit);
         ArgumentNullException.ThrowIfNull(snapshot);
 
         var dependencies = PythonDependencies.Read(snapshot, unit.AppRoot, out var unread, out var pyproject);
-        return Classify(unit, workspace, snapshot, dependencies, unread, pyproject) with { Unread = unread };
+        var detection = Classify(unit, workspace, snapshot, dependencies, unread, pyproject) with { Unread = unread };
+        return detection.Role == UnitRole.Server
+            ? detection with { ReleaseCommand = Release(detection, dependencies, snapshot, unit.AppRoot, workingDirectory ?? unit.AppRoot) }
+            : detection;
     }
 
     private static PythonUnitDetection Classify(
@@ -207,24 +223,12 @@ internal static class PythonUnitDetector
     /// </remarks>
     private static DetectedValue<string> DjangoStart(RepositorySnapshot snapshot, string root)
     {
-        var path = RepositoryPath.Combine(root, ManagePy)!;
-        var chdir = "";
-        if (!SnapshotManifests.FileExists(snapshot, path))
-        {
-            var below = SnapshotManifests.KnownFiles(snapshot)
-                .Where(f => RepositoryPath.FileName(f) == ManagePy
-                            && RepositoryPath.Parent(f) is { } parent && parent != root
-                            && RepositoryPath.Parent(parent) == root)
-                .ToList();
-            if (below.Count > 1)
-                return DetectedValue<string>.Inconclusive(
-                    $"{path} is not there, and {string.Join(" and ", below)} are each one folder down, so which Django project gunicorn serves is unknown");
-            if (below.Count == 0)
-                return DetectedValue<string>.Inconclusive(
-                    $"there is no {path}, nor one a folder below it, so the settings package gunicorn serves is unknown");
-            path = below[0];
-            chdir = RepositoryPath.RelativeTo(RepositoryPath.Parent(path), root)!;
-        }
+        var (located, problem, several) = LocateManagePy(snapshot, root);
+        if (located is not { } path)
+            return DetectedValue<string>.Inconclusive(several
+                ? $"{problem}, so which Django project gunicorn serves is unknown"
+                : $"{problem}, so the settings package gunicorn serves is unknown");
+        var chdir = RepositoryPath.Parent(path) == root ? "" : RepositoryPath.RelativeTo(RepositoryPath.Parent(path), root)!;
 
         if (!snapshot.TryReadText(path, out var text))
             return DetectedValue<string>.Inconclusive($"{path} could not be read, so the settings package gunicorn serves is unknown");
@@ -243,6 +247,108 @@ internal static class PythonUnitDetector
             command,
             0.9,
             new Evidence(path, $"{path} sets DJANGO_SETTINGS_MODULE to '{module}'", Detector, EvidenceTiers.OwnManifest));
+    }
+
+    /// <summary>
+    /// The unit's <c>manage.py</c>, or the one <c>manage.py</c> one folder down; otherwise null and why
+    /// none could be chosen, and whether that is because there are several.
+    /// </summary>
+    private static (string? Path, string? Problem, bool Several) LocateManagePy(RepositorySnapshot snapshot, string root)
+    {
+        var path = RepositoryPath.Combine(root, ManagePy)!;
+        if (SnapshotManifests.FileExists(snapshot, path))
+            return (path, null, false);
+
+        var below = SnapshotManifests.KnownFiles(snapshot)
+            .Where(f => RepositoryPath.FileName(f) == ManagePy
+                        && RepositoryPath.Parent(f) is { } parent && parent != root
+                        && RepositoryPath.Parent(parent) == root)
+            .ToList();
+        return below.Count switch
+        {
+            1 => (below[0], null, false),
+            0 => (null, $"there is no {path}, nor one a folder below it", false),
+            _ => (null, $"{path} is not there, and {string.Join(" and ", below)} are each one folder down", true),
+        };
+    }
+
+    // ---- Release ----------------------------------------------------------------------------------
+
+    private static readonly Regex DjangoInitialMigration = new(@"^0001_\w*\.py$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The migrate step a Python server's ORM needs (plan item 2.4): Django's <c>manage.py migrate</c>
+    /// when any app below the unit commits a migrations package, else Alembic's <c>upgrade head</c> when
+    /// <c>alembic</c> is a dependency and <c>alembic.ini</c> is at the working directory or app root.
+    /// Django wins when both are there: its migrate owns the tables of the models it serves. Tree lookup
+    /// only; the one file read is the <c>manage.py</c> the start command already read.
+    /// </summary>
+    private static DetectedValue<string>? Release(
+        PythonUnitDetection detection,
+        IReadOnlyDictionary<string, Evidence> dependencies,
+        RepositorySnapshot snapshot,
+        string root,
+        string workingDirectory)
+    {
+        if (detection.Framework.Value == "django")
+            return DjangoRelease(snapshot, root, workingDirectory);
+
+        if (!dependencies.TryGetValue("alembic", out var alembic))
+            return null;
+
+        foreach (var directory in new[] { workingDirectory, root }.Distinct(StringComparer.Ordinal))
+        {
+            var ini = RepositoryPath.Combine(directory, "alembic.ini")!;
+            if (!SnapshotManifests.FileExists(snapshot, ini))
+                continue;
+            // alembic.ini's script_location is relative to where alembic runs, so it runs from the ini's directory.
+            var prefix = directory == workingDirectory
+                ? ""
+                : $"cd {RepositoryPath.RelativeTo(directory, workingDirectory) ?? directory} && ";
+            return DetectedValue<string>.Detected($"{prefix}alembic upgrade head", 0.85,
+                alembic,
+                new Evidence(ini, $"{ini} is committed", Detector, EvidenceTiers.ConfigFileOnly));
+        }
+
+        return null;
+    }
+
+    private static DetectedValue<string> DjangoRelease(RepositorySnapshot snapshot, string root, string workingDirectory)
+    {
+        var where = root.Length == 0 ? "the repository root" : root;
+        var migrations = SnapshotManifests.KnownFiles(snapshot)
+            .Where(f => RepositoryPath.IsUnder(f, root)
+                        && RepositoryPath.Parent(f) is { } dir
+                        && RepositoryPath.FileName(dir) == "migrations"
+                        && (RepositoryPath.FileName(f) == "__init__.py" || DjangoInitialMigration.IsMatch(RepositoryPath.FileName(f))))
+            // The package marker names the migrations package best; an initial migration stands in when it is all there is.
+            .OrderBy(f => RepositoryPath.FileName(f) == "__init__.py" ? 0 : 1)
+            .ThenBy(f => f, StringComparer.Ordinal)
+            .ToList();
+        if (migrations.Count == 0)
+        {
+            // As for Prisma: a listing cut short below the unit cannot vouch that no app has migrations.
+            var probe = RepositoryPath.Combine(root, "app/migrations/__init__.py")!;
+            return snapshot.Lookup(probe) == PathState.Unreadable
+                ? DetectedValue<string>.Inconclusive(
+                    $"the repository listing could not show everything below {where}, so whether a Django app there has migrations is unknown")
+                : DetectedValue<string>.NotApplicable(
+                    $"no Django app below {where} has a migrations package, so there is nothing to migrate");
+        }
+
+        var migrationsEvidence = new Evidence(migrations[0], $"{migrations[0]} is a committed Django migration", Detector, EvidenceTiers.ConfigFileOnly);
+        var (managePy, problem, _) = LocateManagePy(snapshot, root);
+        if (managePy is null)
+            return DetectedValue<string>.Inconclusive($"{problem}, so the manage.py that runs the migrations is unknown", migrationsEvidence);
+
+        if (RepositoryPath.RelativeTo(managePy, workingDirectory) is not { } relative)
+            return DetectedValue<string>.Inconclusive(
+                $"{managePy} is outside the working directory '{workingDirectory}', so how to run its migrations from there is unknown",
+                migrationsEvidence);
+
+        return DetectedValue<string>.Detected($"python {relative} migrate --noinput", 0.9,
+            new Evidence(managePy, $"{managePy} is the Django project's manage.py", Detector, EvidenceTiers.OwnManifest),
+            migrationsEvidence);
     }
 
     /// <summary>

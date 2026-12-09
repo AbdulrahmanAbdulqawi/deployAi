@@ -950,4 +950,106 @@ public class NodeFrameworkDetectorTests
         Assert.Equal(a.BuildCommand.Value, b.BuildCommand.Value);
         Assert.Equal(a.BuildCommand.Fingerprint(), b.BuildCommand.Fingerprint());
     }
+
+    // ---- Release command: Prisma migrations (plan item 2.4) -------------------------------------------
+
+    private static DetectedValue<string>? Release(RepositorySnapshot snapshot, string appRoot)
+    {
+        var map = WorkspaceMap.Build(snapshot);
+        var unit = Assert.Single(map.Units, u => u.AppRoot == appRoot);
+        var workspace = Assert.Single(map.Workspaces, w => w.Path == unit.WorkspaceRootPath);
+        return NodeFrameworkDetector.ReleaseCommand(unit, workspace, snapshot);
+    }
+
+    private const string PrismaServer = """
+        {"name":"api","scripts":{"start":"node index.js"},
+         "dependencies":{"express":"^4.19.0","@prisma/client":"^5.14.0"},"devDependencies":{"prisma":"^5.14.0"}}
+        """;
+
+    [Theory]
+    [InlineData("package-lock.json", "npx prisma migrate deploy")]
+    [InlineData("pnpm-lock.yaml", "pnpm exec prisma migrate deploy")]
+    [InlineData("yarn.lock", "yarn prisma migrate deploy")]
+    [InlineData("bun.lockb", "bunx prisma migrate deploy")]
+    public void Prisma_WithCommittedMigrations_ReleasesMigrateDeploy_ThroughTheWorkspacesPackageManager(string lockfile, string expected)
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", PrismaServer)
+            .Path(lockfile)
+            .Path("prisma/schema.prisma")
+            .Path("prisma/migrations/migration_lock.toml")
+            .Path("prisma/migrations/20240101000000_init/migration.sql")
+            .Build();
+
+        var release = Release(snapshot, "");
+
+        Assert.NotNull(release);
+        AssertDetected(release!, expected, "package.json");
+        Assert.Contains(release!.Evidence, e => e.Path == "prisma/migrations");
+        Assert.Contains(release.Evidence, e => e.Path == "package.json" && e.Fact.Contains("prisma", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Prisma_WithASchemaPathInPackageJson_ReadsItsMigrationsBesideIt_AndNamesTheSchema()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", """
+                {"name":"api","scripts":{"start":"node index.js"},"prisma":{"schema":"db/schema.prisma"},
+                 "dependencies":{"express":"^4","@prisma/client":"^5"}}
+                """)
+            .Path("package-lock.json")
+            .Path("db/schema.prisma")
+            .Path("db/migrations/20240101000000_init/migration.sql")
+            .Build();
+
+        var release = Release(snapshot, "");
+
+        Assert.NotNull(release);
+        AssertDetected(release!, "npx prisma migrate deploy --schema db/schema.prisma", "db/migrations");
+    }
+
+    [Fact]
+    public void Prisma_WithNoMigrationsDirectory_HasNothingToRelease_AndSaysDbPushIsNotRun()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", PrismaServer)
+            .Path("package-lock.json")
+            .Path("prisma/schema.prisma")
+            .Build();
+
+        var release = Release(snapshot, "");
+
+        Assert.NotNull(release);
+        Assert.Equal(DetectionStatus.NotApplicable, release!.Status);
+        Assert.Equal("Prisma has no migrations directory, so there is nothing to apply (db push is not run automatically)", release.Reason);
+    }
+
+    [Fact]
+    public void Prisma_WhereTheListingWasCutShort_IsInconclusive_NeverNothingToApply()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", PrismaServer)
+            .Path("package-lock.json")
+            .Dir("prisma")
+            .Truncated("prisma")
+            .Build();
+
+        var release = Release(snapshot, "");
+
+        Assert.NotNull(release);
+        Assert.Equal(DetectionStatus.Inconclusive, release!.Status);
+        Assert.Contains("prisma/migrations", release.Reason);
+    }
+
+    [Fact]
+    public void WithoutPrisma_NothingIsInferred()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("package-lock.json")
+            .Path("prisma/migrations/20240101000000_init/migration.sql")
+            .Build();
+
+        Assert.Null(Release(snapshot, ""));
+    }
 }

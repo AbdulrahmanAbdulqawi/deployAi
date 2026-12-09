@@ -491,4 +491,90 @@ public class PythonDetectionTests
         Assert.Contains("a Python package with no web framework or Procfile reads as a library or CLI", unit.NotDeployedReason);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
+
+    // ---- Release command: Django and Alembic migrations (plan item 2.4) -----------------------------
+
+    [Fact]
+    public void Django_InSrc_WithAMigrationsPackage_ReleasesManagePyMigrate_FromTheWorkingDirectory()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("requirements.txt", "Django==5.0.4\ngunicorn==22.0.0\n")
+            .File("src/manage.py", ManagePyForMysite)
+            .Path("src/mysite/settings.py")
+            .Path("src/blog/models.py")
+            .Path("src/blog/migrations/__init__.py")
+            .Path("src/blog/migrations/0001_initial.py"));
+
+        var site = Assert.Single(result.Deployables);
+        Assert.Equal("", site.Build.WorkingDirectory.Value);
+        Assert.NotNull(site.Run.ReleaseCommand);
+        AssertValue(site.Run.ReleaseCommand!, "python src/manage.py migrate --noinput", DetectionStatus.Detected);
+        AssertEvidenceOn(site.Run.ReleaseCommand!, "src/manage.py");
+        AssertEvidenceOn(site.Run.ReleaseCommand!, "src/blog/migrations/__init__.py");
+        AssertSettled(result);
+    }
+
+    [Fact]
+    public void Fixture17_DjangoUnitInSrc_ReleasesManagePyMigrate_ItsOwnDirectory()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("src/requirements.txt", "Django==5.0.4\ngunicorn==22.0.0\n")
+            .File("src/manage.py", ManagePyForMysite)
+            .Path("src/mysite/settings.py")
+            .Path("src/polls/migrations/0001_initial.py"));
+
+        var site = Assert.Single(result.Deployables);
+        Assert.Equal("src", site.Build.WorkingDirectory.Value);
+        AssertValue(site.Run.ReleaseCommand!, "python manage.py migrate --noinput", DetectionStatus.Detected);
+        AssertEvidenceOn(site.Run.ReleaseCommand!, "src/polls/migrations/0001_initial.py");
+    }
+
+    [Fact]
+    public void Django_WithNoMigrations_HasNothingToRelease_AndSaysWhy()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("requirements.txt", "Django==5.0.4\ngunicorn==22.0.0\n")
+            .File("manage.py", ManagePyForMysite)
+            .Path("mysite/settings.py"));
+
+        var site = Assert.Single(result.Deployables);
+        Assert.NotNull(site.Run.ReleaseCommand);
+        Assert.Equal(DetectionStatus.NotApplicable, site.Run.ReleaseCommand!.Status);
+        Assert.Contains("migrations", site.Run.ReleaseCommand.Reason);
+        Assert.NotEqual("nothing in the repository declares a release command", site.Run.ReleaseCommand.Reason);
+    }
+
+    [Fact]
+    public void Alembic_WithAnIniAndTheDependency_ReleasesUpgradeHead()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("pyproject.toml", """
+                [project]
+                name = "api"
+                dependencies = ["fastapi>=0.110", "uvicorn>=0.29", "alembic>=1.13", "sqlalchemy>=2"]
+                """)
+            .Path("main.py")
+            .Path("alembic.ini")
+            .Path("alembic/env.py"));
+
+        var api = Assert.Single(result.Deployables);
+        AssertValue(api.Framework, "fastapi", DetectionStatus.Detected);
+        AssertValue(api.Run.ReleaseCommand!, "alembic upgrade head", DetectionStatus.Detected);
+        AssertEvidenceOn(api.Run.ReleaseCommand!, "alembic.ini");
+        AssertEvidenceOn(api.Run.ReleaseCommand!, "pyproject.toml");
+    }
+
+    [Fact]
+    public void DjangoAndAlembicTogether_DjangoWins()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("requirements.txt", "Django==5.0.4\ngunicorn==22.0.0\nalembic==1.13.1\n")
+            .File("manage.py", ManagePyForMysite)
+            .Path("mysite/settings.py")
+            .Path("alembic.ini")
+            .Path("shop/migrations/__init__.py"));
+
+        var site = Assert.Single(result.Deployables);
+        AssertValue(site.Run.ReleaseCommand!, "python manage.py migrate --noinput", DetectionStatus.Detected);
+    }
 }
