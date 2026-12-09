@@ -6,6 +6,7 @@ using DeployAI.Infrastructure.Detection.Dotnet;
 using DeployAI.Infrastructure.Detection.Explicit;
 using DeployAI.Infrastructure.Detection.Frameworks;
 using DeployAI.Infrastructure.Detection.Go;
+using DeployAI.Infrastructure.Detection.Php;
 using DeployAI.Infrastructure.Detection.Python;
 using DeployAI.Infrastructure.Detection.Rust;
 
@@ -75,8 +76,12 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// so a solution or angularProject choice could never apply to it, and it is stale.
     /// 6: Prisma, Django and Alembic release commands are inferred (plan item 2.4); a version-5 result
     /// never looked, so it is stale.
+    /// 7: PHP units are detected — Laravel, Symfony and plain PHP servers on Nixpacks, Laravel's
+    /// <c>artisan migrate</c> release — and a Laravel app's Vite <c>package.json</c> is its asset build, not
+    /// a website of its own (plan item 2.8); a version-6 result deployed fixture 34 as a static Vite site
+    /// and dropped the PHP app, so it is stale.
     /// </remarks>
-    public int Version => 6;
+    public int Version => 7;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -84,7 +89,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// pipeline and whatever reports undetectable units cannot disagree on which they are.
     /// </summary>
     public static IReadOnlySet<Ecosystem> DetectableEcosystems { get; } =
-        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Static };
+        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Static };
 
     /// <inheritdoc />
     public DetectionResult Detect(RepositorySnapshot snapshot, IReadOnlyList<SpecOverride> overrides)
@@ -178,6 +183,16 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
         if (unit.Kind is not (UnitKind.Application or UnitKind.Unknown))
             return;
 
+        // Fixture 34: a Laravel app's package.json only builds its Vite assets. Detected as a Node unit it
+        // deployed as a static website serving 'dist', a folder Laravel never writes, while the PHP app on
+        // the same app root was dropped — and two deployables on one app root leave a target bound by app
+        // root unable to tell which it is (DeclaredProcess remarks).
+        if (unit.Ecosystem == Ecosystem.Node && AssetBuildOfAPhpServer(run, unit) is { } assets)
+        {
+            run.NotDeployed[unit.ManifestPath] = (UnitKind.Tooling, assets);
+            return;
+        }
+
         var context = BuildContextResolver.Resolve(unit, run.Map, run.Snapshot);
         var deployable = unit.Ecosystem switch
         {
@@ -186,6 +201,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             Ecosystem.Python => DetectPython(run, unit, context),
             Ecosystem.Go => DetectGo(run, unit, context),
             Ecosystem.Rust => DetectRust(run, unit, context),
+            Ecosystem.Php => DetectPhp(run, unit, context),
             Ecosystem.Static => DetectStatic(unit),
             _ => null,
         };
@@ -447,6 +463,95 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
         return CompiledServer(unit, context, role, detection.Framework, detection.RuntimeVersion,
             detection.BuildCommand, detection.StartCommand, detection.Port, detection.Confidence,
             "cargo build fetches the crate's dependencies itself", "Rust");
+    }
+
+    /// <summary>
+    /// A <c>composer.json</c> unit (plan item 2.8): a Laravel, Symfony or plain PHP server built by
+    /// Nixpacks' PHP provider, never a static site; a Composer package that serves nothing says so.
+    /// </summary>
+    private static DeployableUnit? DetectPhp(Run run, Unit unit, ResolvedBuildContext context)
+    {
+        var detection = PhpDetection(run, unit);
+        if (detection.Unread is { } unread)
+            run.Reasons.Add(unread);
+        if (detection.NotDeployedKind is { } kind && detection.NotDeployedReason is { } reason)
+            run.NotDeployed[unit.ManifestPath] = (kind, reason);
+        if (detection.Role is not { } role)
+            return null;
+
+        var builder = DetectedValue<Builder>.Defaulted(Builder.Nixpacks,
+            "no Dockerfile; Nixpacks' PHP provider serves the app with nginx and php-fpm and runs its asset build",
+            detection.Framework.Evidence?.ToArray() ?? []);
+        return new DeployableUnit(
+            unit.AppRoot,
+            role,
+            detection.Framework,
+            detection.RuntimeVersion,
+            new DetectedBuild(
+                builder,
+                context.BuildContext,
+                context.WorkingDirectory,
+                detection.InstallCommand,
+                detection.BuildCommand,
+                DetectedValue<string>.NotApplicable("a PHP app is served from its source; there is no build output"),
+                DockerfilePathFor(builder)),
+            new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath, detection.ReleaseCommand),
+            detection.Framework.Confidence,
+            unit.ManifestPath);
+    }
+
+    /// <summary>The PHP detector's answer for <paramref name="unit"/>, computed once per run.</summary>
+    private static PhpUnitDetection PhpDetection(Run run, Unit unit)
+    {
+        if (run.Php.TryGetValue(unit.ManifestPath, out var known))
+            return known;
+
+        // The package.json in the same directory, if any: its workspace's manager runs the asset build.
+        var node = run.Map.Units.FirstOrDefault(u => u.Ecosystem == Ecosystem.Node && u.AppRoot == unit.AppRoot);
+        var workspace = node?.WorkspaceRootPath is { } path
+            ? run.Map.Workspaces.FirstOrDefault(w => w.Ecosystem == Ecosystem.Node && w.Path == path)
+            : null;
+        var detection = PhpUnitDetector.Detect(unit, run.Snapshot, workspace);
+        run.Php[unit.ManifestPath] = detection;
+        return detection;
+    }
+
+    /// <summary>Why a Laravel app's Vite <c>package.json</c> is not a deployable of its own (fixture 34).</summary>
+    internal const string LaravelAssetsReason = "builds the Laravel app's front-end assets; the PHP app's build runs it";
+
+    /// <summary>
+    /// Why <paramref name="node"/> does not deploy when a PHP app shares its app root. Null when no PHP
+    /// server is there and nothing marks the directory as an undecided Laravel app.
+    /// </summary>
+    private static string? AssetBuildOfAPhpServer(Run run, Unit node)
+    {
+        var php = run.Map.Units
+            .Where(u => u.Ecosystem == Ecosystem.Php && u.AppRoot == node.AppRoot
+                        && u.Kind is UnitKind.Application or UnitKind.Unknown)
+            .Select(u => (Unit: u, Detection: PhpDetection(run, u)))
+            .ToList();
+
+        if (php.Select(p => p.Detection).FirstOrDefault(d => d.Role == UnitRole.Server) is { } server)
+        {
+            if (server.Framework.Value == "laravel" && PhpUnitDetector.IsLaravelAssetBuild(run.Snapshot, node.ManifestPath))
+                return LaravelAssetsReason;
+            // Nothing checked that this package.json only builds assets — it may be a server of its own. The
+            // reason says only what is known: one app root deploys one app (DeclaredProcess remarks).
+            return "a PHP server shares this directory, and one directory deploys as one app: the PHP app deploys, "
+                   + "and its Nixpacks build runs this package.json's build script, if it has one";
+        }
+
+        // composer.json unread, unparsed, or the listing cut short before its front controller: the PHP app is
+        // undecided, not absent. When artisan or laravel-vite-plugin mark this package.json as a Laravel asset
+        // build, deploying it as a static site serving 'dist' is fixture 34's bug with an inconclusive flag on.
+        if (php.FirstOrDefault(p => p.Detection.Unread is not null) is { Unit: { } undecided }
+            && PhpUnitDetector.LooksLikeLaravel(run.Snapshot, node.AppRoot, node.ManifestPath))
+        {
+            return $"looks like a Laravel app's front-end asset build, and DeployAt could not settle the PHP app beside it "
+                   + $"('{undecided.ManifestPath}'), so it is not deployed as a website on its own";
+        }
+
+        return null;
     }
 
     /// <summary>A Go or Rust server: one compiled binary, built by Nixpacks unless a Dockerfile says otherwise.</summary>
@@ -847,6 +952,9 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
         /// with how sure the rewrite is; an exact rewrite with an unchanged command is not recorded.
         /// </summary>
         public Dictionary<(string AppRoot, string Command), (DetectionStatus Status, string? Reason)> RebasedStarts { get; } = new();
+
+        /// <summary>PHP detections by manifest path, so a Node unit and its PHP sibling share one answer.</summary>
+        public Dictionary<string, PhpUnitDetection> Php { get; } = new(StringComparer.Ordinal);
 
         /// <summary>Non-web processes declared beside a deployable (plan item 1.23).</summary>
         public List<DeclaredProcess> Processes { get; } = [];

@@ -547,22 +547,115 @@ public class DetectionPipelineTests
     [Fact]
     public void AnEcosystemDeployAtCannotDetectYet_SaysSo_InsteadOfFindingNothing()
     {
-        // Python (1.37), then Go (1.40), were this test's ecosystem until detected; PHP is still undetectable.
+        // Python (1.37), then Go (1.40), then PHP (2.8) were this test's ecosystem until detected; Ruby is still undetectable.
         var result = Detect(SnapshotFixture.Repo("o/r")
-            .File("composer.json", """{"name":"acme/api","require":{"laravel/framework":"^11.0"}}""")
+            .File("Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\n")
             .Build());
 
         Assert.Empty(result.Deployables);
         Assert.True(result.IsInconclusive);
-        Assert.Contains("found a PHP app at the repository root; DeployAt cannot detect PHP yet", result.InconclusiveReasons);
+        Assert.Contains("found a Ruby app at the repository root; DeployAt cannot detect Ruby yet", result.InconclusiveReasons);
     }
 
     [Fact]
-    public void DetectableEcosystems_IncludeGoAndRust_AndNotPhp()
+    public void DetectableEcosystems_IncludeGoRustAndPhp_AndNotRuby()
     {
         Assert.Equal(
-            new[] { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Static }.Order(),
+            new[] { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Static }.Order(),
             DetectionPipeline.DetectableEcosystems.Order());
+    }
+
+    // ---- PHP (plan item 2.8) ---------------------------------------------------------------------
+
+    /// <summary>
+    /// Fixture 34's shape. Before 2.8 the package.json that only builds Laravel's Vite assets deployed as a
+    /// static Vite website serving 'dist' — which laravel-vite-plugin never writes — and the PHP app itself
+    /// was silently dropped. Now it is one Laravel server whose build runs the asset build, and the Node
+    /// unit says what it is: two deployables on one app root would also leave a deploy target bound by app
+    /// root unable to tell which it is.
+    /// </summary>
+    [Fact]
+    public void ALaravelAppWithAVitePackageJson_IsOneServer_AndTheNodeUnitIsItsAssetBuild()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("composer.json", """{"name":"acme/shop","require":{"php":"^8.2","laravel/framework":"^11.0"}}""")
+            .Path("composer.lock")
+            .Path("artisan")
+            .File("package.json", """{"private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"devDependencies":{"vite":"^5.0","laravel-vite-plugin":"^1.0"}}""")
+            .Path("pnpm-lock.yaml")
+            .Path("public/index.php")
+            .Build());
+
+        var server = Assert.Single(result.Deployables);
+        Assert.Equal("", server.AppRoot);
+        Assert.Equal(UnitRole.Server, server.Role);
+        Assert.Equal("composer.json", server.ManifestPath);
+        AssertValue(server.Framework, "laravel", DetectionStatus.Detected);
+        AssertValue(server.Build.Builder, Builder.Nixpacks, DetectionStatus.Defaulted);
+        // The asset build runs with the Node workspace's own manager.
+        AssertValue(server.Build.BuildCommand, "pnpm run build", DetectionStatus.Detected);
+
+        var node = Assert.Single(result.Units, u => u.Ecosystem == Ecosystem.Node);
+        Assert.Equal(UnitKind.Tooling, node.Kind);
+        Assert.Equal("builds the Laravel app's front-end assets; the PHP app's build runs it", node.NotDeployedReason);
+        Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
+        Assert.Equal(7, result.PipelineVersion);
+        AssertSettled(result);
+    }
+
+    [Fact]
+    public void ALaravelAppWhoseComposerJsonCouldNotBeRead_DoesNotDeployItsVitePackageJsonAsAWebsite()
+    {
+        // composer.json unread: the PHP side is inconclusive, but artisan and laravel-vite-plugin say the
+        // package.json is a Laravel asset build. Deploying it as a static site serving 'dist' is fixture 34.
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .Unreadable("composer.json", UnreadableReason.ReadFailed)
+            .Path("artisan")
+            .File("package.json", """{"private":true,"scripts":{"dev":"vite","build":"vite build"},"devDependencies":{"vite":"^5.0","laravel-vite-plugin":"^1.0"}}""")
+            .Build());
+
+        Assert.Empty(result.Deployables);
+        Assert.True(result.IsInconclusive);
+        var node = Assert.Single(result.Units, u => u.Ecosystem == Ecosystem.Node);
+        Assert.Equal(UnitKind.Tooling, node.Kind);
+        Assert.Contains("composer.json", node.NotDeployedReason);
+    }
+
+    [Fact]
+    public void ANodeServerBesideASymfonyApp_IsNotDeployed_ButTheReasonDoesNotClaimItBuildsAssets()
+    {
+        // One app root deploys one app (DeclaredProcess remarks). The reason must not assert what was never
+        // checked: this package.json is an Express server, not an asset build.
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("composer.json", """{"require":{"php":">=8.1","symfony/framework-bundle":"7.0.*"}}""")
+            .Path("public/index.php")
+            .File("package.json", """{"name":"api","scripts":{"start":"node server.js"},"dependencies":{"express":"^4.19.0"}}""")
+            .Path("server.js")
+            .Build());
+
+        var server = Assert.Single(result.Deployables);
+        Assert.Equal("composer.json", server.ManifestPath);
+        var node = Assert.Single(result.Units, u => u.Ecosystem == Ecosystem.Node);
+        Assert.NotNull(node.NotDeployedReason);
+        Assert.DoesNotContain("front-end assets", node.NotDeployedReason, StringComparison.Ordinal);
+        Assert.Contains("PHP", node.NotDeployedReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ALaravelAppWhosePackageJsonOnlyRunsVite_WithoutThePlugin_IsStillOneServer()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("composer.json", """{"require":{"laravel/framework":"^10.0"}}""")
+            .Path("artisan")
+            .File("package.json", """{"private":true,"scripts":{"dev":"vite","build":"vite build"},"devDependencies":{"vite":"^5.0"}}""")
+            .Path("package-lock.json")
+            .Build());
+
+        var server = Assert.Single(result.Deployables);
+        Assert.Equal(UnitRole.Server, server.Role);
+        AssertValue(server.Framework, "laravel", DetectionStatus.Detected);
+        AssertValue(server.Build.BuildCommand, "npm run build", DetectionStatus.Detected);
+        Assert.Equal(UnitKind.Tooling, Assert.Single(result.Units, u => u.Ecosystem == Ecosystem.Node).Kind);
     }
 
     /// <summary>
@@ -858,7 +951,7 @@ public class DetectionPipelineTests
         var result = Detect(Fixture35WithMigrations("web: node server.js\n").Build());
 
         var app = Assert.Single(result.Deployables);
-        Assert.Equal(6, result.PipelineVersion);
+        Assert.Equal(7, result.PipelineVersion);
         Assert.NotNull(app.Run.ReleaseCommand);
         AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
         Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "package.json");
@@ -1337,7 +1430,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(6, result.PipelineVersion);
+        Assert.Equal(7, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1437,7 +1530,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(6, pipeline.Version);
+        Assert.Equal(7, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 

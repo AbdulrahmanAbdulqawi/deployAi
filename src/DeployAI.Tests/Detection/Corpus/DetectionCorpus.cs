@@ -96,6 +96,20 @@ public static class DetectionCorpus
 
     private static SnapshotFixture Repo() => SnapshotFixture.Repo("o/r");
 
+    /// <summary>The install Nixpacks' PHP provider runs; DeployAt names it, nothing in the repository does.</summary>
+    private const string PhpInstall = "composer install --no-dev --optimize-autoloader";
+
+    /// <summary>Fixture 34: a Laravel 11 app whose package.json only builds its Vite assets.</summary>
+    private static SnapshotFixture Fixture34() => Repo()
+        .File("composer.json", """{"name":"acme/shop","require":{"php":"^8.2","laravel/framework":"^11.0"}}""")
+        .Path("composer.lock")
+        .Path("artisan")
+        .File("package.json", """{"private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"devDependencies":{"vite":"^5.0","laravel-vite-plugin":"^1.0"}}""")
+        .Path("package-lock.json")
+        .File("vite.config.js", "import laravel from 'laravel-vite-plugin';\nexport default defineConfig({ plugins: [laravel({ input: ['resources/js/app.js'] })] });\n")
+        .Path("resources/js/app.js")
+        .Path("public/index.php");
+
     public static IReadOnlyList<CorpusCase> All { get; } = Build();
 
     public static CorpusCase Get(string id) => All.Single(c => c.Id == id);
@@ -951,32 +965,33 @@ public static class DetectionCorpus
 
         // ---- Shapes a later detector owns -------------------------------------------------------------
 
-        new("34", "Laravel: composer.json plus a package.json used only for Vite assets (Phase 2 detector)",
-            () => Repo()
-                .File("composer.json", """{"name":"acme/shop","require":{"php":"^8.2","laravel/framework":"^11.0"}}""")
-                .Path("composer.lock")
-                .Path("artisan")
-                .File("package.json", """{"private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"devDependencies":{"vite":"^5.0","laravel-vite-plugin":"^1.0"}}""")
-                .Path("package-lock.json")
-                .File("vite.config.js", "import laravel from 'laravel-vite-plugin';\nexport default defineConfig({ plugins: [laravel({ input: ['resources/js/app.js'] })] });\n")
-                .Path("resources/js/app.js")
-                .Path("public/index.php"),
+        new("34", "Laravel: composer.json plus a package.json used only for Vite assets",
+            () => Fixture34(),
             new CorpusExpected
             {
-                // Phase 2 detector: PHP is not detected yet, so the honest answer is a PHP unit DeployAt
-                // cannot classify. Research §6.4 wants a PHP server with Node as its build step.
+                // Plan item 2.8: one Laravel server built by Nixpacks' PHP provider, whose build runs the
+                // Vite asset build. Before it, the package.json was deployed as a static Vite website
+                // serving 'dist' (laravel-vite-plugin writes public/build) and the PHP app was dropped.
                 Deployables =
                 [
-                    // GAP: the package.json that only builds Laravel's Vite assets is deployed as a
-                    // static Vite website (output 'dist'; laravel-vite-plugin writes public/build),
-                    // which is a second target that serves nothing of the app.
-                    D("", UnitRole.Website, "vite", "", "",
-                        Det("npm ci"), Det("npm run build"), Na(), "dist"),
+                    D("", UnitRole.Server, "laravel", "", "",
+                        Def(PhpInstall), Det("npm run build"), Na(), null),
                 ],
-                // GAP: the PHP unit is kept, but the "cannot detect PHP yet" reason that a composer.json
-                // alone produces is dropped once anything else deploys, so the result is not
-                // inconclusive and nothing tells the user the app itself was not detected.
-                Excluded = [X("", Ecosystem.Php, UnitKind.Unknown)],
+                Excluded = [X("", Ecosystem.Node, UnitKind.Tooling)],
+                PlanShape = DeploymentPlanKind.CoolifySingle,
+            }),
+
+        new("34b", "Laravel with committed migrations: artisan migrate is the release command",
+            () => Fixture34().Path("database/migrations/2024_01_01_000000_create_users_table.php"),
+            new CorpusExpected
+            {
+                Deployables =
+                [
+                    D("", UnitRole.Server, "laravel", "", "",
+                        Def(PhpInstall), Det("npm run build"), Na(), null,
+                        release: Det("php artisan migrate --force")),
+                ],
+                Excluded = [X("", Ecosystem.Node, UnitKind.Tooling)],
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
 

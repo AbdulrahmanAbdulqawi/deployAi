@@ -500,8 +500,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   closed; the Dockerfile path and restart policy go on the service instance through
   `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
 - No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
-  non-.NET stacks; PHP/Ruby/Java/Elixir are not detected at all (Python, Go and Rust are, since plan
-  1.37/1.40, and an undetectable server is now a `deploy` question, 1.43). The plan's §3.2 matrix tracks each.
+  non-.NET stacks; Ruby/Java/Elixir are not detected at all (Python, Go and Rust are, since plan
+  1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8, unverified on a live Coolify Nixpacks build; and an
+  undetectable server is now a `deploy` question, 1.43). Doc 13's §3.2 matrix tracks each.
 
 ### Process — [docs/gaps/process.md](docs/gaps/process.md)
 - ~~Generated commit messages were generic~~ — closed; the real cause was silently-failing no-op detection.

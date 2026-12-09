@@ -220,6 +220,8 @@ public static class DeploymentPlanShapes
         "python" or "django" or "fastapi" or "flask" => "a Python server",
         "go" => "a Go server",
         "rust" => "a Rust server",
+        // Detection's PHP slugs (plan item 2.8).
+        "php" or "laravel" or "symfony" => "a PHP server",
         "docker" => "a containerized service",
         _ => "a server"
     };

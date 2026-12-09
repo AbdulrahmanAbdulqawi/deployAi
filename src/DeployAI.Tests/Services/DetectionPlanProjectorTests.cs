@@ -282,8 +282,8 @@ public class DetectionPlanProjectorTests
     }
 
     /// <summary>
-    /// A PHP API beside a Vite site (Flask until plan item 1.37 taught detection Python, Go until 1.40). Detection
-    /// cannot read PHP, and said so only when it found nothing else; the first projection then answered a
+    /// A Ruby API beside a Vite site (Flask until plan item 1.37 taught detection Python, Go until 1.40, PHP until 2.8). Detection
+    /// cannot read Ruby, and said so only when it found nothing else; the first projection then answered a
     /// confident website-only plan with no reason, ambiguity or unsupported entry — "could not look"
     /// reported as "found nothing", for a server the classifier used to plan.
     /// </summary>
@@ -293,8 +293,8 @@ public class DetectionPlanProjectorTests
         var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
             .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18"},"devDependencies":{"vite":"^5"}}""")
             .Path("web/package-lock.json")
-            .File("api/composer.json", """{"name":"acme/api","require":{"laravel/framework":"^11.0"}}""")
-            .Path("api/artisan")
+            .File("api/Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\n")
+            .Path("api/config.ru")
             .Build(), []);
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 
@@ -302,8 +302,33 @@ public class DetectionPlanProjectorTests
         var unsupported = Assert.Single(projection.Detection.Unsupported);
         Assert.Equal("api", unsupported.UnitPath);
         Assert.Equal("server", unsupported.Role);
-        Assert.Contains(projection.Detection.Reasons, r => r.Contains("PHP") && r.Contains("api"));
+        Assert.Contains(projection.Detection.Reasons, r => r.Contains("Ruby") && r.Contains("api"));
         Assert.True(DetectionPlanProjector.MissesAServerItCannotDetect(result));
+    }
+
+    /// <summary>
+    /// Plan item 2.8: a Laravel app (fixture 34's shape) is one server part on Coolify, named as what it
+    /// is, with no unsupported entry and no deploy question — the PHP app is no longer "cannot detect".
+    /// </summary>
+    [Fact]
+    public void ALaravelApp_IsOnePhpServerPart_NotAStaticViteSite()
+    {
+        var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
+            .File("composer.json", """{"name":"acme/shop","require":{"php":"^8.2","laravel/framework":"^11.0"}}""")
+            .Path("artisan")
+            .File("package.json", """{"private":true,"type":"module","scripts":{"dev":"vite","build":"vite build"},"devDependencies":{"vite":"^5.0","laravel-vite-plugin":"^1.0"}}""")
+            .Path("package-lock.json")
+            .Build(), []);
+        var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
+
+        var server = Assert.Single(projection.Plan.Parts);
+        Assert.Equal("server", server.Role);
+        Assert.Equal("laravel", server.Framework);
+        Assert.Equal(ProviderNameValues.Coolify, server.ProviderName);
+        Assert.Equal("npm run build", server.BuildCommand);
+        Assert.Empty(projection.Detection.Unsupported);
+        Assert.DoesNotContain(projection.Detection.Ambiguities, a => a.Field == SpecOverrideFields.Deploy);
+        Assert.Contains("a PHP server", projection.Plan.PlainSummary);
     }
 
     /// <summary>
@@ -318,8 +343,8 @@ public class DetectionPlanProjectorTests
         var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
             .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18"},"devDependencies":{"vite":"^5"}}""")
             .Path("web/package-lock.json")
-            .File("api/composer.json", """{"name":"acme/api","require":{"laravel/framework":"^11.0"}}""")
-            .Path("api/artisan")
+            .File("api/Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\n")
+            .Path("api/config.ru")
             .Build(), []);
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 
@@ -331,7 +356,7 @@ public class DetectionPlanProjectorTests
         Assert.Equal("api", question.UnitPath);
         Assert.Equal([SpecOverrideFields.DeployFalse], question.Candidates);
         Assert.Equal(
-            "found a PHP app at api; DeployAt cannot detect PHP yet. Deploy the website alone, or pick the server's folder if it is somewhere else.",
+            "found a Ruby app at api; DeployAt cannot detect Ruby yet. Deploy the website alone, or pick the server's folder if it is somewhere else.",
             question.Reason);
         Assert.Contains(projection.Detection.Unsupported, u => u.UnitPath == "api" && u.Role == "server");
     }
@@ -354,12 +379,13 @@ public class DetectionPlanProjectorTests
     }
 
     [Fact]
-    public void APhpDirectoryBesideADotnetApi_KeepsTheServer_AndListsWhatItCouldNotRead()
+    public void ARubyDirectoryBesideADotnetApi_KeepsTheServer_AndListsWhatItCouldNotRead()
     {
         var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
             .File("Shop.sln", Sln(@"src\Api\Api.csproj"))
             .File("src/Api/Api.csproj", Web())
-            .File("tools/composer.json", """{"name":"acme/tools"}""")
+            // A Ruby directory (PHP until plan item 2.8, which now reads a bare composer.json as a library).
+            .File("tools/Gemfile", "source 'https://rubygems.org'\n")
             .Build(), []);
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 

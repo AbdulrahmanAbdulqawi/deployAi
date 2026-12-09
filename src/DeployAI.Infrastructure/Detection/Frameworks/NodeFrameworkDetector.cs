@@ -803,7 +803,7 @@ public static class NodeFrameworkDetector
         []);
 
     /// <summary>The command that runs a package script under <paramref name="workspace"/>'s package manager.</summary>
-    private static string RunnerFor(WorkspaceRoot workspace) => workspace.Manager.Value switch
+    internal static string RunnerFor(WorkspaceRoot workspace) => workspace.Manager.Value switch
     {
         PackageManagerNames.Pnpm => "pnpm",
         PackageManagerNames.Yarn or PackageManagerNames.YarnBerry => "yarn",

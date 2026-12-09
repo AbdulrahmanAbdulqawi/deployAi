@@ -193,7 +193,7 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
     }
 
     /// <summary>
-    /// A Vite site beside a PHP API. Detection cannot read PHP, and the classifier used to answer
+    /// A Vite site beside a Ruby API (PHP until plan item 2.8). Detection cannot read Ruby, and the classifier used to answer
     /// instead; now detection's plan is the website, the API is listed as a server it cannot deploy,
     /// and one question asks whether to deploy the website alone.
     /// </summary>
@@ -220,7 +220,7 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         Assert.Equal("deploy", question.GetProperty("field").GetString());
         Assert.Equal("api", question.GetProperty("unitPath").GetString());
         Assert.Equal(["false"], question.GetProperty("candidates").EnumerateArray().Select(c => c.GetString()));
-        Assert.Contains("PHP", question.GetProperty("reason").GetString());
+        Assert.Contains("Ruby", question.GetProperty("reason").GetString());
         VerifyTheRepositoryWasNeverListed();
     }
 
@@ -367,8 +367,8 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
                     var pyapi = SnapshotFixture.Repo($"{owner}/{repo}")
                         .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"devDependencies":{"vite":"^5"}}""")
                         .Path("web/package-lock.json")
-                        .File("api/composer.json", """{"name":"acme/api","require":{"laravel/framework":"^11.0"}}""")
-                        .Path("api/artisan")
+                        .File("api/Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\n")
+                        .Path("api/config.ru")
                         .Build();
                     var pyapiResult = Pipeline.Detect(pyapi, []);
                     return Task.FromResult(new ProjectDetection(pyapi, pyapiResult, null, pyapiResult));
