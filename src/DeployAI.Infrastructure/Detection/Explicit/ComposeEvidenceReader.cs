@@ -46,6 +46,90 @@ public static class ComposeEvidenceReader
         return new ExplicitCompose(path, generated, false, null, services);
     }
 
+    /// <summary>
+    /// The services <paramref name="compose"/> runs from a stock datastore image rather than building:
+    /// <c>db: image: postgres:16</c> is a postgres 16. An image-only service whose image is not a
+    /// datastore DeployAt recognises (nginx, mailhog) is not one, and a service that builds is the user's
+    /// code whatever image it tags. Empty for a file that could not be read; that is its own reason.
+    /// </summary>
+    public static IReadOnlyList<DeclaredDatastore> Datastores(ExplicitCompose compose)
+    {
+        ArgumentNullException.ThrowIfNull(compose);
+        var datastores = new List<DeclaredDatastore>();
+        foreach (var service in compose.Services)
+        {
+            if (service.BuildContext.Status != DetectionStatus.NotApplicable || service.Image is not { } image)
+                continue;
+            if (ParseImage(image) is not { } parsed || !DatastoreImages.TryGetValue(parsed.Repository, out var engine))
+                continue;
+
+            datastores.Add(new DeclaredDatastore(service.Name, engine, parsed.Tag, compose.Path,
+            [
+                ExplicitConfig.Evidence(compose.Path,
+                    $"{compose.Path}, service '{service.Name}': image: {image}, a {engine} image it pulls rather than builds"),
+            ]));
+        }
+
+        return datastores;
+    }
+
+    /// <summary>The stock images that are a datastore, by repository with Docker Hub's prefixes removed.</summary>
+    private static readonly Dictionary<string, string> DatastoreImages = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["postgres"] = DeclaredDatastoreEngines.Postgres,
+        ["postgis/postgis"] = DeclaredDatastoreEngines.Postgres,
+        ["bitnami/postgresql"] = DeclaredDatastoreEngines.Postgres,
+        ["timescale/timescaledb"] = DeclaredDatastoreEngines.Postgres,
+        ["redis"] = DeclaredDatastoreEngines.Redis,
+        ["valkey/valkey"] = DeclaredDatastoreEngines.Redis,
+        ["bitnami/redis"] = DeclaredDatastoreEngines.Redis,
+        ["mysql"] = DeclaredDatastoreEngines.MySql,
+        ["bitnami/mysql"] = DeclaredDatastoreEngines.MySql,
+        ["mariadb"] = DeclaredDatastoreEngines.MariaDb,
+        ["bitnami/mariadb"] = DeclaredDatastoreEngines.MariaDb,
+        ["mongo"] = DeclaredDatastoreEngines.MongoDb,
+        ["bitnami/mongodb"] = DeclaredDatastoreEngines.MongoDb,
+    };
+
+    /// <summary>
+    /// An image reference split into its repository and tag: <c>docker.io/bitnami/postgresql:16.2.0</c> is
+    /// <c>bitnami/postgresql</c> and <c>16.2.0</c>. A digest is dropped, and a colon before the last slash is
+    /// a registry's port, not a tag, and a tag set by a variable is no tag. Null for an empty reference.
+    /// </summary>
+    private static (string Repository, string? Tag)? ParseImage(string image)
+    {
+        var reference = image.Trim();
+        var at = reference.IndexOf('@');
+        if (at >= 0)
+            reference = reference[..at];
+
+        string? tag = null;
+        // The first colon after the last slash: postgres:${PG_VERSION:-16} is postgres, tagged by a variable.
+        var colon = reference.IndexOf(':', reference.LastIndexOf('/') + 1);
+        if (colon >= 0)
+        {
+            tag = reference[(colon + 1)..];
+            reference = reference[..colon];
+        }
+
+        foreach (var prefix in DockerHubPrefixes)
+        {
+            if (reference.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                reference = reference[prefix.Length..];
+        }
+
+        // A tag set by a compose variable (${PG_VERSION:-16}) is an expression DeployAt does not resolve, not a
+        // version: a consumer reading Version as one would be handed the expression. No version is recorded;
+        // the evidence keeps the reference as written.
+        if (tag is not null && tag.Contains('$'))
+            tag = null;
+
+        return reference.Length == 0 ? null : (reference, string.IsNullOrEmpty(tag) ? null : tag);
+    }
+
+    // In this order: docker.io/library/postgres loses its registry, then its library namespace.
+    private static readonly string[] DockerHubPrefixes = ["index.docker.io/", "docker.io/", "library/"];
+
     private static ExplicitComposeService ReadService(RepositorySnapshot snapshot, string path, string directory, ComposeService service)
     {
         var context = ResolveContext(snapshot, path, directory, service);

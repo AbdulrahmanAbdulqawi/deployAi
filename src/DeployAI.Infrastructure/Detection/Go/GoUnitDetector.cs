@@ -123,7 +123,11 @@ internal static class GoUnitDetector
                     ProcessNames[b.Name],
                     BinaryPath(b),
                     [new Evidence(b.MainPath, $"{b.MainPath} builds the '{b.Name}' program, which by its name runs beside the server rather than serving",
-                        DetectorName, EvidenceTiers.ConfigFileOnly)]))
+                        DetectorName, EvidenceTiers.ConfigFileOnly)],
+                    // Nothing in a Go module declares a schedule: a job's is a question, a worker has none.
+                    ProcessNames[b.Name] == UnitRole.Job
+                        ? DetectedValue<string>.Inconclusive($"{b.MainPath} builds job {b.Name}, and nothing declares a schedule for it")
+                        : DetectedValue<string>.NotApplicable($"{b.Name} is a worker, which runs continuously rather than on a schedule")))
                 .ToList();
             return Server(unit, workingDirectory, named[0], runtime, processes, 0.8, recorded, unrecognised);
         }

@@ -555,7 +555,7 @@ public class DetectionPipelineTests
             .Path("config/application.rb")
             .Build());
 
-        Assert.Equal(13, result.PipelineVersion);
+        Assert.Equal(14, result.PipelineVersion);
         Assert.Equal("rails", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -589,7 +589,7 @@ public class DetectionPipelineTests
             .Path("main.ts")
             .Build());
 
-        Assert.Equal(13, result.PipelineVersion);
+        Assert.Equal(14, result.PipelineVersion);
         Assert.Equal("fresh", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -605,7 +605,7 @@ public class DetectionPipelineTests
             .Path("src/index.ts")
             .Build());
 
-        Assert.Equal(13, result.PipelineVersion);
+        Assert.Equal(14, result.PipelineVersion);
         var server = Assert.Single(result.Deployables);
         Assert.Equal(UnitRole.Server, server.Role);
         Assert.Equal("elysia", server.Framework.Value);
@@ -635,7 +635,7 @@ public class DetectionPipelineTests
             .File("mix.exs", "defmodule Hello.MixProject do\n  use Mix.Project\n  def project, do: [app: :hello, deps: deps()]\n  defp deps, do: [{:phoenix, \"~> 1.7\"}]\nend\n")
             .Build());
 
-        Assert.Equal(13, result.PipelineVersion);
+        Assert.Equal(14, result.PipelineVersion);
         Assert.Equal("phoenix", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -653,7 +653,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(13, result.PipelineVersion);
+        Assert.Equal(14, result.PipelineVersion);
         Assert.Equal("spring-boot", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -672,7 +672,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(13, result.PipelineVersion);
+        Assert.Equal(14, result.PipelineVersion);
         var app = Assert.Single(result.Deployables);
         Assert.Equal("api", app.AppRoot);
         Assert.Equal("", app.Build.BuildContext.Value);
@@ -712,7 +712,7 @@ public class DetectionPipelineTests
         Assert.Equal(UnitKind.Tooling, node.Kind);
         Assert.Equal("builds the Laravel app's front-end assets; the PHP app's build runs it", node.NotDeployedReason);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
-        Assert.Equal(13, result.PipelineVersion);
+        Assert.Equal(14, result.PipelineVersion);
         AssertSettled(result);
     }
 
@@ -1064,7 +1064,7 @@ public class DetectionPipelineTests
         var result = Detect(Fixture35WithMigrations("web: node server.js\n").Build());
 
         var app = Assert.Single(result.Deployables);
-        Assert.Equal(13, result.PipelineVersion);
+        Assert.Equal(14, result.PipelineVersion);
         Assert.NotNull(app.Run.ReleaseCommand);
         AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
         Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "package.json");
@@ -1137,6 +1137,109 @@ public class DetectionPipelineTests
         Assert.Contains(worker.Evidence, e => e.Path == "Procfile");
         Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
         AssertSettled(result);
+    }
+
+    // ---- Declared schedules and compose datastores (plan item 3.3) ---------------------------------
+
+    [Fact]
+    public void ARailwayCronScheduleBesideAWebDeclaration_IsAJobWithThatSchedule_NotTheAppsStartCommand()
+    {
+        var result = Detect(Fixture35("web: node server.js\n")
+            .File("railway.json", """{"deploy":{"startCommand":"node jobs/report.js","cronSchedule":"*/15 * * * *"}}""")
+            .Build());
+
+        var app = Assert.Single(result.Deployables);
+        AssertValue(app.Run.StartCommand, "node server.js", DetectionStatus.Detected);
+        var job = Assert.Single(result.Processes!);
+        Assert.Equal(UnitRole.Job, job.Role);
+        Assert.Equal("node jobs/report.js", job.Command);
+        Assert.NotNull(job.Schedule);
+        AssertValue(job.Schedule!, "*/15 * * * *", DetectionStatus.Detected);
+        Assert.Contains(job.Schedule!.Evidence, e => e.Path == "railway.json" && e.Tier == EvidenceTiers.ExplicitConfig);
+        AssertSettled(result);
+    }
+
+    [Fact]
+    public void ARenderCronServiceWithNoSchedule_IsAJobWhoseScheduleIsInconclusive_NamingTheFile()
+    {
+        var result = Detect(Fixture35("web: node server.js\n")
+            .File("render.yaml", """
+                services:
+                  - type: cron
+                    name: nightly
+                    runtime: node
+                    startCommand: node jobs/nightly.js
+                """)
+            .Build());
+
+        var job = Assert.Single(result.Processes!);
+        Assert.Equal(UnitRole.Job, job.Role);
+        Assert.NotNull(job.Schedule);
+        Assert.Equal(DetectionStatus.Inconclusive, job.Schedule!.Status);
+        Assert.Equal("render.yaml declares job nightly with no schedule", job.Schedule.Reason);
+    }
+
+    [Fact]
+    public void AnImageOnlyServiceDeployAtDoesNotRecognise_IsNotADatastore()
+    {
+        var result = Detect(Fixture35("web: node server.js\n")
+            .File("docker-compose.yml", """
+                services:
+                  proxy:
+                    image: nginx:1.27
+                  mail:
+                    image: mailhog/mailhog
+                  cache:
+                    build: ./cache
+                    image: redis:7
+                  db:
+                    image: docker.io/bitnami/postgresql:16.2.0
+                """)
+            .File("cache/Dockerfile", "FROM redis:7\n")
+            .Build());
+
+        // nginx and mailhog are image-only but no datastore; cache builds its own image, so the redis
+        // it tags is the user's build, not a stock datastore.
+        var db = Assert.Single(result.Datastores!);
+        Assert.Equal(("db", DeclaredDatastoreEngines.Postgres, "16.2.0", "docker-compose.yml"), (db.Name, db.Engine, db.Version, db.SourcePath));
+        Assert.Contains(db.Evidence, e => e.Path == "docker-compose.yml" && e.Fact.Contains("'db'", StringComparison.Ordinal)
+                                          && e.Tier == EvidenceTiers.ExplicitConfig);
+    }
+
+    [Fact]
+    public void ADevDatabaseInAComposeFileThePlanDoesNotDeploy_IsStillRecorded()
+    {
+        var result = Detect(Fixture35("web: node server.js\n")
+            .File("docker-compose.yml", "services:\n  postgres:\n    image: postgres\n")
+            .Build());
+
+        Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
+        var db = Assert.Single(result.Datastores!);
+        Assert.Equal(("postgres", DeclaredDatastoreEngines.Postgres, (string?)null), (db.Name, db.Engine, db.Version));
+    }
+
+    [Fact]
+    public void ADatastoreImageTaggedByAVariable_IsStillThatEngine_WithNoVersion_AndTheReferenceInItsEvidence()
+    {
+        var result = Detect(Fixture35("web: node server.js\n")
+            .File("compose.yaml", "services:\n  db:\n    image: \"postgres:${PG_VERSION:-16}\"\n  cache:\n    image: localhost:5000/redis\n")
+            .Build());
+
+        // localhost:5000/redis is a private registry's image, not Docker Hub's redis: not recognised.
+        var db = Assert.Single(result.Datastores!);
+        // ${PG_VERSION:-16} is an expression DeployAt does not resolve, not a version: no version is recorded,
+        // and the evidence keeps the reference as written.
+        Assert.Equal(("db", DeclaredDatastoreEngines.Postgres, (string?)null), (db.Name, db.Engine, db.Version));
+        Assert.Contains(db.Evidence, e => e.Fact.Contains("postgres:${PG_VERSION:-16}"));
+    }
+
+    [Fact]
+    public void NoComposeFile_IsNoDatastores_NotDatastoresNotLookedFor()
+    {
+        var result = Detect(Fixture35("web: node server.js\n").Build());
+
+        Assert.NotNull(result.Datastores);
+        Assert.Empty(result.Datastores!);
     }
 
     /// <summary>
@@ -1543,7 +1646,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(13, result.PipelineVersion);
+        Assert.Equal(14, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1643,7 +1746,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(13, pipeline.Version);
+        Assert.Equal(14, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 

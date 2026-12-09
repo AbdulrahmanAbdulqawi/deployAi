@@ -35,7 +35,8 @@ public class DetectionCorpusTests
             .Where(id => int.TryParse(id, out _))
             .Select(int.Parse)
             .ToHashSet();
-        Assert.Equal(Enumerable.Range(1, 38), numbers.Order());
+        // 1–38 are research §6.4's fixtures; 39 and 40 are plan 3.3's declared schedules.
+        Assert.Equal(Enumerable.Range(1, 40), numbers.Order());
 
         var layouts = DetectionCorpus.All.Select(c => c.Id).Where(id => id.Length == 1 && char.IsAsciiLetterUpper(id[0]));
         Assert.Equal(["A", "B", "C", "D", "E", "F"], layouts.Order());
@@ -56,7 +57,12 @@ public class DetectionCorpusTests
         check.Equal("compose path", expected.ComposePath, result.ComposePath);
         check.Equal("declared processes",
             string.Join(", ", expected.Processes),
-            string.Join(", ", (result.Processes ?? []).Select(p => $"{p.UnitPath}:{p.Name}:{p.Role}:{p.Command}")));
+            string.Join(", ", (result.Processes ?? []).Select(p => $"{p.UnitPath}:{p.Name}:{p.Role}:{p.Command}@{Schedule(p.Schedule)}")));
+        check.Equal("declared datastores",
+            string.Join(", ", expected.Datastores),
+            result.Datastores is null
+                ? "<not looked at>"
+                : string.Join(", ", result.Datastores.Select(d => $"{d.Name}:{d.Engine}:{d.Version}:{d.SourcePath}")));
         check.Equal("is inconclusive", expected.IsInconclusive, result.IsInconclusive);
         foreach (var reason in expected.ReasonSubstrings)
             check.True($"an inconclusive reason containing '{reason}'", result.InconclusiveReasons.Any(r => r.Contains(reason, StringComparison.Ordinal)));
@@ -175,6 +181,9 @@ public class DetectionCorpusTests
     }
 
     private static ExpectedValue Of(DetectedValue<string> value) => new(value.Value, value.Status);
+
+    // A process's schedule; a null one (a pipeline that did not look) reads as such, never as a status.
+    private static string Schedule(DetectedValue<string>? value) => value is null ? "<not looked at>" : Of(value).ToString();
 
     /// <summary>
     /// The units no deployable was made from. Matched by manifest, not by directory: a Rust CLI or a

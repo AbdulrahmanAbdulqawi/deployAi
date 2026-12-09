@@ -33,6 +33,12 @@ namespace DeployAI.Core.Detection;
 /// not deployed; see <see cref="DeclaredProcess"/>. <c>null</c> on a result from a pipeline that did
 /// not look (version 1); empty when it looked and found none.
 /// </param>
+/// <param name="Datastores">
+/// The datastores a compose file runs from a stock image beside the apps (<c>db: image: postgres:16</c>),
+/// read from every compose file detection reads, whether or not the plan deploys that file: a
+/// development database beside the apps is evidence the app needs one. <c>null</c> on a result from a
+/// pipeline that did not look (before version 14); empty when it looked and found none.
+/// </param>
 public sealed record DetectionResult(
     string CommitSha,
     int PipelineVersion,
@@ -45,7 +51,8 @@ public sealed record DetectionResult(
     IReadOnlyList<string> InconclusiveReasons,
     DeploymentPlanKind? PlanShape = null,
     string? ComposePath = null,
-    IReadOnlyList<DeclaredProcess>? Processes = null);
+    IReadOnlyList<DeclaredProcess>? Processes = null,
+    IReadOnlyList<DeclaredDatastore>? Datastores = null);
 
 /// <summary>
 /// A process the repository declares that runs beside a deployable rather than as one: a Procfile's
@@ -69,12 +76,62 @@ public sealed record DetectionResult(
 /// or, for a Go binary whose role is inferred from its name (<c>cmd/migrate</c>), its <c>main.go</c> at
 /// the config-file-only tier.
 /// </param>
+/// <param name="Schedule">
+/// When a <see cref="UnitRole.Job"/> runs: Detected with the declaring file as evidence when a Render
+/// cron service's <c>schedule</c>, Railway's <c>deploy.cronSchedule</c> or <c>deployat.json</c>'s
+/// <c>schedule</c> gives one; Inconclusive, naming the file, for a job declared with none.
+/// NotApplicable for a <see cref="UnitRole.Worker"/>, which runs continuously. <c>null</c> on a result
+/// from a pipeline that did not look (before version 14).
+/// </param>
 public sealed record DeclaredProcess(
     string UnitPath,
     string Name,
     UnitRole Role,
     string Command,
+    IReadOnlyList<Evidence> Evidence,
+    DetectedValue<string>? Schedule = null);
+
+/// <summary>
+/// A datastore a compose file runs from a stock image rather than building it: <c>db: image: postgres:16</c>.
+/// Recorded so the plan that provisions a database for the app can know which engine and version the
+/// repository already runs, without reading the repository again (DD-2).
+/// </summary>
+/// <remarks>
+/// Only images DeployAt recognises as a datastore (<see cref="DeclaredDatastoreEngines"/>) are recorded.
+/// Any other image-only service — nginx, mailhog — is neither a datastore nor a unit, and is not recorded.
+/// </remarks>
+/// <param name="Name">The compose service's name (<c>db</c>).</param>
+/// <param name="Engine">Which engine the image runs, one of <see cref="DeclaredDatastoreEngines"/>.</param>
+/// <param name="Version">The image's tag (<c>16</c> in <c>postgres:16</c>); <c>null</c> when the image names none, or names it only
+/// through a compose variable (<c>postgres:${PG_VERSION:-16}</c>), which DeployAt does not resolve; the
+/// evidence keeps the reference as written.</param>
+/// <param name="SourcePath">The compose file that declares it.</param>
+/// <param name="Evidence">The compose file and service it was read from, at the explicit-config tier.</param>
+public sealed record DeclaredDatastore(
+    string Name,
+    string Engine,
+    string? Version,
+    string SourcePath,
     IReadOnlyList<Evidence> Evidence);
+
+/// <summary>The engines a <see cref="DeclaredDatastore"/> can be. Persisted in detection results: never rename one.</summary>
+public static class DeclaredDatastoreEngines
+{
+    /// <summary>PostgreSQL (<c>postgres</c>, <c>postgis/postgis</c>, <c>bitnami/postgresql</c>, <c>timescale/timescaledb</c>).</summary>
+    public const string Postgres = "postgres";
+
+    /// <summary>Redis or a wire-compatible fork (<c>redis</c>, <c>valkey/valkey</c>, <c>bitnami/redis</c>).</summary>
+    public const string Redis = "redis";
+
+    /// <summary>MySQL (<c>mysql</c>, <c>bitnami/mysql</c>).</summary>
+    public const string MySql = "mysql";
+
+    /// <summary>MariaDB (<c>mariadb</c>, <c>bitnami/mariadb</c>).</summary>
+    public const string MariaDb = "mariadb";
+
+    /// <summary>MongoDB (<c>mongo</c>, <c>bitnami/mongodb</c>).</summary>
+    public const string MongoDb = "mongodb";
+}
 
 /// <summary>A package-manager workspace root: where install runs for its members.</summary>
 /// <param name="Path">The workspace root directory.</param>

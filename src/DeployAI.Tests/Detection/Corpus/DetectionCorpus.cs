@@ -47,8 +47,16 @@ public sealed record CorpusExpected
     public DeploymentPlanKind? PlanShape { get; init; }
     /// <summary>The compose file the plan deploys; null for every shape but a compose plan.</summary>
     public string? ComposePath { get; init; }
-    /// <summary>Processes declared beside a deployable, each as <c>unit:name:role:command</c>.</summary>
+    /// <summary>
+    /// Processes declared beside a deployable, each as <c>unit:name:role:command@schedule</c>, the
+    /// schedule as <c>Status:value</c> (plan item 3.3).
+    /// </summary>
     public IReadOnlyList<string> Processes { get; init; } = [];
+    /// <summary>
+    /// Image-only compose services recognised as datastores, each as <c>name:engine:version:source</c>.
+    /// Empty means detection looked and found none; a result that did not look fails every fixture.
+    /// </summary>
+    public IReadOnlyList<string> Datastores { get; init; } = [];
 }
 
 /// <summary>
@@ -620,7 +628,7 @@ public static class DetectionCorpus
                 ],
                 // "server + job, not two servers": cmd/migrate is compiled into the same image and
                 // recorded as a declared Job beside the server, not as a second deployable.
-                Processes = [":migrate:Job:/app/migrate"],
+                Processes = [":migrate:Job:/app/migrate@Inconclusive:<null>"],
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
 
@@ -665,11 +673,10 @@ public static class DetectionCorpus
                         Na(), Na(), Na(), null, dockerfile: "web/Dockerfile"),
                 ],
                 // db and redis are image-only services: never units, never deploy targets — that half
-                // of research §6.4 holds (no unit, no deployable, no excluded unit).
-                // GAP: nor are they recorded as a database and a cache. Nothing in DetectionResult
-                // models an image-only compose service, so "postgres:16" and "redis:7" are dropped
-                // here; the compose resource still runs them, but detection cannot say it found a
-                // database. Research §6.4 wants them to "become database/infrastructure".
+                // of research §6.4 holds (no unit, no deployable, no excluded unit). Since plan 3.3 they
+                // are recorded as what they are, a postgres 16 and a redis 7 declared in compose.yaml,
+                // so a later plan can provision them without reading the repository again (DD-2).
+                Datastores = ["db:postgres:16:compose.yaml", "redis:redis:7:compose.yaml"],
                 PlanShape = DeploymentPlanKind.CoolifyCompose,
                 ComposePath = "compose.yaml",
             }),
@@ -1294,6 +1301,54 @@ public static class DetectionCorpus
 
         // ---- Layouts A–F (deployat-current-detection.md §3) ------------------------------------------
 
+        // ---- Declared schedules (plan item 3.3) -----------------------------------------------------
+
+        new("39", "render.yaml with a web service and a cron service on the same rootDir",
+            () => Repo()
+                .File("api/package.json", """{"name":"api","scripts":{"start":"node server.js"},"dependencies":{"express":"^4.19.0"}}""")
+                .Path("api/package-lock.json")
+                .File("render.yaml", """
+                    services:
+                      - type: web
+                        name: api
+                        runtime: node
+                        rootDir: api
+                        startCommand: node server.js
+                      - type: cron
+                        name: nightly
+                        runtime: node
+                        rootDir: api
+                        schedule: "0 3 * * *"
+                        startCommand: node jobs/nightly.js
+                    """),
+            new CorpusExpected
+            {
+                Deployables =
+                [
+                    D("api", UnitRole.Server, "express", "api", "api",
+                        Det("npm ci"), Na(), Det("node server.js"), null),
+                ],
+                Processes = ["api:nightly:Job:node jobs/nightly.js@Detected:0 3 * * *"],
+                PlanShape = DeploymentPlanKind.CoolifySingle,
+            }),
+
+        new("40", "Procfile with web: and worker:",
+            () => Repo()
+                .File("package.json", """{"name":"app","scripts":{"start":"node server.js"},"dependencies":{"express":"^4.19.0"}}""")
+                .Path("package-lock.json")
+                .File("Procfile", "web: node server.js\nworker: node worker.js\n"),
+            new CorpusExpected
+            {
+                Deployables =
+                [
+                    D("", UnitRole.Server, "express", "", "",
+                        Det("npm ci"), Na(), Det("node server.js"), null),
+                ],
+                // A worker runs continuously: "no schedule" is the answer, not a missing one.
+                Processes = [":worker:Worker:node worker.js@NotApplicable:<null>"],
+                PlanShape = DeploymentPlanKind.CoolifySingle,
+            }),
+
         new("A", "husky-dotnet: a husky-only root package.json, MyApp.sln, src/MyApp.Api and an Angular client/",
             () => Repo()
                 .File("package.json", """
@@ -1389,6 +1444,8 @@ public static class DetectionCorpus
                     D("backend", UnitRole.Server, "dotnet", "backend", "backend",
                         Na(), Na(), Na(), null, dockerfile: "backend/Dockerfile"),
                 ],
+                // Not a compose plan, but its db is still evidence the API needs a postgres 16 (plan 3.3).
+                Datastores = ["db:postgres:16:backend/docker-compose.yml"],
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
 

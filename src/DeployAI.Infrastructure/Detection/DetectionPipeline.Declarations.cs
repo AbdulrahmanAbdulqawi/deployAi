@@ -104,12 +104,16 @@ public sealed partial class DetectionPipeline
             foreach (var declaration in list.Where(IsBackgroundProcess))
             {
                 if (declaration.StartCommand is { } command)
+                {
+                    var name = declaration.Name ?? RoleText(declaration.Role!.Value);
                     run.Processes.Add(new DeclaredProcess(
                         deployable.AppRoot,
-                        declaration.Name ?? RoleText(declaration.Role!.Value),
+                        name,
                         declaration.Role!.Value,
                         command,
-                        declaration.Evidence.ToArray()));
+                        declaration.Evidence.ToArray(),
+                        DeclaredSchedule(declaration, name)));
+                }
             }
 
             applying[index] = list.Where(d => !IsBackgroundProcess(d)).ToList();
@@ -338,6 +342,22 @@ public sealed partial class DetectionPipeline
 
         var below = deployables.Select((d, i) => (d, i)).Where(x => RepositoryPath.IsUnder(x.d.AppRoot, appRoot)).ToList();
         return below.Select(x => x.d.AppRoot).Distinct(StringComparer.Ordinal).Count() == 1 ? below[0].i : -1;
+    }
+
+    /// <summary>
+    /// When a declared process runs (plan item 3.3): the schedule its file gives a job, read once here so
+    /// the cron service a later plan creates never re-reads the repository for it (DD-2). A job its file
+    /// gives no schedule is Inconclusive, not NotApplicable: a cron job with no schedule is a question,
+    /// never "runs at no time".
+    /// </summary>
+    internal static DetectedValue<string> DeclaredSchedule(ExplicitServiceDeclaration declaration, string name)
+    {
+        if (declaration.Role != UnitRole.Job)
+            return DetectedValue<string>.NotApplicable($"{name} is a worker, which runs continuously rather than on a schedule");
+        if (declaration.CronSchedule is not { } schedule)
+            return DetectedValue<string>.Inconclusive($"{declaration.SourcePath} declares job {name} with no schedule");
+        return DetectedValue<string>.Detected(schedule, 1.0,
+            ExplicitConfig.Evidence(declaration.SourcePath, $"{declaration.SourcePath} schedules job {name} at '{schedule}'"));
     }
 
     private static bool IsBackgroundProcess(ExplicitServiceDeclaration declaration) =>

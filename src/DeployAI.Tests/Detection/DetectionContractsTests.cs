@@ -589,6 +589,81 @@ public class DetectionContractsTests
     }
 
     [Fact]
+    public void DetectionResult_RoundTripsAProcessSchedule_AndItsDeclaredDatastores()
+    {
+        var cron = Ev("render.yaml", "render.yaml, 'nightly': schedule: 0 3 * * *", "explicit-config", EvidenceTiers.ExplicitConfig);
+        var db = Ev("compose.yaml", "compose.yaml service 'db' pulls postgres:16", "explicit-config", EvidenceTiers.ExplicitConfig);
+        var result = new DetectionResult(
+            SnapshotFixture.DefaultSha, 14, [], [], [], [], [], false, [],
+            Processes:
+            [
+                new DeclaredProcess("api", "nightly", UnitRole.Job, "node jobs/nightly.js", [cron],
+                    DetectedValue<string>.Detected("0 3 * * *", 1, cron)),
+                new DeclaredProcess("api", "worker", UnitRole.Worker, "node worker.js", [cron],
+                    DetectedValue<string>.NotApplicable("a worker runs continuously")),
+                new DeclaredProcess("api", "cleanup", UnitRole.Job, "node cleanup.js", [cron],
+                    DetectedValue<string>.Inconclusive("render.yaml declares job cleanup with no schedule")),
+            ],
+            Datastores:
+            [
+                new DeclaredDatastore("db", DeclaredDatastoreEngines.Postgres, "16", "compose.yaml", [db]),
+                new DeclaredDatastore("cache", DeclaredDatastoreEngines.Redis, null, "compose.yaml", [db]),
+            ]);
+
+        var json = DetectionJson.SerializeResult(result);
+        var back = DetectionJson.DeserializeResult(json);
+
+        Assert.NotNull(back);
+        Assert.Contains("\"schedule\"", json);
+        Assert.Contains("\"datastores\"", json);
+        Assert.Equal(
+            result.Processes!.Select(p => p.Schedule!.Fingerprint()),
+            back!.Processes!.Select(p => p.Schedule!.Fingerprint()));
+        Assert.Equal("0 3 * * *", back.Processes![0].Schedule!.Value);
+        Assert.Equal([cron], back.Processes[0].Schedule!.Evidence);
+        Assert.Equal(DetectionStatus.NotApplicable, back.Processes[1].Schedule!.Status);
+        Assert.Equal(DetectionStatus.Inconclusive, back.Processes[2].Schedule!.Status);
+        Assert.Equal(
+            [("db", "postgres", "16", "compose.yaml"), ("cache", "redis", (string?)null, "compose.yaml")],
+            back.Datastores!.Select(d => (d.Name, d.Engine, d.Version, d.SourcePath)));
+        Assert.Equal([db], back.Datastores![0].Evidence);
+        Assert.Equal(json, DetectionJson.SerializeResult(back));
+    }
+
+    [Fact]
+    public void ADetectionResultStoredByVersion13_ReadsBackWithNoScheduleAndNoDatastores_MeaningNotLookedAt()
+    {
+        var worker = Ev("Procfile", "Procfile worker: node worker.js (line 2)", "explicit-config", EvidenceTiers.ExplicitConfig);
+        var json = DetectionJson.SerializeResult(new DetectionResult(
+            SnapshotFixture.DefaultSha, 13, [], [], [], [], [], false, [],
+            Processes: [new DeclaredProcess("", "worker", UnitRole.Worker, "node worker.js", [worker])]));
+        var v13 = json
+            .Replace(",\"schedule\":null", "", StringComparison.Ordinal)
+            .Replace(",\"datastores\":null", "", StringComparison.Ordinal);
+        Assert.DoesNotContain("schedule", v13);
+        Assert.DoesNotContain("datastores", v13);
+
+        var back = DetectionJson.DeserializeResult(v13);
+
+        Assert.NotNull(back);
+        Assert.Null(Assert.Single(back!.Processes!).Schedule);
+        Assert.Null(back.Datastores);
+    }
+
+    [Fact]
+    public void ADatastoreWithAHoleInIt_IsACacheMiss_NotADatastoreWithNoEvidence()
+    {
+        var db = Ev("compose.yaml", "compose.yaml service 'db' pulls postgres:16", "explicit-config", EvidenceTiers.ExplicitConfig);
+        var json = DetectionJson.SerializeResult(new DetectionResult(
+            SnapshotFixture.DefaultSha, 14, [], [], [], [], [], false, [],
+            Datastores: [new DeclaredDatastore("db", DeclaredDatastoreEngines.Postgres, "16", "compose.yaml", [db])]));
+        var broken = json.Replace("\"engine\":\"postgres\"", "\"engine\":null", StringComparison.Ordinal);
+        Assert.NotEqual(json, broken);
+
+        Assert.Null(DetectionJson.DeserializeResult(broken));
+    }
+
+    [Fact]
     public void AnAmbiguitysAlternatives_RoundTripThroughJson_KeyedByCandidate()
     {
         var a = Ev("a/A.sln", "A.sln lists 'shared/Domain/Domain.csproj'", "dotnet", EvidenceTiers.ExplicitConfig);

@@ -103,8 +103,12 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// 13: multi-module Maven and Gradle builds are mapped as JVM workspaces, and a Spring Boot module is a
     /// Nixpacks server built from the root with its own build and start (plan item 2.27); a version-12 result
     /// called the aggregator Tooling and every module undecided, deploying nothing, so it is stale.
+    /// 14: a declared process carries its schedule (a Render cron's <c>schedule</c>, Railway's
+    /// <c>deploy.cronSchedule</c>, <c>deployat.json</c>'s <c>schedule</c>), and the result records the
+    /// datastores compose files pull as stock images (plan item 3.3); a version-13 result dropped both, so a
+    /// later plan would have had to read the repository again to learn them (DD-2), so it is stale.
     /// </remarks>
-    public int Version => 13;
+    public int Version => 14;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -194,6 +198,14 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             run.Processes
                 .OrderBy(p => p.UnitPath, StringComparer.Ordinal)
                 .ThenBy(p => p.Name, StringComparer.Ordinal)
+                .ToList(),
+            // Every compose file, deployed or not (plan item 3.3): fixture 20's postgres:16 and redis:7
+            // were dropped here before, so nothing could say the repository runs a database beside its apps.
+            // A compose file that could not be read is already an inconclusive reason above.
+            explicitConfig.ComposeFiles
+                .SelectMany(ComposeEvidenceReader.Datastores)
+                .OrderBy(d => d.SourcePath, StringComparer.Ordinal)
+                .ThenBy(d => d.Name, StringComparer.Ordinal)
                 .ToList());
     }
 

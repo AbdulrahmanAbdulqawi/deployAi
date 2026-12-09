@@ -185,6 +185,8 @@ public class PlatformConfigReaderTests
 
         Assert.Equal("npm run migrate && npm run seed", service.ReleaseCommand);
         Assert.Equal("*/5 * * * *", service.CronSchedule);
+        // Railway runs a service with a cron schedule as a cron job (plan 3.3).
+        Assert.Equal(UnitRole.Job, service.Role);
         Assert.Equal("", service.AppRoot);
     }
 

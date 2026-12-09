@@ -75,7 +75,10 @@ public static class DetectionJson
         && r.OverridesApplied is not null && r.OverridesApplied.All(o => o is not null)
         && r.InconclusiveReasons is not null
         && (r.Processes is null || r.Processes.All(p => p is not null && p.UnitPath is not null && p.Name is not null
-                                                        && p.Command is not null && p.Evidence is not null && p.Evidence.All(e => e is not null)));
+                                                        && p.Command is not null && p.Evidence is not null && p.Evidence.All(e => e is not null)
+                                                        && (p.Schedule is null || IsWhole(p.Schedule))))
+        && (r.Datastores is null || r.Datastores.All(d => d is not null && d.Name is not null && d.Engine is not null
+                                                          && d.SourcePath is not null && d.Evidence is not null && d.Evidence.All(e => e is not null)));
 
     // A question's alternatives are what applying its answer writes; one with a hole in it would apply a
     // value with no evidence behind it, so the row is a cache miss instead. Absent (a version-4 row) is fine.

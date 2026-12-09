@@ -629,6 +629,11 @@ public static class PlatformConfigReader
         builder.StartCommand = builder.Text("deploy.startCommand", RailwayString(file, deploy, "deploy", "startCommand"));
         builder.HealthPath = builder.Text("deploy.healthcheckPath", RailwayString(file, deploy, "deploy", "healthcheckPath"));
         builder.CronSchedule = builder.Text("deploy.cronSchedule", RailwayString(file, deploy, "deploy", "cronSchedule"));
+        // Railway runs a service with a cron schedule as a cron job, started on the schedule and expected
+        // to exit. Plan 3.3: left role-less, a railway.json cron beside a Procfile web line was applied as
+        // the app's own declaration, so its job command contended with the web command for the start.
+        if (builder.CronSchedule is not null)
+            builder.Role = UnitRole.Job;
 
         if (deploy.TryGetValue("preDeployCommand", out var preDeploy))
         {
