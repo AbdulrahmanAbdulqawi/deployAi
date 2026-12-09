@@ -222,6 +222,7 @@ public static class DeploymentPlanShapes
         "rust" => "a Rust server",
         // Detection's PHP slugs (plan item 2.8).
         "php" or "laravel" or "symfony" => "a PHP server",
+        "rails" or "rack" => "a Ruby server",
         "docker" => "a containerized service",
         _ => "a server"
     };

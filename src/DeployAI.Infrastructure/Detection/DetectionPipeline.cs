@@ -8,6 +8,7 @@ using DeployAI.Infrastructure.Detection.Frameworks;
 using DeployAI.Infrastructure.Detection.Go;
 using DeployAI.Infrastructure.Detection.Php;
 using DeployAI.Infrastructure.Detection.Python;
+using DeployAI.Infrastructure.Detection.Ruby;
 using DeployAI.Infrastructure.Detection.Rust;
 
 namespace DeployAI.Infrastructure.Detection;
@@ -80,8 +81,10 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// <c>artisan migrate</c> release — and a Laravel app's Vite <c>package.json</c> is its asset build, not
     /// a website of its own (plan item 2.8); a version-6 result deployed fixture 34 as a static Vite site
     /// and dropped the PHP app, so it is stale.
+    /// 8: Ruby units are detected — Rails and Rack servers on Nixpacks, Rails' <c>rails db:migrate</c>
+    /// release (plan item 2.11); a version-7 result reported every Ruby unit as undetectable, so it is stale.
     /// </remarks>
-    public int Version => 7;
+    public int Version => 8;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -89,7 +92,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// pipeline and whatever reports undetectable units cannot disagree on which they are.
     /// </summary>
     public static IReadOnlySet<Ecosystem> DetectableEcosystems { get; } =
-        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Static };
+        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Ruby, Ecosystem.Static };
 
     /// <inheritdoc />
     public DetectionResult Detect(RepositorySnapshot snapshot, IReadOnlyList<SpecOverride> overrides)
@@ -202,6 +205,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             Ecosystem.Go => DetectGo(run, unit, context),
             Ecosystem.Rust => DetectRust(run, unit, context),
             Ecosystem.Php => DetectPhp(run, unit, context),
+            Ecosystem.Ruby => DetectRuby(run, unit, context),
             Ecosystem.Static => DetectStatic(unit),
             _ => null,
         };
@@ -494,6 +498,41 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
                 detection.InstallCommand,
                 detection.BuildCommand,
                 DetectedValue<string>.NotApplicable("a PHP app is served from its source; there is no build output"),
+                DockerfilePathFor(builder)),
+            new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath, detection.ReleaseCommand),
+            detection.Framework.Confidence,
+            unit.ManifestPath);
+    }
+
+    /// <summary>
+    /// A <c>Gemfile</c> unit (plan item 2.11): a Rails or Rack server built by Nixpacks' Ruby provider; a gem
+    /// or a Gemfile of tooling says what it is instead of "DeployAt cannot detect Ruby".
+    /// </summary>
+    private static DeployableUnit? DetectRuby(Run run, Unit unit, ResolvedBuildContext context)
+    {
+        var detection = RubyUnitDetector.Detect(unit, run.Snapshot);
+        if (detection.Unread is { } unread)
+            run.Reasons.Add(unread);
+        if (detection.NotDeployedKind is { } kind && detection.NotDeployedReason is { } reason)
+            run.NotDeployed[unit.ManifestPath] = (kind, reason);
+        if (detection.Role is not { } role)
+            return null;
+
+        var builder = DetectedValue<Builder>.Defaulted(Builder.Nixpacks,
+            "no Dockerfile; Nixpacks' Ruby provider installs the gems and starts the app",
+            detection.Framework.Evidence?.ToArray() ?? []);
+        return new DeployableUnit(
+            unit.AppRoot,
+            role,
+            detection.Framework,
+            detection.RuntimeVersion,
+            new DetectedBuild(
+                builder,
+                context.BuildContext,
+                context.WorkingDirectory,
+                detection.InstallCommand,
+                detection.BuildCommand,
+                DetectedValue<string>.NotApplicable("a Ruby app runs from its source; there is no build output"),
                 DockerfilePathFor(builder)),
             new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath, detection.ReleaseCommand),
             detection.Framework.Confidence,

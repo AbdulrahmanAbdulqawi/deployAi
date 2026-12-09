@@ -134,3 +134,24 @@ public sealed class SnapshotFixture
     private static string Norm(string path) =>
         RepositoryPath.Normalize(path) ?? throw new ArgumentException($"Path '{path}' leaves the repository.", nameof(path));
 }
+
+/// <summary>Detection results shaped beyond what a snapshot can produce.</summary>
+public static class DetectionResultFixtures
+{
+    /// <summary>
+    /// <paramref name="result"/> with a Java application unit at <paramref name="appRoot"/>. Each ecosystem
+    /// that stood in for "an app detection cannot read" (Python, Go, PHP, Ruby) has since been detected, and
+    /// the workspace map reads no manifest of an undetectable ecosystem any more (plan item 2.11), so the
+    /// projector's handling of one can only be reached with a unit added here.
+    /// </summary>
+    public static DetectionResult WithUndetectableJavaApp(this DetectionResult result, string appRoot) =>
+        result with
+        {
+            Units =
+            [
+                .. result.Units,
+                new Unit(appRoot, null, Ecosystem.Java, RepositoryPath.Combine(appRoot, "pom.xml")!, appRoot,
+                    UnitKind.Application, [], InExampleDirectory: false, ManifestReadable: true),
+            ],
+        };
+}

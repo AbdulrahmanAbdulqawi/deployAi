@@ -545,23 +545,38 @@ public class DetectionPipelineTests
     }
 
     [Fact]
-    public void AnEcosystemDeployAtCannotDetectYet_SaysSo_InsteadOfFindingNothing()
+    public void ARubyApp_IsNoLongerAnEcosystemDeployAtCannotDetect()
     {
-        // Python (1.37), then Go (1.40), then PHP (2.8) were this test's ecosystem until detected; Ruby is still undetectable.
+        // Python (1.37), then Go (1.40), then PHP (2.8), then Ruby (2.11) were this test's ecosystem until
+        // detected. No manifest the map reads is undetectable any more; the projector's handling of one
+        // is pinned with a synthetic unit in DetectionPlanProjectorTests.
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\n")
+            .Path("config/application.rb")
+            .Build());
+
+        Assert.Equal(8, result.PipelineVersion);
+        Assert.Equal("rails", Assert.Single(result.Deployables).Framework.Value);
+        Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ARubyGemfileThatServesNothing_SaysWhatItIs_NotCannotDetectRuby()
+    {
         var result = Detect(SnapshotFixture.Repo("o/r")
             .File("Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\n")
             .Build());
 
         Assert.Empty(result.Deployables);
-        Assert.True(result.IsInconclusive);
-        Assert.Contains("found a Ruby app at the repository root; DeployAt cannot detect Ruby yet", result.InconclusiveReasons);
+        Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect Ruby", StringComparison.Ordinal));
+        Assert.NotNull(Assert.Single(result.Units).NotDeployedReason);
     }
 
     [Fact]
-    public void DetectableEcosystems_IncludeGoRustAndPhp_AndNotRuby()
+    public void DetectableEcosystems_IncludeGoRustPhpAndRuby()
     {
         Assert.Equal(
-            new[] { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Static }.Order(),
+            new[] { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Go, Ecosystem.Rust, Ecosystem.Php, Ecosystem.Ruby, Ecosystem.Static }.Order(),
             DetectionPipeline.DetectableEcosystems.Order());
     }
 
@@ -599,7 +614,7 @@ public class DetectionPipelineTests
         Assert.Equal(UnitKind.Tooling, node.Kind);
         Assert.Equal("builds the Laravel app's front-end assets; the PHP app's build runs it", node.NotDeployedReason);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
-        Assert.Equal(7, result.PipelineVersion);
+        Assert.Equal(8, result.PipelineVersion);
         AssertSettled(result);
     }
 
@@ -951,7 +966,7 @@ public class DetectionPipelineTests
         var result = Detect(Fixture35WithMigrations("web: node server.js\n").Build());
 
         var app = Assert.Single(result.Deployables);
-        Assert.Equal(7, result.PipelineVersion);
+        Assert.Equal(8, result.PipelineVersion);
         Assert.NotNull(app.Run.ReleaseCommand);
         AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
         Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "package.json");
@@ -1430,7 +1445,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(7, result.PipelineVersion);
+        Assert.Equal(8, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1530,7 +1545,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(7, pipeline.Version);
+        Assert.Equal(8, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 

@@ -78,7 +78,7 @@ public sealed class DetectionPlanService : IDetectionPlanService
                 return DetectionPlanProjector.Unread($"Detection found nothing to deploy and could not read all of the repository: {why}");
             }
 
-            // A server detection cannot read (Ruby, Java, Elixir) beside a website is no longer a
+            // A server detection cannot read (Java, Elixir) beside a website is no longer a
             // reason to ask the classifier: the projection lists it and asks whether to deploy the
             // website alone (plan item 1.43).
             var database = await DatabaseRequirementAsync(githubToken, owner, repo, result, detection.Snapshot, ct);

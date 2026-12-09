@@ -506,9 +506,12 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   closed; the Dockerfile path and restart policy go on the service instance through
   `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
 - No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
-  non-.NET stacks outside Coolify Nixpacks builds (plan 2.5); Ruby/Java/Elixir are not detected at all (Python, Go and Rust are, since plan
-  1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8, unverified on a live Coolify Nixpacks build; and an
-  undetectable server is now a `deploy` question, 1.43). Doc 13's §3.2 matrix tracks each.
+  non-.NET stacks outside Coolify Nixpacks builds (plan 2.5); Java/Elixir are not detected at all (Python, Go and Rust are, since plan
+  1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8; Ruby — Rails and Rack — since 2.11, both unverified on a
+  live Coolify Nixpacks build; and an undetectable server is now a `deploy` question, 1.43). Every detector
+  defaults its Nixpacks builder, and `CoolifyUnitBuild.From` acts only on a Detected or user-set builder, so a
+  detected release command (Rails, Laravel, Prisma, Django) does not yet reach 2.5's wrapper on Coolify.
+  Doc 13's §3.2 matrix tracks each.
 
 ### Process — [docs/gaps/process.md](docs/gaps/process.md)
 - ~~Generated commit messages were generic~~ — closed; the real cause was silently-failing no-op detection.

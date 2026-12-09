@@ -57,6 +57,7 @@ public class ManifestSelectorTests
     [InlineData("Cargo.toml")]
     [InlineData("composer.json")]
     [InlineData("Gemfile")]
+    [InlineData(".ruby-version")]
     [InlineData("Procfile")]
     [InlineData("Dockerfile")]
     [InlineData("Dockerfile.prod")]

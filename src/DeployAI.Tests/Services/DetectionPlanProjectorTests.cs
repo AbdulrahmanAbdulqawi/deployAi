@@ -282,8 +282,9 @@ public class DetectionPlanProjectorTests
     }
 
     /// <summary>
-    /// A Ruby API beside a Vite site (Flask until plan item 1.37 taught detection Python, Go until 1.40, PHP until 2.8). Detection
-    /// cannot read Ruby, and said so only when it found nothing else; the first projection then answered a
+    /// An API detection cannot read beside a Vite site (Flask until plan item 1.37 taught detection Python, Go until 1.40,
+    /// PHP until 2.8, Ruby until 2.11; now a synthetic Java unit, since no manifest the map reads is undetectable). Detection
+    /// cannot read it, and said so only when it found nothing else; the first projection then answered a
     /// confident website-only plan with no reason, ambiguity or unsupported entry — "could not look"
     /// reported as "found nothing", for a server the classifier used to plan.
     /// </summary>
@@ -293,16 +294,14 @@ public class DetectionPlanProjectorTests
         var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
             .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18"},"devDependencies":{"vite":"^5"}}""")
             .Path("web/package-lock.json")
-            .File("api/Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\n")
-            .Path("api/config.ru")
-            .Build(), []);
+            .Build(), []).WithUndetectableJavaApp("api");
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 
         Assert.Equal("low", projection.Plan.Confidence);
         var unsupported = Assert.Single(projection.Detection.Unsupported);
         Assert.Equal("api", unsupported.UnitPath);
         Assert.Equal("server", unsupported.Role);
-        Assert.Contains(projection.Detection.Reasons, r => r.Contains("Ruby") && r.Contains("api"));
+        Assert.Contains(projection.Detection.Reasons, r => r.Contains("Java") && r.Contains("api"));
         Assert.True(DetectionPlanProjector.MissesAServerItCannotDetect(result));
     }
 
@@ -343,9 +342,7 @@ public class DetectionPlanProjectorTests
         var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
             .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18"},"devDependencies":{"vite":"^5"}}""")
             .Path("web/package-lock.json")
-            .File("api/Gemfile", "source 'https://rubygems.org'\ngem 'rails', '~> 7.1'\n")
-            .Path("api/config.ru")
-            .Build(), []);
+            .Build(), []).WithUndetectableJavaApp("api");
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 
         Assert.Equal(PlanDetectionSource.Detection, projection.Detection.Source);
@@ -356,7 +353,7 @@ public class DetectionPlanProjectorTests
         Assert.Equal("api", question.UnitPath);
         Assert.Equal([SpecOverrideFields.DeployFalse], question.Candidates);
         Assert.Equal(
-            "found a Ruby app at api; DeployAt cannot detect Ruby yet. Deploy the website alone, or pick the server's folder if it is somewhere else.",
+            "found a Java app at api; DeployAt cannot detect Java yet. Deploy the website alone, or pick the server's folder if it is somewhere else.",
             question.Reason);
         Assert.Contains(projection.Detection.Unsupported, u => u.UnitPath == "api" && u.Role == "server");
     }
@@ -379,14 +376,14 @@ public class DetectionPlanProjectorTests
     }
 
     [Fact]
-    public void ARubyDirectoryBesideADotnetApi_KeepsTheServer_AndListsWhatItCouldNotRead()
+    public void AnUndetectableDirectoryBesideADotnetApi_KeepsTheServer_AndListsWhatItCouldNotRead()
     {
         var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
             .File("Shop.sln", Sln(@"src\Api\Api.csproj"))
             .File("src/Api/Api.csproj", Web())
-            // A Ruby directory (PHP until plan item 2.8, which now reads a bare composer.json as a library).
-            .File("tools/Gemfile", "source 'https://rubygems.org'\n")
-            .Build(), []);
+            // A directory detection cannot read (PHP until plan item 2.8, Ruby until 2.11, which now reads a
+            // bare Gemfile as tooling): synthetic, since no manifest the map reads is undetectable any more.
+            .Build(), []).WithUndetectableJavaApp("tools");
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 
         Assert.Equal("server", Assert.Single(projection.Plan.Parts).Role);

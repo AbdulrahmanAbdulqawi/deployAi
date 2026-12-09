@@ -34,7 +34,8 @@ public static class ManifestSelector
         // Other ecosystems
         // manage.py names Django's settings package (the start command); .python-version pins the runtime.
         "pyproject.toml", "requirements.txt", "Pipfile", "manage.py", ".python-version", "go.mod", "go.work", "Cargo.toml",
-        "composer.json", "Gemfile",
+        // .ruby-version pins the Ruby runtime when the Gemfile has no ruby directive.
+        "composer.json", "Gemfile", ".ruby-version",
         // How the repository says it wants to be built and run
         "Procfile", "Dockerfile", "compose.yml", "compose.yaml", "render.yaml", "railway.json",
         "railway.toml", "vercel.json", "netlify.toml", "nixpacks.toml", "railpack.json", "app.json",

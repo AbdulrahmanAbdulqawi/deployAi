@@ -995,6 +995,28 @@ public static class DetectionCorpus
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
 
+        new("ruby-rails", "Rails with committed migrations and assets (plan item 2.11)",
+            () => Repo()
+                .File("Gemfile", "source 'https://rubygems.org'\nruby \"3.3.0\"\ngem 'rails', '~> 7.1'\ngem 'pg'\ngem 'puma'\n")
+                .Path("Gemfile.lock")
+                .Path("bin/rails")
+                .Path("config/application.rb")
+                .Path("config.ru")
+                .Path("app/assets/config/manifest.js")
+                .Path("db/migrate/20240101000000_create_users.rb"),
+            new CorpusExpected
+            {
+                // Before 2.11 this was "a Ruby app DeployAt cannot detect" and deployed nothing. Nixpacks'
+                // Ruby provider builds it; the migration runs through 2.5's wrapper before the server starts.
+                Deployables =
+                [
+                    D("", UnitRole.Server, "rails", "", "",
+                        Def("bundle install"), Def("bundle exec rails assets:precompile"), Det("bundle exec rails server -b 0.0.0.0"), null,
+                        release: Det("bundle exec rails db:migrate")),
+                ],
+                PlanShape = DeploymentPlanKind.CoolifySingle,
+            }),
+
         new("35", "Procfile with web: and release:",
             () => Repo()
                 .File("package.json", """
