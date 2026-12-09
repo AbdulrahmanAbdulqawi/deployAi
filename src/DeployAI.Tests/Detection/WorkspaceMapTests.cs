@@ -850,4 +850,88 @@ public class WorkspaceMapTests
         Assert.Equal(DetectionStatus.Detected, manager.Status);
         Assert.Equal("package-lock.json", Assert.Single(manager.Evidence).Path);
     }
+
+    // ---- Python (uv) workspaces (plan item 1.37) ------------------------------------------------
+
+    [Fact]
+    public void Fixture16_AUvWorkspace_IsOneWorkspaceRoot_WhoseMembersAreClaimedBeforeTheFallback()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("pyproject.toml", """
+                [tool.uv.workspace]
+                members = ["packages/*"]
+                exclude = ["packages/legacy"]
+
+                [tool.uv.sources]
+                core = { workspace = true }
+                """)
+            .Path("uv.lock", 300_000)
+            .File("packages/api/pyproject.toml", "[project]\nname = \"api\"\ndependencies = [\n  \"fastapi\",\n  \"core>=0.1\",\n]\n")
+            .File("packages/core/pyproject.toml", "[project]\nname = \"core\"\n")
+            .File("packages/legacy/pyproject.toml", "[project]\nname = \"legacy\"\n")
+            .Build();
+
+        var result = WorkspaceMap.Build(snapshot);
+
+        var workspace = WorkspaceAt(result, "");
+        Assert.Equal(Ecosystem.Python, workspace.Ecosystem);
+        Assert.Equal(PackageManagerNames.Uv, workspace.Manager.Value);
+        Assert.Equal(DetectionStatus.Detected, workspace.Manager.Status);
+        Assert.Contains(workspace.Manager.Evidence!, e => e.Path == "pyproject.toml" && e.Fact.Contains("[tool.uv.workspace]"));
+        Assert.Equal("pyproject.toml", workspace.ManifestPath);
+        Assert.Equal("uv.lock", workspace.LockfilePath);
+        Assert.Equal(["packages/*"], workspace.MemberGlobs);
+
+        var root = UnitAt(result, "");
+        Assert.Equal(UnitKind.Tooling, root.Kind);
+        var api = UnitAt(result, "packages/api");
+        Assert.Equal("", api.WorkspaceRootPath);
+        Assert.Equal(UnitKind.Unknown, api.Kind);
+        Assert.Equal(["packages/core"], api.DependsOn);
+        Assert.Equal("", UnitAt(result, "packages/core").WorkspaceRootPath);
+
+        // The excluded member falls to the fallback: a workspace of its own, not a member.
+        Assert.Equal("packages/legacy", UnitAt(result, "packages/legacy").WorkspaceRootPath);
+        Assert.Equal(["", "packages/legacy"], result.Workspaces.Select(w => w.Path));
+    }
+
+    [Fact]
+    public void AUvWorkspaceRoot_WithItsOwnProjectTable_IsNotTooling()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("pyproject.toml", "[project]\nname = \"app\"\ndependencies = [\"fastapi\"]\n\n[tool.uv.workspace]\nmembers = [\"libs/*\"]\n")
+            .File("libs/core/pyproject.toml", "[project]\nname = \"core\"\n")
+            .Build();
+
+        var result = WorkspaceMap.Build(snapshot);
+
+        Assert.Equal(UnitKind.Unknown, UnitAt(result, "").Kind);
+        Assert.Equal("", UnitAt(result, "libs/core").WorkspaceRootPath);
+        Assert.Equal(PackageManagerNames.Uv, WorkspaceAt(result, "").Manager.Value);
+    }
+
+    [Fact]
+    public void AnUnreadableRootPyproject_AbovePythonPackages_IsAReason_NotAThrow()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .Path("pyproject.toml")
+            .Unreadable("pyproject.toml", UnreadableReason.ReadFailed, "502")
+            .File("packages/api/pyproject.toml", "[project]\nname = \"api\"\n")
+            .Build();
+
+        var result = WorkspaceMap.Build(snapshot);
+
+        Assert.Contains(result.InconclusiveReasons, r => r.Contains("'pyproject.toml'") && r.Contains("uv workspace"));
+        Assert.Equal(["", "packages/api"], result.Units.Select(u => u.AppRoot));
+    }
+
+    [Fact]
+    public void TheUvMapper_RunsAfterDotnet_AndBeforeTheFallback()
+    {
+        var mappers = WorkspaceMap.DefaultMappers.Select(m => m.GetType()).ToList();
+
+        var python = mappers.IndexOf(typeof(DeployAI.Infrastructure.Detection.Python.PythonWorkspaceMapper));
+        Assert.True(python > mappers.IndexOf(typeof(DeployAI.Infrastructure.Detection.Dotnet.DotnetWorkspaceMapper)));
+        Assert.True(python < mappers.IndexOf(typeof(ManifestFallback)));
+    }
 }

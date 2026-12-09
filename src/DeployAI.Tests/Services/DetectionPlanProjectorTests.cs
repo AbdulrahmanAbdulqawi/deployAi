@@ -282,10 +282,10 @@ public class DetectionPlanProjectorTests
     }
 
     /// <summary>
-    /// A Flask API beside a Vite site. Detection cannot read Python yet, and said so only when it found
-    /// nothing else; the first projection then answered a confident website-only plan with no reason,
-    /// ambiguity or unsupported entry — "could not look" reported as "found nothing", for a server the
-    /// classifier used to plan.
+    /// A Go API beside a Vite site (a Flask API until plan item 1.37 taught detection Python). Detection
+    /// cannot read Go, and said so only when it found nothing else; the first projection then answered a
+    /// confident website-only plan with no reason, ambiguity or unsupported entry — "could not look"
+    /// reported as "found nothing", for a server the classifier used to plan.
     /// </summary>
     [Fact]
     public void AnApiDetectionCannotRead_BesideAWebsite_IsListedAsAnUnsupportedServer_WithAReason_AndLowConfidence()
@@ -293,8 +293,8 @@ public class DetectionPlanProjectorTests
         var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
             .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18"},"devDependencies":{"vite":"^5"}}""")
             .Path("web/package-lock.json")
-            .File("api/requirements.txt", "flask==3.0.0\n")
-            .File("api/app.py", "from flask import Flask\napp = Flask(__name__)\n")
+            .File("api/go.mod", "module github.com/acme/api\n\ngo 1.22\n")
+            .Path("api/main.go")
             .Build(), []);
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 
@@ -302,18 +302,18 @@ public class DetectionPlanProjectorTests
         var unsupported = Assert.Single(projection.Detection.Unsupported);
         Assert.Equal("api", unsupported.UnitPath);
         Assert.Equal("server", unsupported.Role);
-        Assert.Contains(projection.Detection.Reasons, r => r.Contains("Python") && r.Contains("api"));
+        Assert.Contains(projection.Detection.Reasons, r => r.Contains("Go") && r.Contains("api"));
         // With no server of its own, the plan cannot be detection's: the service falls back to the classifier.
         Assert.True(DetectionPlanProjector.MissesAServerItCannotDetect(result));
     }
 
     [Fact]
-    public void APythonDirectoryBesideADotnetApi_KeepsTheServer_AndListsWhatItCouldNotRead()
+    public void AGoDirectoryBesideADotnetApi_KeepsTheServer_AndListsWhatItCouldNotRead()
     {
         var result = Pipeline.Detect(SnapshotFixture.Repo("o/r")
             .File("Shop.sln", Sln(@"src\Api\Api.csproj"))
             .File("src/Api/Api.csproj", Web())
-            .File("tools/requirements.txt", "requests\n")
+            .File("tools/go.mod", "module github.com/acme/tools\n\ngo 1.22\n")
             .Build(), []);
         var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
 

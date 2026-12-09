@@ -63,6 +63,16 @@ public static class BuildContextResolver
                 return new ResolvedBuildContext(context, context);
             case Ecosystem.Node:
                 return ResolveNode(unit, map);
+            case Ecosystem.Python when PythonWorkspaceOf(unit, map) is { } workspace:
+                // A uv workspace member installs from the root that holds uv.lock (plan item 1.37); built
+                // from its own folder, `uv sync --frozen` finds no lockfile and the workspace libraries it
+                // imports are outside the context.
+                var evidence = new Evidence(workspace.ManifestPath ?? workspace.Path,
+                    $"'{unit.AppRoot}' is a member of the uv workspace at {Label(workspace.Path)}, which installs its members together",
+                    Detector, EvidenceTiers.ExplicitConfig);
+                return new ResolvedBuildContext(
+                    DetectedValue<string>.Detected(workspace.Path, 0.9, evidence),
+                    DetectedValue<string>.Detected(unit.AppRoot, 0.9, evidence));
             default:
                 var reason = $"DeployAI does not derive a build context for {unit.Ecosystem} units yet, so the app's own directory is used.";
                 return new ResolvedBuildContext(
@@ -162,6 +172,12 @@ public static class BuildContextResolver
     }
 
     // ---- Node ------------------------------------------------------------------------------------
+
+    /// <summary>The uv workspace <paramref name="unit"/> is a member of (not its root), or null.</summary>
+    private static WorkspaceRoot? PythonWorkspaceOf(Unit unit, WorkspaceMapResult map) =>
+        unit.WorkspaceRootPath is { } path && path != unit.AppRoot
+            ? map.Workspaces.FirstOrDefault(w => w.Ecosystem == Ecosystem.Python && w.Path == path && w.MemberGlobs.Count > 0)
+            : null;
 
     private static ResolvedBuildContext ResolveNode(Unit unit, WorkspaceMapResult map)
     {

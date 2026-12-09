@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection.Explicit;
@@ -47,7 +48,7 @@ public sealed partial class DetectionPipeline
         IReadOnlyList<ExplicitDockerfile> dockerfiles)
     {
         var applying = new Dictionary<int, List<ExplicitServiceDeclaration>>();
-        foreach (var declaration in declarations)
+        foreach (var declaration in declarations.Select(d => BindProcfileProcess(run, d)))
         {
             var appRoot = RepositoryPath.Normalize(declaration.AppRoot) ?? declaration.AppRoot;
             var what = $"{declaration.SourcePath} declares {ServiceLabel(declaration)} in {Label(appRoot)}";
@@ -133,6 +134,194 @@ public sealed partial class DetectionPipeline
         }
     }
 
+    private static readonly Regex CdInto = new(
+        @"(?<lead>^|&&|;)\s*cd\s+(?<dir>\S+)\s*&&", RegexOptions.CultureInvariant);
+
+    private static readonly Regex DirectoryFlag = new(
+        @"--(?<flag>app-dir|chdir)(?<sep>=|\s+)(?<dir>\S+)", RegexOptions.CultureInvariant);
+
+    private static readonly Regex ModulePath = new(@"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+$", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Where a root Procfile process was moved, and the command rewritten to run from that app's own
+    /// folder. <see cref="DetectionStatus.Detected"/> when the rewrite is exact (a <c>cd</c> or a
+    /// directory flag rebased); <see cref="DetectionStatus.Defaulted"/> when a module path lost its
+    /// directory prefix; <see cref="DetectionStatus.Inconclusive"/> when it could not be rewritten.
+    /// </summary>
+    private sealed record ProcfileBinding(string AppRoot, string Command, DetectionStatus Status, string? Reason, IReadOnlyList<Evidence> Evidence);
+
+    /// <summary>
+    /// A Procfile process above several apps (fixture 15: a root Procfile for <c>services/api</c> and
+    /// <c>services/worker</c>), moved to the app its command names — <c>cd services/api &amp;&amp;</c>,
+    /// <c>--app-dir</c>/<c>--chdir services/api</c>, or a module path such as <c>services.worker.tasks</c>
+    /// read as a directory. One that names no app, or more than one, is left where it is, and
+    /// <see cref="ApplyDeclarations"/> asks which app it is for: binding it to the first would start the
+    /// worker's command in the API's container with nobody told.
+    /// </summary>
+    /// <remarks>
+    /// The command is rewritten to run from the app's folder, because that is where the app is built and
+    /// started. Review of 1.37: moved verbatim, <c>cd services/api &amp;&amp; uvicorn …</c> was applied as
+    /// Detected to a container whose working directory was already <c>services/api</c>, where the
+    /// <c>cd</c> fails; <c>--chdir services/api</c> pointed at nothing; and <c>services.worker.tasks</c>
+    /// could not be imported — every pattern that bound a process was the one that broke it, and fixture
+    /// 15 would have crash-looped on deploy while reporting nothing to ask.
+    /// </remarks>
+    private static ExplicitServiceDeclaration BindProcfileProcess(Run run, ExplicitServiceDeclaration declaration)
+    {
+        if (declaration.Source != ExplicitSource.Procfile || declaration.StartCommand is not { } command)
+            return declaration;
+
+        var directory = RepositoryPath.Normalize(declaration.AppRoot) ?? declaration.AppRoot;
+        if (run.Deployables.Any(d => d.AppRoot == directory))
+            return declaration;
+        var candidates = DeployableRoots(run.Deployables, directory);
+        if (candidates.Count < 2)
+            return declaration;
+
+        if (NamedApp(run, declaration, command, directory, candidates) is not { } binding)
+            return declaration;
+
+        if (binding.Status != DetectionStatus.Detected || !string.Equals(binding.Command, command, StringComparison.Ordinal))
+            run.RebasedStarts[(binding.AppRoot, binding.Command)] = (binding.Status, binding.Reason);
+        return declaration with
+        {
+            AppRoot = binding.AppRoot,
+            StartCommand = binding.Command,
+            Evidence = [.. declaration.Evidence, .. binding.Evidence],
+        };
+    }
+
+    /// <summary>
+    /// The one candidate app <paramref name="command"/> names, relative to <paramref name="directory"/>
+    /// (a directory it changes into first, else a module path), with the command rewritten to run from
+    /// that app. Null when it names none, or several.
+    /// </summary>
+    private static ProcfileBinding? NamedApp(
+        Run run, ExplicitServiceDeclaration declaration, string command, string directory, IReadOnlyList<string> candidates)
+    {
+        string? AppOf(string? path) => path is null
+            ? null
+            : candidates.Where(c => RepositoryPath.IsUnder(path, c)).OrderByDescending(c => c.Length).FirstOrDefault();
+
+        var changes = CdInto.Matches(command).Concat(DirectoryFlag.Matches(command))
+            .Select(m => (Match: m, Path: RepositoryPath.Combine(directory, m.Groups["dir"].Value.Trim('"', '\''))))
+            .Select(x => (x.Match, x.Path, App: AppOf(x.Path)))
+            .ToList();
+        var changesInto = changes.Where(x => x.App is not null).Select(x => x.App!).Distinct(StringComparer.Ordinal).ToList();
+        if (changesInto.Count > 0)
+            return changesInto.Count == 1 ? RebaseDirectories(declaration, command, changesInto[0], changes) : null;
+
+        // `uvicorn services.api.main:app`, `celery -A services.worker.tasks`: the longest dotted prefix
+        // that is an app's directory. `uvicorn.workers.UvicornWorker` names no directory and is ignored.
+        var modules = command.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Select(token => token.Split(':')[0])
+            .Where(token => ModulePath.IsMatch(token))
+            .Distinct(StringComparer.Ordinal)
+            .Select(module =>
+            {
+                var segments = module.Split('.');
+                for (var length = segments.Length; length >= 1; length--)
+                {
+                    var path = RepositoryPath.Combine(directory, string.Join('/', segments.Take(length)));
+                    if (path is not null && candidates.Contains(path, StringComparer.Ordinal))
+                        return (Module: module, App: path, Remainder: segments.Skip(length).ToArray());
+                }
+
+                return (Module: module, App: (string?)null, Remainder: Array.Empty<string>());
+            })
+            .Where(x => x.App is not null)
+            .ToList();
+        var apps = modules.Select(m => m.App!).Distinct(StringComparer.Ordinal).ToList();
+        return apps.Count == 1 ? RebaseModules(run, declaration, command, apps[0], modules.Select(m => (m.Module, m.Remainder)).ToList()) : null;
+    }
+
+    /// <summary>
+    /// <c>cd services/api &amp;&amp;</c> dropped and <c>--app-dir services/api</c> made <c>.</c> (a deeper
+    /// directory keeps the part below the app). Exact: the command does the same thing from the app's folder.
+    /// </summary>
+    private static ProcfileBinding RebaseDirectories(
+        ExplicitServiceDeclaration declaration,
+        string command,
+        string app,
+        IReadOnlyList<(Match Match, string? Path, string? App)> changes)
+    {
+        var elsewhere = changes.FirstOrDefault(x => x.App != app);
+        if (elsewhere.Match is not null)
+            return Unrewritable(declaration, command, app,
+                $"it also changes into {elsewhere.Match.Groups["dir"].Value}, outside {app}");
+
+        var rewritten = command;
+        foreach (var (match, path, _) in changes.OrderByDescending(x => x.Match.Index))
+        {
+            var relative = RepositoryPath.RelativeTo(path, app)!;
+            string replacement;
+            if (match.Groups["flag"].Success)
+                replacement = $"--{match.Groups["flag"].Value}{match.Groups["sep"].Value}{(relative.Length == 0 ? "." : relative)}";
+            else
+            {
+                var lead = match.Groups["lead"].Value;
+                replacement = relative.Length == 0 ? lead : $"{lead}{(lead.Length == 0 ? "" : " ")}cd {relative} &&";
+            }
+
+            rewritten = rewritten[..match.Index] + replacement + rewritten[(match.Index + match.Length)..];
+        }
+
+        rewritten = rewritten.Trim();
+        return new ProcfileBinding(app, rewritten, DetectionStatus.Detected, null,
+            rewritten == command ? [] : [RebaseEvidence(declaration, command, app, rewritten)]);
+    }
+
+    /// <summary>
+    /// <c>services.worker.tasks</c> run from <c>services/worker</c> is <c>tasks</c> — but only when the
+    /// app holds that module, and only on the assumption that it imports without the directory prefix as
+    /// a package, which is why it is Defaulted. A module the app does not hold, or one that is the app's
+    /// own folder, cannot be rewritten: Inconclusive, naming the command.
+    /// </summary>
+    private static ProcfileBinding RebaseModules(
+        Run run,
+        ExplicitServiceDeclaration declaration,
+        string command,
+        string app,
+        IReadOnlyList<(string Module, string[] Remainder)> modules)
+    {
+        var rewritten = command;
+        var files = new List<string>();
+        foreach (var (module, rest) in modules)
+        {
+            if (rest.Length == 0)
+                return Unrewritable(declaration, command, app, $"{module} is {app}'s own folder, which has no module name from inside it");
+
+            var relative = string.Join('/', rest);
+            var file = new[] { $"{relative}.py", $"{relative}/__init__.py" }
+                .Select(f => RepositoryPath.Combine(app, f)!)
+                .FirstOrDefault(f => SnapshotManifests.FileExists(run.Snapshot, f));
+            if (file is null)
+                return Unrewritable(declaration, command, app, $"{app} holds no {relative}.py or {relative}/__init__.py for {module}");
+
+            files.Add(file);
+            rewritten = Regex.Replace(rewritten, $@"(?<=^|\s){Regex.Escape(module)}(?=:|\s|$)", string.Join('.', rest));
+        }
+
+        var named = string.Join(", ", modules.Select(m => m.Module));
+        return new ProcfileBinding(app, rewritten, DetectionStatus.Defaulted,
+            $"{declaration.SourcePath} names {named} from the repository root; {app} runs from its own folder, so DeployAt starts it as "
+            + $"'{rewritten}', which assumes the module imports without the folder above it as a package",
+            [
+                RebaseEvidence(declaration, command, app, rewritten),
+                ExplicitConfig.Evidence(files[0], $"{files[0]} is the module {declaration.SourcePath}'s '{command}' names; from {app} it starts as '{rewritten}'"),
+            ]);
+    }
+
+    private static ProcfileBinding Unrewritable(ExplicitServiceDeclaration declaration, string command, string app, string why) =>
+        new(app, command, DetectionStatus.Inconclusive,
+            $"{declaration.SourcePath} runs '{command}' from the repository root, but {app} runs from its own folder and {why}, "
+            + "so DeployAt cannot rewrite it to run there; set the start command for this app",
+            []);
+
+    private static Evidence RebaseEvidence(ExplicitServiceDeclaration declaration, string command, string app, string rewritten) =>
+        ExplicitConfig.Evidence(declaration.SourcePath,
+            $"{declaration.SourcePath} runs '{command}' from the repository root; {app} runs from its own folder, so it starts as '{rewritten}'");
+
     /// <summary>
     /// The deployable a declaration is about: the one at its app root (by role when two share it, D6),
     /// or, when its directory holds none, the only one below it — a root Procfile in a repository whose
@@ -212,7 +401,7 @@ public sealed partial class DetectionPipeline
                     start.Evidence.Concat(previous.Evidence ?? []).ToArray(),
                     $"{previous.Reason ?? "the Dockerfile says how the container starts"}; {start.Source.SourcePath} also declares '{start.Value}'",
                     false)
-                : DetectedValue<string>.Detected(start.Value, 1, start.Evidence.Concat(previous.Evidence ?? []).ToArray());
+                : DeclaredStart(run, unit, start, start.Evidence.Concat(previous.Evidence ?? []).ToArray());
             deployable = deployable with { Run = deployable.Run with { StartCommand = startCommand } };
         }
 
@@ -242,6 +431,22 @@ public sealed partial class DetectionPipeline
             deployable = deployable with { Run = deployable.Run with { ReleaseCommand = DetectedValue<string>.Detected(release.Value, 1, release.Evidence) } };
 
         return deployable;
+    }
+
+    /// <summary>
+    /// A declared start command, as sure as the rewrite that moved it to <paramref name="unit"/> was
+    /// (<see cref="BindProcfileProcess"/>); Detected when it was not moved, or moved exactly.
+    /// </summary>
+    private static DetectedValue<string> DeclaredStart(Run run, string unit, DeclaredValue start, Evidence[] evidence)
+    {
+        if (!run.RebasedStarts.TryGetValue((unit, start.Value), out var rebased))
+            return DetectedValue<string>.Detected(start.Value, 1, evidence);
+        return rebased.Status switch
+        {
+            DetectionStatus.Defaulted => DetectedValue<string>.Defaulted(start.Value, rebased.Reason!, evidence),
+            DetectionStatus.Inconclusive => DetectedValue<string>.Inconclusive(rebased.Reason!, evidence),
+            _ => DetectedValue<string>.Detected(start.Value, 1, evidence),
+        };
     }
 
     private static DetectedValue<string> Detected(DeclaredValue declared, DetectedValue<string> previous) =>

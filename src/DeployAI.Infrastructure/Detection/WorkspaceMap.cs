@@ -1,6 +1,7 @@
 using System.Text.Json;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection.Dotnet;
+using DeployAI.Infrastructure.Detection.Python;
 
 namespace DeployAI.Infrastructure.Detection;
 
@@ -57,12 +58,14 @@ public static class WorkspaceMap
     /// The mappers, in order. Ecosystem mappers that understand workspace manifests come first; the
     /// <see cref="ManifestFallback"/> is last and turns whatever is left into single-unit workspaces.
     /// The .NET mapper claims every project file, so the fallback's own .NET branch only sees project
-    /// files when it runs without it.
+    /// files when it runs without it. The uv mapper claims a uv workspace's root and members, so the
+    /// fallback never makes each member a workspace of its own directory (plan item 1.37).
     /// </summary>
     internal static IReadOnlyList<IWorkspaceMapper> DefaultMappers { get; } =
     [
         new NodeWorkspaceMapper(),
         new DotnetWorkspaceMapper(),
+        new PythonWorkspaceMapper(),
         new ManifestFallback(),
     ];
 

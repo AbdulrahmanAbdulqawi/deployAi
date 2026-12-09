@@ -50,6 +50,8 @@ public class ManifestSelectorTests
     [InlineData("pyproject.toml")]
     [InlineData("requirements.txt")]
     [InlineData("Pipfile")]
+    [InlineData("manage.py")]
+    [InlineData(".python-version")]
     [InlineData("go.mod")]
     [InlineData("go.work")]
     [InlineData("Cargo.toml")]

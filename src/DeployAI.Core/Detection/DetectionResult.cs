@@ -99,6 +99,12 @@ public sealed record WorkspaceRoot(
 /// <param name="DependsOn">The app roots of the other units it references.</param>
 /// <param name="InExampleDirectory">It lives under an examples/samples/fixtures-style directory.</param>
 /// <param name="ManifestReadable">The manifest was read; when false, everything about the unit is a guess.</param>
+/// <param name="NotDeployedReason">
+/// Why detection read the unit and decided it does not deploy (documentation tooling, a library or
+/// CLI), in words a user can read. <c>null</c> when it deploys, when no detector decided, and on a
+/// result from a pipeline that did not say (version 2 and earlier). A "found nothing to deploy here",
+/// kept apart from "could not look", which is an inconclusive reason instead.
+/// </param>
 public sealed record Unit(
     string AppRoot,
     string? Name,
@@ -108,7 +114,8 @@ public sealed record Unit(
     UnitKind Kind,
     IReadOnlyList<string> DependsOn,
     bool InExampleDirectory,
-    bool ManifestReadable);
+    bool ManifestReadable,
+    string? NotDeployedReason = null);
 
 /// <summary>
 /// How a deployable unit is built. Named so the Phase 3 <c>AppSpec</c> can keep <c>BuildSpec</c>.

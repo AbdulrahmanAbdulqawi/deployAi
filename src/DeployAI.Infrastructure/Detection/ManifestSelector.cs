@@ -32,7 +32,8 @@ public static class ManifestSelector
         "Directory.Build.props", "Directory.Packages.props", "global.json",
         "appsettings.json", "appsettings.Production.json",
         // Other ecosystems
-        "pyproject.toml", "requirements.txt", "Pipfile", "go.mod", "go.work", "Cargo.toml",
+        // manage.py names Django's settings package (the start command); .python-version pins the runtime.
+        "pyproject.toml", "requirements.txt", "Pipfile", "manage.py", ".python-version", "go.mod", "go.work", "Cargo.toml",
         "composer.json", "Gemfile",
         // How the repository says it wants to be built and run
         "Procfile", "Dockerfile", "compose.yml", "compose.yaml", "render.yaml", "railway.json",

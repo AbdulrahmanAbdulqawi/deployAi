@@ -5,6 +5,7 @@ using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection.Dotnet;
 using DeployAI.Infrastructure.Detection.Explicit;
 using DeployAI.Infrastructure.Detection.Frameworks;
+using DeployAI.Infrastructure.Detection.Python;
 
 namespace DeployAI.Infrastructure.Detection;
 
@@ -53,8 +54,19 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// 1: the first pipeline (plan item 1.13). 2: Procfile, <c>render.yaml</c>, Railway and
     /// <c>deployat.json</c> declarations are applied, with release commands and declared processes
     /// (plan item 1.23); a result cached by version 1 never looked at them, so it is stale.
+    /// 3: Python units are detected, uv workspaces mapped and a root Procfile's processes bound to the
+    /// unit each one names (plan item 1.37); a version-2 result called every Python unit undetectable,
+    /// so it is stale.
     /// </remarks>
-    public int Version => 2;
+    public int Version => 3;
+
+    /// <summary>
+    /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
+    /// result that deploys nothing names it rather than reading as "no app found". One set, so the
+    /// pipeline and whatever reports undetectable units cannot disagree on which they are.
+    /// </summary>
+    public static IReadOnlySet<Ecosystem> DetectableEcosystems { get; } =
+        new HashSet<Ecosystem> { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Static };
 
     /// <inheritdoc />
     public DetectionResult Detect(RepositorySnapshot snapshot, IReadOnlyList<SpecOverride> overrides)
@@ -93,9 +105,17 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             .ToList();
 
         AskWhereInconclusiveContextsBuild(run, deployables);
+
+        // A unit a detector read and decided does not deploy says what it is and why (plan item 1.37):
+        // fixture 14's MkDocs requirements file is tooling, not "a Python app DeployAt cannot detect".
+        var units = map.Units
+            .Select(u => run.NotDeployed.TryGetValue(u.ManifestPath, out var why)
+                ? u with { Kind = why.Kind, NotDeployedReason = why.Reason }
+                : u)
+            .ToList();
         var plan = DetectionPlan.Choose(
             deployables,
-            map.Units,
+            units,
             run.Ambiguities,
             new HashSet<string>(StringComparer.Ordinal),
             members => ComposeCovering(members, explicitConfig.ComposeFiles)?.Path);
@@ -116,7 +136,7 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
             snapshot.CommitSha,
             Version,
             map.Workspaces,
-            map.Units,
+            units,
             deployables,
             run.Ambiguities,
             [],
@@ -144,11 +164,12 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
         {
             Ecosystem.Node => DetectNode(run, unit, context),
             Ecosystem.DotNet => DetectDotnet(run, unit, context),
+            Ecosystem.Python => DetectPython(run, unit, context),
             Ecosystem.Static => DetectStatic(unit),
             _ => null,
         };
 
-        if (unit.Ecosystem is not (Ecosystem.Node or Ecosystem.DotNet or Ecosystem.Static))
+        if (!DetectableEcosystems.Contains(unit.Ecosystem))
             run.Undetectable.Add(unit);
 
         if (deployable is null)
@@ -315,6 +336,47 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
                 detection.OutputDirectory,
                 DockerfilePathFor(detection.Builder)),
             new DetectedRun(detection.StartCommand, detection.Port, detection.HealthPath),
+            detection.Framework.Confidence,
+            unit.ManifestPath);
+    }
+
+    /// <summary>
+    /// A Python unit (plan item 1.37). One that does not deploy — documentation tooling, a library or CLI
+    /// — is recorded with why, so the result's unit says so instead of "DeployAt cannot detect Python".
+    /// </summary>
+    private static DeployableUnit? DetectPython(Run run, Unit unit, ResolvedBuildContext context)
+    {
+        var workspace = run.Map.Workspaces.FirstOrDefault(w =>
+            w.Ecosystem == Ecosystem.Python && unit.WorkspaceRootPath is not null && w.Path == unit.WorkspaceRootPath);
+        var detection = PythonUnitDetector.Detect(unit, workspace, run.Snapshot);
+        // A read failure repeats the map's reason word for word (deduplicated at the end); a parse
+        // failure is the detector's alone, since the map only asks whether the text was read.
+        run.Reasons.AddRange(detection.Unread ?? []);
+        if (detection.NotDeployedKind is { } kind && detection.NotDeployedReason is { } reason)
+            run.NotDeployed[unit.ManifestPath] = (kind, reason);
+        if (detection.Role is not { } role)
+            return null;
+
+        var builder = DetectedValue<Builder>.Defaulted(Builder.Nixpacks,
+            "no Dockerfile; Nixpacks builds Python apps today, and Phase 2's builder ladder decides whether Railpack does instead",
+            detection.Framework.Evidence.ToArray());
+        return new DeployableUnit(
+            unit.AppRoot,
+            role,
+            detection.Framework,
+            detection.RuntimeVersion,
+            new DetectedBuild(
+                builder,
+                context.BuildContext,
+                context.WorkingDirectory,
+                detection.InstallCommand,
+                DetectedValue<string>.NotApplicable("a Python app has no build step; installing its dependencies is all it needs"),
+                DetectedValue<string>.NotApplicable("a Python app runs from its source; there is no build output"),
+                DockerfilePathFor(builder)),
+            new DetectedRun(
+                detection.StartCommand,
+                detection.Port,
+                DetectedValue<string>.NotApplicable("DeployAt knows no health endpoint for this Python app")),
             detection.Framework.Confidence,
             unit.ManifestPath);
     }
@@ -631,6 +693,18 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
 
         /// <summary>Candidate units of an ecosystem no detector covers yet.</summary>
         public List<Unit> Undetectable { get; } = [];
+
+        /// <summary>
+        /// Units a detector read and decided do not deploy, by manifest path, with what they are and why
+        /// (plan item 1.37).
+        /// </summary>
+        public Dictionary<string, (UnitKind Kind, string Reason)> NotDeployed { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Root Procfile commands rewritten to run from the unit they were bound to, by (unit, command),
+        /// with how sure the rewrite is; an exact rewrite with an unchanged command is not recorded.
+        /// </summary>
+        public Dictionary<(string AppRoot, string Command), (DetectionStatus Status, string? Reason)> RebasedStarts { get; } = new();
 
         /// <summary>Non-web processes declared beside a deployable (plan item 1.23).</summary>
         public List<DeclaredProcess> Processes { get; } = [];

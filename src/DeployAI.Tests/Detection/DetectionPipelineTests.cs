@@ -547,13 +547,43 @@ public class DetectionPipelineTests
     [Fact]
     public void AnEcosystemDeployAtCannotDetectYet_SaysSo_InsteadOfFindingNothing()
     {
+        // Python was this test's ecosystem until plan item 1.37 detected it; Go is still undetectable.
         var result = Detect(SnapshotFixture.Repo("o/r")
-            .File("pyproject.toml", "[project]\nname = \"api\"\n")
+            .File("go.mod", "module github.com/acme/api\n\ngo 1.22\n")
             .Build());
 
         Assert.Empty(result.Deployables);
         Assert.True(result.IsInconclusive);
-        Assert.Contains("found a Python app at the repository root; DeployAt cannot detect Python yet", result.InconclusiveReasons);
+        Assert.Contains("found a Go app at the repository root; DeployAt cannot detect Go yet", result.InconclusiveReasons);
+    }
+
+    [Fact]
+    public void DetectableEcosystems_IncludePython_AndNotGo()
+    {
+        Assert.Equal(
+            new[] { Ecosystem.Node, Ecosystem.DotNet, Ecosystem.Python, Ecosystem.Static }.Order(),
+            DetectionPipeline.DetectableEcosystems.Order());
+    }
+
+    /// <summary>
+    /// Plan item 1.37. A Flask API beside a Vite site was the shape that made the deployment plan fall
+    /// back to the legacy classifier: detection put the API in Undetectable and planned the website alone.
+    /// </summary>
+    [Fact]
+    public void AViteSiteBesideAFlaskApi_IsTwoDeployables_WithNoUndetectableReason()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("web/package.json", """{"name":"web","scripts":{"build":"vite build"},"dependencies":{"react":"^18"},"devDependencies":{"vite":"^5"}}""")
+            .Path("web/package-lock.json")
+            .File("api/requirements.txt", "flask==3.0.0\ngunicorn\n")
+            .Path("api/app.py")
+            .Build());
+
+        Assert.Equal(["api", "web"], result.Deployables.Select(d => d.AppRoot));
+        Assert.Equal(UnitRole.Server, Deployable(result, "api").Role);
+        Assert.Equal(UnitRole.Website, Deployable(result, "web").Role);
+        Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
+        Assert.Equal(DeploymentPlanKind.CoolifyFullStack, result.PlanShape);
     }
 
     [Fact]
@@ -1260,7 +1290,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(2, result.PipelineVersion);
+        Assert.Equal(3, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1355,7 +1385,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(2, pipeline.Version);
+        Assert.Equal(3, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 
