@@ -32,19 +32,22 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
     private readonly IProviderServiceOperationsFactory _serviceOperationsFactory;
     private readonly IProviderCredentialTokenService _tokens;
     private readonly IBackgroundJobClient _backgroundJobs;
+    private readonly IDeployTargetRunGate _runGate;
 
     public DeploymentRestoreService(
         DeployAIDbContext db,
         IProviderFactory providerFactory,
         IProviderServiceOperationsFactory serviceOperationsFactory,
         IProviderCredentialTokenService tokens,
-        IBackgroundJobClient backgroundJobs)
+        IBackgroundJobClient backgroundJobs,
+        IDeployTargetRunGate runGate)
     {
         _db = db;
         _providerFactory = providerFactory;
         _serviceOperationsFactory = serviceOperationsFactory;
         _tokens = tokens;
         _backgroundJobs = backgroundJobs;
+        _runGate = runGate;
     }
 
     public async Task<RestoreDeploymentResult> RestorePreviousAsync(
@@ -175,6 +178,13 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
     /// deploy to finish, so releasing it is handed to <see cref="CommitPinReleaseJob"/>, which
     /// does. If the deploy is never queued, or the release cannot be handed off, it is released
     /// here: a pin with nothing to release it freezes the app at this commit for good.
+    /// <para>
+    /// The pin is one field per app, so restore stands aside while a deploy of the app is running:
+    /// pinned mid-flight, that deploy built the restored commit, and its own release then unpinned
+    /// the restore. This is a check, not a claim: no lock is held across the Coolify calls, so a
+    /// deploy that starts between the check and the pin can still race it, and a restore does not
+    /// hold back a deploy that starts after it. That window is recorded as open (plan item 2.18).
+    /// </para>
     /// </remarks>
     private async Task<RestoreTargetResult> RedeployPinnedAsync(
         IDeploymentProvider provider,
@@ -184,6 +194,15 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
         Deployment previousSuccessful,
         CancellationToken cancellationToken)
     {
+        var running = await _runGate.FindRunInProgressAsync(deployTarget.Id, cancellationToken);
+        if (running is not null)
+        {
+            return new RestoreTargetResult(
+                deployTarget.ProviderName,
+                "skipped",
+                $"A deploy of this app started at {running.StartedAt.UtcDateTime:yyyy-MM-dd HH:mm} UTC is still running; restore once it finishes.");
+        }
+
         var commitSha = previousSuccessful.GitCommitSha;
         var releaseHandedOff = false;
         await pinning.PinCommitAsync(

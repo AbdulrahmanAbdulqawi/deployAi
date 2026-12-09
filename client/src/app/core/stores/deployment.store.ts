@@ -108,6 +108,7 @@ export class DeploymentStore {
                     ...target,
                     failureAnalysis: {
                       category: analysis.category as 'code_build' | 'infrastructure' | 'unknown',
+                      reason: analysis.reason ?? null,
                       summary: analysis.summary,
                       errorExcerpt: analysis.errorExcerpt,
                       referencedFiles: analysis.referencedFiles,

@@ -204,6 +204,50 @@ public class DeployTargetRunGateTests : IAsyncLifetime
         Assert.Equal(Now, stored.StartedAt);
     }
 
+    // Plan item 2.18: restore pins and deploys an app outside the claim, so it asks first, read-only,
+    // whether a run is in progress under the same rule ClaimAsync blocks on.
+    [Fact]
+    public async Task FindRunInProgress_FindsARunYoungerThanStaleAfter()
+    {
+        var startedAt = Now.AddMinutes(-4);
+        var (runningDeployment, running) = await AddDeploymentAsync(_app, DeploymentStatuses.InProgress, startedAt);
+
+        var run = await Gate().FindRunInProgressAsync(_app, CancellationToken.None);
+
+        Assert.NotNull(run);
+        Assert.Equal(runningDeployment, run!.DeploymentId);
+        Assert.Equal(startedAt, run.StartedAt);
+        var stored = await Fresh().DeploymentTargets.SingleAsync(t => t.Id == running);
+        Assert.Equal(DeploymentStatuses.InProgress, stored.Status);
+        Assert.Equal(startedAt, stored.StartedAt);
+    }
+
+    [Fact]
+    public async Task FindRunInProgress_IgnoresAStaleRun_AFinishedRun_AndAnotherAppsRun()
+    {
+        await AddDeploymentAsync(_app, DeploymentStatuses.InProgress, Now - new DeployRunGateOptions().StaleAfter - TimeSpan.FromMinutes(1));
+        await AddDeploymentAsync(_app, DeploymentStatuses.Success, Now.AddMinutes(-2));
+        await AddDeploymentAsync(_app, DeploymentStatuses.Failed, Now.AddMinutes(-1));
+        await AddDeploymentAsync(_otherApp, DeploymentStatuses.InProgress, Now.AddMinutes(-1));
+
+        var run = await Gate().FindRunInProgressAsync(_app, CancellationToken.None);
+
+        Assert.Null(run);
+    }
+
+    [Fact]
+    public async Task FindRunInProgress_WritesNothing_EvenForAPendingTarget()
+    {
+        var (_, pending) = await AddDeploymentAsync(_app);
+
+        var run = await Gate().FindRunInProgressAsync(_app, CancellationToken.None);
+
+        Assert.Null(run);
+        var stored = await Fresh().DeploymentTargets.SingleAsync(t => t.Id == pending);
+        Assert.Equal(DeploymentStatuses.Pending, stored.Status);
+        Assert.Null(stored.StartedAt);
+    }
+
     private DeployTargetRunGate Gate() => new(
         _db,
         new ManualTimeProvider(Now),
@@ -258,6 +302,9 @@ internal sealed class PassThroughRunGate : IDeployTargetRunGate
 
     public Task<RunGateClaim> ClaimAsync(Guid deploymentTargetId, CancellationToken cancellationToken) =>
         Task.FromResult(new RunGateClaim(true, null, null));
+
+    public Task<RunInTheWay?> FindRunInProgressAsync(Guid deployTargetId, CancellationToken cancellationToken) =>
+        Task.FromResult<RunInTheWay?>(null);
 }
 
 /// <summary>

@@ -1867,6 +1867,9 @@ public sealed class DeploymentJobRunner
                             DeploymentFailureCategory.Infrastructure => "infrastructure",
                             _ => "unknown"
                         },
+                        // The same snake_case value GET /api/deployments/{id} returns. Without it the
+                        // dashboard learned why a release did not go live only after a reload.
+                        reason = ReleaseFailureReasonValues.ToValue(analysis.Reason),
                         summary = analysis.Summary,
                         errorExcerpt = analysis.ErrorExcerpt,
                         referencedFiles = analysis.ReferencedFiles,

@@ -16,6 +16,11 @@ namespace DeployAI.Api.Services;
 /// <param name="BlockingStartedAt">When that blocking run started.</param>
 public sealed record RunGateClaim(bool Claimed, Guid? BlockingDeploymentId, DateTimeOffset? BlockingStartedAt);
 
+/// <summary>A run of an app that is in progress, found without claiming anything.</summary>
+/// <param name="DeploymentId">The deployment the running target belongs to.</param>
+/// <param name="StartedAt">When that run started.</param>
+public sealed record RunInTheWay(Guid DeploymentId, DateTimeOffset StartedAt);
+
 /// <summary>Timing of the one-running-deploy-per-app gate. Bound from <c>Deployments:RunGate</c>.</summary>
 public sealed class DeployRunGateOptions
 {
@@ -45,6 +50,12 @@ public interface IDeployTargetRunGate
     /// with that check; otherwise reports which run is in the way (if any) and writes nothing.
     /// </summary>
     Task<RunGateClaim> ClaimAsync(Guid deploymentTargetId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The oldest run of the app (<paramref name="deployTargetId"/>) that is in progress and younger
+    /// than <see cref="DeployRunGateOptions.StaleAfter"/>, or null when none is. Reads only.
+    /// </summary>
+    Task<RunInTheWay?> FindRunInProgressAsync(Guid deployTargetId, CancellationToken cancellationToken);
 }
 
 /// <inheritdoc />
@@ -177,6 +188,24 @@ public sealed class DeployTargetRunGate : IDeployTargetRunGate
         return claimed > 0
             ? new RunGateClaim(true, null, null)
             : new RunGateClaim(false, null, null);
+    }
+
+    public async Task<RunInTheWay?> FindRunInProgressAsync(Guid deployTargetId, CancellationToken cancellationToken)
+    {
+        var now = _time.GetUtcNow();
+
+        // Filtered for age in memory, as in ClaimAsync: SQLite cannot compare DateTimeOffset in SQL.
+        var running = await _db.DeploymentTargets
+            .AsNoTracking()
+            .Where(t => t.DeployTargetId == deployTargetId && t.Status == DeploymentStatuses.InProgress)
+            .Select(t => new { t.DeploymentId, t.StartedAt })
+            .ToListAsync(cancellationToken);
+
+        return running
+            .Where(r => r.StartedAt is not null && now - r.StartedAt.Value <= _options.StaleAfter)
+            .OrderBy(r => r.StartedAt)
+            .Select(r => new RunInTheWay(r.DeploymentId, r.StartedAt!.Value))
+            .FirstOrDefault();
     }
 
     /// <summary>The app's advisory lock key: the first eight bytes of its id.</summary>

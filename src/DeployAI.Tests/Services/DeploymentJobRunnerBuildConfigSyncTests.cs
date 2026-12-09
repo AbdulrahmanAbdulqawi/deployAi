@@ -928,6 +928,9 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         public Mock<IObjectStorageAutoProvisioner> Storage { get; } = new();
         public Mock<IRailwayDatabaseProvisioningService> Databases { get; } = new();
 
+        /// <summary>The SignalR hub the runner broadcasts on; every client proxy is a recording mock.</summary>
+        public Mock<IHubContext<DeploymentHub>> Hub { get; } = new() { DefaultValue = DefaultValue.Mock };
+
         /// <summary>No env-var management unless a test supplies one.</summary>
         public Mock<IProviderManagementFactory> Management { get; } = NoManagement();
 
@@ -1088,7 +1091,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 SsrWebsiteBuildProvisionerTests.FakeDetection.AtTheConfiguredDirectory(),
                 NullLogger<SsrWebsiteBuildProvisioner>.Instance);
 
-            var hub = new Mock<IHubContext<DeploymentHub>> { DefaultValue = DefaultValue.Mock };
+            var hub = harness.Hub;
 
             harness.Runner = new DeploymentJobRunner(
                 db,

@@ -410,6 +410,62 @@ public class DeploymentFailureAnalyzerReleaseReasonTests
         Assert.NotEqual(ReleaseFailureReason.OomKilled, result.Reason);
     }
 
+    // Plan item 2.18: BuildKit prefixes every line of a RUN step with its step number and elapsed
+    // seconds, so the kernel's bare "Killed" arrives as "#12 45.31 Killed" when a small server runs out
+    // of memory mid-build -- and fell through to a build failure the user was told to fix in code.
+    [Theory]
+    [InlineData("#12 45.31 Killed")]
+    [InlineData("#7 Killed")]
+    [InlineData("#12 45.31 Killed   ")]
+    public void Analyze_BuildKitStepKilledLine_IsOomKilled(string line)
+    {
+        var logs = new[] { "#12 [build 5/7] RUN npm run build", line };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.OomKilled, result.Reason);
+    }
+
+    [Theory]
+    [InlineData("#12 45.31 Process Killed by user")]
+    [InlineData("Process Killed by user")]
+    [InlineData("#12 45.31 Killed 3 stale workers")]
+    public void Analyze_KilledInsideABuildKitSentence_IsNotOutOfMemory(string line)
+    {
+        var logs = new[] { "#12 [build 5/7] RUN npm run build", line };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.NotEqual(ReleaseFailureReason.OomKilled, result.Reason);
+    }
+
+    // Plan item 2.18: the port rule matched the prefix anywhere in a line, so an app whose own build
+    // output echoed "Port mismatch:" (a test name, a lint message) was told its port was wrong.
+    [Fact]
+    public void Analyze_PortMismatchPrefixMidLine_IsNotAPortMismatch()
+    {
+        var logs = new[]
+        {
+            $"#12 3.20 PASS test/server.test.ts > reports {ReleaseLogMarkers.PortMismatchPrefix} when PORT differs",
+            "src/app.ts:4:1 - error TS2304: Cannot find name 'bar'.",
+            "Build failed."
+        };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.NotEqual(ReleaseFailureReason.PortMismatch, result.Reason);
+    }
+
+    [Fact]
+    public void Analyze_PortMismatchPrefixAtLineStart_AfterWhitespace_IsAPortMismatch()
+    {
+        var logs = new[] { $"   {ReleaseLogMarkers.PortMismatchPrefix} the app listens on 3000 but traffic is sent to 8080." };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.PortMismatch, result.Reason);
+    }
+
     [Fact]
     public void Analyze_TypeScriptError_ReasonIsCodeBuild_AndTheFixFlowStaysAvailable()
     {

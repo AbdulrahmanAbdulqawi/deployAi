@@ -269,6 +269,76 @@ public class DeploymentRestoreServiceTests
         jobs.Verify(j => j.Create(It.IsAny<Job>(), It.IsAny<IState>()), Times.Never);
     }
 
+    // Plan item 2.18 (2.2 open): restore pinned and deployed outside the run gate, so a restore while a
+    // deploy of the same app was running replaced that deploy's pin mid-flight -- the deploy then built
+    // the restored commit, and its release unpinned the restore. It now asks first and stands aside.
+    [Fact]
+    public async Task RestorePreviousAsync_OnCoolify_WhileADeployOfTheAppIsRunning_IsSkipped_AndPinsNothing()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var credentialId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, credentialId, deployTargetId, "coolify");
+        var failedDeploymentId = SeedFailedAfterSuccess(db, projectId, deployTargetId, "coolify", previousCommit: "old-sha");
+        await db.SaveChangesAsync();
+
+        var provider = new Mock<IDeploymentProvider>();
+        var pinning = provider.As<IProviderCommitPinning>();
+        var providerFactory = new Mock<IProviderFactory>();
+        providerFactory.Setup(f => f.GetProvider("coolify")).Returns(provider.Object);
+        var startedAt = new DateTimeOffset(2026, 12, 9, 11, 56, 0, TimeSpan.Zero);
+        var gate = new Mock<IDeployTargetRunGate>();
+        gate.Setup(g => g.FindRunInProgressAsync(deployTargetId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new RunInTheWay(Guid.NewGuid(), startedAt));
+        var jobs = new Mock<IBackgroundJobClient>();
+
+        var service = CreateService(db, providerFactory: providerFactory.Object, backgroundJobs: jobs.Object, token: CoolifyToken, runGate: gate.Object);
+        var result = await service.RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        var target = Assert.Single(result.Targets);
+        Assert.Equal("skipped", target.Status);
+        Assert.Contains("is still running; restore once it finishes.", target.Message);
+        pinning.Verify(p => p.PinCommitAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        provider.Verify(p => p.TriggerDeploymentAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()), Times.Never);
+        jobs.Verify(j => j.Create(It.IsAny<Job>(), It.IsAny<IState>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RestorePreviousAsync_OnCoolify_WithNoDeployRunning_PinsAndDeploysAsBefore()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var credentialId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, credentialId, deployTargetId, "coolify");
+        var failedDeploymentId = SeedFailedAfterSuccess(db, projectId, deployTargetId, "coolify", previousCommit: "old-sha");
+        await db.SaveChangesAsync();
+
+        var provider = new Mock<IDeploymentProvider>();
+        var pinning = provider.As<IProviderCommitPinning>();
+        provider
+            .Setup(p => p.TriggerDeploymentAsync(It.IsAny<ProviderCredentials>(), "svc_1", "main", It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentResponse("dep-restore", null));
+        var providerFactory = new Mock<IProviderFactory>();
+        providerFactory.Setup(f => f.GetProvider("coolify")).Returns(provider.Object);
+        var gate = new Mock<IDeployTargetRunGate>();
+        gate.Setup(g => g.FindRunInProgressAsync(deployTargetId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((RunInTheWay?)null);
+        var jobs = new Mock<IBackgroundJobClient>();
+        jobs.Setup(j => j.Create(It.IsAny<Job>(), It.IsAny<IState>())).Returns("job-1");
+
+        var service = CreateService(db, providerFactory: providerFactory.Object, backgroundJobs: jobs.Object, token: CoolifyToken, runGate: gate.Object);
+        var result = await service.RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        Assert.Equal("redeployed", Assert.Single(result.Targets).Status);
+        gate.Verify(g => g.FindRunInProgressAsync(deployTargetId, It.IsAny<CancellationToken>()), Times.Once);
+        pinning.Verify(p => p.PinCommitAsync(It.IsAny<ProviderCredentials>(), "svc_1", "main", "old-sha", It.IsAny<CancellationToken>()), Times.Once);
+        provider.Verify(p => p.TriggerDeploymentAsync(It.IsAny<ProviderCredentials>(), "svc_1", "main", It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     private static Guid SeedFailedAfterSuccess(
         DeployAIDbContext db,
         Guid projectId,
@@ -392,7 +462,8 @@ public class DeploymentRestoreServiceTests
         IProviderServiceOperationsFactory? serviceOpsFactory = null,
         IProviderFactory? providerFactory = null,
         IBackgroundJobClient? backgroundJobs = null,
-        string token = "token")
+        string token = "token",
+        IDeployTargetRunGate? runGate = null)
     {
         var serviceOps = serviceOpsFactory ?? CreateDefaultServiceOpsFactory();
         var tokens = new Mock<IProviderCredentialTokenService>();
@@ -405,7 +476,8 @@ public class DeploymentRestoreServiceTests
             providerFactory ?? new Mock<IProviderFactory>().Object,
             serviceOps,
             tokens.Object,
-            backgroundJobs ?? new Mock<IBackgroundJobClient>().Object);
+            backgroundJobs ?? new Mock<IBackgroundJobClient>().Object,
+            runGate ?? PassThroughRunGate.Instance);
     }
 
     private static IProviderServiceOperationsFactory CreateDefaultServiceOpsFactory()

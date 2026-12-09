@@ -75,6 +75,18 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
         @"\bexit(?:ed with)? code 137\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
+    /// <summary>
+    /// The kernel's bare "Killed" as BuildKit prints it inside a RUN step: prefixed with the step
+    /// number and, usually, the seconds elapsed (<c>#12 45.31 Killed</c>). A small server running out
+    /// of memory mid-build printed exactly this, and the unanchored bare-line check missed it, so the
+    /// failure was classified as anything but memory. Anchored at both ends so a sentence that merely
+    /// contains "Killed" still is not one. Exit code 137 alone stays ambiguous (a <c>docker stop</c>
+    /// sends SIGKILL too) and is still read as memory; that is recorded as open, not settled here.
+    /// </summary>
+    private static readonly Regex BuildKitKilledLineRegex = new(
+        @"^#\d+\s+(\d+(\.\d+)?\s+)?Killed\s*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     private static readonly string[] DockerBuildMarkers =
     [
         "dockerfile invalid",
@@ -171,8 +183,11 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
         // DeployAt's own lines come first, because each names the cause of what Coolify reports
         // next: a container on the wrong port, or one whose migrations failed, never answers its
         // health check either, and "never became healthy" would point the user at their handlers.
+        // Only a line that starts with the prefix is DeployAt's own: ListeningPortCheck's verdict is
+        // written as a whole line. Matched anywhere, an app's own build output that echoed the phrase
+        // (a test named after it, a lint message) classified the deploy as a port mismatch.
         var portLines = logLines
-            .Where(line => line.Contains(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal))
+            .Where(line => line.TrimStart().StartsWith(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal))
             .ToList();
         if (portLines.Count > 0)
         {
@@ -359,7 +374,8 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
         !string.IsNullOrWhiteSpace(line) &&
         (OutOfMemoryMarkers.Any(marker => line.Contains(marker, StringComparison.OrdinalIgnoreCase)) ||
          OutOfMemoryExitCodeRegex.IsMatch(line) ||
-         string.Equals(line.Trim(), "Killed", StringComparison.Ordinal));
+         string.Equals(line.Trim(), "Killed", StringComparison.Ordinal) ||
+         BuildKitKilledLineRegex.IsMatch(line.Trim()));
 
     private static int IndexOfLine(IReadOnlyList<string> logLines, string marker)
     {

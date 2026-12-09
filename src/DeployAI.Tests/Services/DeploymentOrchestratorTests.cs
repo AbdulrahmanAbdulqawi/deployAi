@@ -1051,6 +1051,36 @@ public class DeploymentOrchestratorTests
         Assert.Equal(ReleaseFailureReason.CodeBuild, analysis!.Reason);
     }
 
+    // Plan item 2.18 (2.1 open): the live FailureAnalysisReady broadcast carried category and summary
+    // but not the reason, so the dashboard showed "migration failed" only after a page reload read it
+    // from GET /api/deployments/{id}. The broadcast now carries the same snake_case value.
+    [Fact]
+    public async Task RunAsync_AFailedMigration_BroadcastsTheReasonWithTheFailureAnalysis()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Failed,
+                "Applying migration '20261201_AddEvents'.",
+                ReleaseLogMarkers.MigrationFailed,
+                "Container exited with code 1."));
+        var proxy = new Mock<Microsoft.AspNetCore.SignalR.IClientProxy>();
+        var sent = new List<(string Method, object?[] Args)>();
+        proxy
+            .Setup(p => p.SendCoreAsync(It.IsAny<string>(), It.IsAny<object?[]>(), It.IsAny<CancellationToken>()))
+            .Callback((string method, object?[] args, CancellationToken _) => sent.Add((method, args)))
+            .Returns(Task.CompletedTask);
+        harness.Hub.Setup(h => h.Clients.Group(It.IsAny<string>())).Returns(proxy.Object);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var ready = Assert.Single(sent, s => s.Method == "FailureAnalysisReady");
+        var payload = System.Text.Json.JsonSerializer.SerializeToElement(ready.Args[3]);
+        Assert.True(payload.TryGetProperty("reason", out var reason), $"No reason in {payload}");
+        Assert.Equal(ReleaseFailureReasonValues.MigrationFailed, reason.GetString());
+    }
+
     // A RUN step that starts a test server during the build is not the app announcing its port: only a
     // release whose container started and never became healthy is read for one.
     [Fact]
