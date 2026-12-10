@@ -1,4 +1,5 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Releases;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Data;
@@ -410,6 +411,90 @@ public sealed class DeploymentsController : ControllerBase
                 message = t.Message
             })
         });
+    }
+
+    /// <summary>
+    /// The last live releases of each deployable service, newest first, with how going back to each would
+    /// work (plan item 4.7): <c>instant</c> from the image the provider kept, <c>rebuild</c>, <c>unknown</c>
+    /// when the kept images could not be read, <c>unavailable</c> with the reason.
+    /// </summary>
+    [HttpGet("projects/{projectId:guid}/releases")]
+    public async Task<IActionResult> ListReleases(Guid projectId, CancellationToken cancellationToken)
+    {
+        var userId = RequireUserId();
+        var rollback = HttpContext.RequestServices.GetRequiredService<IReleaseRollbackService>();
+        var releases = await rollback.ListReleasesAsync(projectId, userId, cancellationToken);
+
+        return Ok(new
+        {
+            projectId = releases.ProjectId,
+            autoDeployPausedByRollback = releases.AutoDeployPausedByRollback,
+            autoDeployPausedAt = releases.AutoDeployPausedAt,
+            services = releases.Services.Select(s => new
+            {
+                deployTargetId = s.DeployTargetId,
+                role = s.Role,
+                providerName = s.ProviderName,
+                releases = s.Releases.Select(r => new
+                {
+                    deploymentId = r.DeploymentId,
+                    deploymentTargetId = r.DeploymentTargetId,
+                    commitSha = r.CommitSha,
+                    commitMessage = r.CommitMessage,
+                    createdAt = r.CreatedAt,
+                    isCurrent = r.IsCurrent,
+                    hasEnvSnapshot = r.HasEnvSnapshot,
+                    restoreKind = ReleaseRestoreKindValues.ToValue(r.RestoreKind),
+                    restoreReason = r.RestoreReason
+                })
+            })
+        });
+    }
+
+    /// <summary>
+    /// Goes back to the release <paramref name="deploymentTargetId"/> names and holds automatic deploys
+    /// until they are resumed. 409 when a deploy of the app is running: nothing was changed. 502 when the
+    /// rollback was recorded but could not be started: the version that was live stays live.
+    /// </summary>
+    [HttpPost("releases/{deploymentTargetId:guid}/rollback")]
+    public async Task<IActionResult> Rollback(Guid deploymentTargetId, CancellationToken cancellationToken)
+    {
+        var userId = RequireUserId();
+        var rollback = HttpContext.RequestServices.GetRequiredService<IReleaseRollbackService>();
+        var outcome = await rollback.RollbackAsync(deploymentTargetId, userId, cancellationToken);
+        if (!outcome.Started)
+        {
+            return Conflict(new { error = new { code = "deploy_running", message = outcome.Message } });
+        }
+
+        if (outcome.CouldNotStart)
+        {
+            // Recorded, but nothing was started: not a success the caller should show as "going back".
+            return StatusCode(StatusCodes.Status502BadGateway, new
+            {
+                error = new { code = "rollback_not_started", message = outcome.Message },
+                deploymentId = outcome.DeploymentId,
+                deploymentTargetId = outcome.DeploymentTargetId
+            });
+        }
+
+        return Ok(new
+        {
+            deploymentId = outcome.DeploymentId,
+            deploymentTargetId = outcome.DeploymentTargetId,
+            restoreKind = outcome.RestoreKind is { } kind ? ReleaseRestoreKindValues.ToValue(kind) : null,
+            message = outcome.Message
+        });
+    }
+
+    /// <summary>Lets pushes deploy again after a rollback held them.</summary>
+    [HttpPost("projects/{projectId:guid}/auto-deploy/resume")]
+    public async Task<IActionResult> ResumeAutoDeploy(Guid projectId, CancellationToken cancellationToken)
+    {
+        var userId = RequireUserId();
+        var rollback = HttpContext.RequestServices.GetRequiredService<IReleaseRollbackService>();
+        await rollback.ResumeAutoDeployAsync(projectId, userId, cancellationToken);
+        return Ok(new { autoDeployPausedByRollback = false });
     }
 
     private Guid RequireUserId()

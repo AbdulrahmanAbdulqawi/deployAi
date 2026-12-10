@@ -909,6 +909,9 @@ public sealed class ProjectsController : ControllerBase
             githubRepoFullName = project.GitHubRepoFullName,
             defaultBranch = project.DefaultBranch,
             autoDeployEnabled = project.AutoDeployEnabled,
+            // Plan item 4.7: a rollback holds pushes until the user resumes; the screen has to say so.
+            autoDeployPausedByRollback = project.AutoDeployPausedByRollback,
+            autoDeployPausedAt = project.AutoDeployPausedAt,
             health = MapHealth(project.HealthJson),
             environmentSync = MapEnvironmentSync(project.EnvironmentSyncJson),
             targets = project.DeployTargets.Select(t => new

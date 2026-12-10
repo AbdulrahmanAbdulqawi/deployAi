@@ -27,6 +27,10 @@ public interface IGitHubWebhookHandler
 
 public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
 {
+    /// <summary>Why a push to a project a rollback paused is recorded rather than deployed (plan item 4.7).</summary>
+    public const string HeldByRollbackReason =
+        "Held because you went back to an earlier version; resume automatic deploys to publish new pushes.";
+
     private readonly DeployAIDbContext _db;
     private readonly IDeploymentOrchestrator _deploymentOrchestrator;
     private readonly IDeploymentCoalescer _coalescer;
@@ -101,6 +105,24 @@ public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
 
             try
             {
+                // A rollback holds pushes (doc 14 DD-8): deploying this one would silently undo the version
+                // the user just went back to. Recorded, not dropped, so the push is visible on the timeline.
+                if (project.AutoDeployPausedByRollback)
+                {
+                    var held = await _db.DeployTargets
+                        .AsNoTracking()
+                        .Where(t => t.ProjectId == project.Id)
+                        .Select(t => t.Id)
+                        .ToListAsync(cancellationToken);
+                    await _deploymentOrchestrator.RecordSkippedAsync(
+                        project.Id,
+                        project.DefaultBranch,
+                        push.CommitSha,
+                        held.ToDictionary(id => id, _ => HeldByRollbackReason),
+                        cancellationToken);
+                    continue;
+                }
+
                 var scope = await ScopeAsync(project.Id, push, cancellationToken);
                 var pendingTargetIds = await PendingTargetIdsAsync(project.Id, cancellationToken);
                 scope = WidenToPending(scope, pendingTargetIds);

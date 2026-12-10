@@ -214,6 +214,30 @@ public class GitHubWebhookHandlerTests
     }
 
     [Fact]
+    public async Task APushToAProjectHeldByARollback_IsRecordedAsSkippedWithTheHeldReason_AndDeploysNothing()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var project = await fixture.Db.Projects.SingleAsync(p => p.Id == fixture.ProjectId);
+        project.AutoDeployPausedByRollback = true;
+        project.AutoDeployPausedAt = DateTimeOffset.UtcNow;
+        await fixture.Db.SaveChangesAsync();
+
+        await fixture.PushAsync(Push(commits: [Commit(modified: ["client/src/app.ts", "api/Program.cs"])]));
+
+        fixture.Orchestrator.Verify(o => o.RecordSkippedAsync(
+            fixture.ProjectId, "main", "after-sha",
+            It.Is<IReadOnlyDictionary<Guid, string>>(r =>
+                r.Count == 2 &&
+                r[fixture.ServerTargetId] == GitHubWebhookHandler.HeldByRollbackReason &&
+                r[fixture.WebsiteTargetId] == GitHubWebhookHandler.HeldByRollbackReason),
+            It.IsAny<CancellationToken>()), Times.Once);
+        fixture.VerifyNoTrigger();
+        Assert.Equal(
+            "Held because you went back to an earlier version; resume automatic deploys to publish new pushes.",
+            GitHubWebhookHandler.HeldByRollbackReason);
+    }
+
+    [Fact]
     public async Task APushWithNothingActive_TriggersOnce_AndCancelsNothing()
     {
         await using var fixture = await Fixture.CreateAsync();

@@ -175,6 +175,9 @@ builder.Services.AddScoped<DeployAI.Api.Services.Releases.IReleaseLedger, Deploy
 builder.Services.Configure<DeployRunGateOptions>(builder.Configuration.GetSection(DeployRunGateOptions.SectionName));
 builder.Services.AddScoped<IDeployTargetRunGate, DeployTargetRunGate>();
 builder.Services.AddScoped<CommitPinReleaseJob>();
+// Going back to an earlier release of one service (plan item 4.7, DD-8), and the job that watches it.
+builder.Services.AddScoped<DeployAI.Api.Services.Releases.IReleaseRollbackService, DeployAI.Api.Services.Releases.ReleaseRollbackService>();
+builder.Services.AddScoped<DeployAI.Api.Services.Releases.ReleaseRollbackJob>();
 // Domains advance on a schedule of their own rather than only during a deploy: DNS appears when
 // the user's provider gets round to it, and a certificate is issued a minute or two after that.
 builder.Services.AddScoped<IDomainService, DomainService>();
