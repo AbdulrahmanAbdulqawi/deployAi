@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
@@ -64,11 +62,6 @@ public sealed class ServiceEnvironmentWriter(
     IEncryptionService encryption,
     ILogger<ServiceEnvironmentWriter> logger) : IServiceEnvironmentWriter
 {
-    private static readonly JsonSerializerOptions BindingsJson = new(JsonSerializerDefaults.Web)
-    {
-        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
-    };
-
     private static readonly AppServiceScan Unread = new([], IsInconclusive: true, []);
 
     /// <summary>The deploy-log line for a reference write that did not happen.</summary>
@@ -325,19 +318,8 @@ public sealed class ServiceEnvironmentWriter(
         }
     }
 
-    private static IReadOnlyList<string> BoundKeys(string? json)
-    {
-        try
-        {
-            return JsonSerializer.Deserialize<List<EnvBinding>>(string.IsNullOrWhiteSpace(json) ? "[]" : json, BindingsJson)?
-                .Select(b => b.Key)
-                .ToList() ?? [];
-        }
-        catch (JsonException)
-        {
-            return [];
-        }
-    }
+    private static IReadOnlyList<string> BoundKeys(string? json) =>
+        StoredBindings.TryParse(json, out var bindings) ? bindings.Select(b => b.Key).ToList() : [];
 
     private static void StoreBindings(IReadOnlyList<Service> services, Core.AppSpec.AppSpec spec)
     {
@@ -345,7 +327,7 @@ public sealed class ServiceEnvironmentWriter(
         foreach (var built in spec.Services)
         {
             var service = services.FirstOrDefault(s => s.Name == built.Name);
-            var json = JsonSerializer.Serialize(built.Env, BindingsJson);
+            var json = StoredBindings.Serialize(built.Env);
             if (service is not null && !string.Equals(service.EnvBindingsJson, json, StringComparison.Ordinal))
             {
                 service.EnvBindingsJson = json;

@@ -18,9 +18,9 @@ public static class ReferenceGraph
     /// <summary>
     /// Datastores first, by name; then services by Kahn's algorithm over the edges "A references B".
     /// Ties are broken by kind rank — Private, Web, Worker, Cron, Static — then by name, which keeps
-    /// today's server-before-website order (<c>DeploymentOrchestrator.GetDeployOrder</c>). A cycle is
-    /// broken at its best-ranked member and reported, never thrown: a website that reads
-    /// <c>${{api.PUBLIC_URL}}</c> while the API's CORS reads <c>${{web.PUBLIC_ORIGINS}}</c> is the
+    /// the server-before-website order the role rank gave before plan item 3.10, when the API's
+    /// <c>DeployOrder</c> started ordering every run with this. A cycle is broken at its best-ranked
+    /// member and reported, never thrown: a website that reads <c>${{api.PUBLIC_URL}}</c> while the API's CORS reads <c>${{web.PUBLIC_ORIGINS}}</c> is the
     /// normal split-origin shape, not an error. Self references, references to unknown names and
     /// malformed tokens add no edge (the <see cref="AppSpecValidator"/> reports those).
     /// </summary>

@@ -165,6 +165,85 @@ public class DeploymentOrchestratorTests
         Assert.Equal(new[] { "first note", "second note" }, logs.Select(l => l.Line).ToArray());
     }
 
+    /// <summary>
+    /// Plan item 3.10: the run follows the reference graph built from the bindings 3.9 stored, and a cycle it
+    /// had to break is said in the deploy log the user reads first, after the app-model notes.
+    /// </summary>
+    [Fact]
+    public async Task TriggerAsync_OrdersByReferences_AndNamesABrokenCycleInTheFirstTargetsLog()
+    {
+        var options = new DbContextOptionsBuilder<DeployAIDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var db = new DeployAIDbContext(options);
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var workerId = new Guid("00000000-0000-0000-0000-000000000001");
+        var websiteId = new Guid("00000000-0000-0000-0000-000000000002");
+        var serverId = new Guid("00000000-0000-0000-0000-000000000003");
+        var webService = new Service
+        {
+            Id = Guid.NewGuid(), ProjectId = projectId, Name = "web", Kind = "static",
+            EnvBindingsJson = """[{"key":"API_URL","source":"reference","value":"${{api.PUBLIC_URL}}","buildTime":true,"secret":false,"why":"x"}]"""
+        };
+        var apiService = new Service
+        {
+            Id = Guid.NewGuid(), ProjectId = projectId, Name = "api", Kind = "web",
+            EnvBindingsJson = """[{"key":"Cors__Origins__0","source":"reference","value":"${{web.PUBLIC_ORIGINS}}","buildTime":false,"secret":false,"why":"x"}]"""
+        };
+        // A server-role target whose service reads the website's address: the old rank put it with the
+        // API, ahead of the website, by id.
+        var workerService = new Service
+        {
+            Id = Guid.NewGuid(), ProjectId = projectId, Name = "mailer", Kind = "worker",
+            EnvBindingsJson = """[{"key":"SITE_URL","source":"reference","value":"${{web.PUBLIC_URL}}","buildTime":false,"secret":false,"why":"x"}]"""
+        };
+        db.Users.Add(new User { Id = userId, GitHubId = 1, GitHubLogin = "tester", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
+        db.Services.AddRange(webService, apiService, workerService);
+        db.Projects.Add(new Project
+        {
+            Id = projectId, UserId = userId, Name = "Demo", GitHubRepoFullName = "tester/demo", DefaultBranch = "main",
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow,
+            DeployTargets =
+            [
+                new DeployTarget { Id = workerId, ProjectId = projectId, ServiceId = workerService.Id, ProviderName = "coolify", CredentialId = Guid.NewGuid(), ProviderProjectId = "mailer", ConfigJson = """{"role":"server"}""", CreatedAt = DateTimeOffset.UtcNow },
+                new DeployTarget { Id = websiteId, ProjectId = projectId, ServiceId = webService.Id, ProviderName = "coolify", CredentialId = Guid.NewGuid(), ProviderProjectId = "web", ConfigJson = """{"role":"website"}""", CreatedAt = DateTimeOffset.UtcNow },
+                new DeployTarget { Id = serverId, ProjectId = projectId, ServiceId = apiService.Id, ProviderName = "coolify", CredentialId = Guid.NewGuid(), ProviderProjectId = "api", ConfigJson = """{"role":"server"}""", CreatedAt = DateTimeOffset.UtcNow }
+            ]
+        });
+        await db.SaveChangesAsync();
+
+        var appModel = new Mock<IAppModelService>();
+        appModel
+            .Setup(a => a.EnsureAsync(It.IsAny<Project>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppModelSyncResult([], 0, ["first note"]));
+        var enqueued = new List<(Guid TargetRunId, IState State)>();
+        var backgroundJobs = new Mock<IBackgroundJobClient>();
+        backgroundJobs
+            .Setup(x => x.Create(It.IsAny<Job>(), It.IsAny<IState>()))
+            .Callback<Job, IState>((job, state) => enqueued.Add(((Guid)job.Args[0], state)))
+            .Returns(() => $"job-{enqueued.Count}");
+
+        await CreateOrchestrator(db, backgroundJobs.Object, appModel: appModel.Object)
+            .TriggerAsync(projectId, userId, "main", CancellationToken.None);
+
+        var runOf = await db.DeploymentTargets.ToDictionaryAsync(t => t.DeployTargetId, t => t.Id);
+        Assert.Equal(new[] { runOf[serverId], runOf[websiteId], runOf[workerId] }, enqueued.Select(e => e.TargetRunId).ToArray());
+        Assert.IsType<EnqueuedState>(enqueued[0].State);
+        Assert.All(enqueued.Skip(1), e => Assert.IsType<AwaitingState>(e.State));
+        Assert.Equal("job-1", ((AwaitingState)enqueued[1].State).ParentId);
+        Assert.Equal("job-2", ((AwaitingState)enqueued[2].State).ParentId);
+
+        var logs = await db.DeploymentLogs.OrderBy(l => l.Sequence).ToListAsync();
+        Assert.All(logs, l => Assert.Equal(runOf[serverId], l.DeploymentTargetId));
+        Assert.Equal(new[] { 0, 1 }, logs.Select(l => l.Sequence).ToArray());
+        Assert.Equal("first note", logs[0].Line);
+        Assert.Equal(
+            "api and web read each other's addresses, so DeployAt deploys api first; " +
+            "on a first deploy api picks up web's address from its next deploy.",
+            logs[1].Line);
+    }
+
     [Fact]
     public async Task TriggerAsync_EnqueuesJobPerTarget_ForDualTargetProject()
     {

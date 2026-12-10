@@ -124,8 +124,12 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             throw new DeployAIException("no_targets", "Connect a hosting destination before publishing.");
         }
 
-        var orderedTargetIds = OrderDeploymentTargetIds(deployment, project, enqueuedTargetIds);
-        AddAppModelNotes(orderedTargetIds[0], appModel);
+        var services = await _db.Services
+            .Where(s => s.ProjectId == project.Id)
+            .ToListAsync(cancellationToken);
+        var (orderedTargetIds, brokenCycles) = OrderRun(deployment, project, enqueuedTargetIds, services);
+        var nextSequence = AddAppModelNotes(orderedTargetIds[0], appModel);
+        AddBrokenCycleLines(orderedTargetIds[0], brokenCycles, nextSequence);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
 
@@ -235,7 +239,8 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
     /// so what DeployAt recorded (a declared worker it cannot run yet, a repository it could not read)
     /// is said where the deploy is watched rather than only in the server log.
     /// </summary>
-    private void AddAppModelNotes(Guid deploymentTargetId, AppModelSyncResult appModel)
+    /// <returns>The next free sequence number in that log.</returns>
+    private int AddAppModelNotes(Guid deploymentTargetId, AppModelSyncResult appModel)
     {
         var loggedAt = DateTimeOffset.UtcNow;
         for (var i = 0; i < appModel.Notes.Count; i++)
@@ -245,6 +250,28 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
                 DeploymentTargetId = deploymentTargetId,
                 Sequence = i,
                 Line = appModel.Notes[i],
+                LoggedAt = loggedAt
+            });
+        }
+
+        return appModel.Notes.Count;
+    }
+
+    /// <summary>
+    /// Says, in the log the user reads first, which services read each other's addresses and which went
+    /// first: on a first deploy the one that went first starts without the other's address and only gets
+    /// it from its next deploy, which otherwise looks like a setting DeployAt got wrong.
+    /// </summary>
+    private void AddBrokenCycleLines(Guid deploymentTargetId, IReadOnlyList<IReadOnlyList<string>> brokenCycles, int firstSequence)
+    {
+        var loggedAt = DateTimeOffset.UtcNow;
+        for (var i = 0; i < brokenCycles.Count; i++)
+        {
+            _db.DeploymentLogs.Add(new DeploymentLog
+            {
+                DeploymentTargetId = deploymentTargetId,
+                Sequence = firstSequence + i,
+                Line = DeployOrder.CycleLine(brokenCycles[i]),
                 LoggedAt = loggedAt
             });
         }
@@ -277,70 +304,26 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             : $"This deployment needs {string.Join(", ", blocking)}. {setup}";
     }
 
+    /// <summary>The run's deployment target ids in deploy order (plan item 3.10, <see cref="DeployOrder"/>).</summary>
     internal static IReadOnlyList<Guid> OrderDeploymentTargetIds(
         Deployment deployment,
         Project project,
-        IReadOnlyList<Guid> deploymentTargetIds)
+        IReadOnlyList<Guid> deploymentTargetIds,
+        IReadOnlyList<Service>? services = null) =>
+        OrderRun(deployment, project, deploymentTargetIds, services ?? []).Ids;
+
+    private static (IReadOnlyList<Guid> Ids, IReadOnlyList<IReadOnlyList<string>> BrokenCycles) OrderRun(
+        Deployment deployment,
+        Project project,
+        IReadOnlyList<Guid> deploymentTargetIds,
+        IReadOnlyList<Service> services)
     {
-        var targetById = deployment.Targets.ToDictionary(t => t.Id);
-        var deployTargetsById = project.DeployTargets.ToDictionary(t => t.Id);
+        var runIdByDeployTargetId = deployment.Targets
+            .Where(t => deploymentTargetIds.Contains(t.Id))
+            .ToDictionary(t => t.DeployTargetId, t => t.Id);
 
-        return deploymentTargetIds
-            .Select(id =>
-            {
-                var deploymentTarget = targetById[id];
-                var deployTarget = deployTargetsById[deploymentTarget.DeployTargetId];
-                var config = DeployTargetConfig.Parse(deployTarget.ConfigJson);
-                return new
-                {
-                    Id = id,
-                    Order = GetDeployOrder(config, deployTarget.ProviderName)
-                };
-            })
-            .OrderBy(x => x.Order)
-            .ThenBy(x => x.Id)
-            .Select(x => x.Id)
-            .ToList();
-    }
-
-    private static int GetDeployOrder(DeployTargetConfig config, string providerName)
-    {
-        if (string.Equals(config.Role, "server", StringComparison.OrdinalIgnoreCase))
-        {
-            return 0;
-        }
-
-        if (string.Equals(config.Role, "website", StringComparison.OrdinalIgnoreCase))
-        {
-            return 2;
-        }
-
-        if (string.Equals(providerName, "railway", StringComparison.OrdinalIgnoreCase))
-        {
-            return 0;
-        }
-
-        if (string.Equals(providerName, "vercel", StringComparison.OrdinalIgnoreCase))
-        {
-            return 2;
-        }
-
-        if (string.Equals(providerName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
-        {
-            if (string.Equals(config.Role, "website", StringComparison.OrdinalIgnoreCase))
-            {
-                return 2;
-            }
-
-            if (string.Equals(config.Role, "server", StringComparison.OrdinalIgnoreCase))
-            {
-                return 0;
-            }
-
-            return 1;
-        }
-
-        return 1;
+        var order = DeployOrder.Order(project.DeployTargets.ToList(), services, runIdByDeployTargetId.Keys.ToList());
+        return (order.DeployTargetIds.Select(id => runIdByDeployTargetId[id]).ToList(), order.BrokenCycles);
     }
 }
 
