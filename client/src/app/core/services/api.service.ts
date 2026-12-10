@@ -879,8 +879,11 @@ export class ApiService {
     });
   }
 
-  listCoolifyInfrastructure(credentialId: string) {
-    return this.http.get<CoolifyInfrastructure>(`/api/credentials/${credentialId}/coolify/infrastructure`);
+  /** `repository` (owner/name) lets the API pick the only GitHub App that can read it (plan item 4.24). */
+  listCoolifyInfrastructure(credentialId: string, repository?: string) {
+    return this.http.get<CoolifyInfrastructure>(`/api/credentials/${credentialId}/coolify/infrastructure`, {
+      params: repository ? { repository } : {}
+    });
   }
 
   listCoolifyProjectEnvironments(credentialId: string, projectUuid: string) {

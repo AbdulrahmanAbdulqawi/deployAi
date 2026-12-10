@@ -130,18 +130,26 @@
         <div class="plan-card__config-header">
           <span class="u-label-caps">Server</span>
         </div>
-        <label class="plan-card__destination">
-          <select
-            aria-label="Server"
-            [ngModel]="selectedServerId"
-            (ngModelChange)="serverChange.emit($event)">
-            <option value="">Choose…</option>
-            @for (server of servers; track server.id) {
-              <option [value]="server.id">{{ server.name }}</option>
-            }
-          </select>
-        </label>
-        <p class="plan-card__hint">The machine your app runs on. Your Coolify instance has more than one.</p>
+        <!-- Plan item 4.24: a server chosen for an earlier app is named here, not asked again. -->
+        @if (selectedServerId && !changingServer()) {
+          <div class="plan-card__default-choice">
+            <span>Server: {{ nameOf(servers, selectedServerId) }}</span>
+            <button type="button" class="plan-card__link" (click)="changingServer.set(true)">Change</button>
+          </div>
+        } @else {
+          <label class="plan-card__destination">
+            <select
+              aria-label="Server"
+              [ngModel]="selectedServerId"
+              (ngModelChange)="serverChange.emit($event)">
+              <option value="" disabled>Choose a server…</option>
+              @for (server of servers; track server.id) {
+                <option [value]="server.id">{{ server.name }}</option>
+              }
+            </select>
+          </label>
+          <p class="plan-card__hint">The machine your app runs on. Your Coolify instance has more than one; DeployAt remembers the one you pick.</p>
+        }
       </div>
     }
 
@@ -181,6 +189,11 @@
         </div>
         @if (githubApps.length === 0) {
           <p class="plan-card__hint">This is a private repo. Add a GitHub App in Coolify so it can read the code, then try again.</p>
+        } @else if (selectedGithubAppId && !changingGithubApp()) {
+          <div class="plan-card__default-choice">
+            <span>GitHub App: {{ nameOf(githubApps, selectedGithubAppId) }}</span>
+            <button type="button" class="plan-card__link" (click)="changingGithubApp.set(true)">Change</button>
+          </div>
         } @else {
           <label class="plan-card__destination">
             <span class="u-visually-hidden">GitHub App for this private repository</span>

@@ -1920,21 +1920,27 @@ export class ProjectWizardComponent implements OnInit {
   loadCoolifyInfrastructure(): void {
     if (!this.selectedCoolifyCredentialId) return;
     this.loadingCoolifyInfrastructure.set(true);
-    this.api.listCoolifyInfrastructure(this.selectedCoolifyCredentialId).subscribe({
+    this.api.listCoolifyInfrastructure(
+      this.selectedCoolifyCredentialId,
+      this.selectedRepo()?.fullName
+    ).subscribe({
       next: (response) => {
         this.coolifyInfrastructure.set(response);
         if (!this.selectedCoolifyProjectUuid) {
           this.selectedCoolifyProjectUuid = ProjectWizardComponent.NewCoolifyProject;
           this.coolifyProjectToCreate = this.uniqueCoolifyProjectName(response.projects);
         }
-        // Only when there is exactly one — the same rule the GitHub App below already follows.
-        // Taking servers[0] put the app on whichever machine Coolify listed first, silently: asked
-        // for the Helsinki server, it could land on the box Coolify itself runs on.
-        if (!this.selectedCoolifyServerUuid && response.servers.length === 1) {
-          this.selectedCoolifyServerUuid = response.servers[0].id;
+        // The API's default (plan item 4.24): the only server, or the one chosen for an earlier app on
+        // this connection; never servers[0], which put an app on whichever machine Coolify listed first.
+        // With several and none remembered it stays empty, and the wizard asks before Create.
+        if (!this.selectedCoolifyServerUuid) {
+          this.selectedCoolifyServerUuid = response.defaultServerId
+            ?? (response.servers.length === 1 ? response.servers[0].id : '');
         }
-        if (!this.selectedCoolifyGithubAppId && response.githubApps.length === 1) {
-          this.selectedCoolifyGithubAppId = response.githubApps[0].id;
+        // Remembered, else the only GitHub App whose installation can read this repository, else the only one.
+        if (!this.selectedCoolifyGithubAppId) {
+          this.selectedCoolifyGithubAppId = response.defaultGithubAppId
+            ?? (response.githubApps.length === 1 ? response.githubApps[0].id : '');
         }
         this.loadingCoolifyInfrastructure.set(false);
         this.loadCoolifyEnvironments();
@@ -2215,6 +2221,11 @@ export class ProjectWizardComponent implements OnInit {
     // anyway went wherever the select happened to display — a live app's project on Applyat's run.
     if ((this.coolifyInfrastructure()?.projects.length ?? 0) > 1 && !this.selectedCoolifyProjectUuid) {
       return 'Choose the Coolify project this app goes into.';
+    }
+    // Found 2026-12-10: with two servers the select showed blank, Create stayed enabled, and the API's
+    // coolify_server_ambiguous refusal was the first the user heard of the question.
+    if ((this.coolifyInfrastructure()?.servers.length ?? 0) > 1 && !this.selectedCoolifyServerUuid) {
+      return 'Choose the server this app runs on.';
     }
     const repo = this.selectedRepo();
     if (repo?.private && !this.selectedCoolifyGithubAppId) {

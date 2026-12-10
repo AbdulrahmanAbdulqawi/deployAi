@@ -1147,6 +1147,84 @@ public sealed partial class CoolifyProvider
             githubApps.Select(MapInfrastructureResource).ToList());
     }
 
+    /// <summary>
+    /// The uuids of the Coolify GitHub Apps whose installation can read <paramref name="repositoryFullName"/>,
+    /// or <c>null</c> when that could not be told for every app (an app with no numeric id, or a
+    /// repository list Coolify would not give). Never throws for an unreadable answer.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 4.24: with several GitHub Apps the wizard asked which one every time, though usually only
+    /// one installation can see the repository. Coolify's <c>GET /github-apps/{id}/repositories</c> takes
+    /// the numeric id, not the uuid; its response shape (<c>{ repositories: [{ full_name }] }</c>) is from
+    /// Coolify's source and unverified against a live instance. "Could not look" returns null, never an
+    /// empty list, so a failed read cannot pass for "no app can read it".
+    /// </remarks>
+    public async Task<IReadOnlyList<string>?> ListGithubAppsThatCanReadAsync(
+        ProviderCredentials credentials,
+        string repositoryFullName,
+        CancellationToken cancellationToken)
+    {
+        var session = CoolifyApiSupport.ParseSession(credentials);
+        List<CoolifyGithubAppReference>? apps;
+        try
+        {
+            using var listRequest = CreateRequest(HttpMethod.Get, session, "github-apps");
+            using var listResponse = await _httpClient.SendAsync(listRequest, cancellationToken);
+            if (!listResponse.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            apps = await listResponse.Content.ReadFromJsonAsync<List<CoolifyGithubAppReference>>(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        var readable = new List<string>();
+        foreach (var app in apps ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(app.Uuid))
+            {
+                continue;
+            }
+
+            if (app.Id is not { } id)
+            {
+                return null;
+            }
+
+            try
+            {
+                using var request = CreateRequest(HttpMethod.Get, session, $"github-apps/{id}/repositories");
+                using var response = await _httpClient.SendAsync(request, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return null;
+                }
+
+                var listing = await response.Content.ReadFromJsonAsync<CoolifyGithubAppRepositories>(cancellationToken);
+                if (listing?.Repositories is not { } repositories)
+                {
+                    return null;
+                }
+
+                if (repositories.Any(repository => string.Equals(
+                        repository.FullName, repositoryFullName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    readable.Add(app.Uuid);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return null;
+            }
+        }
+
+        return readable;
+    }
+
     /// <summary>Lists the environments (e.g. production, staging) within a Coolify project.</summary>
     public async Task<IReadOnlyList<CoolifyInfrastructureResource>> ListProjectEnvironmentsAsync(
         ProviderCredentials credentials,
@@ -1516,6 +1594,37 @@ public sealed partial class CoolifyProvider
         /// </summary>
         [JsonPropertyName("ip")]
         public string? Ip { get; set; }
+    }
+
+    /// <summary>A GitHub App as listed by Coolify, with the numeric id its repositories endpoint takes.</summary>
+    private sealed class CoolifyGithubAppReference
+    {
+        [JsonPropertyName("uuid")]
+        public string? Uuid { get; set; }
+
+        /// <summary>Read loosely: a number, or a number sent as a string; anything else is no id.</summary>
+        [JsonPropertyName("id")]
+        public JsonElement RawId { get; set; }
+
+        [JsonIgnore]
+        public long? Id => RawId.ValueKind switch
+        {
+            JsonValueKind.Number when RawId.TryGetInt64(out var number) => number,
+            JsonValueKind.String when long.TryParse(RawId.GetString(), out var parsed) => parsed,
+            _ => null,
+        };
+    }
+
+    private sealed class CoolifyGithubAppRepositories
+    {
+        [JsonPropertyName("repositories")]
+        public List<CoolifyGithubAppRepository>? Repositories { get; set; }
+    }
+
+    private sealed class CoolifyGithubAppRepository
+    {
+        [JsonPropertyName("full_name")]
+        public string? FullName { get; set; }
     }
 
     private sealed class CoolifyApplicationSummary

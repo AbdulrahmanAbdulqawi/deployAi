@@ -578,6 +578,10 @@ export interface CoolifyInfrastructure {
   projects: CoolifyInfrastructureResource[];
   servers: CoolifyInfrastructureResource[];
   githubApps: CoolifyInfrastructureResource[];
+  /** The server a new app takes without asking: the only one, or the one chosen last time (4.24). */
+  defaultServerId?: string | null;
+  /** The GitHub App taken without asking: remembered, the only one that reads the repository, or the only one. */
+  defaultGithubAppId?: string | null;
 }
 
 export enum CoolifyBuildPack {

@@ -137,6 +137,14 @@ export class DeployPlanComponent {
    */
   readonly changingDestination = signal(false);
 
+  /** Whether the user reopened a server or GitHub App DeployAt had already settled (plan item 4.24). */
+  readonly changingServer = signal(false);
+  readonly changingGithubApp = signal(false);
+
+  nameOf(resources: { id: string; name: string }[], id: string): string {
+    return resources.find(resource => resource.id === id)?.name ?? id;
+  }
+
   showsDestinationChoice(): boolean {
     return this.changingDestination() || !this.selectedDestinationId;
   }

@@ -265,6 +265,15 @@ describe('DeployPlanComponent', () => {
       expect(fixture.componentInstance.canAccept()).toBeTrue();
     });
 
+    // Plan item 4.24: a server remembered from an earlier app is named, not asked again.
+    it('names a server already chosen instead of asking, with "Change" to ask', () => {
+      fixture.componentRef.setInput('selectedServerId', 'srv-hel1');
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.textContent).toContain('Server: hetzner-hel1-small');
+      expect(fixture.nativeElement.querySelector('select[aria-label="Server"]')).toBeNull();
+    });
+
     it('reports the chosen server to its parent', () => {
       fixture.componentRef.setInput('selectedServerId', '');
       fixture.detectChanges();

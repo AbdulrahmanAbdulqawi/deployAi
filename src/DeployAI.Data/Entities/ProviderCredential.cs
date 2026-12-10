@@ -40,6 +40,22 @@ public class ProviderCredential
     /// </remarks>
     public DateTimeOffset? ExpiresAt { get; set; }
 
+    /// <summary>
+    /// The server the user last chose on this connection, offered as the default for the next app.
+    /// Coolify only; null until a choice was made.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 4.24. On an instance with two servers the wizard asked for every app, and on
+    /// 2026-12-10 it asked badly: a blank select, then <c>coolify_server_ambiguous</c> after Create.
+    /// </remarks>
+    public string? RememberedServerUuid { get; set; }
+
+    /// <summary>
+    /// The Coolify GitHub App the user last chose on this connection for a private repository; the
+    /// default for the next one while it can still read that repository.
+    /// </summary>
+    public string? RememberedGithubAppUuid { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     public User User { get; set; } = null!;

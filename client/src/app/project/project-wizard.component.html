@@ -700,7 +700,8 @@
                 @if (coolifyInfrastructure()!.servers.length > 1) {
                   <label class="wizard__field">
                     <span class="u-label-caps">Server</span>
-                    <select [(ngModel)]="selectedCoolifyServerUuid">
+                    <select aria-label="Server" [(ngModel)]="selectedCoolifyServerUuid">
+                      <option value="" disabled>Choose a server…</option>
                       @for (server of coolifyInfrastructure()!.servers; track server.id) {
                         <option [value]="server.id">{{ server.name }}</option>
                       }
@@ -796,7 +797,8 @@
                 @if (coolifyInfrastructure()!.servers.length > 1) {
                   <label class="wizard__field">
                     <span class="u-label-caps">Server</span>
-                    <select [(ngModel)]="selectedCoolifyServerUuid">
+                    <select aria-label="Server" [(ngModel)]="selectedCoolifyServerUuid">
+                      <option value="" disabled>Choose a server…</option>
                       @for (server of coolifyInfrastructure()!.servers; track server.id) {
                         <option [value]="server.id">{{ server.name }}</option>
                       }
@@ -926,7 +928,8 @@
                   @if (coolifyInfrastructure()!.servers.length > 1) {
                     <label class="wizard__field">
                       <span class="u-label-caps">Server</span>
-                      <select [(ngModel)]="selectedCoolifyServerUuid">
+                      <select aria-label="Server" [(ngModel)]="selectedCoolifyServerUuid">
+                        <option value="" disabled>Choose a server…</option>
                         @for (server of coolifyInfrastructure()!.servers; track server.id) {
                           <option [value]="server.id">{{ server.name }}</option>
                         }

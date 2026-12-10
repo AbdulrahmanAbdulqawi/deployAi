@@ -52,24 +52,43 @@ public sealed class CoolifyManagementController : ControllerBase
         _serverDockerfileProvisioner = serverDockerfileProvisioner;
     }
 
-    /// <summary>Lists the projects, servers, and GitHub Apps visible on a Coolify connection.</summary>
+    /// <summary>
+    /// Lists the projects, servers, and GitHub Apps visible on a Coolify connection, with the server and
+    /// GitHub App a new app takes without asking (<c>defaultServerId</c>, <c>defaultGithubAppId</c>; null
+    /// when the wizard has to ask).
+    /// </summary>
     /// <param name="credentialId">A stored Coolify connection owned by the current user.</param>
+    /// <param name="repository">The owner/name being deployed; lets a GitHub App be chosen when only one can read it.</param>
     [HttpGet("{credentialId:guid}/coolify/infrastructure")]
     public async Task<IActionResult> ListInfrastructure(
         Guid credentialId,
+        [FromQuery] string? repository,
         CancellationToken cancellationToken)
     {
         var credential = await GetCoolifyCredentialAsync(credentialId, cancellationToken);
         var token = _encryption.Decrypt(credential.TokenEncrypted);
+        var providerCredentials = new ProviderCredentials(token);
         var infrastructure = await _coolifyProvider.ListInfrastructureAsync(
-            new ProviderCredentials(token),
+            providerCredentials,
             cancellationToken);
+
+        // Asked only when there is a choice to settle: one app needs no reading, and no repository
+        // leaves nothing to read for.
+        IReadOnlyList<string>? readable = null;
+        if (infrastructure.GithubApps.Count > 1 && !string.IsNullOrWhiteSpace(repository))
+        {
+            readable = await _coolifyProvider.ListGithubAppsThatCanReadAsync(
+                providerCredentials, repository.Trim(), cancellationToken);
+        }
 
         return Ok(new
         {
             projects = infrastructure.Projects,
             servers = infrastructure.Servers,
-            githubApps = infrastructure.GithubApps
+            githubApps = infrastructure.GithubApps,
+            defaultServerId = CoolifyDefaultChoices.Server(infrastructure.Servers, credential.RememberedServerUuid),
+            defaultGithubAppId = CoolifyDefaultChoices.GithubApp(
+                infrastructure.GithubApps, readable, credential.RememberedGithubAppUuid)
         });
     }
 
@@ -209,6 +228,27 @@ public sealed class CoolifyManagementController : ControllerBase
                 ExposedPort: build.ExposedPort,
                 AutoDeployEnabled: request.AutoDeployEnabled),
             cancellationToken);
+
+        // Plan item 4.24: what the user picked for this app is the default for the next one on this
+        // connection, so the question is asked once rather than per app. Written only after Coolify
+        // accepted the app, so a refused choice is not remembered.
+        var remembered = false;
+        if (!string.IsNullOrWhiteSpace(request.CoolifyServerUuid))
+        {
+            credential.RememberedServerUuid = request.CoolifyServerUuid.Trim();
+            remembered = true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.CoolifyGithubAppUuid))
+        {
+            credential.RememberedGithubAppUuid = request.CoolifyGithubAppUuid.Trim();
+            remembered = true;
+        }
+
+        if (remembered)
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
 
         // `detection` lets the wizard store the unit the app was created from (detectionUnitPath);
         // `project` keeps the shape the current client reads.
