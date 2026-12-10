@@ -1108,7 +1108,8 @@ export interface CronRunsResult {
 /** What a proposed removal would delete (plan 3.21): an application DeployAt made, or a setting it bound. */
 export enum RemovalKind {
   Application = 'application',
-  EnvKey = 'env-key'
+  EnvKey = 'env-key',
+  Volume = 'volume'
 }
 
 /** Where a proposed removal stands. Only `approved` is ever applied, and only on a deploy. */
@@ -1135,4 +1136,43 @@ export interface RemovalProposal {
   decidedAt?: string | null;
   appliedAt?: string | null;
   outcome?: string | null;
+}
+
+/** Where a volume came from: a declaration in the repository, or the user adding it (plan 3.42). */
+export enum ProjectVolumeOrigin {
+  Declared = 'declared',
+  User = 'user'
+}
+
+/**
+ * One persistent volume of a project's service (plan 3.42). There is deliberately no host path:
+ * DeployAt only makes provider-managed volumes.
+ */
+export interface ProjectVolume {
+  id: string;
+  serviceId?: string | null;
+  serviceName?: string | null;
+  name: string;
+  mountPath: string;
+  origin: ProjectVolumeOrigin;
+  declaredIn?: string | null;
+  /** The user agreed to it (always true for one they added); only confirmed rows are created. */
+  confirmed: boolean;
+  /** Marked for removal; its files stay until the removal is approved in Removals. */
+  removed: boolean;
+  /** The provider has it. */
+  created: boolean;
+}
+
+export interface ProjectVolumesResponse {
+  volumes: ProjectVolume[];
+  /** What a volume costs (no zero-downtime deploys, one machine), shown whenever volumes are in view. */
+  warning: string;
+}
+
+export interface RemoveProjectVolumeResponse {
+  /** True when nothing had been created, so the row is simply gone. */
+  deleted: boolean;
+  volume: ProjectVolume | null;
+  message: string;
 }

@@ -94,6 +94,30 @@ describe('ProjectRemovalsPanelComponent', () => {
     expect(r!.textContent).toContain('REDIS_URL');
   });
 
+  it('labels a volume removal', fakeAsync(() => {
+    const oldVolume: RemovalProposal = {
+      ...staleKey,
+      id: 'r-vol',
+      kind: RemovalKind.Volume,
+      subject: 'uploads',
+      reason: 'You removed this volume.'
+    };
+    create([oldVolume]);
+
+    const r = row('r-vol');
+    expect(r).not.toBeNull();
+    expect(r!.textContent).toContain('Volume');
+    expect(r!.textContent).not.toContain('Setting');
+    expect(r!.textContent).toContain('uploads');
+
+    api.approveRemoval.and.returnValue(of({ ...oldVolume, status: RemovalStatus.Approved }) as any);
+    button(r, 'Approve')!.click();
+    flush();
+    const message = confirm.ask.calls.mostRecent().args[0].message;
+    expect(message).toContain('the volume uploads');
+    expect(message).toContain('this deletes the files in it');
+  }));
+
   it('approves only after a confirmation that says it cannot be undone and happens on the next deploy', fakeAsync(() => {
     create([oldApi]);
     api.approveRemoval.and.returnValue(

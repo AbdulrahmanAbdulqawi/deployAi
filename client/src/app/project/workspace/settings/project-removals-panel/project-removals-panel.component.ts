@@ -81,6 +81,8 @@ export class ProjectRemovalsPanelComponent implements OnInit {
         return 'Service';
       case RemovalKind.EnvKey:
         return 'Setting';
+      case RemovalKind.Volume:
+        return 'Volume';
       default:
         return removal.kind;
     }
@@ -114,7 +116,13 @@ export class ProjectRemovalsPanelComponent implements OnInit {
     if (this.isActing(removal)) {
       return;
     }
-    const what = removal.kind === RemovalKind.EnvKey ? `the setting ${removal.subject}` : `the service ${removal.subject}`;
+    const what =
+      removal.kind === RemovalKind.EnvKey
+        ? `the setting ${removal.subject}`
+        : removal.kind === RemovalKind.Volume
+          ? // A volume holds the app's files, not configuration: say plainly that they go with it.
+            `the volume ${removal.subject} (this deletes the files in it)`
+          : `the service ${removal.subject}`;
     const ok = await this.confirmService.ask({
       title: `Remove ${removal.subject}?`,
       message:

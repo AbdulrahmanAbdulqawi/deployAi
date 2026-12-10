@@ -1,0 +1,104 @@
+<section class="volumes u-glass-panel">
+  <h2 class="volumes__label u-label-caps">Volumes</h2>
+
+  @if (loading() && !loaded()) {
+    <p class="volumes__muted">Loading volumes…</p>
+  } @else if (loadError()) {
+    <div class="volumes__retry">
+      <p class="volumes__error">{{ loadError() }}</p>
+      <app-ui-button variant="secondary" (click)="load()">Try again</app-ui-button>
+    </div>
+  } @else if (loaded()) {
+    @if (showWarning()) {
+      <div class="volumes__warning" data-volume-warning>
+        <p>{{ warning() }}</p>
+        <p>Files your users upload belong in object storage, which keeps them across deploys and servers.</p>
+      </div>
+    }
+
+    @if (notice()) {
+      <p class="volumes__error" role="alert">{{ notice() }}</p>
+    }
+    @if (info()) {
+      <p class="volumes__muted" aria-live="polite">{{ info() }}</p>
+    }
+
+    @if (groups().length > 0) {
+      @for (group of groups(); track group.serviceId) {
+        <div class="volumes__group" [attr.data-volume-service]="group.serviceId">
+          <h3 class="volumes__service">{{ group.serviceName }}</h3>
+          <ul class="volumes__list">
+            @for (volume of group.volumes; track volume.id) {
+              <li class="volume" [attr.data-volume-id]="volume.id">
+                <div class="volume__head">
+                  <span class="volume__name">{{ volume.name }}</span>
+                  <code class="volume__path">{{ volume.mountPath }}</code>
+                  <span class="volume__meta">{{ origin(volume) }}</span>
+                </div>
+                <div class="volume__state">
+                  <span class="volume__status" [class.volume__status--created]="volume.created && !volume.removed">{{
+                    state(volume)
+                  }}</span>
+                  @if (canConfirm(volume)) {
+                    <app-ui-button
+                      variant="secondary"
+                      [loading]="isActing(volume)"
+                      [disabled]="isActing(volume)"
+                      (click)="confirm(volume)"
+                    >Confirm</app-ui-button>
+                  }
+                  @if (!volume.removed) {
+                    <app-ui-button
+                      variant="quiet"
+                      tone="danger"
+                      [disabled]="isActing(volume)"
+                      (click)="remove(volume)"
+                    >Remove</app-ui-button>
+                  }
+                </div>
+              </li>
+            }
+          </ul>
+        </div>
+      }
+    } @else {
+      <p class="volumes__muted">This app keeps no files on its servers between deploys.</p>
+    }
+
+    @if (!formOpen()) {
+      <div>
+        <app-ui-button variant="secondary" (click)="toggleForm()">Add a volume</app-ui-button>
+      </div>
+    } @else {
+      @if (servicesError()) {
+        <p class="volumes__error">{{ servicesError() }}</p>
+      } @else if (services()?.length === 0) {
+        <p class="volumes__muted">Only a server or worker can have a volume, and this app has neither.</p>
+      }
+      <form class="volumes__add" (submit)="$event.preventDefault(); add()">
+        <label class="volumes__field">
+          <span>Service</span>
+          <select name="volumeService" (change)="newServiceId.set($any($event.target).value)">
+            @for (service of services() ?? []; track service.id) {
+              <option [value]="service.id" [selected]="service.id === newServiceId()">{{ service.name }}</option>
+            }
+          </select>
+        </label>
+        <label class="volumes__field">
+          <span>Name</span>
+          <input name="volumeName" type="text" placeholder="uploads"
+            [value]="newName()"
+            (input)="newName.set($any($event.target).value)" />
+        </label>
+        <label class="volumes__field">
+          <span>Mount path in the app</span>
+          <input name="volumeMountPath" type="text" placeholder="/app/data"
+            [value]="newMountPath()"
+            (input)="newMountPath.set($any($event.target).value)" />
+        </label>
+        <app-ui-button type="submit" [loading]="adding()" [disabled]="adding() || !newServiceId()">Add volume</app-ui-button>
+        <app-ui-button variant="quiet" (click)="toggleForm()">Cancel</app-ui-button>
+      </form>
+    }
+  }
+</section>

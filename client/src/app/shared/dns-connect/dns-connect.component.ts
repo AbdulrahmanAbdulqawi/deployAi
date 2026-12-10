@@ -217,6 +217,11 @@ export class DnsConnectComponent implements OnInit, OnDestroy {
     }
   }
 
+  /** A field the user has not typed in yet is absent from the record, though its type says string. */
+  valueOf(key: string): string {
+    return this.values()[key] ?? '';
+  }
+
   setValue(key: string, value: string): void {
     this.values.update((current) => ({ ...current, [key]: value }));
   }

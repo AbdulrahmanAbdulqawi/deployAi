@@ -53,6 +53,9 @@ import {
   DomainPurchaseResult,
   NotificationPreferencesResponse,
   ProjectServicesResponse,
+  ProjectVolume,
+  ProjectVolumesResponse,
+  RemoveProjectVolumeResponse,
   ProjectServiceStatus,
   DataServiceInfo,
   ProjectSummary,
@@ -1101,6 +1104,26 @@ export class ApiService {
   /** Makes a server public (`web`) or private (`private`). */
   setAppServiceKind(projectId: string, serviceId: string, kind: ServiceKind.Web | ServiceKind.Private) {
     return this.http.put<AppService>(`/api/projects/${projectId}/app-services/${serviceId}/kind`, { kind });
+  }
+
+  /** The project's persistent volumes, with the warning a volume always carries (plan 3.42). */
+  getProjectVolumes(projectId: string) {
+    return this.http.get<ProjectVolumesResponse>(`/api/projects/${projectId}/volumes`);
+  }
+
+  /** Adds a volume to a server or worker; asking for it is the consent, so it is created on the next deploy. */
+  addProjectVolume(projectId: string, payload: { serviceId: string; name: string; mountPath: string }) {
+    return this.http.post<ProjectVolume>(`/api/projects/${projectId}/volumes`, payload);
+  }
+
+  /** Agrees to a volume the repository declares, so the next deploy creates it. */
+  confirmProjectVolume(projectId: string, volumeId: string) {
+    return this.http.post<ProjectVolume>(`/api/projects/${projectId}/volumes/${volumeId}/confirm`, {});
+  }
+
+  /** Removes a volume. Its files are deleted only after the removal is approved in Removals. */
+  removeProjectVolume(projectId: string, volumeId: string) {
+    return this.http.delete<RemoveProjectVolumeResponse>(`/api/projects/${projectId}/volumes/${volumeId}`);
   }
 
   /** A cron job's recent runs, newest first. */
