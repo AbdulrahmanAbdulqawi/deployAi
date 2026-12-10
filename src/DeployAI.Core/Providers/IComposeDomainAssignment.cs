@@ -15,11 +15,14 @@ public interface IComposeDomainAssignment
     /// null to let the implementer derive its own default rather than requiring the caller to
     /// already know a domain that may not exist anywhere yet.
     /// </summary>
+    /// <param name="serverUuid">The server the application was deployed to, whose address a derived default
+    /// must encode. Null when it is not known; the implementer then answers only if it can tell unaided.</param>
     /// <returns>The domain actually assigned, or null if none could be determined and nothing was attempted.</returns>
     Task<string?> AssignComposeDomainAsync(
         ProviderCredentials credentials,
         string providerProjectId,
         string? domain,
         string? serviceName,
+        string? serverUuid,
         CancellationToken cancellationToken);
 }

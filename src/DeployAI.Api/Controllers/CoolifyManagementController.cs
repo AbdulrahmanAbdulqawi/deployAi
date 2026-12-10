@@ -234,6 +234,7 @@ public sealed class CoolifyManagementController : ControllerBase
             applicationUuid,
             request.Domain,
             request.ServiceName,
+            serverUuid: null,
             cancellationToken);
 
         return Ok(new { assigned = true });

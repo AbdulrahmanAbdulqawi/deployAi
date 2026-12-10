@@ -459,10 +459,19 @@ public sealed partial class CoolifyProvider
         string applicationUuid,
         string? domain,
         string? serviceName,
+        string? serverUuid,
         CancellationToken cancellationToken)
     {
         var session = CoolifyApiSupport.ParseSession(credentials);
-        var resolvedDomain = domain ?? CoolifyApiSupport.TryBuildSslipDomain(session.InstanceUrl, applicationUuid);
+        // The address is the one of the server the app runs on, not the instance's. Applyat, 2026-12-10:
+        // deployed to hetzner-hel1-small (204.168.141.198) through an instance at 46.225.80.188, its
+        // domain encoded the instance, and every request reached a proxy with no route for it.
+        var resolvedDomain = domain;
+        if (resolvedDomain is null
+            && await TryGetServerAddressAsync(credentials, serverUuid, cancellationToken) is { } address)
+        {
+            resolvedDomain = $"http://{applicationUuid}.{address}.sslip.io";
+        }
         if (string.IsNullOrWhiteSpace(resolvedDomain))
         {
             return null;
@@ -626,9 +635,18 @@ public sealed partial class CoolifyProvider
                 : servers.FirstOrDefault(candidate =>
                     string.Equals(candidate.Uuid, serverUuid, StringComparison.OrdinalIgnoreCase));
 
-            // Only if it is an address someone else's DNS could actually point at — Coolify's
-            // localhost server reports host.docker.internal here.
-            if (CoolifyApiSupport.TryReadPublicAddress(server?.Ip) is { } publicAddress)
+            // Not knowing which server is the answer when there is no single one to name. Falling back to
+            // the instance here gave Applyat (2026-12-10) a domain on the wrong machine: the app ran on a
+            // second server, and the instance's address reached a proxy that had no route for it.
+            if (server is null)
+            {
+                return null;
+            }
+
+            // Only if it is an address someone else's DNS could actually point at. Coolify's own
+            // localhost server reports host.docker.internal here, and it is the instance's own machine,
+            // so the instance address below is the right answer for it.
+            if (CoolifyApiSupport.TryReadPublicAddress(server.Ip) is { } publicAddress)
             {
                 return publicAddress;
             }

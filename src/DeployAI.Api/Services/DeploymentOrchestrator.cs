@@ -1501,6 +1501,7 @@ public sealed class DeploymentJobRunner
                             deployTarget.ProviderProjectId!,
                             ResolveComposeDomain(currentConfig),
                             currentConfig.DomainServiceName,
+                            deployTarget.CoolifyServerUuid,
                             cancellationToken);
 
                         if (!string.IsNullOrWhiteSpace(assignedDomain))

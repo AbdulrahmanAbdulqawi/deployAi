@@ -479,7 +479,7 @@ public sealed class DomainService : IDomainService
 
         var credentials = new ProviderCredentials(
             await _tokens.GetTokenAsync(target.Credential, cancellationToken));
-        var address = await addresses.TryGetServerAddressAsync(credentials, null, cancellationToken);
+        var address = await addresses.TryGetServerAddressAsync(credentials, target.CoolifyServerUuid, cancellationToken);
         if (string.IsNullOrWhiteSpace(address))
         {
             // Guessing here would send someone to point their domain at a machine their app is not
