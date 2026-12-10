@@ -110,8 +110,11 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// 15: a <c>render.yaml</c>'s <c>databases[]</c> and <c>keyvalue</c>/<c>redis</c> services are recorded as
     /// declared datastores beside the compose ones (plan item 3.29); a version-14 result never read render.yaml
     /// datastores and reported a Blueprint's Postgres and Key Value as none, so it is stale.
+    /// 16: the persistent volumes the repository declares for an app it builds — a built compose service's
+    /// named volumes, a <c>render.yaml</c> service's <c>disk</c> — are recorded (plan item 3.41); a version-15
+    /// result never looked, so it could not tell a repository with none from one it did not read, so it is stale.
     /// </remarks>
-    public int Version => 15;
+    public int Version => 16;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -211,7 +214,36 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
                 .Concat(explicitConfig.PlatformConfigs.SelectMany(PlatformConfigReader.RenderDatastores))
                 .OrderBy(d => d.SourcePath, StringComparer.Ordinal)
                 .ThenBy(d => d.Name, StringComparer.Ordinal)
-                .ToList());
+                .ToList(),
+            DeclaredVolumes(explicitConfig, deployables));
+    }
+
+    /// <summary>
+    /// The volumes the repository declares for the apps it builds (plan item 3.41), in file order: every
+    /// user compose file, deployed or not, as with datastores, and every <c>render.yaml</c>. DeployAt's own
+    /// generated compose file is its output, not the repository declaring a volume. A compose service built
+    /// from a shared context with an app's own Dockerfile (a monorepo root context) is recorded against the
+    /// deployable it builds, not the context, which is no unit at all.
+    /// </summary>
+    private static List<DeclaredVolume> DeclaredVolumes(ExplicitConfigResult explicitConfig, IReadOnlyList<DeployableUnit> deployables)
+    {
+        var volumes = new List<DeclaredVolume>();
+        foreach (var compose in explicitConfig.ComposeFiles.Where(c => !c.GeneratedByDeployAt))
+        {
+            foreach (var volume in ComposeEvidenceReader.Volumes(compose))
+            {
+                var service = compose.Services.First(s => s.Name == volume.ServiceName);
+                var built = volume.UnitPath is null || deployables.Any(d => d.AppRoot == volume.UnitPath)
+                    ? null
+                    : deployables.FirstOrDefault(d => Builds(service, d));
+                volumes.Add(built is null ? volume : volume with { UnitPath = built.AppRoot });
+            }
+        }
+
+        volumes.AddRange(explicitConfig.PlatformConfigs.SelectMany(PlatformConfigReader.RenderVolumes));
+        return volumes
+            .OrderBy(v => v.SourcePath, StringComparer.Ordinal)
+            .ToList();
     }
 
     // ---- Per unit -------------------------------------------------------------------------------

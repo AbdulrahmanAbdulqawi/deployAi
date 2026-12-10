@@ -73,6 +73,36 @@ public static class ComposeEvidenceReader
         return datastores;
     }
 
+    /// <summary>
+    /// The named volumes <paramref name="compose"/>'s built services mount (plan item 3.41), each against
+    /// the directory its build context resolves to, or no unit when that context does not resolve. An
+    /// image-only service's volumes are not an app's: a datastore's belong to the datastore the provider
+    /// manages, and any other pulled image is not DeployAt's to run. Bind mounts and anonymous volumes were
+    /// already left out by <see cref="ComposeFileReader"/>: a host path is what DeployAt must never send.
+    /// Empty for a file that could not be read; that is its own reason.
+    /// </summary>
+    public static IReadOnlyList<DeclaredVolume> Volumes(ExplicitCompose compose)
+    {
+        ArgumentNullException.ThrowIfNull(compose);
+        var volumes = new List<DeclaredVolume>();
+        foreach (var service in compose.Services)
+        {
+            if (service.BuildContext.Status == DetectionStatus.NotApplicable)
+                continue;
+            var unitPath = service.BuildContext.Status == DetectionStatus.Detected ? service.BuildContext.Value : null;
+            foreach (var volume in service.Volumes)
+            {
+                volumes.Add(new DeclaredVolume(unitPath, service.Name, volume.Name, volume.MountPath, compose.Path,
+                [
+                    ExplicitConfig.Evidence(compose.Path,
+                        $"{compose.Path}, service '{service.Name}': the named volume '{volume.Name}' mounted at {volume.MountPath}"),
+                ]));
+            }
+        }
+
+        return volumes;
+    }
+
     /// <summary>The stock images that are a datastore, by repository with Docker Hub's prefixes removed.</summary>
     private static readonly Dictionary<string, string> DatastoreImages = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -137,7 +167,7 @@ public static class ComposeEvidenceReader
             ? ResolveDockerfile(root, service.DockerfilePath)
             : null;
 
-        return new ExplicitComposeService(service.Name, context, dockerfile, service.Image, Ports(service), service.DependsOn);
+        return new ExplicitComposeService(service.Name, context, dockerfile, service.Image, Ports(service), service.DependsOn, service.Volumes);
     }
 
     private static DetectedValue<string> ResolveContext(RepositorySnapshot snapshot, string path, string directory, ComposeService service)

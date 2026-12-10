@@ -39,6 +39,12 @@ namespace DeployAI.Core.Detection;
 /// development database beside the apps is evidence the app needs one. <c>null</c> on a result from a
 /// pipeline that did not look (before version 14); empty when it looked and found none.
 /// </param>
+/// <param name="Volumes">
+/// The persistent volumes the repository declares for an app it builds: a named volume a compose service
+/// with a <c>build:</c> mounts, a <c>render.yaml</c> service's <c>disk</c> (plan item 3.41). Recorded so the
+/// app model can offer them; detection never creates one. <c>null</c> on a result from a pipeline that did
+/// not look (before version 16); empty when it looked and found none.
+/// </param>
 public sealed record DetectionResult(
     string CommitSha,
     int PipelineVersion,
@@ -52,7 +58,36 @@ public sealed record DetectionResult(
     DeploymentPlanKind? PlanShape = null,
     string? ComposePath = null,
     IReadOnlyList<DeclaredProcess>? Processes = null,
-    IReadOnlyList<DeclaredDatastore>? Datastores = null);
+    IReadOnlyList<DeclaredDatastore>? Datastores = null,
+    IReadOnlyList<DeclaredVolume>? Volumes = null);
+
+/// <summary>
+/// A persistent volume the repository declares for an app DeployAt builds (plan item 3.41): a named volume
+/// a compose service with a <c>build:</c> mounts (<c>data:/app/data</c>, or the long syntax with
+/// <c>type: volume</c>), or a <c>render.yaml</c> service's <c>disk</c>. Recorded, never created by detection.
+/// </summary>
+/// <remarks>
+/// Bind mounts (<c>./src:/app</c>, an absolute host path) and anonymous volumes are not recorded: they are
+/// development conveniences, and a host path is exactly what DeployAt must never send to a server. A
+/// volume an image-only datastore service mounts belongs to the datastore the provider manages, not to an app.
+/// </remarks>
+/// <param name="UnitPath">
+/// The app root of the unit the declaring service builds: the compose service's resolved build context (or
+/// the deployable its Dockerfile builds), a Render service's <c>rootDir</c>. <c>null</c> when the build
+/// context does not resolve inside the repository.
+/// </param>
+/// <param name="ServiceName">The compose service or Render service that mounts it.</param>
+/// <param name="Name">The volume's name (<c>data</c>; a Render disk's <c>name</c>).</param>
+/// <param name="MountPath">Where it is mounted inside the container.</param>
+/// <param name="SourcePath">The compose file or <c>render.yaml</c> that declares it.</param>
+/// <param name="Evidence">The file and service it was read from, at the explicit-config tier.</param>
+public sealed record DeclaredVolume(
+    string? UnitPath,
+    string ServiceName,
+    string Name,
+    string MountPath,
+    string SourcePath,
+    IReadOnlyList<Evidence> Evidence);
 
 /// <summary>
 /// A process the repository declares that runs beside a deployable rather than as one: a Procfile's

@@ -1,3 +1,4 @@
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
@@ -71,6 +72,11 @@ public sealed record UnsupportedDeployable(string UnitPath, string Role);
 /// wizard to offer to run before the project exists; empty when none is declared, and when the repository
 /// was not read.
 /// </param>
+/// <param name="DeclaredVolumes">
+/// The persistent volumes the repository declares for an app it builds (a compose service's named volume, a
+/// <c>render.yaml</c> disk; plan item 3.41), each with <see cref="VolumeWarnings.ZeroDowntime"/>; empty when
+/// none is declared, and when the repository was not read.
+/// </param>
 public sealed record PlanDetectionSummary(
     PlanDetectionSource Source,
     string? CommitSha,
@@ -79,14 +85,38 @@ public sealed record PlanDetectionSummary(
     IReadOnlyList<Ambiguity> Ambiguities,
     IReadOnlyList<UnsupportedDeployable> Unsupported,
     IReadOnlyList<PlanDeclaredProcess>? DeclaredProcesses = null,
-    IReadOnlyList<PlanDeclaredDatastore>? DeclaredDatastores = null)
+    IReadOnlyList<PlanDeclaredDatastore>? DeclaredDatastores = null,
+    IReadOnlyList<PlanDeclaredVolume>? DeclaredVolumes = null)
 {
     /// <inheritdoc cref="PlanDetectionSummary" path="/param[@name='DeclaredProcesses']"/>
     public IReadOnlyList<PlanDeclaredProcess> DeclaredProcesses { get; init; } = DeclaredProcesses ?? [];
 
     /// <inheritdoc cref="PlanDetectionSummary" path="/param[@name='DeclaredDatastores']"/>
     public IReadOnlyList<PlanDeclaredDatastore> DeclaredDatastores { get; init; } = DeclaredDatastores ?? [];
+
+    /// <inheritdoc cref="PlanDetectionSummary" path="/param[@name='DeclaredVolumes']"/>
+    public IReadOnlyList<PlanDeclaredVolume> DeclaredVolumes { get; init; } = DeclaredVolumes ?? [];
 }
+
+/// <summary>A persistent volume the repository declares, as the deployment plan lists it (plan item 3.41).</summary>
+/// <param name="Name">The volume's name (<c>data</c>; a Render disk's <c>name</c>).</param>
+/// <param name="MountPath">Where it is mounted in the container.</param>
+/// <param name="ServiceName">The compose or Render service that mounts it.</param>
+/// <param name="UnitPath">The app root of the unit that service builds; <c>null</c> when its build context does not resolve.</param>
+/// <param name="DeclaredIn">The file that declares it.</param>
+/// <param name="Warning">Always <see cref="VolumeWarnings.ZeroDowntime"/>.</param>
+/// <param name="Note">
+/// <see cref="VolumeWarnings.ComposeManaged"/> for a volume in the compose file a Coolify compose plan deploys,
+/// which Coolify reads itself; <c>null</c> otherwise.
+/// </param>
+public sealed record PlanDeclaredVolume(
+    string Name,
+    string MountPath,
+    string ServiceName,
+    string? UnitPath,
+    string DeclaredIn,
+    string Warning,
+    string? Note);
 
 /// <summary>A database the repository declares, as the deployment plan lists it (plan item 3.37).</summary>
 /// <param name="Name">Its name in the declaring file (the compose service <c>db</c>).</param>
@@ -320,7 +350,8 @@ public static class DetectionPlanProjector
             ambiguities,
             unsupported,
             DeclaredProcesses(result),
-            DeclaredDatastores(result));
+            DeclaredDatastores(result),
+            DeclaredVolumes(result));
 
         DeploymentPlanPart ToPart(DeployableUnit unit, UnitRole role)
         {
@@ -406,6 +437,26 @@ public static class DetectionPlanProjector
         return result.Datastores is null
             ? []
             : result.Datastores.Select(d => new PlanDeclaredDatastore(d.Name, d.Engine, d.Version, d.SourcePath)).ToList();
+    }
+
+    /// <summary>
+    /// The persistent volumes the repository declares, as the plan lists them (plan item 3.41), each with the
+    /// zero-downtime warning. A volume in the compose file a Coolify compose plan deploys is Coolify's to
+    /// create from that file, and says so; DeployAt adding it again would mount it twice. A result with no
+    /// volume list came from a pipeline that never looked (before version 16), and lists none.
+    /// </summary>
+    public static IReadOnlyList<PlanDeclaredVolume> DeclaredVolumes(DetectionResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        if (result.Volumes is null)
+            return [];
+
+        var composeManaged = result.PlanShape == DeploymentPlanKind.CoolifyCompose ? result.ComposePath : null;
+        return result.Volumes
+            .Select(v => new PlanDeclaredVolume(v.Name, v.MountPath, v.ServiceName, v.UnitPath, v.SourcePath,
+                VolumeWarnings.ZeroDowntime,
+                composeManaged is not null && v.SourcePath == composeManaged ? VolumeWarnings.ComposeManaged : null))
+            .ToList();
     }
 
     /// <summary>

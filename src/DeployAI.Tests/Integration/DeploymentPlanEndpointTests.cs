@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
@@ -396,6 +397,29 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         Assert.Equal("docker-compose.yml", db.GetProperty("sourcePath").GetString());
     }
 
+    /// <summary>
+    /// Plan item 3.41: a named volume a built compose service mounts is listed in the plan with the
+    /// zero-downtime warning, so the wizard can show it before the project exists. The datastore's own
+    /// volume is not an app's and is not listed.
+    /// </summary>
+    [Fact]
+    public async Task AComposeServicesNamedVolume_IsADeclaredVolume_WithTheZeroDowntimeWarning()
+    {
+        var client = await SignedInClientAsync();
+
+        var response = await client.GetAsync("/api/github/repos/acme/composevolume/deployment-plan");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var volume = Assert.Single(body.RootElement.GetProperty("detection").GetProperty("declaredVolumes").EnumerateArray());
+        Assert.Equal("uploads", volume.GetProperty("name").GetString());
+        Assert.Equal("/app/uploads", volume.GetProperty("mountPath").GetString());
+        Assert.Equal("api", volume.GetProperty("serviceName").GetString());
+        Assert.Equal("api", volume.GetProperty("unitPath").GetString());
+        Assert.Equal("docker-compose.yml", volume.GetProperty("declaredIn").GetString());
+        Assert.Equal(VolumeWarnings.ZeroDowntime, volume.GetProperty("warning").GetString());
+    }
+
     [Fact]
     public async Task AnInconclusiveDetectionWithNothingToDeploy_IsUnread()
     {
@@ -562,6 +586,16 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
                         .Build();
                     var composeDbResult = Pipeline.Detect(composeDb, []);
                     return Task.FromResult(new ProjectDetection(composeDb, composeDbResult, null, composeDbResult));
+                case "composevolume":
+                    var composeVolume = SnapshotFixture.Repo($"{owner}/{repo}")
+                        .File("api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4.19.0"}}""")
+                        .Path("api/package-lock.json")
+                        .File("docker-compose.yml",
+                            "services:\n  api:\n    build: ./api\n    volumes:\n      - uploads:/app/uploads\n      - ./api:/app\n"
+                            + "  db:\n    image: postgres:16\n    volumes:\n      - pgdata:/var/lib/postgresql/data\n")
+                        .Build();
+                    var composeVolumeResult = Pipeline.Detect(composeVolume, []);
+                    return Task.FromResult(new ProjectDetection(composeVolume, composeVolumeResult, null, composeVolumeResult));
                 case "blind":
                     var blind = SnapshotFixture.Repo($"{owner}/{repo}").Truncated().Build();
                     var blindResult = Pipeline.Detect(blind, []);

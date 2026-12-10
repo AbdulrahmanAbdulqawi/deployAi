@@ -213,6 +213,67 @@ public class PlatformConfigReaderTests
         Assert.Empty(config.Reasons);
     }
 
+    /// <summary>Plan item 3.41: a Render service's disk is a declared volume of the unit at its rootDir.</summary>
+    [Fact]
+    public void RenderYaml_AServicesDisk_IsADeclaredVolume_AtItsRootDir()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("render.yaml", """
+                services:
+                  - type: web
+                    name: api
+                    runtime: node
+                    rootDir: backend
+                    startCommand: node server.js
+                    disk:
+                      name: uploads
+                      mountPath: /var/data
+                      sizeGB: 10
+                """)
+            .Build();
+
+        var config = Read(snapshot, "render.yaml");
+        var volume = Assert.Single(PlatformConfigReader.RenderVolumes(config));
+
+        Assert.Equal(("backend", "api", "uploads", "/var/data", "render.yaml"),
+            (volume.UnitPath, volume.ServiceName, volume.Name, volume.MountPath, volume.SourcePath));
+        // Coolify has no per-volume size: the evidence says sizeGB was read and not carried.
+        Assert.Contains(volume.Evidence, e => e.Path == "render.yaml" && e.Tier == EvidenceTiers.ExplicitConfig
+                                              && e.Fact.Contains("sizeGB", StringComparison.Ordinal));
+        Assert.Empty(config.Reasons);
+        // The disk changes nothing about the service itself.
+        Assert.Equal("backend", Assert.Single(config.Services).AppRoot);
+    }
+
+    [Fact]
+    public void RenderYaml_ADiskMissingItsNameOrMountPath_IsSkippedWithAReason_NotSilently()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("render.yaml", """
+                services:
+                  - type: web
+                    name: api
+                    runtime: node
+                    disk:
+                      mountPath: /var/data
+                  - type: worker
+                    name: mailer
+                    runtime: node
+                    disk:
+                      name: spool
+                """)
+            .Build();
+
+        var config = Read(snapshot, "render.yaml");
+
+        Assert.Empty(PlatformConfigReader.RenderVolumes(config));
+        Assert.False(config.IsInconclusive);
+        Assert.Contains(config.Reasons, r => r.Contains("'api'", StringComparison.Ordinal) && r.Contains("disk", StringComparison.Ordinal)
+                                             && r.Contains("no name", StringComparison.Ordinal));
+        Assert.Contains(config.Reasons, r => r.Contains("'mailer'", StringComparison.Ordinal) && r.Contains("disk", StringComparison.Ordinal)
+                                             && r.Contains("no mountPath", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void RenderYaml_ANamelessDatastore_IsSkippedWithAReason_NotSilently()
     {

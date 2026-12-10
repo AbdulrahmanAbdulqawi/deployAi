@@ -333,6 +333,16 @@ public sealed class GitHubController : ControllerBase
                     version = d.Version,
                     sourcePath = d.SourcePath,
                 }),
+                declaredVolumes = detection.DeclaredVolumes.Select(v => new
+                {
+                    name = v.Name,
+                    mountPath = v.MountPath,
+                    serviceName = v.ServiceName,
+                    unitPath = v.UnitPath,
+                    declaredIn = v.DeclaredIn,
+                    warning = v.Warning,
+                    note = v.Note,
+                }),
             },
         };
     }

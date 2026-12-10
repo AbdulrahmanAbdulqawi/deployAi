@@ -159,7 +159,86 @@ public class ComposeEvidenceReaderTests
         Assert.Equal(SingleOriginComposeReadinessEvaluator.ComposeFileName, ComposeEvidenceReader.DeployAtComposeFileName);
     }
 
-    internal static RepositorySnapshot Fixture20() => SnapshotFixture.Repo("o/compose-app")
+    /// <summary>
+    /// Plan item 3.41: a named volume a built service mounts is recorded against the unit its build context
+    /// resolves to. A bind mount is a host path DeployAt must never send, and the postgres service's volume
+    /// belongs to the datastore the provider manages, so neither is recorded.
+    /// </summary>
+    [Fact]
+    public void ANamedVolumeOnABuiltService_IsRecordedWithItsUnit_ButBindMountsAndADatastoresVolumeAreNot()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("deploy/docker-compose.yml", """
+                services:
+                  api:
+                    build: ../api
+                    volumes:
+                      - uploads:/app/uploads
+                      - ../api/src:/app/src
+                      - /srv/host:/app/host
+                      - ./config:/app/config:ro
+                      - /app/node_modules
+                  db:
+                    image: postgres:16
+                    volumes:
+                      - pgdata:/var/lib/postgresql/data
+                volumes:
+                  uploads: {}
+                  pgdata: {}
+                """)
+            .File("api/Dockerfile", "FROM node:20\n")
+            .Build();
+
+        var volume = Assert.Single(ComposeEvidenceReader.Volumes(ComposeEvidenceReader.Read(snapshot, "deploy/docker-compose.yml")));
+
+        Assert.Equal(("api", "api", "uploads", "/app/uploads", "deploy/docker-compose.yml"),
+            (volume.UnitPath, volume.ServiceName, volume.Name, volume.MountPath, volume.SourcePath));
+        Assert.Contains(volume.Evidence, e => e.Path == "deploy/docker-compose.yml" && e.Tier == EvidenceTiers.ExplicitConfig
+                                              && e.Fact.Contains("uploads", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TheLongVolumeSyntax_IsRead_AndOnlyItsTypeVolumeEntries()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("docker-compose.yml", """
+                services:
+                  api:
+                    build: .
+                    volumes:
+                      - type: volume
+                        source: data
+                        target: /app/data
+                      - type: bind
+                        source: ./src
+                        target: /app/src
+                      - type: volume
+                        target: /app/anonymous
+                      - type: tmpfs
+                        target: /tmp
+                """)
+            .File("Dockerfile", "FROM node:20\n")
+            .Build();
+
+        var volume = Assert.Single(ComposeEvidenceReader.Volumes(ComposeEvidenceReader.Read(snapshot, "docker-compose.yml")));
+
+        Assert.Equal(("", "api", "data", "/app/data"), (volume.UnitPath, volume.ServiceName, volume.Name, volume.MountPath));
+    }
+
+    [Fact]
+    public void AVolumeOnAServiceWhoseContextLeavesTheRepository_IsRecordedWithNoUnit()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("docker-compose.yml", "services:\n  api:\n    build: ../elsewhere\n    volumes:\n      - data:/data\n")
+            .Build();
+
+        var volume = Assert.Single(ComposeEvidenceReader.Volumes(ComposeEvidenceReader.Read(snapshot, "docker-compose.yml")));
+
+        Assert.Null(volume.UnitPath);
+        Assert.Equal(("api", "data", "/data"), (volume.ServiceName, volume.Name, volume.MountPath));
+    }
+
+    internal static RepositorySnapshot Fixture20() =>SnapshotFixture.Repo("o/compose-app")
         .File("compose.yaml", """
             services:
               web:

@@ -1,3 +1,4 @@
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
@@ -587,6 +588,48 @@ public class DetectionPlanProjectorTests
         Assert.Empty(DetectionPlanProjector.Unread("could not read").Detection.DeclaredProcesses);
         Assert.Empty(DetectionPlanProjector.Project(WithProcesses(null), null, preferCoolify: true).Detection.DeclaredProcesses);
     }
+
+    /// <summary>
+    /// Plan item 3.41: every declared volume is listed with the one zero-downtime warning; a volume in the
+    /// compose file a Coolify compose plan deploys also says Coolify takes it from that file itself.
+    /// </summary>
+    [Fact]
+    public void DeclaredVolumes_CarryTheZeroDowntimeWarning_AndTheDeployedComposeFilesSayCoolifyOwnsThem()
+    {
+        var evidence = new Evidence("docker-compose.yml", "uploads", ExplicitConfigDetector, EvidenceTiers.ExplicitConfig);
+        var result = new DetectionResult("abc123", 16, [], [], [], [], [], false, [],
+            PlanShape: DeploymentPlanKind.CoolifyCompose, ComposePath: "docker-compose.yml",
+            Volumes:
+            [
+                new DeclaredVolume("api", "api", "uploads", "/app/uploads", "docker-compose.yml", [evidence]),
+                new DeclaredVolume("api", "api", "files", "/var/files", "render.yaml", [evidence]),
+            ]);
+
+        var listed = DetectionPlanProjector.Project(result, null, preferCoolify: true).Detection.DeclaredVolumes;
+
+        Assert.Equal(
+            [
+                ("uploads", "/app/uploads", "api", (string?)"api", "docker-compose.yml", (string?)VolumeWarnings.ComposeManaged),
+                ("files", "/var/files", "api", "api", "render.yaml", null),
+            ],
+            listed.Select(v => (v.Name, v.MountPath, v.ServiceName, v.UnitPath, v.DeclaredIn, v.Note)));
+        Assert.All(listed, v => Assert.Equal(VolumeWarnings.ZeroDowntime, v.Warning));
+
+        // Not a compose plan: Coolify reads no compose file, so no volume is its own.
+        var single = DetectionPlanProjector.Project(result with { PlanShape = DeploymentPlanKind.CoolifySingle, ComposePath = null },
+            null, preferCoolify: true).Detection.DeclaredVolumes;
+        Assert.All(single, v => Assert.Null(v.Note));
+        Assert.Equal(2, single.Count);
+    }
+
+    [Fact]
+    public void AnUnreadPlan_AndAResultThatNeverLookedForVolumes_ListNone()
+    {
+        Assert.Empty(DetectionPlanProjector.Unread("could not read").Detection.DeclaredVolumes);
+        Assert.Empty(DetectionPlanProjector.Project(WithProcesses(null), null, preferCoolify: true).Detection.DeclaredVolumes);
+    }
+
+    private const string ExplicitConfigDetector = "explicit-config";
 
     private static DetectionResult WithProcesses(params DeclaredProcess[]? processes) =>
         new("abc123", 14, [], [], [], [], [], false, [], Processes: processes);

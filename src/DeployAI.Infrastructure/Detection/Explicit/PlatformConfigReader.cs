@@ -89,6 +89,12 @@ public sealed record ExplicitPlatformConfig(
     /// <see cref="PlatformConfigReader.RenderDatastores"/>.
     /// </summary>
     public IReadOnlyList<DeclaredDatastore> Datastores { get; init; } = [];
+
+    /// <summary>
+    /// The disks a <c>render.yaml</c>'s services mount (plan item 3.41); empty for every other format and
+    /// for a file that could not be read. Read through <see cref="PlatformConfigReader.RenderVolumes"/>.
+    /// </summary>
+    public IReadOnlyList<DeclaredVolume> Volumes { get; init; } = [];
 }
 
 /// <summary>
@@ -208,6 +214,19 @@ public static class PlatformConfigReader
     }
 
     /// <summary>
+    /// The disks <paramref name="config"/> declares, when it is a <c>render.yaml</c>: each service's
+    /// <c>disk: {name, mountPath}</c>, against the service's <c>rootDir</c> (plan item 3.41). Read, never
+    /// written; <c>sizeGB</c> is not carried, because Coolify has no per-volume size. Empty for every other
+    /// format and for a file that could not be read; a disk missing its name or mount path is skipped with
+    /// a reason in <see cref="ExplicitPlatformConfig.Reasons"/>, not silently.
+    /// </summary>
+    public static IReadOnlyList<DeclaredVolume> RenderVolumes(ExplicitPlatformConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return config.Source == ExplicitSource.RenderYaml ? config.Volumes : [];
+    }
+
+    /// <summary>
     /// A Procfile's processes as declarations: <c>web</c> is a server with its start command;
     /// <c>release</c> is the web declaration's release command (fixture 35), and is not a service of its
     /// own; every other process is a worker named after it. Heroku runs <c>release</c> once per app
@@ -278,6 +297,7 @@ public static class PlatformConfigReader
 
         var declarations = new List<ExplicitServiceDeclaration>();
         var datastores = new List<DeclaredDatastore>();
+        var volumes = new List<DeclaredVolume>();
         var index = 0;
         foreach (var node in (servicesNode as YamlSequenceNode)?.Children ?? [])
         {
@@ -288,7 +308,7 @@ public static class PlatformConfigReader
                 continue;
             }
 
-            if (ReadRenderService(file, service, index, datastores) is { } declaration)
+            if (ReadRenderService(file, service, index, datastores, volumes) is { } declaration)
                 declarations.Add(declaration);
         }
 
@@ -296,6 +316,7 @@ public static class PlatformConfigReader
         return new ExplicitPlatformConfig(file.Path, file.Source, false, file.Reasons, declarations)
         {
             Datastores = datastores,
+            Volumes = volumes,
         };
     }
 
@@ -352,7 +373,7 @@ public static class PlatformConfigReader
     private static readonly Regex PlainInteger = new("^[0-9]+$", RegexOptions.CultureInvariant);
 
     private static ExplicitServiceDeclaration? ReadRenderService(
-        FileContext file, YamlMappingNode service, int index, List<DeclaredDatastore> datastores)
+        FileContext file, YamlMappingNode service, int index, List<DeclaredDatastore> datastores, List<DeclaredVolume> volumes)
     {
         var name = YamlScalar(file, service, "name", index);
         var label = name is null ? $"services entry {index}" : $"service '{name}'";
@@ -409,6 +430,8 @@ public static class PlatformConfigReader
             return null;
         }
 
+        ReadRenderDisk(file, service, name, label, builder.AppRoot, volumes);
+
         builder.BuildCommand = builder.Text("buildCommand", YamlScalar(file, service, "buildCommand", index));
         builder.StartCommand = builder.Text("startCommand", YamlScalar(file, service, "startCommand", index))
                                ?? builder.Text("dockerCommand", YamlScalar(file, service, "dockerCommand", index));
@@ -424,6 +447,39 @@ public static class PlatformConfigReader
         builder.OutputDirectory = builder.Path("staticPublishPath", YamlScalar(file, service, "staticPublishPath", index), builder.AppRoot);
 
         return builder.Build();
+    }
+
+    /// <summary>
+    /// A Render service's <c>disk</c>: a persistent volume of the unit at <paramref name="appRoot"/>. One
+    /// missing its name or mount path, or on a service with no name, is a reason, not a volume.
+    /// </summary>
+    private static void ReadRenderDisk(
+        FileContext file, YamlMappingNode service, string? name, string label, string? appRoot, List<DeclaredVolume> volumes)
+    {
+        if (!service.Children.TryGetValue(new YamlScalarNode("disk"), out var diskNode))
+            return;
+        if (diskNode is not YamlMappingNode disk)
+        {
+            file.Reasons.Add($"{file.Path}, {label}: disk is not a mapping, so the volume is not read");
+            return;
+        }
+
+        var entry = $"{label}, disk";
+        var diskName = YamlScalar(file, disk, "name", entry);
+        var mountPath = YamlScalar(file, disk, "mountPath", entry);
+        var missing = new[] { diskName is null ? "no name" : null, mountPath is null ? "no mountPath" : null, name is null ? "no service name" : null }
+            .OfType<string>()
+            .ToList();
+        if (missing.Count > 0)
+        {
+            file.Reasons.Add($"{file.Path}, {label}: disk declares {string.Join(" and ", missing)}, so the volume is not read");
+            return;
+        }
+
+        var size = YamlScalar(file, disk, "sizeGB", entry);
+        var fact = $"{file.Path}, {label}: disk '{diskName}' mounted at {mountPath}"
+                   + (size is null ? "" : $"; sizeGB: {size} is not carried, because Coolify has no per-volume size");
+        volumes.Add(new DeclaredVolume(appRoot, name!, diskName!, mountPath!, file.Path, [ExplicitConfig.Evidence(file.Path, fact)]));
     }
 
     private static string? YamlScalar(FileContext file, YamlMappingNode map, string key, int index) =>

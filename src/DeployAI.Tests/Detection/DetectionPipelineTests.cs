@@ -555,7 +555,7 @@ public class DetectionPipelineTests
             .Path("config/application.rb")
             .Build());
 
-        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(16, result.PipelineVersion);
         Assert.Equal("rails", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -589,7 +589,7 @@ public class DetectionPipelineTests
             .Path("main.ts")
             .Build());
 
-        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(16, result.PipelineVersion);
         Assert.Equal("fresh", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -605,7 +605,7 @@ public class DetectionPipelineTests
             .Path("src/index.ts")
             .Build());
 
-        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(16, result.PipelineVersion);
         var server = Assert.Single(result.Deployables);
         Assert.Equal(UnitRole.Server, server.Role);
         Assert.Equal("elysia", server.Framework.Value);
@@ -635,7 +635,7 @@ public class DetectionPipelineTests
             .File("mix.exs", "defmodule Hello.MixProject do\n  use Mix.Project\n  def project, do: [app: :hello, deps: deps()]\n  defp deps, do: [{:phoenix, \"~> 1.7\"}]\nend\n")
             .Build());
 
-        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(16, result.PipelineVersion);
         Assert.Equal("phoenix", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -653,7 +653,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(16, result.PipelineVersion);
         Assert.Equal("spring-boot", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -672,7 +672,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(16, result.PipelineVersion);
         var app = Assert.Single(result.Deployables);
         Assert.Equal("api", app.AppRoot);
         Assert.Equal("", app.Build.BuildContext.Value);
@@ -712,7 +712,7 @@ public class DetectionPipelineTests
         Assert.Equal(UnitKind.Tooling, node.Kind);
         Assert.Equal("builds the Laravel app's front-end assets; the PHP app's build runs it", node.NotDeployedReason);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
-        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(16, result.PipelineVersion);
         AssertSettled(result);
     }
 
@@ -1064,7 +1064,7 @@ public class DetectionPipelineTests
         var result = Detect(Fixture35WithMigrations("web: node server.js\n").Build());
 
         var app = Assert.Single(result.Deployables);
-        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(16, result.PipelineVersion);
         Assert.NotNull(app.Run.ReleaseCommand);
         AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
         Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "package.json");
@@ -1264,7 +1264,7 @@ public class DetectionPipelineTests
         var without = Detect(Repo(services + "\n").Build());
         var result = Detect(Repo(services + datastores + "\n").Build());
 
-        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(16, result.PipelineVersion);
         Assert.Equal(
             [("cache", DeclaredDatastoreEngines.Redis, (string?)null, "render.yaml"), ("main-db", DeclaredDatastoreEngines.Postgres, "16", "render.yaml")],
             result.Datastores!.Select(d => (d.Name, d.Engine, d.Version, d.SourcePath)));
@@ -1284,6 +1284,69 @@ public class DetectionPipelineTests
 
         Assert.NotNull(result.Datastores);
         Assert.Empty(result.Datastores!);
+    }
+
+    /// <summary>
+    /// Plan item 3.41 (pipeline version 16): a repository that declares no volume says so — an empty list,
+    /// never the <c>null</c> a version-15 result carries for "did not look".
+    /// </summary>
+    [Fact]
+    public void NoDeclaredVolume_IsAnEmptyVolumeList_NotVolumesNotLookedFor()
+    {
+        var result = Detect(Fixture35("web: node server.js\n").Build());
+
+        Assert.Equal(16, result.PipelineVersion);
+        Assert.NotNull(result.Volumes);
+        Assert.Empty(result.Volumes!);
+    }
+
+    /// <summary>
+    /// Plan item 3.41: a compose service's named volume and a Render disk are recorded against the unit
+    /// each builds, in file order; the postgres volume beside them is the datastore's, and DeployAt's own
+    /// generated compose file is not the repository declaring anything.
+    /// </summary>
+    [Fact]
+    public void DeclaredVolumes_FromComposeAndRender_AreRecordedAgainstTheirUnits_AndChangeNothingElse()
+    {
+        SnapshotFixture Repo(bool volumes) => SnapshotFixture.Repo("o/r")
+            .File("api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("api/package-lock.json")
+            .File("api/Dockerfile", "FROM node:20\nWORKDIR /app\nCOPY package.json ./\nRUN npm install\nCOPY . .\nEXPOSE 8080\nCMD [\"node\", \"index.js\"]\n")
+            .File("docker-compose.yml", volumes
+                ? "services:\n  api:\n    build: ./api\n    volumes:\n      - uploads:/app/uploads\n  db:\n    image: postgres:16\n    volumes:\n      - pgdata:/var/lib/postgresql/data\nvolumes:\n  uploads: {}\n  pgdata: {}\n"
+                : "services:\n  api:\n    build: ./api\n  db:\n    image: postgres:16\n")
+            .File("docker-compose.coolify.yml", "services:\n  api:\n    build: ./api\n    volumes:\n      - generated:/gen\n")
+            .File("render.yaml", volumes
+                ? "services:\n  - type: web\n    name: api\n    runtime: node\n    rootDir: api\n    disk:\n      name: files\n      mountPath: /var/files\n      sizeGB: 5\n"
+                : "services:\n  - type: web\n    name: api\n    runtime: node\n    rootDir: api\n");
+
+        var without = Detect(Repo(volumes: false).Build());
+        var result = Detect(Repo(volumes: true).Build());
+
+        Assert.Equal(
+            [("api", "api", "uploads", "/app/uploads", "docker-compose.yml"), ("api", "api", "files", "/var/files", "render.yaml")],
+            result.Volumes!.Select(v => (v.UnitPath, v.ServiceName, v.Name, v.MountPath, v.SourcePath)));
+        Assert.All(result.Volumes!, v => Assert.Contains(v.Evidence, e => e.Tier == EvidenceTiers.ExplicitConfig));
+        Assert.Empty(without.Volumes!);
+        Assert.Equal(DetectionJson.SerializeResult(without with { Volumes = [] }), DetectionJson.SerializeResult(result with { Volumes = [] }));
+    }
+
+    /// <summary>
+    /// A monorepo compose service built from the root context with an app's own Dockerfile: the root is no
+    /// unit, so the volume is recorded against the deployable the Dockerfile builds.
+    /// </summary>
+    [Fact]
+    public void AVolumeOnAServiceBuiltFromTheRootWithAnAppsDockerfile_BelongsToThatApp()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("api/package.json", """{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"^4"}}""")
+            .Path("api/package-lock.json")
+            .File("api/Dockerfile", "FROM node:20\nWORKDIR /app\nCOPY api/package.json ./\nRUN npm install\nCOPY api/ .\nEXPOSE 8080\nCMD [\"node\", \"index.js\"]\n")
+            .File("docker-compose.yml", "services:\n  api:\n    build:\n      context: .\n      dockerfile: api/Dockerfile\n    volumes:\n      - uploads:/app/uploads\n")
+            .Build());
+
+        Assert.Contains(result.Deployables, d => d.AppRoot == "api");
+        Assert.Equal("api", Assert.Single(result.Volumes!).UnitPath);
     }
 
     /// <summary>
@@ -1690,7 +1753,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(16, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1790,7 +1853,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(15, pipeline.Version);
+        Assert.Equal(16, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 

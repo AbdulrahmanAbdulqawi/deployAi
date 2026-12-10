@@ -1,5 +1,6 @@
 using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
+using DeployAI.Infrastructure.GitHub;
 
 namespace DeployAI.Infrastructure.Detection.Explicit;
 
@@ -39,13 +40,19 @@ public sealed record ExplicitDockerfile(
 /// <param name="Image">The image a service pulls (or tags its build as), when it names one.</param>
 /// <param name="Ports">The container ports it declares, from <c>expose:</c> and the container side of <c>ports:</c>.</param>
 /// <param name="DependsOn">The services it names under <c>depends_on</c>.</param>
+/// <param name="Volumes">The named volumes it mounts, as <see cref="ComposeFileReader"/> parsed them (bind mounts and anonymous volumes excluded).</param>
 public sealed record ExplicitComposeService(
     string Name,
     DetectedValue<string> BuildContext,
     string? DockerfilePath,
     string? Image,
     IReadOnlyList<int> Ports,
-    IReadOnlyList<string> DependsOn);
+    IReadOnlyList<string> DependsOn,
+    IReadOnlyList<ComposeVolume>? Volumes = null)
+{
+    /// <inheritdoc cref="ExplicitComposeService" path="/param[@name='Volumes']"/>
+    public IReadOnlyList<ComposeVolume> Volumes { get; init; } = Volumes ?? [];
+}
 
 /// <summary>A compose file in the repository.</summary>
 /// <param name="Path">Where the compose file is.</param>
