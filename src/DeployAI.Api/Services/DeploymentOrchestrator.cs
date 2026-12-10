@@ -469,6 +469,7 @@ public sealed class DeploymentJobRunner
     private readonly IDeployTargetRunGate _runGate;
     private readonly DeployRunGateOptions _runGateOptions;
     private readonly IReleaseLedger _releaseLedger;
+    private readonly IGitHubReleaseStatusReporter _releaseStatus;
     private readonly TimeProvider _time;
     private readonly ILogger<DeploymentJobRunner> _logger;
 
@@ -500,6 +501,7 @@ public sealed class DeploymentJobRunner
         IDeployTargetRunGate runGate,
         Microsoft.Extensions.Options.IOptions<DeployRunGateOptions> runGateOptions,
         IReleaseLedger releaseLedger,
+        IGitHubReleaseStatusReporter releaseStatus,
         TimeProvider time,
         ILogger<DeploymentJobRunner> logger)
     {
@@ -530,6 +532,7 @@ public sealed class DeploymentJobRunner
         _runGate = runGate;
         _runGateOptions = runGateOptions.Value;
         _releaseLedger = releaseLedger;
+        _releaseStatus = releaseStatus;
         _time = time;
         _logger = logger;
     }
@@ -591,6 +594,7 @@ public sealed class DeploymentJobRunner
         deployment.StartedAt ??= DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(cancellationToken);
         await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
+        await ReportReleaseStartedAsync(target, deployment, project, cancellationToken);
 
         try
         {
@@ -1566,7 +1570,8 @@ public sealed class DeploymentJobRunner
     /// the provider builds for the pinned commit. An environment that could not be read is said in the
     /// deploy log and recorded as null -- "could not look", never an empty environment.
     /// </summary>
-    /// <remarks>Detection provenance per setting (<c>ProvenanceJson</c>) is a follow-up and stays null here.</remarks>
+    /// <remarks>Detection provenance per setting (<c>ProvenanceJson</c>) is a follow-up and is not written
+    /// here; the run's first target keeps only its GitHub deployment id there (plan 4.9).</remarks>
     private async Task RecordReleaseFingerprintAsync(
         DeploymentTarget target,
         DeployTarget deployTarget,
@@ -2850,6 +2855,9 @@ public sealed class DeploymentJobRunner
                     cancellationToken);
         }
 
+        // After the roll-up and the failure analysis, so GitHub hears the outcome and its reason.
+        await ReportReleaseFinishedAsync(deployment, cancellationToken);
+
         var hasLiveRailway = deployment.Targets.Any(t =>
             string.Equals(t.ProviderName, "railway", StringComparison.OrdinalIgnoreCase) &&
             t.Status == DeploymentStatuses.Success &&
@@ -3398,6 +3406,142 @@ public sealed class DeploymentJobRunner
             await NextSequenceAsync(target.Id, cancellationToken),
             note,
             cancellationToken);
+    }
+
+    /// <summary>
+    /// Key in a release's <c>ProvenanceJson</c> under which the run's first target keeps the GitHub
+    /// deployment it opened (plan 4.9), so the target that finalizes the run can close the same one.
+    /// </summary>
+    internal const string GitHubDeploymentIdProvenanceKey = "githubDeploymentId";
+
+    /// <summary>
+    /// Tells GitHub the release started, once per deployment: only the run's first deployable target
+    /// reports, and only when it holds no GitHub deployment yet. A Hangfire retry of that target would
+    /// otherwise open a second GitHub deployment for the same commit, left pending forever. Advisory.
+    /// </summary>
+    private async Task ReportReleaseStartedAsync(
+        DeploymentTarget target,
+        Deployment deployment,
+        Project project,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (ReadGitHubDeploymentId(target.ProvenanceJson) is not null ||
+                !await IsFirstTargetOfRunAsync(target, deployment, project.DeployTargets.ToList(), cancellationToken))
+            {
+                return;
+            }
+
+            var gitHubDeploymentId = await _releaseStatus.ReportStartedAsync(deployment.Id, cancellationToken);
+            if (gitHubDeploymentId is not { } id)
+            {
+                return;
+            }
+
+            target.ProvenanceJson = WithGitHubDeploymentId(target.ProvenanceJson, id);
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            await ReportReleaseStatusFailedAsync(target, deployment.Id, ex, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Tells GitHub how the release ended, with the GitHub deployment the run's first target opened
+    /// (none when it could not open one: the reporter still sets the commit status). Called only once
+    /// the run has a final status that is neither cancelled nor skipped. Advisory.
+    /// </summary>
+    private async Task ReportReleaseFinishedAsync(Deployment deployment, CancellationToken cancellationToken)
+    {
+        var gitHubDeploymentId = deployment.Targets
+            .Select(t => ReadGitHubDeploymentId(t.ProvenanceJson))
+            .FirstOrDefault(id => id is not null);
+        try
+        {
+            await _releaseStatus.ReportFinishedAsync(deployment.Id, gitHubDeploymentId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            var logTarget = deployment.Targets
+                .Where(t => t.Status != DeploymentStatuses.Skipped)
+                .OrderByDescending(t => ReadGitHubDeploymentId(t.ProvenanceJson) is not null)
+                .FirstOrDefault() ?? deployment.Targets.First();
+            await ReportReleaseStatusFailedAsync(logTarget, deployment.Id, ex, cancellationToken);
+        }
+    }
+
+    private async Task ReportReleaseStatusFailedAsync(
+        DeploymentTarget target,
+        Guid deploymentId,
+        Exception ex,
+        CancellationToken cancellationToken)
+    {
+        // The exception text stays in the server log: a GitHub response can echo the request.
+        _logger.LogWarning(ex, "Could not tell GitHub about deployment {DeploymentId}", deploymentId);
+        try
+        {
+            await PersistAndBroadcastLogAsync(
+                target,
+                deploymentId,
+                await NextSequenceAsync(target.Id, cancellationToken),
+                $"Could not tell GitHub about this release ({DescribeGitHubFailure(ex)}).",
+                cancellationToken);
+        }
+        catch (Exception logEx) when (logEx is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(logEx, "Could not write the GitHub status line for deployment {DeploymentId}", deploymentId);
+        }
+    }
+
+    private static string DescribeGitHubFailure(Exception ex) => ex switch
+    {
+        DeployAIException d => d.Message.TrimEnd('.'),
+        HttpRequestException => "GitHub could not be reached",
+        TaskCanceledException or TimeoutException => "a request to GitHub timed out",
+        _ => $"an unexpected {ex.GetType().Name}"
+    };
+
+    internal static long? ReadGitHubDeploymentId(string? provenanceJson)
+    {
+        if (string.IsNullOrWhiteSpace(provenanceJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            return System.Text.Json.Nodes.JsonNode.Parse(provenanceJson) is System.Text.Json.Nodes.JsonObject provenance &&
+                   provenance[GitHubDeploymentIdProvenanceKey] is System.Text.Json.Nodes.JsonValue value &&
+                   value.TryGetValue<long>(out var id)
+                ? id
+                : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Adds the key to the release's provenance, keeping whatever else it already records.</summary>
+    internal static string WithGitHubDeploymentId(string? provenanceJson, long gitHubDeploymentId)
+    {
+        System.Text.Json.Nodes.JsonObject provenance;
+        try
+        {
+            provenance = string.IsNullOrWhiteSpace(provenanceJson)
+                ? new System.Text.Json.Nodes.JsonObject()
+                : System.Text.Json.Nodes.JsonNode.Parse(provenanceJson) as System.Text.Json.Nodes.JsonObject
+                  ?? new System.Text.Json.Nodes.JsonObject();
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            provenance = new System.Text.Json.Nodes.JsonObject();
+        }
+
+        provenance[GitHubDeploymentIdProvenanceKey] = gitHubDeploymentId;
+        return provenance.ToJsonString();
     }
 
     private async Task PersistAndBroadcastLogAsync(

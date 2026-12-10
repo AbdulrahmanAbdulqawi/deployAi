@@ -249,6 +249,26 @@ public class DeploymentJobRunnerCommitPinTests
     }
 
     [Fact]
+    public async Task ADeployThatNeverGotPastTheRunGate_NeverStartedAGitHubDeployment_ButStillReportsHowItEnded()
+    {
+        // A run whose first target fails the gate has not started anything for GitHub to show. Its
+        // finish still reaches GitHub, with no deployment id, so the commit gets its status (plan 4.9).
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, commitSha: "sha-a", quietLogs: true);
+        var second = await harness.AddDeploymentAsync("sha-b");
+        var time = new ManualTimeProvider { AutoAdvance = true };
+        await harness.MarkRunningAsync(harness.DeploymentTargetId, time.GetUtcNow());
+        var options = new DeployRunGateOptions { PollInterval = TimeSpan.FromSeconds(15), MaxWait = TimeSpan.FromMinutes(2) };
+
+        await harness.NewRunner(time, options).RunAsync(second, CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10));
+
+        harness.Db.ChangeTracker.Clear();
+        var deploymentId = (await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == second)).DeploymentId;
+        harness.ReleaseStatus.Verify(r => r.ReportStartedAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        harness.ReleaseStatus.Verify(r => r.ReportFinishedAsync(deploymentId, null, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
     public async Task ASecondWorkerRunningADeployAlreadyInFlightNeitherPinsNorDeploysAgain()
     {
         // Hangfire re-dispatches a job that outlives its invisibility timeout while the first worker
@@ -470,6 +490,7 @@ public class DeploymentJobRunnerCommitPinTests
         }
 
         public DeployAIDbContext Db { get; }
+        public Mock<DeployAI.Api.Services.Releases.IGitHubReleaseStatusReporter> ReleaseStatus { get; } = new();
         public DeploymentJobRunner Runner { get; private set; } = null!;
         public Guid DeploymentTargetId { get; private set; }
         public Guid DeployTargetId { get; private set; }
@@ -727,6 +748,7 @@ public class DeploymentJobRunnerCommitPinTests
                     NullLogger<DeployTargetRunGate>.Instance),
                 Microsoft.Extensions.Options.Options.Create(options),
                 new DeployAI.Api.Services.Releases.ReleaseLedger(runnerDb),
+                harness.ReleaseStatus.Object,
                 time,
                 NullLogger<DeploymentJobRunner>.Instance);
             harness.Runner = harness._build(db, null, TimeProvider.System, new DeployRunGateOptions());

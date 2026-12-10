@@ -334,6 +334,7 @@ public class DeploymentOrchestratorRailwayDockerTests
                 PassThroughRunGate.Instance,
                 Microsoft.Extensions.Options.Options.Create(new DeployRunGateOptions()),
                 new DeployAI.Api.Services.Releases.ReleaseLedger(db),
+                new Mock<DeployAI.Api.Services.Releases.IGitHubReleaseStatusReporter>().Object,
                 TimeProvider.System,
                 NullLogger<DeploymentJobRunner>.Instance);
 

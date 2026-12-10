@@ -1714,6 +1714,170 @@ public class DeploymentOrchestratorTests
         Assert.Equal(DeploymentStatuses.Success, release.Status);
     }
 
+    // Plan item 4.9: GitHub is told a release started when the run's first target starts, and how it
+    // ended once the run finalizes, carrying the GitHub deployment id from one to the other.
+
+    /// <summary>Adds a second deployable target, configured after the harness's own, to the harness's deployment.</summary>
+    private static async Task<Guid> AddSecondTargetAsync(DeploymentJobRunnerBuildConfigSyncTests.Harness harness)
+    {
+        var first = await harness.Db.DeploymentTargets.Include(t => t.DeployTarget)
+            .SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        var deployTarget = new DeployTarget
+        {
+            Id = Guid.NewGuid(),
+            ProjectId = first.DeployTarget.ProjectId,
+            ProviderName = ProviderNameValues.Coolify,
+            CredentialId = first.DeployTarget.CredentialId,
+            ProviderProjectId = DeploymentJobRunnerBuildConfigSyncTests.AppUuid,
+            ConfigJson = NodeServerOn3000,
+            CreatedAt = first.DeployTarget.CreatedAt.AddMinutes(1)
+        };
+        harness.Db.DeployTargets.Add(deployTarget);
+        var second = new DeploymentTarget
+        {
+            Id = Guid.NewGuid(),
+            DeploymentId = first.DeploymentId,
+            DeployTargetId = deployTarget.Id,
+            ProviderName = ProviderNameValues.Coolify
+        };
+        harness.Db.DeploymentTargets.Add(second);
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChangeTracker.Clear();
+        return second.Id;
+    }
+
+    private static async Task<Guid> DeploymentIdAsync(DeploymentJobRunnerBuildConfigSyncTests.Harness harness)
+    {
+        harness.Db.ChangeTracker.Clear();
+        return (await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId)).DeploymentId;
+    }
+
+    [Fact]
+    public async Task RunAsync_TellsGitHubTheReleaseStartedOncePerDeployment_AndFinishesWithTheStoredId()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        new EnvStore().AttachTo(harness);
+        var secondId = await AddSecondTargetAsync(harness);
+        var deploymentId = await DeploymentIdAsync(harness);
+        harness.ReleaseStatus
+            .Setup(r => r.ReportStartedAsync(deploymentId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(4242L);
+
+        // The later-configured target runs first: it is not the run's first target, so it reports nothing.
+        await harness.Runner.RunAsync(secondId, CancellationToken.None);
+        harness.ReleaseStatus.Verify(r => r.ReportStartedAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.ReleaseStatus.Verify(r => r.ReportStartedAsync(deploymentId, It.IsAny<CancellationToken>()), Times.Once);
+        harness.ReleaseStatus.Verify(r => r.ReportFinishedAsync(deploymentId, 4242L, It.IsAny<CancellationToken>()), Times.Once);
+        harness.Db.ChangeTracker.Clear();
+        Assert.Equal(DeploymentStatuses.Success, (await harness.Db.Deployments.SingleAsync(d => d.Id == deploymentId)).Status);
+    }
+
+    [Fact]
+    public async Task RunAsync_ARerunOfTheFirstTarget_DoesNotStartASecondGitHubDeployment()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        new EnvStore().AttachTo(harness);
+        var secondId = await AddSecondTargetAsync(harness);
+        var deploymentId = await DeploymentIdAsync(harness);
+        harness.ReleaseStatus
+            .Setup(r => r.ReportStartedAsync(deploymentId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(4242L);
+
+        // Hangfire retries a job whose worker died: the first target runs twice before the run ends.
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+        harness.Db.ChangeTracker.Clear();
+        var first = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        first.Status = DeploymentStatuses.Pending;
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChangeTracker.Clear();
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+        await harness.Runner.RunAsync(secondId, CancellationToken.None);
+
+        harness.ReleaseStatus.Verify(r => r.ReportStartedAsync(deploymentId, It.IsAny<CancellationToken>()), Times.Once);
+        harness.ReleaseStatus.Verify(r => r.ReportFinishedAsync(deploymentId, 4242L, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RunAsync_AFailedRelease_IsReportedToGitHubAfterItsFailureAnalysisIsWritten()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Failed,
+                "Rolling update started.",
+                "New container is not healthy, rolling back to the old container."));
+        new EnvStore().AttachTo(harness);
+        var deploymentId = await DeploymentIdAsync(harness);
+        harness.ReleaseStatus
+            .Setup(r => r.ReportStartedAsync(deploymentId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(7L);
+        string? analysisWhenReported = null;
+        string? statusWhenReported = null;
+        harness.ReleaseStatus
+            .Setup(r => r.ReportFinishedAsync(deploymentId, 7L, It.IsAny<CancellationToken>()))
+            .Returns(async (Guid id, long? _, CancellationToken ct) =>
+            {
+                var target = await harness.Db.DeploymentTargets.AsNoTracking().SingleAsync(t => t.Id == harness.DeploymentTargetId, ct);
+                analysisWhenReported = target.FailureAnalysisJson;
+                statusWhenReported = (await harness.Db.Deployments.AsNoTracking().SingleAsync(d => d.Id == id, ct)).Status;
+            });
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.ReleaseStatus.Verify(r => r.ReportFinishedAsync(deploymentId, 7L, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.NotNull(analysisWhenReported);
+        Assert.Equal(DeploymentStatuses.Failed, statusWhenReported);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenGitHubCannotBeTold_TheDeployStillSucceeds_AndSaysSo()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        new EnvStore().AttachTo(harness);
+        harness.ReleaseStatus
+            .Setup(r => r.ReportStartedAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("token ghp_secret rejected"));
+        harness.ReleaseStatus
+            .Setup(r => r.ReportFinishedAsync(It.IsAny<Guid>(), It.IsAny<long?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("token ghp_secret rejected"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var release = await harness.Db.DeploymentTargets.Include(t => t.Deployment).SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Success, release.Status);
+        Assert.Equal(DeploymentStatuses.Success, release.Deployment.Status);
+        harness.ReleaseStatus.Verify(r => r.ReportFinishedAsync(release.DeploymentId, null, It.IsAny<CancellationToken>()), Times.Once);
+        var lines = await harness.LogLinesAsync();
+        // The exception text never reaches the log the user reads: a GitHub response can echo the request.
+        Assert.Equal(2, lines.Count(l => l == "Could not tell GitHub about this release (GitHub could not be reached)."));
+        Assert.DoesNotContain(lines, l => l.Contains("ghp_secret", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task RunAsync_ADeploymentWhoseTargetsWereAllSkipped_TellsGitHubNothing()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        new EnvStore().AttachTo(harness);
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        target.Status = DeploymentStatuses.Skipped;
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChangeTracker.Clear();
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.ReleaseStatus.Verify(r => r.ReportStartedAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+        harness.ReleaseStatus.Verify(r => r.ReportFinishedAsync(It.IsAny<Guid>(), It.IsAny<long?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     /// <summary>A ledger whose every write fails, as a database that rejects the update would.</summary>
     private sealed class ThrowingLedger : DeployAI.Api.Services.Releases.IReleaseLedger
     {

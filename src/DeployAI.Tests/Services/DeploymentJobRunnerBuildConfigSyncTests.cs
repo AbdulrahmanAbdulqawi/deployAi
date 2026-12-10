@@ -1441,6 +1441,9 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         /// </summary>
         public Mock<IDetectionService> Detection { get; } = NoDetection();
 
+        /// <summary>What GitHub is told about the release (plan 4.9); a loose mock that reports nothing by default.</summary>
+        public Mock<DeployAI.Api.Services.Releases.IGitHubReleaseStatusReporter> ReleaseStatus { get; } = new();
+
         private static Mock<IDetectionService> NoDetection()
         {
             var detection = new Mock<IDetectionService>();
@@ -1631,6 +1634,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 PassThroughRunGate.Instance,
                 Microsoft.Extensions.Options.Options.Create(new DeployRunGateOptions()),
                 releaseLedger?.Invoke(db) ?? new DeployAI.Api.Services.Releases.ReleaseLedger(db),
+                harness.ReleaseStatus.Object,
                 TimeProvider.System,
                 NullLogger<DeploymentJobRunner>.Instance);
 
