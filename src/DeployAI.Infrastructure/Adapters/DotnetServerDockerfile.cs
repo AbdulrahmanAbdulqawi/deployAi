@@ -1,3 +1,7 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.RegularExpressions;
 using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
@@ -79,14 +83,19 @@ public static class DotnetServerDockerfile
         // say "its migrations failed" rather than "it never became healthy". The marker is spliced
         // into a single-quoted shell string inside a JSON array, which is why it holds no quotes.
         //
-        // DD-10's lock: two new containers must not migrate one database at once. EF Core 9 and later
-        // take a database-level migration lock inside the `migrations bundle` executable. EF Core 8
-        // takes none at all -- for an EF 8 app the only guarantee is that one new container per app
-        // starts at a time: Coolify runs a single container per application, and plan item 2.2
-        // serialises an app's deployments. Two deploys racing before 2.2 can migrate concurrently.
+        // DD-10's lock (owner decision D-J, plan item 4.31): two new containers must not migrate one
+        // database at once. EF Core 9 and later take a migration lock inside the `migrations bundle`
+        // executable; EF Core 8 takes none at all, and before 4.31 an EF 8 app's only protection was
+        // that Coolify runs one container per application and plan item 2.2 serialises its deploys --
+        // nothing stopped two replicas, or a deploy racing a restart, from both running the bundle.
+        // The bundle is a closed executable with no hook to run SQL in, so the lock is held by a
+        // separate small program (MigrationLockProgram) that takes it on its own session, runs the
+        // bundle as a child process, and releases it in `finally`. It is built only when the published
+        // app carries Npgsql's EF provider; any other provider migrates exactly as before.
         //
         // Changing this text gives every existing .NET app exactly one regenerated-Dockerfile commit
         // on its next deploy; ServerDockerfileProvisioner's message lists the changed ENTRYPOINT.
+        var lockKey = MigrationLockKey(assemblyName).ToString(CultureInfo.InvariantCulture);
         return $$"""
             {{GeneratedDockerfile.Marker}}
             # The build context is this directory so the sibling projects the API references are
@@ -105,6 +114,22 @@ public static class DotnetServerDockerfile
              && export PATH="$PATH:/root/.dotnet/tools" \
              && dotnet ef migrations bundle --startup-project {{csprojPath}} --configuration Release --force --output /app/{{MigrationBundleName}} \
              || echo "DeployAI: no EF migrations to bundle; the app will start without applying any."
+
+            # Two containers starting together must not migrate one database at once, and EF Core 8
+            # takes no migration lock of its own. For an app published with Npgsql's EF provider this
+            # builds a small program that holds a PostgreSQL advisory lock -- key {{lockKey}}, fixed for
+            # this app -- on each PostgreSQL database named in the container's environment while the
+            # bundle runs, and releases it when the bundle exits. Best effort: if it does not build,
+            # migrations run exactly as they did without it.
+            RUN if [ -x /app/{{MigrationBundleName}} ] && [ -f /app/Npgsql.EntityFrameworkCore.PostgreSQL.dll ]; then \
+                  mkdir -p /{{MigrationLockName}} \
+                  && printf '%s\n' '{{MigrationLockProject(major)}}' > /{{MigrationLockName}}/{{MigrationLockName}}.csproj \
+                  && printf '%s\n' \
+            {{ShellQuotedLines(MigrationLockProgram)}}
+                  > /{{MigrationLockName}}/Program.cs \
+                  && dotnet publish /{{MigrationLockName}}/{{MigrationLockName}}.csproj -c Release -o /app/{{MigrationLockName}} \
+                  || echo "DeployAI: the migration lock did not build; migrations will run without it."; \
+                fi
 
             FROM mcr.microsoft.com/dotnet/aspnet:{{major}}.0
             # Npgsql loads GSSAPI when it opens a connection, and the ASP.NET runtime image does not
@@ -125,8 +150,178 @@ public static class DotnetServerDockerfile
             # serve against a half-built schema -- a running app with a broken database looks healthy
             # from every angle except the responses. The failure prints a line DeployAt reads back, so
             # the deploy says "its migrations failed" instead of "it never became healthy".
-            ENTRYPOINT ["/bin/sh", "-c", "if [ -x ./{{MigrationBundleName}} ]; then ./{{MigrationBundleName}} || { echo '{{ReleaseLogMarkers.MigrationFailed}}' >&2; exit 1; }; fi; exec dotnet {{assemblyName}}.dll"]
+            ENTRYPOINT ["/bin/sh", "-c", "if [ -x ./{{MigrationBundleName}} ]; then if [ -f ./{{MigrationLockName}}/{{MigrationLockName}}.dll ]; then dotnet ./{{MigrationLockName}}/{{MigrationLockName}}.dll ./{{MigrationBundleName}} {{lockKey}}; else ./{{MigrationBundleName}}; fi || { echo '{{ReleaseLogMarkers.MigrationFailed}}' >&2; exit 1; }; fi; exec dotnet {{assemblyName}}.dll"]
             """;
+    }
+
+    /// <summary>
+    /// The program that holds the migration lock, and the folder it is published to inside the image.
+    /// Named for its origin, like <see cref="MigrationBundleName"/>.
+    /// </summary>
+    public const string MigrationLockName = "deployai-migrate-lock";
+
+    /// <summary>
+    /// The PostgreSQL advisory-lock key an app's migrations run under (D-J): the first 8 bytes,
+    /// big-endian, of SHA-256 over <c>deployai-migrate-lock:</c> followed by the entry assembly name.
+    /// Fixed per app, so regenerating the Dockerfile writes the same number and makes no commit, and
+    /// different apps sharing one database do not wait on each other's key.
+    /// </summary>
+    public static long MigrationLockKey(string assemblyName) =>
+        BinaryPrimitives.ReadInt64BigEndian(
+            SHA256.HashData(Encoding.UTF8.GetBytes("deployai-migrate-lock:" + assemblyName)));
+
+    // Targets the app's own runtime so it runs in the same aspnet image. Npgsql 8 ships a net8.0 build
+    // that every later runtime loads; it is published into its own folder so its Npgsql.dll can never
+    // replace the app's.
+    private static string MigrationLockProject(int major) =>
+        "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><OutputType>Exe</OutputType>"
+        + $"<TargetFramework>net{major}.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>disable</Nullable>"
+        + "</PropertyGroup><ItemGroup><PackageReference Include=\"Npgsql\" Version=\"8.0.*\" /></ItemGroup></Project>";
+
+    /// <summary>
+    /// The lock holder's source, written into the image with <c>printf</c>, one single-quoted shell
+    /// word per line. It must therefore hold no single quote, no backslash and no blank line --
+    /// <see cref="ShellQuotedLines"/> refuses one rather than writing a Dockerfile whose RUN breaks.
+    /// <para>
+    /// Which database: the bundle reads its connection string through the app's own configuration,
+    /// which no outside program can replay, so this locks every PostgreSQL database the environment
+    /// names -- each <c>ConnectionStrings__*</c> that parses as an Npgsql connection string, and each
+    /// <c>postgres://</c> URL -- in one sorted order, so two containers can never hold one each and
+    /// wait on the other. A lock on a database the app does not migrate costs nothing. Finding none
+    /// is said in the container log, then the bundle runs as it did before: an absence that says
+    /// which absence, never a silent unlocked run.
+    /// </para>
+    /// </summary>
+    internal const string MigrationLockProgram = """
+        using System.Diagnostics;
+        using Npgsql;
+        // Generated by DeployAt (D-J). Holds a PostgreSQL advisory lock while the EF Core migrations
+        // bundle runs, so two containers starting together cannot migrate one database at once.
+        var bundle = args[0];
+        var key = long.Parse(args[1], System.Globalization.CultureInfo.InvariantCulture);
+        var held = new List<NpgsqlConnection>();
+        try
+        {
+            foreach (var target in Targets())
+            {
+                var named = new NpgsqlConnectionStringBuilder(target);
+                var place = named.Host + ":" + named.Port + "/" + named.Database;
+                var connection = new NpgsqlConnection(target);
+                try
+                {
+                    connection.Open();
+                    using (var command = new NpgsqlCommand("SELECT pg_advisory_lock(@key)", connection))
+                    {
+                        command.CommandTimeout = 0;
+                        command.Parameters.AddWithValue("key", key);
+                        command.ExecuteNonQuery();
+                    }
+                    held.Add(connection);
+                    Console.WriteLine("DeployAt: holding migration lock " + key + " on " + place + ".");
+                }
+                catch (Exception error)
+                {
+                    Console.Error.WriteLine("DeployAt: could not take the migration lock on " + place + ": " + error.Message);
+                    connection.Dispose();
+                }
+            }
+            if (held.Count == 0)
+            {
+                Console.Error.WriteLine("DeployAt: no PostgreSQL database in the environment could be locked, so migrations run without the lock.");
+            }
+            using var migration = Process.Start(new ProcessStartInfo(bundle) { UseShellExecute = false });
+            migration.WaitForExit();
+            return migration.ExitCode;
+        }
+        finally
+        {
+            foreach (var connection in held)
+            {
+                try
+                {
+                    using var command = new NpgsqlCommand("SELECT pg_advisory_unlock(@key)", connection);
+                    command.Parameters.AddWithValue("key", key);
+                    command.ExecuteNonQuery();
+                }
+                catch (Exception)
+                {
+                    // Closing the session below releases the lock anyway.
+                }
+                connection.Dispose();
+            }
+        }
+        static IEnumerable<string> Targets()
+        {
+            var found = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            foreach (System.Collections.DictionaryEntry variable in Environment.GetEnvironmentVariables())
+            {
+                var name = variable.Key.ToString();
+                var value = variable.Value?.ToString() ?? "";
+                try
+                {
+                    NpgsqlConnectionStringBuilder builder;
+                    if (value.StartsWith("postgres://", StringComparison.OrdinalIgnoreCase) || value.StartsWith("postgresql://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        builder = FromUrl(new Uri(value));
+                    }
+                    else if (name.StartsWith("ConnectionStrings__", StringComparison.OrdinalIgnoreCase))
+                    {
+                        builder = new NpgsqlConnectionStringBuilder(value);
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                    if (string.IsNullOrWhiteSpace(builder.Host))
+                    {
+                        continue;
+                    }
+                    builder.Pooling = false;
+                    builder.Timeout = 15;
+                    found.TryAdd(builder.Host + ":" + builder.Port + "/" + builder.Database, builder.ConnectionString);
+                }
+                catch (Exception)
+                {
+                    // Not a PostgreSQL connection string: a Redis or SQL Server setting, say. Not ours to lock.
+                }
+            }
+            return found.Values;
+        }
+        static NpgsqlConnectionStringBuilder FromUrl(Uri url)
+        {
+            var credentials = url.UserInfo.Split(":".ToCharArray(), 2);
+            var builder = new NpgsqlConnectionStringBuilder
+            {
+                Host = url.Host,
+                Port = url.Port > 0 ? url.Port : 5432,
+                Database = Uri.UnescapeDataString(url.AbsolutePath.TrimStart("/".ToCharArray())),
+                Username = Uri.UnescapeDataString(credentials[0]),
+            };
+            if (credentials.Length > 1)
+            {
+                builder.Password = Uri.UnescapeDataString(credentials[1]);
+            }
+            return builder;
+        }
+        """;
+
+    /// <summary>
+    /// <paramref name="source"/> as the continued arguments of a <c>printf '%s\n'</c> inside a RUN:
+    /// each line one single-quoted word ending in a line continuation.
+    /// </summary>
+    internal static string ShellQuotedLines(string source)
+    {
+        var lines = source.Replace("\r\n", "\n").Split('\n');
+        foreach (var line in lines)
+        {
+            if (line.Length == 0 || line.Contains('\'') || line.Contains('\\'))
+            {
+                throw new InvalidOperationException(
+                    $"The migration lock program cannot be written by printf: '{line}' is blank or holds a quote or backslash.");
+            }
+        }
+
+        return string.Join("\n", lines.Select(line => $"        '{line}' \\"));
     }
 
     /// <summary>
