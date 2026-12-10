@@ -46,9 +46,15 @@ public interface IServiceEnvironmentWriter
 /// the app was seen to read (plan item 3.7), and every value from what Coolify returned this deploy (3.8).
 /// </para>
 /// <para>
-/// Runs on every deploy, so an app made before this existed gets it on its next deploy. A key DeployAt bound
-/// before and no longer binds is left on the app and named in the log: deleting a setting needs the user's
-/// consent (DD-7).
+/// Runs on every deploy, so an app made before this existed gets it on its next deploy.
+/// </para>
+/// <para>
+/// A key DeployAt bound before and no longer binds, or an expanded origin key left over when an app's origin
+/// list shrank, is proposed for removal (plan item 3.24, <see cref="EnvKeyRemovals"/>) and deleted on a later
+/// deploy only once the user has approved it: deleting a setting needs their consent (DD-7). Until 3.24 such
+/// a key was named in the log and left on the app for good, and a dropped <c>Cors__AllowedOrigins__2</c> kept
+/// letting a removed origin through CORS. Removal is advisory: it runs only after a write that went through,
+/// so a failed write never withdraws or applies consent, and a failure of its own never fails the write.
 /// </para>
 /// </remarks>
 public sealed class ServiceEnvironmentWriter(
@@ -60,6 +66,7 @@ public sealed class ServiceEnvironmentWriter(
     IRepositoryReader reader,
     IEnvVarDetector detector,
     IEncryptionService encryption,
+    IRemovalConsentService consent,
     ILogger<ServiceEnvironmentWriter> logger) : IServiceEnvironmentWriter
 {
     private static readonly AppServiceScan Unread = new([], IsInconclusive: true, []);
@@ -214,12 +221,13 @@ public sealed class ServiceEnvironmentWriter(
         var environmentName = environment?.Name ?? AppModelService.ProductionName;
         var environmentKind = EnvironmentKindValues.TryParse(environment?.Kind, out var parsedKind) ? parsedKind : EnvironmentKind.Production;
 
+        var userSetKeys = ReadUserSetKeys(project);
         var built = AppSpecBuilder.Build(new AppSpecInputs(
             environmentName,
             environmentKind,
             inputs,
             datastores.Select(d => d.Spec).ToList(),
-            ReadUserSetKeys(project)));
+            userSetKeys));
         if (AppSpecValidator.Validate(built.Spec) is { Count: > 0 } errors)
         {
             throw new Refused($"this app's settings did not check out: {errors[0].Message}");
@@ -238,7 +246,8 @@ public sealed class ServiceEnvironmentWriter(
 
         var management = managementFactory.GetManagement(target.ProviderName)
             ?? throw new Refused("no settings writer is registered for this provider");
-        await WriteAsync(management, credentials, target.ProviderProjectId, mine, cancellationToken);
+        var live = await ListLiveAsync(management, credentials, target, mine, cancellationToken);
+        await WriteAsync(management, credentials, target.ProviderProjectId, mine, live, cancellationToken);
 
         // Stored only once the write went through: the runner saves the shared context later whatever
         // happened, and bindings kept from a failed write made the next deploy report "No longer set from
@@ -246,7 +255,125 @@ public sealed class ServiceEnvironmentWriter(
         StoreBindings(services, built.Spec);
         await db.SaveChangesAsync(cancellationToken);
 
-        return new ServiceEnvWriteResult(true, LogLines(mine, built, own.Name, previouslyBound));
+        var removals = await ReconcileRemovalsAsync(
+            project, target, own, management, credentials, live, previouslyBound,
+            built.Spec.Services.First(s => s.Name == own.Name).Env.Select(b => b.Key).ToList(),
+            mine.Env.Select(e => e.Key).ToList(),
+            userSetKeys,
+            cancellationToken);
+
+        return new ServiceEnvWriteResult(true, LogLines(mine, built, own.Name, removals));
+    }
+
+    /// <summary>
+    /// The app's settings as Coolify holds them, read once per write. Null means "could not look": the
+    /// removal step then proposes and withdraws nothing. A write that has a build-time key cannot go ahead
+    /// without the list (see <see cref="WriteAsync(IProviderManagement, ProviderCredentials, string, ResolvedService, IReadOnlyList{ProviderEnvVar}?, CancellationToken)"/>),
+    /// so there the failure stands.
+    /// </summary>
+    private async Task<IReadOnlyList<ProviderEnvVar>?> ListLiveAsync(
+        IProviderManagement management,
+        ProviderCredentials credentials,
+        DeployTarget target,
+        ResolvedService service,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await management.ListEnvVarsAsync(credentials, target.ProviderProjectId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException && !service.Env.Any(e => e.BuildTime))
+        {
+            logger.LogWarning(ex, "Could not list the settings of target {TargetId}", target.Id);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Proposes the keys this run no longer wants and deletes the ones the user approved (plan item 3.24).
+    /// Runs only after a write that went through. Advisory: a failure is logged and named in one deploy-log
+    /// line, never thrown. Returns the deploy-log lines; none carries a value.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> ReconcileRemovalsAsync(
+        Project project,
+        DeployTarget target,
+        Service own,
+        IProviderManagement management,
+        ProviderCredentials credentials,
+        IReadOnlyList<ProviderEnvVar>? live,
+        IReadOnlyList<string> previouslyBound,
+        IReadOnlyList<string> boundNow,
+        IReadOnlyList<string> writtenNow,
+        IReadOnlyCollection<string> userSetKeys,
+        CancellationToken cancellationToken)
+    {
+        if (live is null)
+        {
+            // Syncing against an empty list would withdraw every approval the user gave.
+            return ["Could not check for settings to remove (Coolify's list of this app's settings could not be read); nothing was proposed or removed."];
+        }
+
+        var kind = RemovalKindValues.ToValue(RemovalKind.EnvKey);
+        var lines = new List<string>();
+        try
+        {
+            // A failed removal is carried too: its line promised it would be proposed again, and the bindings
+            // forgot the key one deploy after it was dropped.
+            var carried = (await consent.ListAsync(project.Id, cancellationToken))
+                .Where(r => r.Kind == kind && r.DeployTargetId == target.Id
+                    && r.Status is RemovalStatusValues.Proposed or RemovalStatusValues.Approved
+                        or RemovalStatusValues.Dismissed or RemovalStatusValues.Failed)
+                .Select(r => r.Subject)
+                .ToList();
+            var candidates = EnvKeyRemovals.Candidates(
+                target.Id, own.Id, previouslyBound, boundNow, writtenNow, live.Select(e => e.Key).ToList(), userSetKeys, carried);
+            var rows = await consent.SyncAsync(project.Id, RemovalKind.EnvKey, target.Id, candidates, cancellationToken);
+
+            foreach (var approved in await consent.ApprovedAsync(project.Id, RemovalKind.EnvKey, target.Id, cancellationToken))
+            {
+                var matches = live.Where(e => string.Equals(e.Key, approved.Subject, StringComparison.Ordinal)).ToList();
+                if (matches.Count == 0)
+                {
+                    await consent.RecordOutcomeAsync(approved.Id, applied: true, "already gone", cancellationToken);
+                    continue;
+                }
+
+                try
+                {
+                    foreach (var match in matches)
+                    {
+                        await management.DeleteEnvVarAsync(credentials, target.ProviderProjectId, match.Id, cancellationToken);
+                    }
+
+                    await consent.RecordOutcomeAsync(approved.Id, applied: true, "removed", cancellationToken);
+                    lines.Add($"Removed setting {approved.Subject}, as you approved.");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    logger.LogWarning(ex, "Could not remove setting {Key} from target {TargetId}", approved.Subject, target.Id);
+                    var why = Describe(ex);
+                    await consent.RecordOutcomeAsync(approved.Id, applied: false, why, cancellationToken);
+                    lines.Add($"Could not remove setting {approved.Subject} ({why}); it will be proposed again.");
+                }
+            }
+
+            var waiting = rows.Values
+                .Where(r => r.Status == RemovalStatusValues.Proposed)
+                .Select(r => r.Subject)
+                .OrderBy(s => s, StringComparer.Ordinal)
+                .ToList();
+            if (waiting.Count > 0)
+            {
+                lines.Add($"Waiting for your go-ahead to remove: {string.Join(", ", waiting)} (Settings, Removals).");
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Could not reconcile setting removals for target {TargetId}", target.Id);
+            lines.Add($"Could not finish checking for settings to remove ({Describe(ex)}); the rest waits for the next deploy.");
+        }
+
+        return lines;
     }
 
     private async Task<string?> ReadGitHubTokenAsync(Project project, CancellationToken cancellationToken)
@@ -503,15 +630,16 @@ public sealed class ServiceEnvironmentWriter(
         ProviderCredentials credentials,
         string app,
         ResolvedService service,
+        IReadOnlyList<ProviderEnvVar>? existing,
         CancellationToken cancellationToken)
     {
         // Coolify's update path guards is_buildtime with has(), so an upsert cannot promote a record that
         // exists as runtime-only; the build would never see it. Same reason, and same remedy, as
         // FrontendEnvironmentWiringService.WriteCoolifyApiBaseAsync: delete it, and let the create mark it.
+        // The list is null only when it could not be read and nothing here is build-time (ListLiveAsync).
         var buildTime = service.Env.Where(e => e.BuildTime).Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
-        if (buildTime.Count > 0)
+        if (buildTime.Count > 0 && existing is not null)
         {
-            var existing = await management.ListEnvVarsAsync(credentials, app, cancellationToken);
             foreach (var stale in existing.Where(e => !e.IsBuildTime && buildTime.Contains(e.Key)))
             {
                 await management.DeleteEnvVarAsync(credentials, app, stale.Id, cancellationToken);
@@ -534,7 +662,7 @@ public sealed class ServiceEnvironmentWriter(
         ResolvedService service,
         AppSpecBuildResult built,
         string name,
-        IReadOnlyList<string> previouslyBound)
+        IReadOnlyList<string> removals)
     {
         var lines = new List<string>();
         var own = service.Env.Where(e => e.Provenance != "system").ToList();
@@ -564,12 +692,7 @@ public sealed class ServiceEnvironmentWriter(
             lines.Add(why);
         }
 
-        var bound = built.Spec.Services.First(s => s.Name == name).Env.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
-        var dropped = previouslyBound.Where(k => !bound.Contains(k)).Distinct(StringComparer.Ordinal).ToList();
-        if (dropped.Count > 0)
-        {
-            lines.Add($"No longer set from references, left on the app (removing a setting needs your consent): {string.Join(", ", dropped)}.");
-        }
+        lines.AddRange(removals);
 
         lines.Add($"Settings hash {service.EnvHash[..12]}.");
         return lines;

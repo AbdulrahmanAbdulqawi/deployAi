@@ -268,6 +268,186 @@ public class ServiceEnvironmentWriterTests
         Assert.Contains(result.LogLines, l => System.Text.RegularExpressions.Regex.IsMatch(l, "hash [0-9a-f]{12}\\b"));
     }
 
+    // ---- Plan item 3.24: env keys DeployAt no longer binds are proposed, and removed once approved. ----
+
+    private const string OldKey = "OLD_KEY";
+    private const string OldKeyId = "env-old-key";
+    private const string OldValue = "old-secret-value";
+
+    private static async Task<Fixture> WithDroppedBindingAsync(IProviderManagement? management = null)
+    {
+        var fixture = await Fixture.CreateAsync(management: management);
+        var api = await fixture.Db.Services.SingleAsync(s => s.Name == "api");
+        api.EnvBindingsJson = StoredBindings.Serialize(
+            [new EnvBinding(OldKey, ValueSource.Literal, "x", BuildTime: false, Secret: false, Why: "bound by an earlier deploy")]);
+        await fixture.Db.SaveChangesAsync();
+        fixture.Management.Existing[ApiApp] = [new ProviderEnvVar(OldKeyId, OldKey, OldValue, "plain", [], false)];
+        return fixture;
+    }
+
+    private static async Task<RemovalProposal> RowAsync(Fixture fixture)
+    {
+        fixture.Db.ChangeTracker.Clear();
+        return await fixture.Db.RemovalProposals.SingleAsync(r => r.Subject == OldKey);
+    }
+
+    private static void NoValueIn(ServiceEnvWriteResult result) =>
+        Assert.All(result.LogLines, l => Assert.DoesNotContain(OldValue, l, StringComparison.Ordinal));
+
+    [Fact]
+    public async Task ABindingDroppedSinceTheLastDeploy_IsProposedForRemoval_AndNothingIsDeleted()
+    {
+        await using var fixture = await WithDroppedBindingAsync();
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        Assert.Empty(fixture.Management.Deleted);
+        var row = await RowAsync(fixture);
+        Assert.Equal(RemovalStatusValues.Proposed, row.Status);
+        Assert.Equal(RemovalKindValues.EnvKey, row.Kind);
+        Assert.Equal(fixture.ApiTarget.Id, row.DeployTargetId);
+        Assert.Equal(fixture.Project.Id, row.ProjectId);
+        Assert.Contains("Waiting for your go-ahead to remove: OLD_KEY (Settings, Removals).", result.LogLines);
+        Assert.DoesNotContain(result.LogLines, l => l.StartsWith("No longer set from references", StringComparison.Ordinal));
+        NoValueIn(result);
+    }
+
+    [Fact]
+    public async Task AnApprovedRemoval_IsDeletedOnTheNextDeploy_ByItsId_AndRecordedApplied()
+    {
+        await using var fixture = await WithDroppedBindingAsync();
+        await fixture.WriteAsync(fixture.ApiTarget);
+        var proposed = await RowAsync(fixture);
+        Assert.Equal(RemovalDecisionOutcome.Decided,
+            (await fixture.Consent.ApproveAsync(fixture.Project.Id, proposed.Id, fixture.Project.UserId, CancellationToken.None)).Outcome);
+
+        var result = await fixture.WriteAsync(await fixture.ReloadTarget(ApiApp));
+
+        Assert.True(result.Wrote);
+        Assert.Equal([OldKeyId], fixture.Management.Deleted);
+        Assert.Equal(RemovalStatusValues.Applied, (await RowAsync(fixture)).Status);
+        Assert.Contains("Removed setting OLD_KEY, as you approved.", result.LogLines);
+        NoValueIn(result);
+    }
+
+    [Fact]
+    public async Task AnApprovedKeyAlreadyGoneFromTheApp_IsWithdrawn_AndNothingIsDeleted()
+    {
+        await using var fixture = await WithDroppedBindingAsync();
+        await fixture.WriteAsync(fixture.ApiTarget);
+        var proposed = await RowAsync(fixture);
+        await fixture.Consent.ApproveAsync(fixture.Project.Id, proposed.Id, fixture.Project.UserId, CancellationToken.None);
+        fixture.Management.Existing[ApiApp] = [];
+
+        var result = await fixture.WriteAsync(await fixture.ReloadTarget(ApiApp));
+
+        Assert.True(result.Wrote);
+        Assert.Empty(fixture.Management.Deleted);
+        Assert.Equal(RemovalStatusValues.Withdrawn, (await RowAsync(fixture)).Status);
+        Assert.DoesNotContain(result.LogLines, l => l.Contains(OldKey, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AWriteThatFails_LeavesEveryRemovalAsItWas_AndDeletesNothing()
+    {
+        var failing = new Mock<IProviderManagement>();
+        failing.SetupGet(m => m.ProviderName).Returns(ProviderNameValues.Coolify);
+        failing.Setup(m => m.ListEnvVarsAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new ProviderEnvVar(OldKeyId, OldKey, OldValue, "plain", [], false)]);
+        failing.Setup(m => m.UpsertEnvVarsAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("bad gateway"));
+        await using var fixture = await WithDroppedBindingAsync(failing.Object);
+        var row = (await fixture.Consent.SyncAsync(fixture.Project.Id, RemovalKind.EnvKey, fixture.ApiTarget.Id,
+            [new RemovalCandidate(RemovalKind.EnvKey, fixture.ApiTarget.Id, null, OldKey, "earlier plan")], CancellationToken.None))[OldKey];
+        await fixture.Consent.ApproveAsync(fixture.Project.Id, row.Id, fixture.Project.UserId, CancellationToken.None);
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.False(result.Wrote);
+        failing.Verify(m => m.DeleteEnvVarAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Equal(RemovalStatusValues.Approved, (await RowAsync(fixture)).Status);
+    }
+
+    [Fact]
+    public async Task ADeleteThatThrows_RecordsTheRemovalFailed_AndTheWriteStillCounts()
+    {
+        await using var fixture = await WithDroppedBindingAsync();
+        await fixture.WriteAsync(fixture.ApiTarget);
+        var proposed = await RowAsync(fixture);
+        await fixture.Consent.ApproveAsync(fixture.Project.Id, proposed.Id, fixture.Project.UserId, CancellationToken.None);
+        fixture.Management.DeleteThrows.Add(OldKeyId);
+
+        var result = await fixture.WriteAsync(await fixture.ReloadTarget(ApiApp));
+
+        Assert.True(result.Wrote);
+        var row = await RowAsync(fixture);
+        Assert.Equal(RemovalStatusValues.Failed, row.Status);
+        Assert.DoesNotContain(OldValue, row.Outcome ?? "", StringComparison.Ordinal);
+        Assert.Contains(result.LogLines, l => l.StartsWith("Could not remove setting OLD_KEY (", StringComparison.Ordinal)
+            && l.EndsWith("); it will be proposed again.", StringComparison.Ordinal));
+        NoValueIn(result);
+    }
+
+    [Fact]
+    public async Task AFailedRemoval_IsProposedAgainOnTheNextDeploy()
+    {
+        await using var fixture = await WithDroppedBindingAsync();
+        await fixture.WriteAsync(fixture.ApiTarget);
+        var proposed = await RowAsync(fixture);
+        await fixture.Consent.ApproveAsync(fixture.Project.Id, proposed.Id, fixture.Project.UserId, CancellationToken.None);
+        fixture.Management.DeleteThrows.Add(OldKeyId);
+        await fixture.WriteAsync(await fixture.ReloadTarget(ApiApp));
+
+        var result = await fixture.WriteAsync(await fixture.ReloadTarget(ApiApp));
+
+        Assert.Equal(RemovalStatusValues.Proposed, (await RowAsync(fixture)).Status);
+        Assert.Contains("Waiting for your go-ahead to remove: OLD_KEY (Settings, Removals).", result.LogLines);
+    }
+
+    [Fact]
+    public async Task ADismissedRemoval_IsNeitherDeletedNorRepeatedInTheLog()
+    {
+        await using var fixture = await WithDroppedBindingAsync();
+        await fixture.WriteAsync(fixture.ApiTarget);
+        var proposed = await RowAsync(fixture);
+        await fixture.Consent.DismissAsync(fixture.Project.Id, proposed.Id, fixture.Project.UserId, CancellationToken.None);
+
+        var result = await fixture.WriteAsync(await fixture.ReloadTarget(ApiApp));
+
+        Assert.Empty(fixture.Management.Deleted);
+        Assert.Equal(RemovalStatusValues.Dismissed, (await RowAsync(fixture)).Status);
+        Assert.DoesNotContain(result.LogLines, l => l.Contains(OldKey, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// "Could not look" is not "nothing to remove": a sync against an empty live list would withdraw every
+    /// approval the user gave, so an unreadable list leaves the removals alone and says so.
+    /// </summary>
+    [Fact]
+    public async Task AnUnreadableSettingsList_LeavesRemovalsUntouched_AndSaysItCouldNotCheck()
+    {
+        var management = new Mock<IProviderManagement>();
+        management.SetupGet(m => m.ProviderName).Returns(ProviderNameValues.Coolify);
+        management.Setup(m => m.ListEnvVarsAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("timeout"));
+        management.Setup(m => m.UpsertEnvVarsAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        await using var fixture = await WithDroppedBindingAsync(management.Object);
+        var row = (await fixture.Consent.SyncAsync(fixture.Project.Id, RemovalKind.EnvKey, fixture.ApiTarget.Id,
+            [new RemovalCandidate(RemovalKind.EnvKey, fixture.ApiTarget.Id, null, OldKey, "earlier plan")], CancellationToken.None))[OldKey];
+        await fixture.Consent.ApproveAsync(fixture.Project.Id, row.Id, fixture.Project.UserId, CancellationToken.None);
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        Assert.Equal(RemovalStatusValues.Approved, (await RowAsync(fixture)).Status);
+        Assert.Contains(result.LogLines, l => l.StartsWith("Could not check for settings to remove", StringComparison.Ordinal));
+    }
+
     /// <summary>Counts deploy-target rows a save writes.</summary>
     internal sealed class SaveCounter : SaveChangesInterceptor
     {
@@ -296,6 +476,7 @@ public class ServiceEnvironmentWriterTests
         public List<(string App, IReadOnlyList<UpsertProviderEnvVarRequest> Requests)> Batches { get; } = [];
         public List<string> Deleted { get; } = [];
         public Dictionary<string, IReadOnlyList<ProviderEnvVar>> Existing { get; } = new();
+        public HashSet<string> DeleteThrows { get; } = [];
         public int SingleWrites { get; private set; }
 
         public string ProviderName => ProviderNameValues.Coolify;
@@ -323,6 +504,11 @@ public class ServiceEnvironmentWriterTests
         public Task DeleteEnvVarAsync(
             ProviderCredentials credentials, string providerProjectId, string envVarId, CancellationToken cancellationToken)
         {
+            if (DeleteThrows.Contains(envVarId))
+            {
+                throw new HttpRequestException("Coolify said no to old-secret-value");
+            }
+
             Deleted.Add(envVarId);
             return Task.CompletedTask;
         }
@@ -351,6 +537,8 @@ public class ServiceEnvironmentWriterTests
         public DeployTarget? WorkerTarget { get; private set; }
         public Deployment Deployment { get; private set; } = null!;
         public RecordingManagement Management { get; } = new();
+        public RemovalConsentService Consent => _consent ??= new RemovalConsentService(Db, TimeProvider.System);
+        private RemovalConsentService? _consent;
         public List<LiveStateRequest> Requests { get; } = [];
         public LiveReadState WebState { get; set; } = LiveReadState.Found;
         public Exception? ReadThrows { get; set; }
@@ -550,7 +738,7 @@ public class ServiceEnvironmentWriterTests
 
             return new ServiceEnvironmentWriter(
                 Db, providers.Object, managementFactory.Object, tokens.Object, layouts.Object, reader.Object,
-                detector.Object, encryption.Object, NullLogger<ServiceEnvironmentWriter>.Instance);
+                detector.Object, encryption.Object, Consent, NullLogger<ServiceEnvironmentWriter>.Instance);
         }
 
         public async ValueTask DisposeAsync() => await Db.DisposeAsync();
