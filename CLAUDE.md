@@ -18,7 +18,7 @@ before proposing one.
 | `src/DeployAI.Providers` | Provider implementations: Coolify, Railway, Vercel, and Hetzner object storage |
 | `src/DeployAI.Providers.Railway.GraphQL` | Strawberry Shake typed Railway client, generated at build time from committed `Operations/**/*.graphql` + `schema.graphql` |
 | `src/DeployAI.Data` | EF Core entities, `DeployAIDbContext`, migrations |
-| `src/DeployAI.Tests` | xUnit — about 200 test files, 4083 executed tests (2026-12-10) |
+| `src/DeployAI.Tests` | xUnit — about 200 test files, 4442 executed tests (2026-12-10) |
 | `client/` | Angular 18 SPA |
 | `docs/` | Planning docs (`00-README.md` is the index), `gaps/` narratives, the Coolify smoke test, the split-origin playbook |
 | `.claude/skills/` | `diagnose-coolify-deploy`, `verify-deploy`, `curate-project-knowledge` — invoke these rather than re-deriving what they encode |
@@ -360,16 +360,17 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   seven weeks, the same way the env-scan bullet did.
 - ~~Env-var upserts still loop one key at a time in two callers instead of batching~~ — closed (plan 3.4,
   tests `facb02d`); one `UpsertEnvVarsAsync` per service, unverified against a live Coolify or Railway.
-  Other per-key loops remain in object-storage provisioning, `ProjectEnvironmentController` and
-  `DeploymentOrchestrator`.
+  Object-storage provisioning and the compose env endpoint batch too (3.48); one conditional per-key
+  port-routing loop remains in `DeploymentOrchestrator`.
 - A brand-new app is born with duplicate variables — 14 on one created 2026-09-22. Probably
   Coolify's `is_preview` twins (14 keys, each with its twin), which env reads and the every-deploy
   repair now honour instead of deleting; a second writer is ruled out only once a live app is checked.
 - ~~The managed environment store was project-wide~~ — closed; a secret on a website-only project still has nowhere else to go.
 - CORS wiring is a guessed key-name list with nothing checking whether the guess was right — on Railway,
-  Vercel and Coolify compose apps, and where a server's configuration could not be read. A Coolify
-  service the app model knows now gets the key it reads, from references, in one batch per deploy (plan
-  3.9, unverified live).
+  Vercel, and where a server's configuration could not be read. A Coolify service the app model knows
+  now gets the key it reads, from references, in one batch per deploy (plan 3.9), and a Coolify compose
+  app gets its settings from references read out of the compose file at the repository root (plan 3.47);
+  both unverified live.
 - Secrets DeployAI generates exist only in DeployAI's own database, with no export path.
 
 ### Compose deployments — [docs/gaps/compose-deployments.md](docs/gaps/compose-deployments.md)
@@ -429,6 +430,20 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   Dockerfile-built non-.NET apps on Coolify still meet an empty database.
 - Coolify can create MySQL, MariaDB and MongoDB (plan 3.27, `EnsureDatastoreAsync`) and render.yaml datastores are read (3.29), but no wizard or settings path calls the provisioner yet, so a user cannot get one without it being wired (plan item e).
 - A provisioned Coolify database is reachable from outside only after a human turns on Coolify's public access; `data-info` now answers for it (`6a67d38`), but DeployAI never turns that on.
+
+### Persistent volumes (Coolify) — plans 3.40-3.45, [docs/14-hosting-platform-design.md](docs/14-hosting-platform-design.md)
+- Volumes an app declares (compose named volumes on built services, render.yaml `disk`) are detected, recorded
+  as rows (migration 21), shown in Settings and ensured on every Coolify deploy as `persistent` storages, never
+  `fs_path`; removals go through consent and never delete data; a plain warning says a volume blocks
+  zero-downtime and object storage is preferred. All unverified live (storages response shape, whether a
+  storage made before `/deploy` is mounted). Open: Coolify volume backups, per-environment preview volumes
+  (Phase 5), a volume created with no stored id then removed before the next deploy can orphan, and whether a
+  declared volume needs the user's confirmation or is created automatically (product question).
+
+### Watch paths — plan 3.46
+- A push deploys only the services whose files changed (plus what they reference) and records each skipped one
+  with a reason; any push that cannot say what changed deploys everything and says why. More than 20 commits
+  deploys everything (no compare-API fallback yet). Unverified live.
 
 ### Object storage — [docs/gaps/object-storage.md](docs/gaps/object-storage.md)
 - The file-storage layer is still hand-written per app, though it is platform code.
@@ -523,7 +538,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   closed; the Dockerfile path and restart policy go on the service instance through
   `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
 - A worker on a Dockerfile build is now deployed from its own Dockerfile stage (plans 3.31-3.35: stages written into the generated server Dockerfile, a PR for a user's own Dockerfile, `dockerfile_target_build` on Coolify 4.6+), and MySQL, MariaDB and MongoDB are requested from the wizard or Settings and ensured every deploy (3.36-3.39); all unverified on a live Coolify. Open: the create path writes no worker stages until the next deploy, a worker waiting on its stage PR makes the deployment `partial`, and crons get no stage (Coolify runs them in the owning app's container).
-- No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
+- No standalone workers, cron jobs, MySQL/Mongo, PR previews, or migrations for
   non-.NET stacks outside Coolify Nixpacks builds and Railway servers (plans 2.5, 2.12); Elixir (Phoenix, since 2.20), Deno (since 2.23) and Bun servers (since 2.25) are detected, all unverified live (Python, Go and Rust are, since plan
   1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8; Ruby — Rails and Rack — since 2.11; Java — single-module
   Spring Boot on Maven or Gradle — since 2.13, all three unverified on a live Coolify Nixpacks build; and an
