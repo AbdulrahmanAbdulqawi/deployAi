@@ -634,7 +634,14 @@ export class ProjectWizardComponent implements OnInit {
       next: (response) => {
         this.branches.set(response.branches);
         this.selectedBranch.set(repo.defaultBranch);
-        this.step.set(2);
+        // Plan item 4.22: the default branch is what nearly everyone publishes, so the plan opens on
+        // it and "Back" there is how another branch is picked. A repository without a usable default
+        // still asks.
+        if (repo.defaultBranch && response.branches.some(branch => branch.name === repo.defaultBranch)) {
+          this.enterPartsStep();
+        } else {
+          this.step.set(2);
+        }
       },
       error: (err) => this.error.set(err?.error?.error?.message ?? 'Could not load versions for that app.')
     });

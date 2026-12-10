@@ -375,6 +375,10 @@
   gap: var(--space-3);
 }
 
+.wizard__evidence > summary {
+  cursor: pointer;
+}
+
 .wizard__evidence-part {
   display: grid;
   gap: var(--space-1);

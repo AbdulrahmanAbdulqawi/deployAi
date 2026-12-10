@@ -140,8 +140,27 @@ describe('DeployPlanComponent', () => {
     fixture.detectChanges();
 
     const text = fixture.nativeElement.textContent;
-    expect(text).toContain('DeployAt can write these for you');
+    expect(text).toContain('DeployAt adds');
     expect(text).not.toContain('to set up these files, then come back');
+    // Plan item 4.22: files DeployAt writes are added on Publish after one approval (4.21), so they no
+    // longer stop the deploy button and send the user through a pull request first.
+    expect(text).not.toContain('missing files');
+    expect(fixture.componentInstance.canAccept()).toBeTrue();
+  });
+
+  it('still refuses to deploy over a missing file DeployAt cannot write', () => {
+    fixture.componentRef.setInput('readiness', {
+      isReady: false,
+      usesSplitOrigin: false,
+      usesSingleOriginCompose: true,
+      warnings: [],
+      missingFiles: [{ path: 'Dockerfile', reason: 'Needed to build.', severity: 'blocking' }]
+    });
+    fixture.componentRef.setInput('canSetUpFiles', false);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('missing files');
+    expect(fixture.componentInstance.canAccept()).toBeFalse();
   });
 
   /**

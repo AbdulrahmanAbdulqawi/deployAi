@@ -69,10 +69,24 @@ export class DeployPlanComponent {
   @Input() canSetUpFiles = false;
 
   /** Blocking findings only: a recommended doc must not read as the reason a deploy is refused. */
-  blockingFindings(): MissingDeploymentFile[] {
+  private missingBlockingFiles(): MissingDeploymentFile[] {
     return hasSetupRequirements(this.readiness) && !this.readiness.isReady
       ? this.readiness.missingFiles.filter(file => file.severity === 'blocking')
       : [];
+  }
+
+  /**
+   * What stops the deploy button. Files DeployAt writes itself do not (plan item 4.22): Publish adds
+   * them after one approval and merges its own pull request (4.21), and refuses with a plain message
+   * if one turns out to have no template.
+   */
+  blockingFindings(): MissingDeploymentFile[] {
+    return this.canSetUpFiles ? [] : this.missingBlockingFiles();
+  }
+
+  /** The files Publish will add, named on the card so the approval it asks for is no surprise. */
+  filesDeployAtAdds(): MissingDeploymentFile[] {
+    return this.canSetUpFiles ? this.missingBlockingFiles() : [];
   }
 
   /** The Coolify servers an app could run on. A choice is only asked for when there are two or more. */

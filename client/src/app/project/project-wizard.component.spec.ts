@@ -236,6 +236,22 @@ describe('ProjectWizardComponent detection questions', () => {
     component.step.set(3);
   });
 
+  // Plan item 4.22: the branch is the repository's default unless the user says otherwise, so
+  // choosing a repository leads straight to the plan rather than to a list with one sensible answer.
+  it('goes from the repository straight to the plan, on the default branch', () => {
+    component.step.set(1);
+    component.selectedBranch.set(null);
+    component.selectedRepo.set({ fullName: 'tester/shop', defaultBranch: 'trunk', private: false });
+
+    component.nextFromRepo();
+    http.expectOne(request => request.url.endsWith('/branches'))
+      .flush({ branches: [{ name: 'trunk' }, { name: 'feature' }] });
+
+    expect(component.step()).toBe(3);
+    expect(component.selectedBranch()).toBe('trunk');
+    expect(http.match(request => request.url.endsWith('/deployment-plan')).length).toBe(1);
+  });
+
   it('asks the ambiguity and keeps deploy disabled until it is answered', () => {
     loadPlan(detectionPlan());
 

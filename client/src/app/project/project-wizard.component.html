@@ -263,9 +263,10 @@
           An unread plan carries neither, and this renders nothing for it.
         -->
         <div planDetection class="wizard__detection">
+          <!-- Plan item 4.22: the reasons are there for whoever asks, not a screen everyone reads. -->
           @if (planDetection() && evidenceParts().length > 0) {
-            <div class="wizard__evidence">
-              <p class="u-label-caps">Why DeployAt chose this</p>
+            <details class="wizard__evidence">
+              <summary class="u-label-caps">Why DeployAt chose this</summary>
               @for (part of evidenceParts(); track part.role) {
                 <div class="wizard__evidence-part">
                   <p class="wizard__evidence-title">
@@ -277,7 +278,7 @@
                   <app-detection-evidence [part]="part" />
                 </div>
               }
-            </div>
+            </details>
           }
           @if (detectionQuestions().length > 0 && repoOwner() && repoName()) {
             <div class="wizard__questions">
@@ -347,16 +348,6 @@
               (selectionChange)="onDatastoresChange($event)" />
           }
         </div>
-        @if (canSetUpFilesFromPlan() && repoOwner() && repoName() && selectedBranch()) {
-          <app-deployment-setup-panel
-            planSetup
-            [owner]="repoOwner()!"
-            [repo]="repoName()!"
-            [gitRef]="selectedBranch()!"
-            [parts]="activePlanParts().length ? activePlanParts() : deploymentPlan()?.parts ?? []"
-            [readiness]="deploymentReadiness()"
-            (setupComplete)="onSetupComplete()" />
-        }
         <div class="wizard__panel u-glass-panel">
           <div class="wizard__section-header">
             <app-ui-icon name="rocket" size="sm" statusClass="accent" />
