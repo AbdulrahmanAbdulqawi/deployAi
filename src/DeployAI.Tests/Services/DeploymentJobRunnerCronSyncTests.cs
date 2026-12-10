@@ -178,6 +178,32 @@ public class DeploymentJobRunnerCronSyncTests
     }
 
     [Fact]
+    public async Task AnEarlierTargetThePushSkipped_DoesNotSwallowTheOncePerRunCronLine()
+    {
+        // Plan 3.46: a skipped target has a row in the run but never runs. When it was the
+        // earliest-configured target, the once-per-run line was owed to it and written by no one.
+        await using var harness = await Harness.CreateAsync(new FakeCoolify(deploymentStatus: "finished"), Server, withService: true);
+        await AddCronAsync(harness.Db, "cleanup", "jobs");
+        await AddOlderServerInTheRootUnitAsync(harness);
+        var run = await harness.Db.DeploymentTargets.AsNoTracking().SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        var older = (await harness.Db.DeployTargets.AsNoTracking().ToListAsync()).OrderBy(t => t.CreatedAt).First();
+        harness.Db.DeploymentTargets.Add(new DeploymentTarget
+        {
+            Id = Guid.NewGuid(),
+            DeploymentId = run.DeploymentId,
+            DeployTargetId = older.Id,
+            ProviderName = ProviderNameValues.Coolify,
+            Status = DeploymentStatuses.Skipped
+        });
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChangeTracker.Clear();
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Single(await harness.LogLinesAsync(), l => l == "Cron job 'cleanup' has no app to run in on Coolify.");
+    }
+
+    [Fact]
     public async Task AWorkerIsNeverTheOwnerOfACron_SoItIsNotSyncedAgainstTheUnitsCrons()
     {
         await using var harness = await Harness.CreateAsync(

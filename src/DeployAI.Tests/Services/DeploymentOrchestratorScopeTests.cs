@@ -1,0 +1,176 @@
+using DeployAI.Api.Services;
+using DeployAI.Api.Services.AppModel;
+using DeployAI.Core.Deployments;
+using DeployAI.Data;
+using DeployAI.Data.Entities;
+using DeployAI.Core.Security;
+using DeployAI.Infrastructure.Email;
+using DeployAI.Infrastructure.GitHub;
+using DeployAI.Infrastructure.Options;
+using Hangfire;
+using Hangfire.Common;
+using Hangfire.States;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Moq;
+
+namespace DeployAI.Tests.Services;
+
+/// <summary>
+/// Plan item 3.46 at the orchestrator: a scoped trigger runs only the targets the push affected, gives
+/// every other one a <c>skipped</c> row with its reason, and a skipped target never turns a deployment
+/// partial.
+/// </summary>
+public class DeploymentOrchestratorScopeTests
+{
+    [Fact]
+    public async Task AScopedTrigger_EnqueuesOnlyScopedTargets_AndWritesSkippedRowsWithTheirReason()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scope = new DeployScope(
+            [fixture.WebsiteTargetId],
+            new Dictionary<Guid, string> { [fixture.ServerTargetId] = "nothing under api/ changed" },
+            []);
+
+        var result = await fixture.Orchestrator.TriggerAsync(
+            fixture.ProjectId, fixture.UserId, "main", scope, DeploymentTriggeredBy.Webhook, CancellationToken.None);
+
+        var rows = await fixture.Db.DeploymentTargets.Where(t => t.DeploymentId == result.DeploymentId).ToListAsync();
+        var website = rows.Single(r => r.DeployTargetId == fixture.WebsiteTargetId);
+        var server = rows.Single(r => r.DeployTargetId == fixture.ServerTargetId);
+        Assert.Equal([website.Id], fixture.Enqueued);
+        Assert.Equal(DeploymentStatuses.Pending, website.Status);
+        Assert.Equal(DeploymentStatuses.Skipped, server.Status);
+        Assert.NotNull(server.CompletedAt);
+        var serverLog = await fixture.Db.DeploymentLogs.Where(l => l.DeploymentTargetId == server.Id).Select(l => l.Line).ToListAsync();
+        Assert.Equal(["Skipped: nothing under api/ changed"], serverLog);
+    }
+
+    [Fact]
+    public async Task AnAllScope_DeploysEveryTarget_AndOpensTheFirstLogWithItsNote()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+
+        var result = await fixture.Orchestrator.TriggerAsync(
+            fixture.ProjectId, fixture.UserId, "main", DeployScope.All("GitHub did not list the changed files."),
+            DeploymentTriggeredBy.Webhook, CancellationToken.None);
+
+        Assert.Equal(2, fixture.Enqueued.Count);
+        var lines = await fixture.Db.DeploymentLogs.Select(l => l.Line).ToListAsync();
+        Assert.Contains("GitHub did not list the changed files.", lines);
+        Assert.DoesNotContain(await fixture.Db.DeploymentTargets.Where(t => t.DeploymentId == result.DeploymentId).ToListAsync(),
+            t => t.Status == DeploymentStatuses.Skipped);
+    }
+
+    [Fact]
+    public async Task RecordSkipped_WritesACompletedSkippedDeployment_WithOneReasonPerTarget_AndNoJobs()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var reasons = new Dictionary<Guid, string>
+        {
+            [fixture.ServerTargetId] = "nothing under api/ changed",
+            [fixture.WebsiteTargetId] = "nothing under client/ changed"
+        };
+
+        var deploymentId = await fixture.Orchestrator.RecordSkippedAsync(fixture.ProjectId, "main", "after-sha", reasons, CancellationToken.None);
+
+        var deployment = await fixture.Db.Deployments.Include(d => d.Targets).SingleAsync(d => d.Id == deploymentId);
+        Assert.Equal(DeploymentStatuses.Skipped, deployment.Status);
+        Assert.Equal(DeploymentTriggeredByValues.Webhook, deployment.TriggeredBy);
+        Assert.Equal("after-sha", deployment.GitCommitSha);
+        Assert.NotNull(deployment.CompletedAt);
+        Assert.Equal(2, deployment.Targets.Count);
+        Assert.All(deployment.Targets, t => Assert.Equal(DeploymentStatuses.Skipped, t.Status));
+        var serverRow = deployment.Targets.Single(t => t.DeployTargetId == fixture.ServerTargetId);
+        Assert.Equal(["Skipped: nothing under api/ changed"],
+            await fixture.Db.DeploymentLogs.Where(l => l.DeploymentTargetId == serverRow.Id).Select(l => l.Line).ToListAsync());
+        Assert.Empty(fixture.Enqueued);
+        fixture.Readiness.Verify(r => r.ScanProjectAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(new[] { "success", "skipped" }, "success")]
+    [InlineData(new[] { "failed", "skipped" }, "failed")]
+    [InlineData(new[] { "success", "failed", "skipped" }, "partial")]
+    [InlineData(new[] { "cancelled", "skipped" }, "cancelled")]
+    [InlineData(new[] { "in_progress", "skipped" }, null)]
+    public void Finalize_IgnoresSkippedTargets(string[] statuses, string? expected)
+    {
+        Assert.Equal(expected, DeploymentJobRunner.RollUpStatus(statuses));
+    }
+
+    [Fact]
+    public async Task ASkippedDeployment_SendsNoEmail()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var deploymentId = Guid.NewGuid();
+        fixture.Db.Deployments.Add(new Deployment
+        {
+            Id = deploymentId, ProjectId = fixture.ProjectId, Branch = "main", Status = DeploymentStatuses.Skipped,
+            CreatedAt = DateTimeOffset.UtcNow
+        });
+        await fixture.Db.SaveChangesAsync();
+        var email = new Mock<IEmailSender>();
+        var notifications = new DeploymentNotificationService(fixture.Db, email.Object, Options.Create(new AppOptions { FrontendUrl = "https://app" }));
+
+        await notifications.NotifyDeploymentCompletedAsync(deploymentId, CancellationToken.None);
+
+        email.Verify(e => e.SendAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    private sealed class Fixture : IAsyncDisposable
+    {
+        private Fixture(DeployAIDbContext db) => Db = db;
+
+        public DeployAIDbContext Db { get; }
+        public DeploymentOrchestrator Orchestrator { get; private set; } = null!;
+        public Mock<IDeploymentReadinessService> Readiness { get; } = new();
+        public List<Guid> Enqueued { get; } = [];
+        public Guid UserId { get; } = Guid.NewGuid();
+        public Guid ProjectId { get; } = Guid.NewGuid();
+        public Guid ServerTargetId { get; } = Guid.NewGuid();
+        public Guid WebsiteTargetId { get; } = Guid.NewGuid();
+
+        public static async Task<Fixture> CreateAsync()
+        {
+            var options = new DbContextOptionsBuilder<DeployAIDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString())
+                .Options;
+            var fixture = new Fixture(new DeployAIDbContext(options));
+            var now = DateTimeOffset.UtcNow;
+            fixture.Db.Users.Add(new User { Id = fixture.UserId, GitHubId = 1, GitHubLogin = "tester", Email = "t@example.com", CreatedAt = now, UpdatedAt = now });
+            fixture.Db.Projects.Add(new Project
+            {
+                Id = fixture.ProjectId, UserId = fixture.UserId, Name = "Demo", GitHubRepoFullName = "tester/demo", DefaultBranch = "main",
+                CreatedAt = now, UpdatedAt = now,
+                DeployTargets =
+                [
+                    new DeployTarget { Id = fixture.ServerTargetId, ProjectId = fixture.ProjectId, ProviderName = "coolify", CredentialId = Guid.NewGuid(), ProviderProjectId = "api", ConfigJson = """{"role":"server"}""", CreatedAt = now },
+                    new DeployTarget { Id = fixture.WebsiteTargetId, ProjectId = fixture.ProjectId, ProviderName = "coolify", CredentialId = Guid.NewGuid(), ProviderProjectId = "web", ConfigJson = """{"role":"website"}""", CreatedAt = now },
+                    new DeployTarget { Id = Guid.NewGuid(), ProjectId = fixture.ProjectId, ProviderName = "coolify", CredentialId = Guid.NewGuid(), ProviderProjectId = "db", ConfigJson = """{"role":"database"}""", CreatedAt = now }
+                ]
+            });
+            await fixture.Db.SaveChangesAsync();
+
+            fixture.Readiness
+                .Setup(r => r.ScanProjectAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new DeploymentReadinessResult(true, "abc123", false, [], []));
+            var jobs = new Mock<IBackgroundJobClient>();
+            jobs.Setup(x => x.Create(It.IsAny<Job>(), It.IsAny<IState>()))
+                .Callback<Job, IState>((job, _) => fixture.Enqueued.Add((Guid)job.Args[0]))
+                .Returns("job-id");
+            var encryption = new Mock<IEncryptionService>();
+            encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("token");
+            var appModel = new Mock<IAppModelService>();
+            appModel.Setup(a => a.EnsureAsync(It.IsAny<Project>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new AppModelSyncResult([], 0, []));
+
+            fixture.Orchestrator = new DeploymentOrchestrator(
+                fixture.Db, jobs.Object, fixture.Readiness.Object, new Mock<IGitHubService>().Object, encryption.Object,
+                appModel.Object, DeploymentOrchestratorTests.NoReconcile());
+            return fixture;
+        }
+
+        public ValueTask DisposeAsync() => Db.DisposeAsync();
+    }
+}

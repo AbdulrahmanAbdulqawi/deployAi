@@ -74,7 +74,11 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
                 "Restore is only available after a failed or partial publish.");
         }
 
-        var previousSuccessful = await _db.Deployments
+        // Newest first. Since plan 3.46 a Success deployment can carry a skipped row for a target the
+        // push did not touch, with nothing to roll back to, so each failed target is restored from the
+        // newest of these that actually built it rather than from the newest deployment as a whole;
+        // otherwise a website-only push made the server unrestorable ("No previous version found").
+        var previousSuccesses = await _db.Deployments
             .Include(d => d.Targets)
             .Where(d =>
                 d.ProjectId == deployment.ProjectId &&
@@ -82,9 +86,9 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
                 d.CreatedAt < deployment.CreatedAt &&
                 d.Status == DeploymentStatuses.Success)
             .OrderByDescending(d => d.CreatedAt)
-            .FirstOrDefaultAsync(cancellationToken);
+            .ToListAsync(cancellationToken);
 
-        if (previousSuccessful is null)
+        if (previousSuccesses.Count == 0)
         {
             throw new DeployAIException(
                 "no_previous",
@@ -102,9 +106,11 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
                 continue;
             }
 
-            var previousTarget = previousSuccessful.Targets
-                .FirstOrDefault(t => t.DeployTargetId == target.DeployTargetId);
-            if (previousTarget is null || string.IsNullOrWhiteSpace(previousTarget.ProviderDeploymentId))
+            var previousSuccessful = previousSuccesses.FirstOrDefault(d => d.Targets.Any(t =>
+                t.DeployTargetId == target.DeployTargetId && t.Status != DeploymentStatuses.Skipped));
+            var previousTarget = previousSuccessful?.Targets
+                .FirstOrDefault(t => t.DeployTargetId == target.DeployTargetId && t.Status != DeploymentStatuses.Skipped);
+            if (previousSuccessful is null || previousTarget is null || string.IsNullOrWhiteSpace(previousTarget.ProviderDeploymentId))
             {
                 results.Add(new RestoreTargetResult(target.ProviderName, "skipped", "No previous version found."));
                 continue;
@@ -160,7 +166,10 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
             }
         }
 
-        var allTargetsSucceeded = deployment.Targets.All(t => t.Status == DeploymentStatuses.Success);
+        // A target the push skipped was never part of this failure; it must not hold the restore at partial.
+        var allTargetsSucceeded = deployment.Targets
+            .Where(t => t.Status != DeploymentStatuses.Skipped)
+            .All(t => t.Status == DeploymentStatuses.Success);
         deployment.Status = allTargetsSucceeded ? DeploymentStatuses.Success : DeploymentStatuses.Partial;
         deployment.CompletedAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(cancellationToken);

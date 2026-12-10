@@ -1,5 +1,6 @@
 import { Component, Input } from '@angular/core';
 import { IconComponent, IconName, IconStatusClass } from '../ui/icon/icon.component';
+import { DeploymentStatus } from '../../core/models/api.models';
 
 export type StatusBadgeKind = 'deployment' | 'service';
 
@@ -50,6 +51,8 @@ export class StatusBadgeComponent {
         return 'Partial';
       case 'cancelled':
         return 'Cancelled';
+      case DeploymentStatus.Skipped:
+        return 'Skipped';
       case 'pending':
         return 'Pending';
       case 'idle':
@@ -84,6 +87,7 @@ export class StatusBadgeComponent {
       case 'failed':
         return 'failed';
       case 'cancelled':
+      case DeploymentStatus.Skipped:
         return 'idle';
       case 'partial':
         return 'attention';

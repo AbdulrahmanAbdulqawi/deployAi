@@ -8,6 +8,12 @@ public static class DeploymentStatuses
     public const string Failed = "failed";
     public const string Partial = "partial";
     public const string Cancelled = "cancelled";
+
+    /// <summary>
+    /// A push changed nothing this target (or, on a deployment, any target) builds from, so it was not
+    /// rebuilt (plan item 3.46). Never counts towards success, failure or partial.
+    /// </summary>
+    public const string Skipped = "skipped";
 }
 
 public class Deployment

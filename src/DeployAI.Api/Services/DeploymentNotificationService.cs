@@ -44,6 +44,13 @@ public sealed class DeploymentNotificationService : IDeploymentNotificationServi
             return;
         }
 
+        // A push that changed nothing any service builds from (plan item 3.46) published nothing; it would
+        // otherwise fall to the failure branch and email "publish skipped" for every docs commit.
+        if (deployment.Status == DeploymentStatuses.Skipped)
+        {
+            return;
+        }
+
         var prefs = await _db.NotificationPreferences
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.UserId == deployment.Project.UserId, cancellationToken);

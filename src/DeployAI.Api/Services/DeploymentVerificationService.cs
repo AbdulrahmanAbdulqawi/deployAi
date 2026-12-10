@@ -94,7 +94,8 @@ public sealed class DeploymentVerificationService : IDeploymentVerificationServi
         // stack - and FindWebsiteTarget/FindServerTarget would silently verify only the first pair
         // found, leaving the other pair permanently unverified. When more than one complete pair
         // exists, verify every pair and merge the results instead.
-        var pairs = DeploymentTargetResolution.ResolveProviderPairs(deployment.Targets);
+        var targets = await StandInForSkippedTargetsAsync(deployment, cancellationToken);
+        var pairs = DeploymentTargetResolution.ResolveProviderPairs(targets);
         if (pairs.Count > 1)
         {
             var pairResults = new List<DeploymentVerificationResult>();
@@ -117,9 +118,60 @@ public sealed class DeploymentVerificationService : IDeploymentVerificationServi
                 DateTimeOffset.UtcNow);
         }
 
-        var websiteTarget = DeploymentTargetResolution.FindWebsiteTarget(deployment.Targets);
-        var serverTarget = DeploymentTargetResolution.FindServerTarget(deployment.Targets);
+        var websiteTarget = DeploymentTargetResolution.FindWebsiteTarget(targets);
+        var serverTarget = DeploymentTargetResolution.FindServerTarget(targets);
         return await VerifyPairAsync(deployment, websiteTarget, serverTarget, scope, cancellationToken);
+    }
+
+    /// <summary>
+    /// A push that changed only the website (plan 3.46) leaves the server's row on that deployment
+    /// <c>skipped</c>, with no URL, while the server it skipped is still running the build an
+    /// earlier deployment made. Verifying the row as written reported every server and
+    /// cross-origin check as "not deployed" until the next full deploy, so the hourly sweep
+    /// stopped exercising the server at all. A skipped row stands in as that target's latest
+    /// successful row, which is what is actually serving; with none, it stays skipped.
+    /// </summary>
+    private async Task<IReadOnlyList<DeploymentTarget>> StandInForSkippedTargetsAsync(
+        Deployment deployment,
+        CancellationToken cancellationToken)
+    {
+        var result = new List<DeploymentTarget>(deployment.Targets.Count);
+        foreach (var target in deployment.Targets)
+        {
+            if (target.Status != DeploymentStatuses.Skipped)
+            {
+                result.Add(target);
+                continue;
+            }
+
+            var lastBuilt = await _db.DeploymentTargets
+                .AsNoTracking()
+                .Where(row =>
+                    row.DeployTargetId == target.DeployTargetId &&
+                    row.DeploymentId != deployment.Id &&
+                    row.Status == DeploymentStatuses.Success)
+                .OrderByDescending(row => row.CompletedAt)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            // A detached copy: the deployment's own row keeps saying skipped.
+            result.Add(lastBuilt is null
+                ? target
+                : new DeploymentTarget
+                {
+                    Id = lastBuilt.Id,
+                    DeploymentId = lastBuilt.DeploymentId,
+                    DeployTargetId = target.DeployTargetId,
+                    ProviderName = lastBuilt.ProviderName,
+                    ProviderDeploymentId = lastBuilt.ProviderDeploymentId,
+                    Status = lastBuilt.Status,
+                    DeployUrl = lastBuilt.DeployUrl,
+                    StartedAt = lastBuilt.StartedAt,
+                    CompletedAt = lastBuilt.CompletedAt,
+                    DeployTarget = target.DeployTarget
+                });
+        }
+
+        return result;
     }
 
     /// <summary>Runs all checks for one website/server pair (either side may be null - checks for a missing side are skipped, not failed).</summary>

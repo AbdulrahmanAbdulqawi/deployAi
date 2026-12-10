@@ -172,6 +172,88 @@ public class DeploymentRestoreServiceTests
         Assert.Equal("https://api.example.com", updatedTarget.DeployUrl);
     }
 
+    [Fact]
+    public async Task RestorePreviousAsync_AfterAScopedDeploySkippedTheTarget_RestoresFromTheLastDeploymentThatBuiltIt()
+    {
+        // Since plan 3.46 a push can deploy only the website: that deployment is Success while the
+        // server's row is skipped, with no provider deployment. Restore used to take the latest
+        // Success deployment as a whole and found nothing to roll the server back to.
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, Guid.NewGuid(), deployTargetId, "railway");
+
+        var fullId = Guid.NewGuid();
+        db.Deployments.Add(new Deployment
+        {
+            Id = fullId, ProjectId = projectId, Branch = "main", TriggeredBy = "user",
+            Status = DeploymentStatuses.Success, CreatedAt = DateTimeOffset.UtcNow.AddHours(-2),
+            Targets =
+            [
+                new DeploymentTarget
+                {
+                    Id = Guid.NewGuid(), DeploymentId = fullId, DeployTargetId = deployTargetId,
+                    ProviderName = "railway", ProviderDeploymentId = "dep_full",
+                    Status = DeploymentStatuses.Success, DeployUrl = "https://api.example.com"
+                }
+            ]
+        });
+        var scopedId = Guid.NewGuid();
+        db.Deployments.Add(new Deployment
+        {
+            Id = scopedId, ProjectId = projectId, Branch = "main", TriggeredBy = "github-push",
+            Status = DeploymentStatuses.Success, CreatedAt = DateTimeOffset.UtcNow.AddHours(-1),
+            Targets =
+            [
+                new DeploymentTarget
+                {
+                    Id = Guid.NewGuid(), DeploymentId = scopedId, DeployTargetId = deployTargetId,
+                    ProviderName = "railway", Status = DeploymentStatuses.Skipped
+                }
+            ]
+        });
+        var failedId = Guid.NewGuid();
+        db.Deployments.Add(new Deployment
+        {
+            Id = failedId, ProjectId = projectId, Branch = "main", TriggeredBy = "user",
+            Status = DeploymentStatuses.Failed, CreatedAt = DateTimeOffset.UtcNow,
+            Targets =
+            [
+                new DeploymentTarget
+                {
+                    Id = Guid.NewGuid(), DeploymentId = failedId, DeployTargetId = deployTargetId,
+                    ProviderName = "railway", ProviderDeploymentId = "dep_failed",
+                    Status = DeploymentStatuses.Failed
+                },
+                // The website this push did not touch: skipped, so it must not hold the restored
+                // deployment at partial.
+                new DeploymentTarget
+                {
+                    Id = Guid.NewGuid(), DeploymentId = failedId, DeployTargetId = Guid.NewGuid(),
+                    ProviderName = "railway", Status = DeploymentStatuses.Skipped
+                }
+            ]
+        });
+        await db.SaveChangesAsync();
+
+        var serviceOps = new Mock<IProviderServiceOperations>();
+        serviceOps.SetupGet(ops => ops.ProviderName).Returns("railway");
+        serviceOps
+            .Setup(ops => ops.RollbackDeploymentAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var serviceOpsFactory = new Mock<IProviderServiceOperationsFactory>();
+        serviceOpsFactory.Setup(factory => factory.GetServiceOperations("railway")).Returns(serviceOps.Object);
+
+        var service = CreateService(db, serviceOpsFactory: serviceOpsFactory.Object);
+        var result = await service.RestorePreviousAsync(failedId, userId, CancellationToken.None);
+
+        Assert.Equal("restored", Assert.Single(result.Targets).Status);
+        serviceOps.Verify(ops => ops.RollbackDeploymentAsync(
+            It.IsAny<ProviderCredentials>(), "dep_full", It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(DeploymentStatuses.Success, result.Status);
+    }
+
     private static readonly string CoolifyToken =
         CoolifyCredentialStorage.Serialize("https://coolify.example.com", "coolify-token");
 

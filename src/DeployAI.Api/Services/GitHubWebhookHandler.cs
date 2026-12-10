@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Data;
@@ -14,7 +15,11 @@ namespace DeployAI.Api.Services;
 /// <summary>Validates and processes GitHub push webhook deliveries, triggering auto-deploy for any project tracking the pushed branch.</summary>
 public interface IGitHubWebhookHandler
 {
-    /// <summary>Verifies the payload's HMAC signature against the configured webhook secret, then triggers a deployment if a project tracks the pushed branch.</summary>
+    /// <summary>
+    /// Verifies the payload's HMAC signature against the configured webhook secret, then, for each project
+    /// tracking the pushed branch, deploys the services whose watched files the push changed (plan item 3.46)
+    /// and records each skipped one with its reason; a push that does not say what changed deploys them all.
+    /// </summary>
     Task HandlePushAsync(string payload, string? signatureHeader, CancellationToken cancellationToken);
 }
 
@@ -65,6 +70,15 @@ public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
             return;
         }
 
+        // A deleted branch has nothing to build; deploying it would rebuild the last commit of a branch
+        // that no longer exists.
+        if (IsTrue(root, "deleted"))
+        {
+            return;
+        }
+
+        var push = ReadChanges(root);
+
         var projects = await _db.Projects
             .AsNoTracking()
             .Where(p =>
@@ -94,12 +108,25 @@ public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
 
             try
             {
+                var scope = await ScopeAsync(project.Id, push, cancellationToken);
+                if (scope is { DeployTargetIds.Count: 0, SkipReasons.Count: > 0 })
+                {
+                    await _deploymentOrchestrator.RecordSkippedAsync(
+                        project.Id,
+                        project.DefaultBranch,
+                        push.CommitSha,
+                        scope.SkipReasons,
+                        cancellationToken);
+                    continue;
+                }
+
                 await _deploymentOrchestrator.TriggerAsync(
                     project.Id,
                     project.UserId,
                     project.DefaultBranch,
-                    cancellationToken,
-                    DeploymentTriggeredBy.Webhook);
+                    scope,
+                    DeploymentTriggeredBy.Webhook,
+                    cancellationToken);
             }
             catch (DeployAIException ex) when (ex.ErrorCode is "deployment_not_ready" or "no_targets")
             {
@@ -110,6 +137,158 @@ public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
             }
         }
     }
+
+    /// <summary>GitHub lists at most this many commits in a push payload; a push of more is cut to it.</summary>
+    internal const int GitHubCommitListLimit = 20;
+
+    /// <summary>What a push changed, or why it cannot be told (<see cref="Unknown"/> non-null).</summary>
+    private sealed record PushChanges(IReadOnlyCollection<string> Paths, string? Unknown, string? CommitSha);
+
+    /// <summary>
+    /// Which targets this push deploys (plan item 3.46). Every "could not tell" answer deploys every target
+    /// with the reason in the first log; only a target that has deployed before and whose watched files the
+    /// push provably did not touch is skipped.
+    /// </summary>
+    private async Task<DeployScope> ScopeAsync(Guid projectId, PushChanges push, CancellationToken cancellationToken)
+    {
+        if (push.Unknown is not null)
+        {
+            return DeployScope.All(push.Unknown);
+        }
+
+        var targets = await _db.DeployTargets
+            .AsNoTracking()
+            .Where(t => t.ProjectId == projectId)
+            .ToListAsync(cancellationToken);
+        var services = await _db.Services
+            .AsNoTracking()
+            .Where(s => s.ProjectId == projectId)
+            .ToListAsync(cancellationToken);
+        var targetIds = targets.Select(t => t.Id).ToList();
+        var everDeployed = (await _db.DeploymentTargets
+                .AsNoTracking()
+                .Where(t => targetIds.Contains(t.DeployTargetId) && t.Status == DeploymentStatuses.Success)
+                .Select(t => t.DeployTargetId)
+                .Distinct()
+                .ToListAsync(cancellationToken))
+            .ToHashSet();
+        var servicesById = services.ToDictionary(s => s.Id);
+
+        var affected = new List<Guid>();
+        var skipReasons = new Dictionary<Guid, string>();
+        foreach (var target in targets)
+        {
+            var config = DeployTargetConfig.Parse(target.ConfigJson);
+            if (!config.IsDeployableTarget)
+            {
+                continue;
+            }
+
+            // Never deployed: there is no running copy to keep, so "nothing it watches changed" is no reason
+            // to leave it undeployed.
+            if (!everDeployed.Contains(target.Id))
+            {
+                affected.Add(target.Id);
+                continue;
+            }
+
+            var service = target.ServiceId is { } serviceId ? servicesById.GetValueOrDefault(serviceId) : null;
+            var decision = WatchPaths.Affected(WatchPaths.For(config, service), push.Paths);
+            if (decision.Affected)
+            {
+                affected.Add(target.Id);
+            }
+            else
+            {
+                skipReasons[target.Id] = decision.Reason;
+            }
+        }
+
+        var withDependencies = WatchPaths.WithDependencies(affected, targets, services, everDeployed);
+        foreach (var id in withDependencies)
+        {
+            skipReasons.Remove(id);
+        }
+
+        return new DeployScope(withDependencies, skipReasons, []);
+    }
+
+    /// <summary>
+    /// The files a push changed: the union of every listed commit's added, modified and removed paths.
+    /// A force-push, a new branch, an empty commit list or a list at GitHub's 20-commit cut-off does not
+    /// say what changed relative to what is deployed, so those come back as unknown with the reason.
+    /// </summary>
+    private static PushChanges ReadChanges(JsonElement root)
+    {
+        var commitSha = root.TryGetProperty("after", out var after) && after.ValueKind == JsonValueKind.String
+            ? after.GetString()
+            : null;
+
+        if (IsTrue(root, "forced"))
+        {
+            return new PushChanges([], "This push rewrote the branch's history, so DeployAt could not tell what changed and deployed every service.", commitSha);
+        }
+
+        if (IsTrue(root, "created"))
+        {
+            return new PushChanges([], "This push created the branch, so there is nothing to compare it with; DeployAt deployed every service.", commitSha);
+        }
+
+        if (!root.TryGetProperty("commits", out var commits) || commits.ValueKind != JsonValueKind.Array || commits.GetArrayLength() == 0)
+        {
+            return new PushChanges([], "GitHub did not list the commits in this push, so DeployAt could not tell what changed and deployed every service.", commitSha);
+        }
+
+        if (commits.GetArrayLength() >= GitHubCommitListLimit)
+        {
+            return new PushChanges([], $"This push has at least {GitHubCommitListLimit} commits, more than GitHub lists, so DeployAt could not tell what changed and deployed every service.", commitSha);
+        }
+
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var commit in commits.EnumerateArray())
+        {
+            if (commit.ValueKind != JsonValueKind.Object)
+            {
+                return new PushChanges([], "GitHub sent a commit in this push without its file list, so DeployAt deployed every service.", commitSha);
+            }
+
+            var listed = 0;
+            foreach (var field in new[] { "added", "modified", "removed" })
+            {
+                if (!commit.TryGetProperty(field, out var files))
+                {
+                    continue;
+                }
+
+                if (files.ValueKind != JsonValueKind.Array)
+                {
+                    return new PushChanges([], "GitHub sent a commit in this push without its file list, so DeployAt deployed every service.", commitSha);
+                }
+
+                foreach (var file in files.EnumerateArray())
+                {
+                    if (file.ValueKind == JsonValueKind.String && file.GetString() is { Length: > 0 } path)
+                    {
+                        paths.Add(path);
+                        listed++;
+                    }
+                }
+            }
+
+            // A merge commit lists nothing when it only carries conflict resolutions, so its changes are
+            // invisible to the union; skipping on the other commits' files alone could leave a changed
+            // service undeployed. An empty commit takes the same path, which costs a redeploy, not a miss.
+            if (listed == 0)
+            {
+                return new PushChanges([], "A commit in this push lists no changed files (a merge can carry changes it does not list), so DeployAt could not tell what changed and deployed every service.", commitSha);
+            }
+        }
+
+        return new PushChanges(paths, null, commitSha);
+    }
+
+    private static bool IsTrue(JsonElement root, string property) =>
+        root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.True;
 
     private static bool VerifySignature(string payload, string? signatureHeader, string secret)
     {

@@ -1,5 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { StatusBadgeComponent } from './status-badge.component';
+import { DeploymentStatus } from '../../core/models/api.models';
 
 describe('StatusBadgeComponent', () => {
   let fixture: ComponentFixture<StatusBadgeComponent>;
@@ -36,5 +37,14 @@ describe('StatusBadgeComponent', () => {
     fixture.componentRef.setInput('status', 'failed');
     fixture.detectChanges();
     expect(fixture.componentInstance.label).toBe('Failed');
+  });
+
+  // Plan item 3.46: a push that changed nothing a service builds from is recorded as skipped. Before,
+  // the badge fell through to 'Draft', which reads as a publish nobody started.
+  it('shows a skipped deployment as Skipped in a neutral colour', () => {
+    fixture.componentRef.setInput('status', DeploymentStatus.Skipped);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.label).toBe('Skipped');
+    expect(fixture.componentInstance.statusClass).toBe('idle');
   });
 });

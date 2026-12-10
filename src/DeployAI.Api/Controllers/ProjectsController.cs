@@ -64,8 +64,10 @@ public sealed class ProjectsController : ControllerBase
             .ToListAsync(cancellationToken);
 
         var projectIds = projects.Select(p => p.Id).ToList();
+        // A skipped push (plan item 3.46) published nothing, so it says nothing about what is running: as the
+        // latest it would hide a failed deploy, and the fix offered with it, behind "Skipped" after any docs commit.
         var latestDeployments = await _db.Deployments
-            .Where(d => projectIds.Contains(d.ProjectId))
+            .Where(d => projectIds.Contains(d.ProjectId) && d.Status != DeploymentStatuses.Skipped)
             .GroupBy(d => d.ProjectId)
             .Select(g => g.OrderByDescending(d => d.CreatedAt).First())
             .ToListAsync(cancellationToken);

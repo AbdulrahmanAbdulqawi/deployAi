@@ -53,12 +53,21 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         _appReconcile = appReconcile;
     }
 
-    public async Task<TriggerDeploymentResult> TriggerAsync(
+    public Task<TriggerDeploymentResult> TriggerAsync(
         Guid projectId,
         Guid userId,
         string branch,
         CancellationToken cancellationToken,
-        DeploymentTriggeredBy triggeredBy = DeploymentTriggeredBy.User)
+        DeploymentTriggeredBy triggeredBy = DeploymentTriggeredBy.User) =>
+        TriggerAsync(projectId, userId, branch, null, triggeredBy, cancellationToken);
+
+    public async Task<TriggerDeploymentResult> TriggerAsync(
+        Guid projectId,
+        Guid userId,
+        string branch,
+        DeployScope? scope,
+        DeploymentTriggeredBy triggeredBy,
+        CancellationToken cancellationToken)
     {
         var project = await _db.Projects
             .Include(p => p.DeployTargets)
@@ -112,20 +121,32 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
 
         var targetResults = new List<TriggerDeploymentTargetResult>();
         var enqueuedTargetIds = new List<Guid>();
+        var skipped = new List<(Guid DeploymentTargetId, string Reason)>();
         foreach (var target in project.DeployTargets.Where(t => DeployTargetConfig.Parse(t.ConfigJson).IsDeployableTarget))
         {
+            // Plan item 3.46: a target the push did not affect still gets its row, marked skipped, so the
+            // deployment says what happened to every service rather than silently listing fewer of them.
+            var skip = scope is not null && scope.Skips(target.Id);
             var deploymentTarget = new DeploymentTarget
             {
                 Id = Guid.NewGuid(),
                 DeploymentId = deployment.Id,
                 DeployTargetId = target.Id,
                 ProviderName = target.ProviderName,
-                Status = DeploymentStatuses.Pending
+                Status = skip ? DeploymentStatuses.Skipped : DeploymentStatuses.Pending,
+                CompletedAt = skip ? deployment.CreatedAt : null
             };
 
             deployment.Targets.Add(deploymentTarget);
-            targetResults.Add(new TriggerDeploymentTargetResult(target.ProviderName, DeploymentStatuses.Pending));
-            enqueuedTargetIds.Add(deploymentTarget.Id);
+            targetResults.Add(new TriggerDeploymentTargetResult(target.ProviderName, deploymentTarget.Status));
+            if (skip)
+            {
+                skipped.Add((deploymentTarget.Id, scope!.SkipReasons[target.Id]));
+            }
+            else
+            {
+                enqueuedTargetIds.Add(deploymentTarget.Id);
+            }
         }
 
         if (targetResults.Count == 0)
@@ -133,11 +154,25 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             throw new DeployAIException("no_targets", "Connect a hosting destination before publishing.");
         }
 
+        if (enqueuedTargetIds.Count == 0)
+        {
+            // A push that affects nothing is recorded with RecordSkippedAsync, which scans nothing; a scope
+            // that skips every target reaching here is a caller's mistake, not a deployment.
+            throw new DeployAIException("nothing_to_deploy", "This change does not affect any service, so nothing was published.");
+        }
+
+        foreach (var (deploymentTargetId, reason) in skipped)
+        {
+            AddSkipLine(deploymentTargetId, reason, deployment.CreatedAt);
+        }
+
         var services = await _db.Services
             .Where(s => s.ProjectId == project.Id)
             .ToListAsync(cancellationToken);
         var (orderedTargetIds, brokenCycles) = OrderRun(deployment, project, enqueuedTargetIds, services);
-        var nextSequence = AddAppModelNotes(orderedTargetIds[0], [.. appModel.Notes, .. reconcile.LogLines]);
+        var nextSequence = AddAppModelNotes(
+            orderedTargetIds[0],
+            [.. scope?.Notes ?? [], .. appModel.Notes, .. reconcile.LogLines]);
         AddBrokenCycleLines(orderedTargetIds[0], brokenCycles, nextSequence);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
@@ -160,6 +195,63 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
 
         return new TriggerDeploymentResult(deployment.Id, deployment.Status, targetResults);
     }
+
+    public async Task<Guid> RecordSkippedAsync(
+        Guid projectId,
+        string branch,
+        string? commitSha,
+        IReadOnlyDictionary<Guid, string> reasons,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(reasons);
+        var targets = await _db.DeployTargets
+            .Where(t => t.ProjectId == projectId)
+            .ToListAsync(cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var deployment = new Deployment
+        {
+            Id = Guid.NewGuid(),
+            ProjectId = projectId,
+            Branch = branch,
+            TriggeredBy = DeploymentTriggeredByValues.Webhook,
+            Status = DeploymentStatuses.Skipped,
+            CreatedAt = now,
+            CompletedAt = now,
+            GitCommitSha = string.IsNullOrWhiteSpace(commitSha) ? null : commitSha
+        };
+
+        foreach (var target in targets.Where(t => DeployTargetConfig.Parse(t.ConfigJson).IsDeployableTarget).OrderBy(t => t.Id))
+        {
+            var row = new DeploymentTarget
+            {
+                Id = Guid.NewGuid(),
+                DeploymentId = deployment.Id,
+                DeployTargetId = target.Id,
+                ProviderName = target.ProviderName,
+                Status = DeploymentStatuses.Skipped,
+                CompletedAt = now
+            };
+            deployment.Targets.Add(row);
+            AddSkipLine(
+                row.Id,
+                reasons.TryGetValue(target.Id, out var reason) ? reason : "nothing it builds from changed",
+                now);
+        }
+
+        _db.Deployments.Add(deployment);
+        await _db.SaveChangesAsync(cancellationToken);
+        return deployment.Id;
+    }
+
+    /// <summary>The one line a skipped target's log holds: why this push did not rebuild it.</summary>
+    private void AddSkipLine(Guid deploymentTargetId, string reason, DateTimeOffset loggedAt) =>
+        _db.DeploymentLogs.Add(new DeploymentLog
+        {
+            DeploymentTargetId = deploymentTargetId,
+            Sequence = 0,
+            Line = $"Skipped: {reason}",
+            LoggedAt = loggedAt
+        });
 
     public async Task<TriggerDeploymentResult> TriggerTargetAsync(
         Guid projectId,
@@ -447,7 +539,7 @@ public sealed class DeploymentJobRunner
             return;
         }
 
-        if (target.Status == DeploymentStatuses.Cancelled)
+        if (target.Status is DeploymentStatuses.Cancelled or DeploymentStatuses.Skipped)
         {
             return;
         }
@@ -1540,7 +1632,9 @@ public sealed class DeploymentJobRunner
         CancellationToken cancellationToken)
     {
         var inRun = await _db.DeploymentTargets.AsNoTracking()
-            .Where(t => t.DeploymentId == deployment.Id)
+            // A target a push skipped (plan 3.46) never runs, so it cannot be the one that writes
+            // the once-per-run lines; counting it left them written by no target at all.
+            .Where(t => t.DeploymentId == deployment.Id && t.Status != DeploymentStatuses.Skipped)
             .Select(t => new { t.Id, t.DeployTargetId })
             .ToListAsync(cancellationToken);
         var configured = targets.ToDictionary(t => t.Id);
@@ -2497,34 +2591,57 @@ public sealed class DeploymentJobRunner
             cancellationToken);
     }
 
+    /// <summary>The deployment's status from its targets' statuses; null while any target is still running.</summary>
+    /// <remarks>
+    /// Skipped targets (plan item 3.46) are left out: a push that changed only the website, deployed it, and
+    /// left the API alone succeeded — counting the API's skipped row would call every such push partial.
+    /// </remarks>
+    internal static string? RollUpStatus(IReadOnlyCollection<string> allTargetStatuses)
+    {
+        var targetStatuses = allTargetStatuses.Where(s => s != DeploymentStatuses.Skipped).ToList();
+        if (targetStatuses.Count == 0)
+        {
+            return allTargetStatuses.Count == 0 ? DeploymentStatuses.Cancelled : DeploymentStatuses.Skipped;
+        }
+
+        if (targetStatuses.Any(s => s is DeploymentStatuses.Pending or DeploymentStatuses.InProgress))
+        {
+            return null;
+        }
+
+        if (targetStatuses.All(s => s == DeploymentStatuses.Cancelled))
+        {
+            return DeploymentStatuses.Cancelled;
+        }
+
+        var successCount = targetStatuses.Count(s => s == DeploymentStatuses.Success);
+        return successCount switch
+        {
+            0 => DeploymentStatuses.Failed,
+            var count when count == targetStatuses.Count => DeploymentStatuses.Success,
+            _ => DeploymentStatuses.Partial
+        };
+    }
+
     private async Task FinalizeDeploymentAsync(Guid deploymentId, CancellationToken cancellationToken)
     {
         var deployment = await _db.Deployments
             .Include(d => d.Targets)
             .FirstAsync(d => d.Id == deploymentId, cancellationToken);
 
-        if (deployment.Targets.Any(t => t.Status is DeploymentStatuses.Pending or DeploymentStatuses.InProgress))
+        var rolledUp = RollUpStatus(deployment.Targets.Select(t => t.Status).ToList());
+        if (rolledUp is null)
         {
             return;
         }
 
-        if (deployment.Targets.All(t => t.Status == DeploymentStatuses.Cancelled))
-        {
-            deployment.Status = DeploymentStatuses.Cancelled;
-            deployment.CompletedAt = DateTimeOffset.UtcNow;
-            await _db.SaveChangesAsync(cancellationToken);
-            return;
-        }
-
-        var successCount = deployment.Targets.Count(t => t.Status == DeploymentStatuses.Success);
-        deployment.Status = successCount switch
-        {
-            0 => DeploymentStatuses.Failed,
-            var count when count == deployment.Targets.Count => DeploymentStatuses.Success,
-            _ => DeploymentStatuses.Partial
-        };
+        deployment.Status = rolledUp;
         deployment.CompletedAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(cancellationToken);
+        if (rolledUp is DeploymentStatuses.Cancelled or DeploymentStatuses.Skipped)
+        {
+            return;
+        }
 
         foreach (var failedTarget in deployment.Targets.Where(t => t.Status == DeploymentStatuses.Failed))
         {

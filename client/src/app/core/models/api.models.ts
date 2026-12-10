@@ -800,6 +800,20 @@ export interface DeploymentSummary {
 }
 
 /**
+ * A deployment's (or one of its targets') status. Values match the API's `DeploymentStatuses`.
+ * `Skipped` (plan item 3.46): a push changed nothing that target builds from, so it was not rebuilt.
+ */
+export enum DeploymentStatus {
+  Pending = 'pending',
+  InProgress = 'in_progress',
+  Success = 'success',
+  Failed = 'failed',
+  Partial = 'partial',
+  Cancelled = 'cancelled',
+  Skipped = 'skipped'
+}
+
+/**
  * Why a release did not end up serving (doc 14 section 2.4). Values match the API's snake_case
  * strings (`ReleaseFailureReasonValues`). `EarlyExit` and `CrashLoop` are not produced yet.
  */

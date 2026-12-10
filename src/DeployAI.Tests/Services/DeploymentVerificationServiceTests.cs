@@ -170,6 +170,56 @@ public class DeploymentEndpointProbesTests
 public class DeploymentVerificationServiceTests
 {
     [Fact]
+    public async Task VerifyAsync_ServerSkippedByAScopedPush_VerifiesTheServerItsLastDeployBuilt()
+    {
+        // A website-only push (plan 3.46) writes the server's row as skipped with no URL. The
+        // server is still serving its earlier build; verification has to keep exercising it.
+        await using var db = CreateDb();
+        var fullId = await SeedDeploymentAsync(
+            db,
+            websiteUrl: "https://app.vercel.app",
+            serverUrl: "https://api.example.com");
+        var full = await db.Deployments.Include(d => d.Targets).SingleAsync(d => d.Id == fullId);
+        full.CreatedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        foreach (var row in full.Targets)
+        {
+            row.CompletedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        }
+
+        var scopedId = Guid.NewGuid();
+        db.Deployments.Add(new Deployment
+        {
+            Id = scopedId,
+            ProjectId = full.ProjectId,
+            Branch = "main",
+            TriggeredBy = "github-push",
+            Status = DeploymentStatuses.Success,
+            CreatedAt = DateTimeOffset.UtcNow,
+            Targets = full.Targets.Select(row => new DeploymentTarget
+            {
+                Id = Guid.NewGuid(),
+                DeploymentId = scopedId,
+                DeployTargetId = row.DeployTargetId,
+                ProviderName = row.ProviderName,
+                Status = row.ProviderName == "railway" ? DeploymentStatuses.Skipped : DeploymentStatuses.Success,
+                DeployUrl = row.ProviderName == "railway" ? null : row.DeployUrl,
+                CompletedAt = DateTimeOffset.UtcNow
+            }).ToList()
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db, CreateSplitOriginHandler());
+        var result = await service.VerifyAsync(scopedId, DeploymentVerificationScope.Both, CancellationToken.None);
+
+        Assert.DoesNotContain(result.Checks, check => check.Id == "server.not_deployed");
+        Assert.Contains(result.Checks, check => check.Id == "server.health" && check.Status == "passed");
+        Assert.Contains(result.Checks, check => check.Id == "connection.cors" && check.Status == "passed");
+        Assert.Equal(
+            DeploymentStatuses.Skipped,
+            (await db.DeploymentTargets.SingleAsync(t => t.DeploymentId == scopedId && t.ProviderName == "railway")).Status);
+    }
+
+    [Fact]
     public async Task VerifyAsync_WebsiteScope_SkipsServerChecksButRunsConnection()
     {
         await using var db = CreateDb();
