@@ -1439,6 +1439,29 @@ public class DeploymentOrchestratorTests
         Assert.DoesNotContain(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal));
     }
 
+    // Plan item 3.36: a database the user asked for is ensured on every Coolify server deploy, before
+    // the reference write, so ${{mysql.*}} resolves against a datastore that exists by then.
+    [Fact]
+    public async Task RunAsync_ACoolifyServerDeploy_EnsuresRequestedDatastores_BeforeTheReferenceWrite_AndLogsWhatItCreated()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000, withService: true);
+        var order = new List<string>();
+        harness.RequestedDatastores
+            .Setup(d => d.EnsureRequestedAsync(It.IsAny<Project>(), It.IsAny<CancellationToken>()))
+            .Callback(() => order.Add("ensure"))
+            .ReturnsAsync(["Created the MySQL database 'mysql' (version 8.4) on Coolify."]);
+        harness.EnvWriter
+            .Setup(w => w.WriteAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<Deployment>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()))
+            .Callback(() => order.Add("write"))
+            .ReturnsAsync(new ServiceEnvWriteResult(false, []));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains("Created the MySQL database 'mysql' (version 8.4) on Coolify.", await harness.LogLinesAsync());
+        Assert.Equal(["ensure", "write"], order);
+    }
+
     internal static IAppReconcileService NoReconcile()
     {
         var reconcile = new Mock<IAppReconcileService>();

@@ -42,6 +42,12 @@ public class Datastore
     /// <summary>The repository file that declares it, for a <see cref="DatastoreOriginValues.Declared"/> row.</summary>
     public string? DeclaredIn { get; set; }
 
+    /// <summary>
+    /// When the user chose to run this datastore; null while it is only known (declared in a file, or
+    /// recorded from a target). A requested row is ensured on every deploy (plan item 3.36).
+    /// </summary>
+    public DateTimeOffset? RequestedAt { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 
@@ -58,4 +64,7 @@ public static class DatastoreOriginValues
 
     /// <summary>Read from a repository declaration (a compose image-only service, a <c>render.yaml</c> database).</summary>
     public const string Declared = "declared";
+
+    /// <summary>Added by the user, with no file declaring it.</summary>
+    public const string User = "user";
 }

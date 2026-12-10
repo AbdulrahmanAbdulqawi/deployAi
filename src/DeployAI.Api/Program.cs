@@ -80,6 +80,7 @@ builder.Services.AddScoped<IAppReconcileService, AppReconcileService>();
 // Confirmed cron services as scheduled tasks on the app that runs their code (plan item 3.15).
 // Not yet called by the deploy; plan item 3.18 wires it.
 builder.Services.AddScoped<ICronTaskSync, CronTaskSync>();
+builder.Services.AddScoped<IDatastoreProvisioningService, DatastoreProvisioningService>();
 // What each plan proposes to remove and the user's consent to it (DD-7, plan item 3.21). Records only;
 // nothing calls it to delete anything yet.
 builder.Services.AddScoped<IRemovalConsentService, RemovalConsentService>();

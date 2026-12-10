@@ -1302,6 +1302,18 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             return sync;
         }
 
+        /// <summary>The requested-datastore ensure (plan item 3.36); ensures nothing unless a test says otherwise.</summary>
+        public Mock<IDatastoreProvisioningService> RequestedDatastores { get; } = NoRequestedDatastores();
+
+        private static Mock<IDatastoreProvisioningService> NoRequestedDatastores()
+        {
+            var datastores = new Mock<IDatastoreProvisioningService>();
+            datastores
+                .Setup(d => d.EnsureRequestedAsync(It.IsAny<Project>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Array.Empty<string>());
+            return datastores;
+        }
+
         /// <summary>The SignalR hub the runner broadcasts on; every client proxy is a recording mock.</summary>
         public Mock<IHubContext<DeploymentHub>> Hub { get; } = new() { DefaultValue = DefaultValue.Mock };
 
@@ -1502,6 +1514,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 realCronSync
                     ? new CronTaskSync(db, providers.Object, NullLogger<CronTaskSync>.Instance)
                     : harness.CronTasks.Object,
+                harness.RequestedDatastores.Object,
                 ssr,
                 storage.Object,
                 requiredConfiguration.Object,

@@ -353,6 +353,7 @@ public sealed class DeploymentJobRunner
     private readonly IFrontendEnvironmentWiringService _frontendEnvironmentWiring;
     private readonly AppModel.IServiceEnvironmentWriter _serviceEnvironmentWriter;
     private readonly AppModel.ICronTaskSync _cronTasks;
+    private readonly AppModel.IDatastoreProvisioningService _datastores;
     private readonly ISsrWebsiteBuildProvisioner _ssrWebsiteBuildProvisioner;
     private readonly IObjectStorageAutoProvisioner _objectStorageAutoProvisioner;
     private readonly IRequiredConfigurationCheck _requiredConfiguration;
@@ -380,6 +381,7 @@ public sealed class DeploymentJobRunner
         IFrontendEnvironmentWiringService frontendEnvironmentWiring,
         AppModel.IServiceEnvironmentWriter serviceEnvironmentWriter,
         AppModel.ICronTaskSync cronTasks,
+        AppModel.IDatastoreProvisioningService datastores,
         ISsrWebsiteBuildProvisioner ssrWebsiteBuildProvisioner,
         IObjectStorageAutoProvisioner objectStorageAutoProvisioner,
         IRequiredConfigurationCheck requiredConfiguration,
@@ -406,6 +408,7 @@ public sealed class DeploymentJobRunner
         _frontendEnvironmentWiring = frontendEnvironmentWiring;
         _serviceEnvironmentWriter = serviceEnvironmentWriter;
         _cronTasks = cronTasks;
+        _datastores = datastores;
         _ssrWebsiteBuildProvisioner = ssrWebsiteBuildProvisioner;
         _objectStorageAutoProvisioner = objectStorageAutoProvisioner;
         _requiredConfiguration = requiredConfiguration;
@@ -747,6 +750,32 @@ public sealed class DeploymentJobRunner
                 await ReportDatabaseScanAsync(target, deployment, databaseNote, cancellationToken);
                 DetachDeployTargetChanges();
                 targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+
+                // The databases the user asked for (plan item 3.36), ensured on every deploy so one
+                // deleted by hand comes back and a request made before this existed is honoured; before
+                // the reference write, so ${{mysql.*}} resolves against a datastore that exists by then.
+                // Advisory: a database that could not be created is a line in the log, not a failed build.
+                try
+                {
+                    foreach (var line in await _datastores.EnsureRequestedAsync(project, cancellationToken))
+                    {
+                        await PersistAndBroadcastLogAsync(
+                            target,
+                            deployment.Id,
+                            await NextSequenceAsync(target.Id, cancellationToken),
+                            line,
+                            cancellationToken);
+                    }
+                }
+                catch (Exception datastoreEx) when (datastoreEx is not OperationCanceledException)
+                {
+                    _logger.LogWarning(
+                        datastoreEx,
+                        "Could not ensure requested datastores for target {TargetId}; continuing.",
+                        target.Id);
+                }
+
+                DetachDeployTargetChanges();
             }
 
             // After the duplicate repair and the database ensure, so the write lands on one record per key
