@@ -159,7 +159,7 @@ tagged spec containing the endpoint; v4.0.0 means it already existed at the firs
 
 | Method / path | Key params | Status |
 |---|---|---|
-| `POST /deploy` | `uuid` (CSV) **or** `tag` (CSV), `force` (no cache, and never reuse an image), `pr` / `pull_request_id`, `docker_tag` (dockerimage previews only), `cancel_previous` = `none|queued|building` (v4.7). Query string or JSON body | **DeployAt** (`uuid`, sometimes `force`) |
+| `POST /deploy` | `uuid` (CSV) **or** `tag` (CSV), `force` (no cache, and never reuse an image), `pr` / `pull_request_id`, `docker_tag` (dockerimage previews only), `cancel_previous` = `none|queued|building` (v4.7). Query string or JSON body. `cancel_previous` is declared `in: query`; present in `DeployController.php` at tag v4.7.0, absent at v4.6.0; an unknown value is a 400; it cancels only older webhook/API/MCP deployments, never manual, restart or rollback ones | **DeployAt** (`uuid`, sometimes `force`; `?cancel_previous=queued` on pipeline deploys to v4.7+, plan 4.32, never on restore or rollback) |
 | `GET /deployments` | **only currently running** (queued/in-progress) deployments | unused |
 | `GET /deployments/{uuid}` | status, logs (a JSON string), commit, … | **DeployAt** |
 | `GET /deployments/applications/{uuid}` | `skip, take` (default 10): history | unused |

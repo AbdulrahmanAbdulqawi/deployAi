@@ -103,7 +103,11 @@ public sealed partial class CoolifyProvider : IDeploymentProvider, IProviderMana
             body["force"] = "true";
         }
 
-        using var request = CreateRequest(HttpMethod.Post, session, "deploy");
+        var path = await SupersedesQueuedDeploymentsAsync(session, environment, cancellationToken)
+            ? "deploy?cancel_previous=queued"
+            : "deploy";
+
+        using var request = CreateRequest(HttpMethod.Post, session, path);
         request.Content = JsonContent.Create(body);
         var response = await _httpClient.SendAsync(request, cancellationToken);
         var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -127,6 +131,42 @@ public sealed partial class CoolifyProvider : IDeploymentProvider, IProviderMana
 
         var deployUrl = await TryResolveApplicationUrlAsync(session, providerProjectId, cancellationToken);
         return new DeploymentResponse(deployment.DeploymentUuid!, deployUrl);
+    }
+
+    /// <summary>
+    /// Whether this deploy should go out with <c>cancel_previous=queued</c> (plan item 4.32): only when
+    /// the caller said it supersedes earlier queued deploys and the instance is v4.7 or later.
+    /// </summary>
+    /// <remarks>
+    /// The parameter is <c>cancel_previous</c>, enum <c>none|queued|building</c>, declared <c>in: query</c>
+    /// in coollabsio/coolify <c>app/Http/Controllers/Api/DeployController.php</c> and
+    /// <c>app/Enums/CancelPreviousDeployments.php</c> at tag <c>v4.7.10</c>; it is absent from the
+    /// controller at <c>v4.6.0</c> and present at <c>v4.7.0</c>. v4.7 answers 400 to a value it does not
+    /// know, which is why the value is never anything but <c>queued</c>. Per the same controller it
+    /// cancels only older webhook, API and MCP deployments of the same application and server —
+    /// never manual, restart or rollback ones. <c>queued</c>, not <c>building</c>: a build already
+    /// running is left to finish rather than thrown away mid-way.
+    /// <para>
+    /// Without the hint the version is not even read, so a restore or a release rollback sends the
+    /// request it always did: <c>cancel_previous</c> would also cancel a queued push deploy the user is
+    /// waiting for, and the source says nothing that makes that safe. An unreadable version sends
+    /// nothing either — an older instance that does not know the parameter would silently ignore it,
+    /// and DeployAt would believe it had asked.
+    /// </para>
+    /// </remarks>
+    private async Task<bool> SupersedesQueuedDeploymentsAsync(
+        CoolifyApiSupport.CoolifySession session,
+        IReadOnlyDictionary<string, string> environment,
+        CancellationToken cancellationToken)
+    {
+        if (!environment.TryGetValue(DeploymentTriggerHints.SupersedeQueuedDeployments, out var hint) ||
+            !string.Equals(hint, "true", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var (version, _) = await ReadInstanceVersionAsync(session, cancellationToken);
+        return version is not null && version >= CoolifyVersion.CancelPreviousDeployments;
     }
 
     public async Task<DeploymentStatus> GetStatusAsync(

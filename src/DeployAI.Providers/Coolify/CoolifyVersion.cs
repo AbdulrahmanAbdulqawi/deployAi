@@ -20,6 +20,12 @@ internal static class CoolifyVersion
     public static readonly Version Rollback = new(4, 3, 0);
 
     /// <summary>
+    /// <c>POST deploy</c>'s <c>cancel_previous</c> (<c>none|queued|building</c>) arrived in v4.7.0: present in
+    /// <c>app/Http/Controllers/Api/DeployController.php</c> at tag <c>v4.7.0</c>, absent at <c>v4.6.0</c>.
+    /// </summary>
+    public static readonly Version CancelPreviousDeployments = new(4, 7, 0);
+
+    /// <summary>
     /// Accepts a plain-text body or a JSON string, an optional leading <c>v</c>, and a pre-release
     /// suffix (<c>4.0.0-beta.420</c> reads as 4.0.0).
     /// </summary>

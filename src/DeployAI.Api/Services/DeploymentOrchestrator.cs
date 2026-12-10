@@ -1018,7 +1018,12 @@ public sealed class DeploymentJobRunner
 
             var environment = new Dictionary<string, string>
             {
-                ["githubRepoFullName"] = project.GitHubRepoFullName
+                ["githubRepoFullName"] = project.GitHubRepoFullName,
+                // Plan item 4.32: this run is the newest deploy of the app (pushes are coalesced,
+                // plan 4.5), so anything older still waiting in the provider's queue -- a Coolify
+                // auto-deploy webhook, an earlier API deploy -- would only build a superseded commit
+                // first. Coolify v4.7+ cancels those; restores and rollbacks never set this.
+                [DeploymentTriggerHints.SupersedeQueuedDeployments] = "true"
             };
             foreach (var entry in targetConfig.ToEnvironmentEntries())
             {

@@ -144,6 +144,27 @@ public class DeploymentJobRunnerCommitPinTests
         Assert.Equal("dockerfile-sha", await harness.DeploymentCommitAsync());
     }
 
+    [Theory]
+    [InlineData("4.7.10", "?cancel_previous=queued")]
+    [InlineData("4.6.0", "")]
+    [InlineData(null, "")]
+    public async Task ACoolifyDeployAsksCoolifyToCancelAnOlderQueuedDeployOnlyWhereTheInstanceUnderstandsIt(
+        string? instanceVersion, string expectedQuery)
+    {
+        // Plan item 4.32: the pipeline's deploy supersedes anything of this app still waiting in
+        // Coolify's queue. Coolify v4.7 can drop those; an older or unreadable instance gets the
+        // request it always did, and the deploy goes out either way.
+        var coolify = new FakeCoolify(deploymentStatus: "finished") { InstanceVersion = instanceVersion };
+        await using var harness = await Harness.CreateAsync(coolify, commitSha: "abc123");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var deploy = coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+        Assert.True(deploy >= 0, "Requests: " + coolify.Describe());
+        Assert.Equal(expectedQuery, coolify.Requests[deploy].Query);
+        Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
+    }
+
     private const string WaitingLinePrefix = "Waiting for the deploy of this app that started at ";
 
     [Fact]
@@ -342,6 +363,9 @@ public class DeploymentJobRunnerCommitPinTests
 
     internal sealed record RecordedRequest(HttpMethod Method, string Path, string? Body)
     {
+        /// <summary>The request's query string, <c>?</c> included; empty when it had none.</summary>
+        public string Query { get; init; } = string.Empty;
+
         public bool IsPatch => Method == HttpMethod.Patch && Path.EndsWith($"/applications/{AppUuid}");
     }
 
@@ -358,7 +382,7 @@ public class DeploymentJobRunnerCommitPinTests
             {
                 var body = request.Content?.ReadAsStringAsync().Result;
                 var path = request.RequestUri!.AbsolutePath;
-                Requests.Add(new RecordedRequest(request.Method, path, body));
+                Requests.Add(new RecordedRequest(request.Method, path, body) { Query = request.RequestUri.Query });
 
                 if (request.Method == HttpMethod.Post && path.EndsWith("/deploy"))
                 {
