@@ -5,6 +5,7 @@ import {
   AccountSecret,
   AppService,
   CronRunsResult,
+  RemovalProposal,
   ServiceKind,
   CoolifyCreationDetection,
   CredentialSummary,
@@ -1075,5 +1076,20 @@ export class ApiService {
   /** A cron job's recent runs, newest first. */
   getCronRuns(projectId: string, serviceId: string) {
     return this.http.get<CronRunsResult>(`/api/projects/${projectId}/app-services/${serviceId}/runs`);
+  }
+
+  /** What DeployAt proposes to delete, open and recently decided, newest first. */
+  listRemovals(projectId: string) {
+    return this.http.get<{ removals: RemovalProposal[] }>(`/api/projects/${projectId}/removals`);
+  }
+
+  /** Approves a removal; it is applied on the next deploy, not now. 409 when it can no longer be decided. */
+  approveRemoval(projectId: string, id: string) {
+    return this.http.post<RemovalProposal>(`/api/projects/${projectId}/removals/${id}/approve`, {});
+  }
+
+  /** Dismisses a removal; DeployAt does not ask about it again. 409 when it can no longer be decided. */
+  dismissRemoval(projectId: string, id: string) {
+    return this.http.post<RemovalProposal>(`/api/projects/${projectId}/removals/${id}/dismiss`, {});
   }
 }

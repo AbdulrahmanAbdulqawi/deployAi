@@ -1007,3 +1007,35 @@ export interface CronRunsResult {
   reason?: string | null;
   runs: CronRun[];
 }
+
+/** What a proposed removal would delete (plan 3.21): an application DeployAt made, or a setting it bound. */
+export enum RemovalKind {
+  Application = 'application',
+  EnvKey = 'env-key'
+}
+
+/** Where a proposed removal stands. Only `approved` is ever applied, and only on a deploy. */
+export enum RemovalStatus {
+  Proposed = 'proposed',
+  Approved = 'approved',
+  Dismissed = 'dismissed',
+  Withdrawn = 'withdrawn',
+  Applied = 'applied',
+  Failed = 'failed'
+}
+
+/** One thing DeployAt proposes to delete. `subject` is a key or service name, never a value. */
+export interface RemovalProposal {
+  id: string;
+  kind: RemovalKind;
+  status: RemovalStatus;
+  deployTargetId?: string | null;
+  serviceId?: string | null;
+  subject: string;
+  reason: string;
+  proposedAt: string;
+  lastProposedAt: string;
+  decidedAt?: string | null;
+  appliedAt?: string | null;
+  outcome?: string | null;
+}
