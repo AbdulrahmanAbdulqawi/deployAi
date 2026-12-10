@@ -35,6 +35,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
     private readonly IEncryptionService _encryption;
     private readonly IAppModelService _appModel;
     private readonly IAppReconcileService _appReconcile;
+    private readonly IProjectShapeService? _shapes;
 
     public DeploymentOrchestrator(
         DeployAIDbContext db,
@@ -43,8 +44,10 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         IGitHubService gitHubService,
         IEncryptionService encryption,
         IAppModelService appModel,
-        IAppReconcileService appReconcile)
+        IAppReconcileService appReconcile,
+        IProjectShapeService? shapes = null)
     {
+        _shapes = shapes;
         _db = db;
         _backgroundJobs = backgroundJobs;
         _readinessService = readinessService;
@@ -96,6 +99,13 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         }
 
         var shapeRepairs = await RepairShapeAsync(project, cancellationToken);
+        if (_shapes is not null)
+        {
+            // An application a shape change in Settings left unused goes only once the user approved
+            // removing it (plan item 4.17, DD-7); every deploy checks, so an approval is acted on.
+            shapeRepairs = [.. shapeRepairs, .. await _shapes.ApplyApprovedRemovalsAsync(project, cancellationToken)];
+        }
+
         var readiness = await _readinessService.ScanProjectAsync(projectId, branch, cancellationToken);
         if (!readiness.IsReady)
         {

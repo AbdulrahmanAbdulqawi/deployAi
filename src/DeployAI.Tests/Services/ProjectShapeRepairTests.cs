@@ -80,6 +80,26 @@ public class ProjectShapeRepairTests
         Assert.Single(lines);
     }
 
+    [Fact]
+    public void ASiteAndAnApiTheUserSplitOntoTwoApplications_AreNotFoldedBack_EvenWithTheSitesOldComposeBuildPack()
+    {
+        // Plan item 4.17: a user may turn a compose app into two apps in Settings. The site keeps the
+        // compose application (whose stored build pack still says dockercompose until a deploy changes
+        // it) and the API gets an application of its own. Folding that back into compose would undo the
+        // user's choice on their next deploy, and deploy the API twice: once inside the compose file and
+        // once on its own application.
+        var (website, server) = ApplyatTargets();
+        website.ConfigJson = """{"role":"website","framework":"angular","rootDirectory":"web","coolifyBuildPack":"dockercompose"}""";
+        server.ProviderProjectId = "api-app";
+        var websiteJson = website.ConfigJson;
+
+        var lines = ProjectShapeRepair.Repair([website, server], Now);
+
+        Assert.Empty(lines);
+        Assert.Equal(websiteJson, website.ConfigJson);
+        Assert.Null(server.RemovedAt);
+    }
+
     private static (DeployTarget Website, DeployTarget Server) ApplyatTargets() =>
     (
         new DeployTarget

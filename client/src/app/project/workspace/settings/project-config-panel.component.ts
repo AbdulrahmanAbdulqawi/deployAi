@@ -1,4 +1,4 @@
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { Observable, catchError, forkJoin, map, of } from 'rxjs';
 import { ActivatedRoute } from '@angular/router';
@@ -6,7 +6,9 @@ import { ApiService } from '../../../core/services/api.service';
 import {
   CoolifyBuildPack,
   DeploymentPartRole,
+  DeploymentPlanKind,
   DeploymentPlanSource,
+  ProjectShapeChange,
   GitHubBranch,
   FrontendBuildProfile,
   ServerBuildProfile,
@@ -21,6 +23,7 @@ import { parseTargetConfig, providerLabel } from '../../../core/utils/target-con
 import { isCoolifyProvider } from '../../../core/utils/provider-branding';
 import { RepoFolderPickerComponent } from '../../../shared/repo-folder-picker/repo-folder-picker.component';
 import { ButtonComponent } from '../../../shared/ui/button/button.component';
+import { ConfirmService } from '../../../shared/ui/confirm/confirm.service';
 import { IconComponent } from '../../../shared/ui/icon/icon.component';
 import { DetectionEvidenceComponent, EvidenceSubject } from '../../detection-evidence/detection-evidence.component';
 
@@ -123,6 +126,15 @@ export class ProjectConfigPanelComponent implements OnInit {
   private overrideBaselines: Record<string, { unitPath: string | null; value: string }> = {};
 
   readonly SpecOverrideField = SpecOverrideField;
+  readonly DeploymentPlanKind = DeploymentPlanKind;
+  private readonly confirmService = inject(ConfirmService);
+
+  /** True while a switch between one app and two apps is being made. */
+  readonly shapeChanging = signal(false);
+  /** What the last switch changed and what it left for the user; null before one. */
+  readonly shapeResult = signal<ProjectShapeChange | null>(null);
+  /** Why the last switch was refused; null when it was not. */
+  readonly shapeError = signal<string | null>(null);
 
   private static readonly FrontendDirectoryNames = ['client', 'web', 'frontend', 'app'];
 
@@ -141,7 +153,104 @@ export class ProjectConfigPanelComponent implements OnInit {
     this.projectId = this.route.snapshot.paramMap.get('id') ?? '';
     this.pageLoading.set(true);
     this.loadError.set(null);
+    this.loadProject();
+  }
 
+  /**
+   * Whether the site and the API run as one Coolify compose app or as two Coolify apps, read from the
+   * one place the shape is stored (the compose marker on the targets, plan item 4.18); null for any
+   * other project, which has no switch (plan item 4.17).
+   */
+  currentShape(): DeploymentPlanKind | null {
+    const parts = this.editableTargets().filter(target =>
+      isCoolifyProvider(target.providerName) &&
+      (target.role === DeploymentPartRole.Website || target.role === DeploymentPartRole.Server));
+    if (parts.length === 1 && parts[0].role === DeploymentPartRole.Website && !!parts[0].composeFileLocation) {
+      return DeploymentPlanKind.CoolifyCompose;
+    }
+
+    const plain = parts.filter(target => !target.composeFileLocation);
+    if (parts.length === 2 && plain.length === 2 &&
+        plain.some(target => target.role === DeploymentPartRole.Website) &&
+        plain.some(target => target.role === DeploymentPartRole.Server)) {
+      return DeploymentPlanKind.CoolifyFullStack;
+    }
+
+    return null;
+  }
+
+  /**
+   * Switches between one compose app and two apps (plan item 4.17, D-M: this page is the only place the
+   * shape detection picked can be changed). The server creates the API's application when going to two
+   * apps and deletes nothing; what it changed and what is left are shown, and the targets are read again.
+   */
+  async changeShape(): Promise<void> {
+    const current = this.currentShape();
+    if (!current || this.shapeChanging()) {
+      return;
+    }
+
+    const toTwoApps = current === DeploymentPlanKind.CoolifyCompose;
+    const next = toTwoApps ? DeploymentPlanKind.CoolifyFullStack : DeploymentPlanKind.CoolifyCompose;
+    // The switch creates a Coolify application, or proposes removing one, and then reads the app again,
+    // which replaces whatever is typed on this page; both are said before anything is sent.
+    // The API's app is named after the site's Coolify app; the page knows only the app's own name,
+    // which is what the wizard names the Coolify app after.
+    const question = toTwoApps
+      ? `DeployAt will create a second Coolify app, ${this.project()?.name ?? 'your app'}-api, for your API, next to the one your site keeps. ` +
+        'Your site keeps its address; the API gets a new one. Continue?'
+      : 'Your API will run inside the site\'s app again. DeployAt will ask before removing the separate API app. Continue?';
+    const ok = await this.confirmService.ask({
+      title: toTwoApps ? 'Run as two apps?' : 'Run as one app?',
+      message: this.hasUnsavedChanges()
+        ? `${question} Your unsaved changes on this page will be lost; save them first to keep them.`
+        : question,
+      confirmLabel: toTwoApps ? 'Run as two apps' : 'Run as one app'
+    });
+    if (!ok) {
+      return;
+    }
+
+    this.shapeChanging.set(true);
+    this.shapeError.set(null);
+    this.shapeResult.set(null);
+    this.api.changeProjectShape(this.projectId, next).subscribe({
+      next: (result) => {
+        this.shapeChanging.set(false);
+        this.shapeResult.set(result);
+        this.loadProject();
+      },
+      error: (err) => {
+        this.shapeChanging.set(false);
+        this.shapeError.set(err?.error?.error?.message ?? 'Could not change how this app runs.');
+      }
+    });
+  }
+
+  /** True when something typed on this page differs from what was loaded or last saved. */
+  private hasUnsavedChanges(): boolean {
+    const project = this.project();
+    if (!project) {
+      return false;
+    }
+
+    if (this.name !== project.name ||
+        this.defaultBranch !== project.defaultBranch ||
+        this.autoDeployEnabled !== (project.autoDeployEnabled ?? false)) {
+      return true;
+    }
+
+    // buildTargetConfig sends only what differs from what was loaded, plus the role.
+    if (this.editableTargets().some(target =>
+      Object.keys(JSON.parse(this.buildTargetConfig(target))).some(key => key !== 'role'))) {
+      return true;
+    }
+
+    return Object.keys(this.overrideDrafts).some(key =>
+      (this.overrideDrafts[key] ?? '').trim() !== (this.overrideBaselines[key]?.value ?? ''));
+  }
+
+  private loadProject(): void {
     this.api.getProject(this.projectId).subscribe({
       next: (project) => {
         this.project.set(project);

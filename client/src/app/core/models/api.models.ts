@@ -1272,6 +1272,17 @@ export interface RemovalProposal {
   outcome?: string | null;
 }
 
+/**
+ * What switching a site and its API between one compose app and two apps did (plan item 4.17):
+ * the shape now, what DeployAt changed, and what is left for the user and where.
+ */
+export interface ProjectShapeChange {
+  planKind: DeploymentPlanKind;
+  changed: boolean;
+  changes: string[];
+  stillNeedsYou: string[];
+}
+
 /** Where a volume came from: a declaration in the repository, or the user adding it (plan 3.42). */
 export enum ProjectVolumeOrigin {
   Declared = 'declared',

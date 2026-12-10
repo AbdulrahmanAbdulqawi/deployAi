@@ -12,6 +12,8 @@ import {
   RequestedDatastore,
   CronRunsResult,
   RemovalProposal,
+  ProjectShapeChange,
+  DeploymentPlanKind,
   ServiceKind,
   CoolifyCreationDetection,
   CredentialSummary,
@@ -1163,5 +1165,14 @@ export class ApiService {
   /** Dismisses a removal; DeployAt does not ask about it again. 409 when it can no longer be decided. */
   dismissRemoval(projectId: string, id: string) {
     return this.http.post<RemovalProposal>(`/api/projects/${projectId}/removals/${id}/dismiss`, {});
+  }
+
+  /**
+   * Runs the site and the API as one compose app or as two apps (plan item 4.17). Switching to two
+   * apps creates the API's Coolify application; no application is ever deleted here, only proposed
+   * for removal in Removals.
+   */
+  changeProjectShape(projectId: string, planKind: DeploymentPlanKind) {
+    return this.http.post<ProjectShapeChange>(`/api/projects/${projectId}/shape`, { planKind });
   }
 }

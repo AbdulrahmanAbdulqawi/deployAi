@@ -3,11 +3,14 @@ import { ActivatedRoute } from '@angular/router';
 import { EMPTY, of, throwError } from 'rxjs';
 import { ApiService } from '../../../core/services/api.service';
 import { ProjectConfigPanelComponent } from './project-config-panel.component';
+import { DeploymentPlanKind } from '../../../core/models/api.models';
+import { ConfirmService } from '../../../shared/ui/confirm/confirm.service';
 
 describe('ProjectConfigPanelComponent', () => {
   let fixture: ComponentFixture<ProjectConfigPanelComponent>;
   let component: ProjectConfigPanelComponent;
   let api: jasmine.SpyObj<ApiService>;
+  let confirm: jasmine.SpyObj<ConfirmService>;
 
   const project = {
     id: 'proj-1',
@@ -27,7 +30,8 @@ describe('ProjectConfigPanelComponent', () => {
       'detectServerBuildProfile',
       'listSpecOverrides',
       'setSpecOverride',
-      'deleteSpecOverride'
+      'deleteSpecOverride',
+      'changeProjectShape'
     ]);
     api.getProject.and.returnValue(of(project) as any);
     api.listBranches.and.returnValue(of({ branches: [{ name: 'main' }] }) as any);
@@ -36,11 +40,14 @@ describe('ProjectConfigPanelComponent', () => {
     api.detectBuildProfile.and.returnValue(EMPTY as any);
     api.detectServerBuildProfile.and.returnValue(EMPTY as any);
     api.listSpecOverrides.and.returnValue(of({ overrides: [] }) as any);
+    confirm = jasmine.createSpyObj('ConfirmService', ['ask']);
+    confirm.ask.and.returnValue(Promise.resolve(true));
 
     await TestBed.configureTestingModule({
       imports: [ProjectConfigPanelComponent],
       providers: [
         { provide: ApiService, useValue: api },
+        { provide: ConfirmService, useValue: confirm },
         {
           provide: ActivatedRoute,
           useValue: { snapshot: { paramMap: { get: () => 'proj-1' } } }
@@ -619,6 +626,175 @@ describe('ProjectConfigPanelComponent', () => {
       component.save();
       expect(api.setSpecOverride).not.toHaveBeenCalled();
       expect(api.deleteSpecOverride).not.toHaveBeenCalled();
+    });
+  });
+
+  // Plan item 4.17 (D-M): whether the site and the API run as one compose app or as two apps is picked
+  // by detection, and this page is the only place it can be changed.
+  describe('how the site and the API run', () => {
+    const composeProject = {
+      ...project,
+      targets: [
+        {
+          id: 'compose-id',
+          providerName: 'coolify',
+          credentialId: 'cred-1',
+          providerProjectId: 'compose-uuid',
+          config: JSON.stringify({
+            role: 'website',
+            framework: 'angular',
+            rootDirectory: 'web',
+            composeFileLocation: 'docker-compose.coolify.yml',
+            composeServerDirectory: 'src/Api'
+          })
+        }
+      ]
+    };
+    const twoAppProject = {
+      ...project,
+      targets: [
+        {
+          id: 'site-id',
+          providerName: 'coolify',
+          credentialId: 'cred-1',
+          providerProjectId: 'site-uuid',
+          config: JSON.stringify({ role: 'website', rootDirectory: 'web' })
+        },
+        {
+          id: 'api-id',
+          providerName: 'coolify',
+          credentialId: 'cred-1',
+          providerProjectId: 'api-uuid',
+          config: JSON.stringify({ role: 'server', rootDirectory: '', serviceDirectory: 'src/Api' })
+        }
+      ]
+    };
+
+    function render(detail: unknown): HTMLElement {
+      api.getProject.and.returnValue(of(detail) as any);
+      fixture = TestBed.createComponent(ProjectConfigPanelComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    }
+
+    function switchButton(root: HTMLElement): HTMLButtonElement | null {
+      return root.querySelector<HTMLButtonElement>('[data-shape-switch] button');
+    }
+
+    async function clickSwitch(root: HTMLElement): Promise<void> {
+      switchButton(root)!.click();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    }
+
+    // The switch creates a Coolify application (or proposes removing one), so it is asked about first.
+    it('asks before creating the API its own Coolify app, naming the app and what happens to the addresses', async () => {
+      const root = render({ ...composeProject, name: 'applyat' });
+      api.changeProjectShape.and.returnValue(of({ planKind: 'coolify-fullstack', changed: true, changes: [], stillNeedsYou: [] }) as any);
+
+      await clickSwitch(root);
+
+      expect(confirm.ask).toHaveBeenCalledTimes(1);
+      expect(confirm.ask.calls.mostRecent().args[0].message).toBe(
+        'DeployAt will create a second Coolify app, applyat-api, for your API, next to the one your site keeps. ' +
+        'Your site keeps its address; the API gets a new one. Continue?');
+      expect(api.changeProjectShape).toHaveBeenCalledTimes(1);
+    });
+
+    it('asks before putting the API back inside the site\'s app', async () => {
+      const root = render(twoAppProject);
+      api.changeProjectShape.and.returnValue(of({ planKind: 'coolify-compose', changed: true, changes: [], stillNeedsYou: [] }) as any);
+
+      await clickSwitch(root);
+
+      expect(confirm.ask.calls.mostRecent().args[0].message).toBe(
+        'Your API will run inside the site\'s app again. DeployAt will ask before removing the separate API app. Continue?');
+      expect(api.changeProjectShape).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends nothing when the switch is declined', async () => {
+      const root = render(composeProject);
+      confirm.ask.and.returnValue(Promise.resolve(false));
+
+      await clickSwitch(root);
+
+      expect(confirm.ask).toHaveBeenCalledTimes(1);
+      expect(api.changeProjectShape).not.toHaveBeenCalled();
+    });
+
+    it('warns that unsaved edits on this page are lost, since the switch reads the app again', async () => {
+      const root = render(composeProject);
+      api.changeProjectShape.and.returnValue(of({ planKind: 'coolify-fullstack', changed: true, changes: [], stillNeedsYou: [] }) as any);
+      component.name = 'Renamed but not saved';
+
+      await clickSwitch(root);
+
+      expect(confirm.ask.calls.mostRecent().args[0].message).toContain('unsaved changes');
+    });
+
+    it('does not mention unsaved changes when there are none', async () => {
+      const root = render(composeProject);
+      api.changeProjectShape.and.returnValue(of({ planKind: 'coolify-fullstack', changed: true, changes: [], stillNeedsYou: [] }) as any);
+
+      await clickSwitch(root);
+
+      expect(confirm.ask.calls.mostRecent().args[0].message).not.toContain('unsaved');
+    });
+
+    it('offers a compose app the switch to two apps, and says what changed and what is left', async () => {
+      const root = render(composeProject);
+      api.changeProjectShape.and.returnValue(of({
+        planKind: 'coolify-fullstack',
+        changed: true,
+        changes: ['Your site and API are now two apps.'],
+        stillNeedsYou: ['Publish asks once before adding the files two apps need.']
+      }) as any);
+      api.getProject.and.returnValue(of(twoAppProject) as any);
+
+      expect(root.textContent).toContain('one app');
+      await clickSwitch(root);
+
+      expect(api.changeProjectShape).toHaveBeenCalledWith('proj-1', DeploymentPlanKind.CoolifyFullStack);
+      const changes = Array.from(root.querySelectorAll('[data-shape-change]')).map(e => e.textContent?.trim());
+      const todo = Array.from(root.querySelectorAll('[data-shape-todo]')).map(e => e.textContent?.trim());
+      expect(changes).toEqual(['Your site and API are now two apps.']);
+      expect(todo).toEqual(['Publish asks once before adding the files two apps need.']);
+      // The targets are read again, so the page shows the two apps the switch made.
+      expect(component.editableTargets().map(t => t.id)).toEqual(['site-id', 'api-id']);
+    });
+
+    it('offers a site and an API on two Coolify apps the switch back to one compose app', async () => {
+      const root = render(twoAppProject);
+      api.changeProjectShape.and.returnValue(of({
+        planKind: 'coolify-compose', changed: true, changes: ['Now one app.'], stillNeedsYou: []
+      }) as any);
+
+      expect(root.textContent).toContain('two apps');
+      await clickSwitch(root);
+
+      expect(api.changeProjectShape).toHaveBeenCalledWith('proj-1', DeploymentPlanKind.CoolifyCompose);
+    });
+
+    it('says why a switch was refused, and keeps the page as it was', async () => {
+      const root = render(composeProject);
+      api.changeProjectShape.and.returnValue(throwError(() => ({
+        error: { error: { message: 'DeployAt does not know where your API lives.' } }
+      })));
+
+      await clickSwitch(root);
+
+      expect(root.textContent).toContain('DeployAt does not know where your API lives.');
+      expect(component.editableTargets().map(t => t.id)).toEqual(['compose-id']);
+    });
+
+    it('offers no switch for an app that is not a site and an API on Coolify', () => {
+      const root = render({
+        ...project,
+        targets: [{ id: 'r', providerName: 'railway', credentialId: 'c', providerProjectId: 'p', config: JSON.stringify({ role: 'server' }) }]
+      });
+
+      expect(root.querySelector('[data-shape-switch]')).toBeNull();
     });
   });
 });

@@ -59,6 +59,59 @@
       </div>
     </section>
 
+    @if (currentShape(); as shape) {
+      <section class="edit__section" data-shape-switch>
+        <h2 class="section__label u-label-caps">How it runs</h2>
+        <div class="edit__panel u-glass-panel edit__shape">
+          @if (shape === DeploymentPlanKind.CoolifyCompose) {
+            <p class="edit__shape-now">Your site and API run as one app on Coolify, from one compose file, at one address.</p>
+            <p class="edit__readonly-note">
+              As two apps, the API gets a Coolify application and an address of its own, on the same server.
+              DeployAt creates it for you; nothing is deleted.
+            </p>
+          } @else {
+            <p class="edit__shape-now">Your site and API run as two apps on Coolify, each with its own application and address.</p>
+            <p class="edit__readonly-note">
+              As one app, both run from one compose file at the site's address. DeployAt keeps the API's
+              application and asks you in Removals before deleting it.
+            </p>
+          }
+          <div class="edit__target-actions">
+            <app-ui-button
+              variant="secondary"
+              icon="refresh"
+              [disabled]="shapeChanging()"
+              [loading]="shapeChanging()"
+              (click)="changeShape()">
+              {{ shape === DeploymentPlanKind.CoolifyCompose ? 'Run as two apps' : 'Run as one app' }}
+            </app-ui-button>
+          </div>
+        </div>
+      </section>
+    }
+
+    @if (shapeError(); as error) {
+      <p class="edit__warning" role="alert">{{ error }}</p>
+    }
+
+    @if (shapeResult(); as result) {
+      <div class="edit__panel u-glass-panel edit__shape" role="status">
+        <ul class="edit__shape-list">
+          @for (line of result.changes; track line) {
+            <li data-shape-change>{{ line }}</li>
+          }
+        </ul>
+        @if (result.stillNeedsYou.length > 0) {
+          <h3 class="u-label-caps">Still needs you</h3>
+          <ul class="edit__shape-list">
+            @for (line of result.stillNeedsYou; track line) {
+              <li data-shape-todo>{{ line }}</li>
+            }
+          </ul>
+        }
+      </div>
+    }
+
     <section class="edit__section">
       <h2 class="section__label u-label-caps">Deployment targets</h2>
       <div class="edit__targets">

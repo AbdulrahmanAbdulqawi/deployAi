@@ -39,9 +39,15 @@ internal static class ProjectShapeRepair
             .Where(t => t.Config.IsDeployableTarget)
             .ToList();
 
+        // A live server target of its own means the API is deployed apart from this target: either the
+        // user chose two apps in Settings (plan item 4.17), leaving the site on the compose application
+        // whose stored build pack still says dockercompose, or the second loop below is about to fold the
+        // pair. Marking the site compose here would undo the first and deploy the API twice.
+        var hasOwnServer = live.Any(t => IsRole(t.Config, DeploymentPartRoles.Server) && !t.Config.IsComposeTarget);
+
         foreach (var (target, config) in live)
         {
-            if (!config.IsComposeTarget && StoredBuildPack(config) == CoolifyBuildPackValues.DockerCompose)
+            if (!hasOwnServer && !config.IsComposeTarget && StoredBuildPack(config) == CoolifyBuildPackValues.DockerCompose)
             {
                 config.ComposeFileLocation = ComposeGenerator.ComposeFileName;
                 config.DomainServiceName ??= ComposeWebServiceName;
@@ -67,16 +73,7 @@ internal static class ProjectShapeRepair
                 continue;
             }
 
-            var websiteConfig = website.Config;
-            websiteConfig.ComposeFileLocation ??= ComposeGenerator.ComposeFileName;
-            websiteConfig.DomainServiceName ??= ComposeWebServiceName;
-            websiteConfig.ComposeServerDirectory ??= server.Config.ServiceDirectory ?? server.Config.RootDirectory;
-            websiteConfig.ComposeServerRootDirectory ??= server.Config.RootDirectory;
-            websiteConfig.ComposeServerFramework ??= server.Config.Framework;
-            website.Target.ConfigJson = websiteConfig.ToJson();
-
-            // Soft-removed, never deleted: its past runs and their logs stay in the project's history (D-G).
-            server.Target.RemovedAt = now;
+            FoldIntoCompose(website.Target, website.Config, server.Target, server.Config, now);
             lines.Add(
                 "Your site and API were saved as two apps, but on Coolify they are one app. Deploying both " +
                 "overwrote each other's files, so DeployAt now keeps them as one app and deploys it once.");
@@ -85,7 +82,31 @@ internal static class ProjectShapeRepair
         return lines;
     }
 
-    private static bool IsRole(DeployTargetConfig config, string role) =>
+    /// <summary>
+    /// Makes the website target the one compose target for the site and the API, recording where the API
+    /// lives so readiness and setup see both halves, and soft-removes the server target. Shared by this
+    /// repair and by a user turning two apps back into one in Settings (plan item 4.17), so both write
+    /// the shape the same way.
+    /// </summary>
+    internal static void FoldIntoCompose(
+        DeployTarget website,
+        DeployTargetConfig websiteConfig,
+        DeployTarget server,
+        DeployTargetConfig serverConfig,
+        DateTimeOffset now)
+    {
+        websiteConfig.ComposeFileLocation ??= ComposeGenerator.ComposeFileName;
+        websiteConfig.DomainServiceName ??= ComposeWebServiceName;
+        websiteConfig.ComposeServerDirectory ??= serverConfig.ServiceDirectory ?? serverConfig.RootDirectory;
+        websiteConfig.ComposeServerRootDirectory ??= serverConfig.RootDirectory;
+        websiteConfig.ComposeServerFramework ??= serverConfig.Framework;
+        website.ConfigJson = websiteConfig.ToJson();
+
+        // Soft-removed, never deleted: its past runs and their logs stay in the project's history (D-G).
+        server.RemovedAt = now;
+    }
+
+    internal static bool IsRole(DeployTargetConfig config, string role) =>
         string.Equals(config.Role, role, StringComparison.OrdinalIgnoreCase);
 
     private static string? StoredBuildPack(DeployTargetConfig config) =>
