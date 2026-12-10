@@ -1227,6 +1227,87 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         Assert.Equal(0, ApplicationReadsBeforeSync(coolify));
     }
 
+    // Plan item 3.44: a confirmed volume is ensured before the deploy is queued, so the release that
+    // starts already has its files; and every outcome is in the deploy log the user reads.
+    [Theory]
+    [InlineData("server")]
+    [InlineData("worker")]
+    public async Task VolumesAreSyncedBeforeTheDeployIsQueued_AndEveryLineIsInTheDeployLog(string role)
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify, $$"""{"role":"{{role}}","rootDirectory":"api","framework":"node","startCommand":"node dist/main.js"}""");
+        var deployQueuedAtSync = new List<int>();
+        harness.Volumes
+            .Setup(v => v.SyncAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() =>
+            {
+                deployQueuedAtSync.Add(coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy")));
+                return ["Created volume app-uuid-1-data at /data on api.", "A volume keeps files on one server."];
+            });
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal([-1], deployQueuedAtSync);
+        Assert.True(coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy")) >= 0);
+        var log = await harness.LogLinesAsync();
+        var created = log.ToList().IndexOf("Created volume app-uuid-1-data at /data on api.");
+        Assert.True(created >= 0, "The volume line is not in the deploy log: " + string.Join(" | ", log));
+        Assert.Equal("A volume keeps files on one server.", log[created + 1]);
+    }
+
+    [Theory]
+    [InlineData("""{"role":"website","framework":"next","rootDirectory":"web"}""")]
+    [InlineData("""{"role":"server","framework":"node","rootDirectory":"api","composeFileLocation":"docker-compose.yml"}""")]
+    public async Task AWebsiteOrAComposeApp_IsNeverVolumeSynced(string config)
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, config);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Volumes.Verify(
+            v => v.SyncAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    // A target with no application behind it has no storages to read; asking would be a request
+    // against an empty id. The deploy goes on without the sync.
+    [Fact]
+    public async Task ATargetWithNoProviderApplication_IsNeverVolumeSynced()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify, """{"role":"server","rootDirectory":"api","framework":"node","startCommand":"node dist/main.js"}""");
+        var target = await harness.Db.DeployTargets.SingleAsync();
+        target.ProviderProjectId = string.Empty;
+        await harness.Db.SaveChangesAsync();
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Volumes.Verify(
+            v => v.SyncAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+    }
+
+    [Fact]
+    public async Task AVolumeSyncThatThrows_IsALogLine_AndTheDeployStillRuns()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify, """{"role":"server","rootDirectory":"api","framework":"node","startCommand":"node dist/main.js"}""");
+        harness.Volumes
+            .Setup(v => v.SyncAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("token=secret"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.True(coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy")) >= 0);
+        var log = await harness.LogLinesAsync();
+        Assert.Contains(log, l => l.StartsWith("Could not check volumes", StringComparison.Ordinal));
+        Assert.DoesNotContain(log, l => l.Contains("secret", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// The config sync's body:the last application PATCH carrying a build pack before the deploy
     /// was queued. The SSR provisioner's own switch also carries one, earlier; the sync is what
@@ -1299,6 +1380,18 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             sync
                 .Setup(s => s.SyncAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new CronSyncResult([]));
+            return sync;
+        }
+
+        /// <summary>The volume sync (plan item 3.44); says nothing unless a test says otherwise.</summary>
+        public Mock<IVolumeSync> Volumes { get; } = NoVolumeSync();
+
+        private static Mock<IVolumeSync> NoVolumeSync()
+        {
+            var sync = new Mock<IVolumeSync>();
+            sync
+                .Setup(s => s.SyncAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Array.Empty<string>());
             return sync;
         }
 
@@ -1517,6 +1610,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 realCronSync
                     ? new CronTaskSync(db, providers.Object, NullLogger<CronTaskSync>.Instance)
                     : harness.CronTasks.Object,
+                harness.Volumes.Object,
                 harness.RequestedDatastores.Object,
                 harness.WorkerStagePullRequests.Object,
                 ssr,

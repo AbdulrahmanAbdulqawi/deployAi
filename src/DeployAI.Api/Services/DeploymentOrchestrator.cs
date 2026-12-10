@@ -353,6 +353,7 @@ public sealed class DeploymentJobRunner
     private readonly IFrontendEnvironmentWiringService _frontendEnvironmentWiring;
     private readonly AppModel.IServiceEnvironmentWriter _serviceEnvironmentWriter;
     private readonly AppModel.ICronTaskSync _cronTasks;
+    private readonly AppModel.IVolumeSync _volumes;
     private readonly AppModel.IDatastoreProvisioningService _datastores;
     private readonly AppModel.IWorkerStagePullRequestService _workerStagePullRequests;
     private readonly ISsrWebsiteBuildProvisioner _ssrWebsiteBuildProvisioner;
@@ -382,6 +383,7 @@ public sealed class DeploymentJobRunner
         IFrontendEnvironmentWiringService frontendEnvironmentWiring,
         AppModel.IServiceEnvironmentWriter serviceEnvironmentWriter,
         AppModel.ICronTaskSync cronTasks,
+        AppModel.IVolumeSync volumes,
         AppModel.IDatastoreProvisioningService datastores,
         AppModel.IWorkerStagePullRequestService workerStagePullRequests,
         ISsrWebsiteBuildProvisioner ssrWebsiteBuildProvisioner,
@@ -410,6 +412,7 @@ public sealed class DeploymentJobRunner
         _frontendEnvironmentWiring = frontendEnvironmentWiring;
         _serviceEnvironmentWriter = serviceEnvironmentWriter;
         _cronTasks = cronTasks;
+        _volumes = volumes;
         _datastores = datastores;
         _workerStagePullRequests = workerStagePullRequests;
         _ssrWebsiteBuildProvisioner = ssrWebsiteBuildProvisioner;
@@ -1122,6 +1125,10 @@ public sealed class DeploymentJobRunner
                 }
             }
 
+            // Plan item 3.44: volumes before the deploy is queued, so the release that starts already has
+            // its files mounted; on every deploy, so a volume confirmed after the app was created reaches it.
+            await SyncVolumesAsync(project, target, deployTarget, deployment, targetConfig, credentials, cancellationToken);
+
             // Coolify's /deploy cannot name a commit; it builds whatever the application is pinned
             // to. Nothing pinned it, and its branch was written only at creation, so every Coolify
             // deploy built HEAD of the creation branch: a deploy of another branch built the wrong
@@ -1467,6 +1474,59 @@ public sealed class DeploymentJobRunner
         }
 
         return sequence;
+    }
+
+    /// <summary>
+    /// Ensures the confirmed volumes of a Coolify server or worker and applies the volume removals the
+    /// user approved (plan item 3.44). Advisory: never throws, never changes the target's status; every
+    /// line the sync returns goes to the deploy log. A website is rebuilt from the repository on every
+    /// deploy and has no volume; a compose app's volumes are Coolify's, read from its compose file, and
+    /// adding them a second time would mount two volumes at one path.
+    /// </summary>
+    private async Task SyncVolumesAsync(
+        Project project,
+        DeploymentTarget target,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        DeployTargetConfig targetConfig,
+        ProviderCredentials credentials,
+        CancellationToken cancellationToken)
+    {
+        var runsCode = DeploymentPartRoles.Is(targetConfig.Role, DeploymentPartRoles.Server) ||
+                       DeploymentPartRoles.Is(targetConfig.Role, DeploymentPartRoles.Worker);
+        if (!runsCode ||
+            targetConfig.IsComposeTarget ||
+            string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId) ||
+            !string.Equals(deployTarget.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        // The sync saves through this job's context; the steps before it changed the tracked deploy
+        // target for this deploy only (DD-7), and that must not be written by the sync's save.
+        DetachDeployTargetChanges();
+
+        IReadOnlyList<string> lines;
+        try
+        {
+            lines = await _volumes.SyncAsync(project, deployTarget, credentials, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // The exception text stays in the server log: a provider's response can carry a token.
+            _logger.LogWarning(ex, "Volume sync failed for deploy target {TargetId}", deployTarget.Id);
+            lines = [$"Could not check volumes: {AppModel.CronTaskSync.Describe(ex)}."];
+        }
+
+        foreach (var line in lines)
+        {
+            await PersistAndBroadcastLogAsync(
+                target,
+                deployment.Id,
+                await NextSequenceAsync(target.Id, cancellationToken),
+                line,
+                cancellationToken);
+        }
     }
 
     /// <summary>

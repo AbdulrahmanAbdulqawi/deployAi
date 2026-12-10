@@ -316,6 +316,7 @@ public class DeploymentOrchestratorRailwayDockerTests
                 new Mock<IFrontendEnvironmentWiringService>().Object,
                 Mock.Of<DeployAI.Api.Services.AppModel.IServiceEnvironmentWriter>(w => w.WriteAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<Deployment>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()) == Task.FromResult(new DeployAI.Api.Services.AppModel.ServiceEnvWriteResult(false, Array.Empty<string>()))),
                 harness.CronTasks.Object,
+                Mock.Of<DeployAI.Api.Services.AppModel.IVolumeSync>(v => v.SyncAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()) == Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>())),
                 Mock.Of<DeployAI.Api.Services.AppModel.IDatastoreProvisioningService>(d => d.EnsureRequestedAsync(It.IsAny<Project>(), It.IsAny<CancellationToken>()) == Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>())),
                 Mock.Of<DeployAI.Api.Services.AppModel.IWorkerStagePullRequestService>(),
                 new Mock<ISsrWebsiteBuildProvisioner>().Object,
