@@ -149,6 +149,26 @@ internal static class CoolifyApiSupport
         body["health_check_start_period"] = HealthCheckStartPeriodSeconds;
     }
 
+    /// <summary>
+    /// Writes a health check that runs <paramref name="command"/> inside the container, for a
+    /// service with no port to probe (a worker). Same timing as <see cref="ApplyHealthCheck"/>, so a
+    /// worker that takes a migration's worth of time to start is not declared dead in its first minute.
+    /// </summary>
+    /// <remarks>
+    /// <c>health_check_type</c> is missing from Coolify's API spec but present in its controller's
+    /// allowed fields; whether a live PATCH accepts <c>cmd</c> is unconfirmed (plan item 3.13).
+    /// </remarks>
+    internal static void ApplyCommandHealthCheck(IDictionary<string, object?> body, string command)
+    {
+        body["health_check_enabled"] = true;
+        body["health_check_type"] = "cmd";
+        body["health_check_command"] = command;
+        body["health_check_interval"] = HealthCheckIntervalSeconds;
+        body["health_check_timeout"] = HealthCheckTimeoutSeconds;
+        body["health_check_retries"] = HealthCheckRetries;
+        body["health_check_start_period"] = HealthCheckStartPeriodSeconds;
+    }
+
     internal static string? ParseErrorMessage(string? responseBody)
     {
         if (string.IsNullOrWhiteSpace(responseBody))

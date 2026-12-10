@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using DeployAI.Core.AppSpec;
+using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 
 namespace DeployAI.Providers.Coolify;
@@ -22,8 +24,345 @@ namespace DeployAI.Providers.Coolify;
 /// creating; reporting an unreachable database as NotFound would create a second one.
 /// </para>
 /// </remarks>
-public sealed partial class CoolifyProvider : IProviderAppReconciler
+public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderReconcileApply
 {
+    /// <summary>
+    /// The apply side of the reconciler (plan item 3.13, doc 14 §2.5): carries out a
+    /// <see cref="ReconcilePlan"/> in order, one outcome per action.
+    /// </summary>
+    /// <remarks>
+    /// Each action answers for itself. A failure — an HTTP error, a timeout, a refusal Coolify
+    /// cannot be talked out of — becomes that action's outcome and the next action still runs, so
+    /// one unreachable application does not leave every sibling's settings unapplied. Only the
+    /// caller's cancellation stops the apply.
+    /// </remarks>
+    public async Task<ReconcileApplyResult> ApplyAsync(
+        ProviderCredentials credentials,
+        ReconcilePlan plan,
+        CancellationToken cancellationToken)
+    {
+        CoolifyApiSupport.CoolifySession? session = null;
+        string? sessionError = null;
+        try
+        {
+            session = CoolifyApiSupport.ParseSession(credentials);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            sessionError = $"The Coolify connection could not be read ({ex.GetType().Name}).";
+        }
+
+        var outcomes = new List<ActionOutcome>(plan.Actions.Count);
+        foreach (var action in plan.Actions)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            outcomes.Add(await ApplyActionAsync(session, sessionError, action, cancellationToken));
+        }
+
+        return new ReconcileApplyResult(outcomes);
+    }
+
+    private async Task<ActionOutcome> ApplyActionAsync(
+        CoolifyApiSupport.CoolifySession? session,
+        string? sessionError,
+        ReconcileAction action,
+        CancellationToken cancellationToken)
+    {
+        switch (action)
+        {
+            case ReconcileAction.Note:
+                return new ActionOutcome(action, ReconcileActionStatus.Unchanged);
+            case ReconcileAction.DeleteApplication delete:
+                // Nothing is deleted on this run, consent or not: removing a running service is the
+                // one step that cannot be undone, and the go-ahead flow that would carry consent to
+                // this call does not exist yet.
+                return new ActionOutcome(action, ReconcileActionStatus.SkippedNeedsConsent, delete.Reason);
+        }
+
+        if (session is null)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Failed, sessionError);
+        }
+
+        try
+        {
+            return action switch
+            {
+                ReconcileAction.EnsureEnvironment ensure => await EnsureEnvironmentAsync(session, ensure, cancellationToken),
+                ReconcileAction.CreateApplication create => await CreateSiblingApplicationAsync(session, create, cancellationToken),
+                ReconcileAction.ApplyKindSettings settings => await ApplyKindSettingsAsync(session, settings, cancellationToken),
+                _ => new ActionOutcome(action, ReconcileActionStatus.Failed,
+                    $"DeployAI does not know how to apply a {action.GetType().Name} on Coolify.")
+            };
+        }
+        catch (DeployAIException ex)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Failed, ex.Message);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // HttpClient reports its own timeout as a TaskCanceledException; only the caller's
+            // token means "stop". Anything else is this action's failure, not the whole apply's.
+            return new ActionOutcome(action, ReconcileActionStatus.Failed,
+                $"DeployAI could not complete this step on Coolify ({ex.GetType().Name}).");
+        }
+    }
+
+    private async Task<ActionOutcome> EnsureEnvironmentAsync(
+        CoolifyApiSupport.CoolifySession session,
+        ReconcileAction.EnsureEnvironment action,
+        CancellationToken cancellationToken)
+    {
+        var environments = await ListCoolifyEnvironmentsAsync(session, action.ProjectUuid, cancellationToken);
+        var existing = environments.FirstOrDefault(env =>
+            string.Equals(env.Name, action.Name, StringComparison.OrdinalIgnoreCase));
+        if (existing is not null)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Unchanged,
+                CreatedPlacement: new KnownPlacement(action.ProjectUuid, existing.Uuid));
+        }
+
+        var created = await CreateEnvironmentAsync(session, action.ProjectUuid, action.Name.Trim(), cancellationToken);
+        return new ActionOutcome(action, ReconcileActionStatus.Applied,
+            CreatedPlacement: new KnownPlacement(action.ProjectUuid, created.Uuid));
+    }
+
+    /// <summary>
+    /// Creates a service's application as a copy of a sibling on the same unit: same repository,
+    /// branch, build pack, directory, port and placement, its own start command, and no domain.
+    /// </summary>
+    private async Task<ActionOutcome> CreateSiblingApplicationAsync(
+        CoolifyApiSupport.CoolifySession session,
+        ReconcileAction.CreateApplication action,
+        CancellationToken cancellationToken)
+    {
+        HttpStatusCode status;
+        string body;
+        using (var templateRequest = CreateRequest(HttpMethod.Get, session, $"applications/{action.TemplateApplicationId}"))
+        using (var templateResponse = await _httpClient.SendAsync(templateRequest, cancellationToken))
+        {
+            status = templateResponse.StatusCode;
+            body = await templateResponse.Content.ReadAsStringAsync(cancellationToken);
+        }
+
+        if (status == HttpStatusCode.NotFound)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Failed,
+                "The application this service is copied from no longer exists on Coolify.");
+        }
+
+        if ((int)status is < 200 or > 299)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Failed,
+                $"Coolify answered {(int)status} when asked for the application this service is copied from.");
+        }
+
+        JsonDocument? document;
+        try
+        {
+            document = JsonDocument.Parse(body);
+        }
+        catch (JsonException)
+        {
+            document = null;
+        }
+
+        using var parsed = document;
+        var root = parsed?.RootElement ?? default;
+
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Failed,
+                "Coolify returned the application this service is copied from in a form DeployAI could not read.");
+        }
+
+        var template = LiveApplicationPayload.From(root);
+        var buildPack = LiveApplicationPayload.ReadString(root, "build_pack")?.Trim();
+
+        // Source-confirmed limit (docs/research/coolify-api.md §7 #16): a Dockerfile app runs the
+        // image's own CMD and Coolify ignores start_command for it, so a "worker" copied from one
+        // would silently run a second copy of the web server.
+        if (string.Equals(buildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase))
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Refused,
+                "Coolify runs a Dockerfile's own start command and has no way to give this worker a different one, so DeployAt did not create it.");
+        }
+
+        if (string.Equals(buildPack, CoolifyBuildPackValues.DockerCompose, StringComparison.OrdinalIgnoreCase))
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Refused,
+                "Coolify runs a compose file's services as the file declares them and has no way to give this worker a different start command, so DeployAt did not create it; run it as a service in your compose file.");
+        }
+
+        // A static app is served by nginx over its publish directory, which has no start command
+        // to give; a copy would run nothing and still report as created.
+        if (string.Equals(buildPack, CoolifyBuildPackValues.Static, StringComparison.OrdinalIgnoreCase))
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Refused,
+                "Coolify serves a static site's built files and ignores a start command, so DeployAt did not create this worker from it.");
+        }
+
+        if (!CoolifyBuildPackValues.TryParse(buildPack, out _))
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Refused,
+                $"The application this service is copied from is built with '{buildPack ?? "nothing DeployAt recognises"}', which DeployAt cannot copy, so it did not create it.");
+        }
+
+        var repository = LiveApplicationPayload.ReadString(root, "git_repository");
+        var templateName = LiveApplicationPayload.ReadString(root, "name");
+        if (string.IsNullOrWhiteSpace(repository) || string.IsNullOrWhiteSpace(templateName))
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Failed,
+                "Coolify did not say which repository or name the application this service is copied from has.");
+        }
+
+        if (template.EnvironmentId is not int environmentId)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Failed,
+                "Coolify did not say which environment the application this service is copied from lives in.");
+        }
+
+        var (placement, unreadProjects) = await WalkProjectsForEnvironmentAsync(session, environmentId, cancellationToken);
+        if (placement is not { } found)
+        {
+            // "Could not look" stays apart from "looked and found nothing": the second would be a
+            // reason to stop trusting the template, the first only a reason to try again.
+            return new ActionOutcome(action, ReconcileActionStatus.Failed, unreadProjects > 0
+                ? $"DeployAI could not list the environments of {unreadProjects} Coolify project(s), so it does not know where to create this service."
+                : "No Coolify project lists the environment of the application this service is copied from.");
+        }
+
+        var (isPrivate, githubAppUuid) = await ReadGithubAppSourceAsync(session, root, cancellationToken);
+        var baseDirectory = LiveApplicationPayload.ReadString(root, "base_directory")?.Trim();
+
+        var request = new CreateProviderProjectRequest(
+            Name: $"{templateName.Trim()}-{action.ServiceName.Trim()}",
+            GitHubRepoFullName: repository,
+            Framework: null,
+            RootDirectory: string.IsNullOrWhiteSpace(baseDirectory) || baseDirectory == "/" ? null : baseDirectory,
+            StartCommand: string.IsNullOrWhiteSpace(action.StartCommand) ? null : action.StartCommand.Trim(),
+            GitBranch: LiveApplicationPayload.ReadString(root, "git_branch"),
+            IsPrivateRepository: isPrivate,
+            CoolifyProjectUuid: found.ProjectUuid,
+            CoolifyServerUuid: template.ServerUuid,
+            // ResolveEnvironmentAsync matches a uuid as well as a name; the uuid cannot collide.
+            CoolifyEnvironmentName: found.EnvironmentUuid,
+            CoolifyGithubAppUuid: githubAppUuid,
+            CoolifyBuildPack: buildPack,
+            ExposedPort: LiveApplicationPayload.ReadString(root, "ports_exposes"),
+            AutoDeployEnabled: ReadBool(root, "is_auto_deploy_enabled") ?? false,
+            WithoutDomain: true,
+            CoolifyDestinationUuid: template.DestinationUuid);
+
+        var created = await CreateOrReuseApplicationAsync(session, request, cancellationToken, strictReuseCheck: true);
+        return new ActionOutcome(
+            action,
+            created.Reused ? ReconcileActionStatus.Unchanged : ReconcileActionStatus.Applied,
+            created.Reused ? "An application with this name already existed in this environment; DeployAt kept it." : null,
+            CreatedApplicationId: created.Project.Id,
+            CreatedPlacement: new KnownPlacement(created.ProjectUuid, created.EnvironmentUuid));
+    }
+
+    /// <summary>
+    /// Whether the template pulls its repository through a GitHub App, and which one. Coolify seeds
+    /// a "Public GitHub" source with id 0 that every public app points at, so only a non-zero id is a
+    /// private source; its uuid comes from the GitHub Apps listing, and when the listing does not name
+    /// it the create falls back to the instance's only GitHub App (or refuses, as it does today).
+    /// </summary>
+    private async Task<(bool IsPrivate, string? GithubAppUuid)> ReadGithubAppSourceAsync(
+        CoolifyApiSupport.CoolifySession session,
+        JsonElement template,
+        CancellationToken cancellationToken)
+    {
+        var sourceType = LiveApplicationPayload.ReadString(template, "source_type");
+        var sourceId = LiveApplicationPayload.ReadInt(template, "source_id");
+        if (sourceType?.Contains("GithubApp", StringComparison.OrdinalIgnoreCase) != true || sourceId is null or 0)
+        {
+            return (false, null);
+        }
+
+        using var request = CreateRequest(HttpMethod.Get, session, "github-apps");
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            return (true, null);
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+            if (document.RootElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var app in document.RootElement.EnumerateArray())
+                {
+                    if (app.ValueKind == JsonValueKind.Object &&
+                        LiveApplicationPayload.ReadInt(app, "id") == sourceId &&
+                        LiveApplicationPayload.ReadString(app, "uuid") is { Length: > 0 } uuid)
+                    {
+                        return (true, uuid);
+                    }
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Fall through to the single-app resolution the create already does.
+        }
+
+        return (true, null);
+    }
+
+    private async Task<ActionOutcome> ApplyKindSettingsAsync(
+        CoolifyApiSupport.CoolifySession session,
+        ReconcileAction.ApplyKindSettings action,
+        CancellationToken cancellationToken)
+    {
+        var body = new Dictionary<string, object?>();
+        if (action.RemoveDomains)
+        {
+            body["domains"] = string.Empty;
+        }
+
+        switch (action.Health)
+        {
+            case KindHealth.Off:
+                body["health_check_enabled"] = false;
+                break;
+            case KindHealth.Command command:
+                CoolifyApiSupport.ApplyCommandHealthCheck(body, command.Text);
+                break;
+        }
+
+        if (body.Count == 0)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Unchanged);
+        }
+
+        using var request = CreateRequest(HttpMethod.Patch, session, $"applications/{action.ApplicationId}");
+        request.Content = JsonContent.Create(body);
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (response.IsSuccessStatusCode)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Applied);
+        }
+
+        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        return new ActionOutcome(action, ReconcileActionStatus.Failed,
+            CoolifyApiSupport.ParseErrorMessage(responseBody)
+            ?? $"Coolify answered {(int)response.StatusCode} when asked to change this application's settings.");
+    }
+
+    private static bool? ReadBool(JsonElement element, string name) =>
+        element.TryGetProperty(name, out var value)
+            ? value.ValueKind switch
+            {
+                JsonValueKind.True => true,
+                JsonValueKind.False => false,
+                JsonValueKind.Number when value.TryGetInt32(out var number) => number != 0,
+                _ => null
+            }
+            : null;
+
     private static readonly JsonSerializerOptions LiveStateJson = new(JsonSerializerDefaults.Web);
 
     public async Task<ProviderLiveState> ReadLiveStateAsync(
@@ -339,7 +678,7 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler
                 : null;
         }
 
-        private static string? ReadString(JsonElement element, string name) =>
+        internal static string? ReadString(JsonElement element, string name) =>
             element.TryGetProperty(name, out var value)
                 ? value.ValueKind switch
                 {
@@ -349,7 +688,7 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler
                 }
                 : null;
 
-        private static int? ReadInt(JsonElement element, string name)
+        internal static int? ReadInt(JsonElement element, string name)
         {
             if (!element.TryGetProperty(name, out var value))
             {
