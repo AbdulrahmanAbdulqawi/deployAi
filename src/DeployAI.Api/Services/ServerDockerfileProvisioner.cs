@@ -55,6 +55,9 @@ public interface IServerDockerfileProvisioner
     /// <param name="otherUnitsDockerfilePaths">Dockerfiles detection gave to other apps
     /// (<see cref="GeneratedDockerfileMove.OtherUnitsDockerfiles"/>): the previous path is never
     /// deleted when it is one of them.</param>
+    /// <param name="workerStages">The workers that run this server's code (plan item 3.33,
+    /// <c>WorkerStages.For</c>): DeployAt's Dockerfile gets one build stage per worker, rewritten every
+    /// deploy; a user's Dockerfile is never written, and the result names the stages it lacks.</param>
     Task<ServerDockerfileResult?> EnsureDockerfileForUnitAsync(
         string githubToken,
         string owner,
@@ -65,7 +68,8 @@ public interface IServerDockerfileProvisioner
         CancellationToken cancellationToken,
         Action<string>? declined = null,
         string? previousDockerfilePath = null,
-        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null);
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null,
+        IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages = null);
 
     /// <summary>
     /// Same idea for a server-rendered frontend, for a different reason: Coolify's Nixpacks build
@@ -170,7 +174,17 @@ public sealed record ServerDockerfileResult(
     string? HealthEndpointDetail = null,
     int? DeclaredPort = null,
     string? RemovedDockerfilePath = null,
-    DockerfileHealthcheck Healthcheck = DockerfileHealthcheck.Unreadable);
+    DockerfileHealthcheck Healthcheck = DockerfileHealthcheck.Unreadable)
+{
+    /// <summary>The build stages the written or kept Dockerfile has for the workers it was asked about
+    /// (plan item 3.33), in worker-name order; null when no workers were passed.</summary>
+    public IReadOnlyList<string>? WorkerStages { get; init; }
+
+    /// <summary>For a user's own Dockerfile, the worker stages it lacks; DeployAt never adds them to
+    /// it. Null when the file is DeployAt's, or when it could not be read -- "could not look" is not
+    /// "has none".</summary>
+    public IReadOnlyList<string>? MissingWorkerStages { get; init; }
+}
 
 /// <summary>What DeployAt learned about a path the built app answers its health check on.</summary>
 /// <remarks>
@@ -285,7 +299,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         CancellationToken cancellationToken,
         Action<string>? declined = null,
         string? previousDockerfilePath = null,
-        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null)
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null,
+        IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages = null)
     {
         ArgumentNullException.ThrowIfNull(unit);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -309,7 +324,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
 
         if (unit.Build.Builder.Value == Builder.UserDockerfile)
         {
-            return UsersOwnDockerfile(owner, repo, unit, snapshot, buildRoot, Decline);
+            return UsersOwnDockerfile(owner, repo, unit, snapshot, buildRoot, Decline, workerStages);
         }
 
         var projectDir = RepositoryPath.Parent(manifestPath) ?? string.Empty;
@@ -333,7 +348,13 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         var (spaNodeMajor, spaNodeLine) = DotnetServerDockerfile.BuildsSpaDuringPublish(csproj.Text)
             ? ResolveSpaNodeMajor(snapshot, buildRoot, DotnetServerDockerfile.SpaDirectory(projectDir, csproj.Text))
             : (null, null);
-        var dockerfileContent = DotnetServerDockerfile.Build(buildRoot, projectDir, csproj.Text, fileName, spaNodeMajor);
+        // Plan item 3.33: one stage per worker, applied to the generator's output every deploy -- the
+        // same "regenerate, commit only on change" as the rest of the file, so a worker added, renamed
+        // or removed reaches an existing app's Dockerfile on its next deploy. With no workers the text
+        // is byte-identical, so an app without workers never gets a commit from this.
+        var dockerfileContent = DockerfileProcessStages.Apply(
+            DotnetServerDockerfile.Build(buildRoot, projectDir, csproj.Text, fileName, spaNodeMajor),
+            workerStages ?? []);
 
         var result = await WriteUnlessUserOwnedAsync(
             githubToken,
@@ -349,7 +370,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             builtRef: snapshot.CommitSha,
             dockerfileLocation: location,
             previousDockerfilePath: previousDockerfilePath,
-            otherUnitsDockerfilePaths: otherUnitsDockerfilePaths);
+            otherUnitsDockerfilePaths: otherUnitsDockerfilePaths,
+            workerStages: workerStages);
 
         if (result.Outcome == DockerfileProvisionOutcome.UserOwned)
         {
@@ -518,7 +540,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
     /// </summary>
     private ServerDockerfileResult? UsersOwnDockerfile(
         string owner, string repo, DeployableUnit unit, RepositorySnapshot snapshot, string buildRoot,
-        Func<string, ServerDockerfileResult?> decline)
+        Func<string, ServerDockerfileResult?> decline,
+        IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages)
     {
         var dockerfilePath = RepositoryPath.Normalize(unit.Build.DockerfilePath.Value);
         if (string.IsNullOrEmpty(dockerfilePath) ||
@@ -547,13 +570,68 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
 
         // Read from the snapshot detection read, at the pinned commit -- never a second GitHub read. A
         // file the snapshot listed but holds no text for is "could not look", not "declares none".
-        var healthcheck = snapshot.TryReadText(dockerfilePath, out var text)
+        var readable = snapshot.TryReadText(dockerfilePath, out var text);
+        var healthcheck = readable
             ? GeneratedDockerfile.DeclaredHealthcheck(text)
             : DockerfileHealthcheck.Unreadable;
 
+        var stages = UserWorkerStages(readable ? text : null, workerStages);
+        if (stages.Unreadable)
+        {
+            notice += $" DeployAt could not read {dockerfilePath} at this commit, so it cannot tell whether it has a stage for "
+                      + $"the worker(s) {string.Join(", ", workerStages!.Select(w => $"'{w.ServiceName}'"))}.";
+        }
+
         return new ServerDockerfileResult(
             buildRoot, "/" + relative, port, DockerfileProvisionOutcome.UserOwned, Notice: notice,
-            DeclaredPort: declaredPort, Healthcheck: healthcheck);
+            DeclaredPort: declaredPort, Healthcheck: healthcheck)
+        {
+            WorkerStages = stages.Present,
+            MissingWorkerStages = stages.Missing
+        };
+    }
+
+    /// <summary>
+    /// Which worker stages a user's Dockerfile has and lacks, by <see cref="DockerfileProcessStages.HasStage"/>
+    /// on its text at the commit the deploy builds. Never written: the user's file is theirs. Both null
+    /// when no workers were asked about, and when the text could not be read (<c>Unreadable</c>), because
+    /// "could not look" must not read as "the stage is missing".
+    /// </summary>
+    private static (IReadOnlyList<string>? Present, IReadOnlyList<string>? Missing, bool Unreadable) UserWorkerStages(
+        string? builtText, IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages)
+    {
+        if (workerStages is not { Count: > 0 })
+        {
+            return (null, null, false);
+        }
+
+        if (builtText is null)
+        {
+            return (null, null, true);
+        }
+
+        var names = workerStages
+            .OrderBy(w => w.ServiceName, StringComparer.Ordinal)
+            .Select(w => DockerfileProcessStages.StageName(w.ServiceName))
+            .ToList();
+        return (names.Where(n => DockerfileProcessStages.HasStage(builtText, n)).ToList(),
+                names.Where(n => !DockerfileProcessStages.HasStage(builtText, n)).ToList(),
+                false);
+    }
+
+    /// <summary>
+    /// The worker stages DeployAt's own section of <paramref name="dockerfile"/> builds, in order: the
+    /// named stages after <see cref="DockerfileProcessStages.SectionBegin"/>.
+    /// </summary>
+    private static IReadOnlyList<string> SectionStages(string? dockerfile)
+    {
+        if (dockerfile is null)
+        {
+            return [];
+        }
+
+        var begin = dockerfile.IndexOf(DockerfileProcessStages.SectionBegin, StringComparison.Ordinal);
+        return begin < 0 ? [] : DockerfileProcessStages.StageNames(dockerfile[begin..]);
     }
 
     /// <summary>
@@ -911,7 +989,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         string? builtRef = null,
         string dockerfileLocation = "Dockerfile",
         string? previousDockerfilePath = null,
-        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null)
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null,
+        IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages = null)
     {
         var dockerfilePath = string.IsNullOrEmpty(buildDirectory) ? dockerfileLocation : $"{buildDirectory}/{dockerfileLocation}";
         var coolifyLocation = "/" + dockerfileLocation;
@@ -939,15 +1018,25 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
                 "{Path} in {Owner}/{Repo}@{Branch} is not DeployAt's; building from it unchanged on port {Port}.",
                 dockerfilePath, owner, repo, branch, port);
 
+            var userStages = UserWorkerStages(builtText, workerStages);
             return new ServerDockerfileResult(
                 buildDirectory, coolifyLocation, port, DockerfileProvisionOutcome.UserOwned, nodeMajor, notice,
                 DeclaredPort: declaredPort,
-                Healthcheck: GeneratedDockerfile.DeclaredHealthcheck(builtText));
+                Healthcheck: GeneratedDockerfile.DeclaredHealthcheck(builtText))
+            {
+                WorkerStages = userStages.Present,
+                MissingWorkerStages = userStages.Missing
+            };
         }
 
         // Every generator emits the marker itself; this only guarantees nothing this method writes
         // can lack it, which would turn DeployAt's file into the user's on the next read.
         var dockerfileContent = GeneratedDockerfile.WithMarker(generatedContent);
+
+        // The stages DeployAt's file builds for the workers it was asked about (plan item 3.33). Read
+        // from the content, not re-derived, so a collision suffix Apply chose is what the caller sees.
+        var newStages = SectionStages(dockerfileContent);
+        IReadOnlyList<string>? reportedStages = workerStages is null ? null : newStages;
 
         var orphan = await FindOrphanedDockerfileAsync(
             githubToken, owner, repo, branch, dockerfilePath, previousDockerfilePath, otherUnitsDockerfilePaths,
@@ -960,7 +1049,10 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             if (orphan is null)
             {
                 return new ServerDockerfileResult(
-                    buildDirectory, coolifyLocation, generatedPort, DockerfileProvisionOutcome.Unchanged, nodeMajor);
+                    buildDirectory, coolifyLocation, generatedPort, DockerfileProvisionOutcome.Unchanged, nodeMajor)
+                {
+                    WorkerStages = reportedStages
+                };
             }
 
             // The new file is current but DeployAt's old one is still there: a deploy that moved it
@@ -978,7 +1070,10 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
 
             return new ServerDockerfileResult(
                 buildDirectory, coolifyLocation, generatedPort, DockerfileProvisionOutcome.Unchanged, nodeMajor,
-                CommitSha: removal, RemovedDockerfilePath: orphan.Value.Path);
+                CommitSha: removal, RemovedDockerfilePath: orphan.Value.Path)
+            {
+                WorkerStages = reportedStages
+            };
         }
 
         // The message names what changed. A legacy file is also gaining the marker -- the line a
@@ -990,6 +1085,11 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             _ when existing is null => $"Add Dockerfile {purpose} (generated by DeployAt)",
             _ => $"Update Dockerfile {purpose} (generated by DeployAt)"
         };
+
+        // A worker added or removed changes what the build produces for another application, so the
+        // subject says so rather than leaving it to the instruction diff in the body.
+        var stageChange = DescribeWorkerStageChange(SectionStages(existing?.Content), newStages, workerStages);
+        message += stageChange;
 
         // The subject says which file; the body says what the build now does differently. A
         // generator change reaches every existing app as one of these commits, and a bare "Update
@@ -1006,7 +1106,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             // the user's history holding both generated Dockerfiles, and the deploy is pinned to a
             // single commit -- the one that has the new file and not the old.
             var moveMessage =
-                $"Move Dockerfile {purpose} from {moved.Path} to {dockerfilePath} (generated by DeployAt)"
+                $"Move Dockerfile {purpose} from {moved.Path} to {dockerfilePath} (generated by DeployAt){stageChange}"
                 + $"\n\nRemoved {moved.Path}: DeployAt generated it, and the build now runs from {DisplayDirectory(buildDirectory)}."
                 + DescribeChangedInstructions(existing?.Content ?? moved.Content, dockerfileContent);
 
@@ -1027,7 +1127,10 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
                 existing is null ? DockerfileProvisionOutcome.Created : DockerfileProvisionOutcome.Updated,
                 nodeMajor,
                 CommitSha: moveSha,
-                RemovedDockerfilePath: moved.Path);
+                RemovedDockerfilePath: moved.Path)
+            {
+                WorkerStages = reportedStages
+            };
         }
 
         // The commit is returned because a Coolify deploy is pinned to one commit, chosen before
@@ -1050,7 +1153,36 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             generatedPort,
             existing is null ? DockerfileProvisionOutcome.Created : DockerfileProvisionOutcome.Updated,
             nodeMajor,
-            CommitSha: commitSha);
+            CommitSha: commitSha)
+        {
+            WorkerStages = reportedStages
+        };
+    }
+
+    /// <summary>
+    /// The commit-subject suffix for a changed set of worker stages: <c> with build stage(s) ... for
+    /// worker(s) ...</c>, or <c> without worker stages</c> when the last one went; empty when the set
+    /// is what it was.
+    /// </summary>
+    private static string DescribeWorkerStageChange(
+        IReadOnlyList<string> before,
+        IReadOnlyList<string> after,
+        IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages)
+    {
+        if (before.SequenceEqual(after, StringComparer.Ordinal))
+        {
+            return string.Empty;
+        }
+
+        if (after.Count == 0)
+        {
+            return " without worker stages";
+        }
+
+        var workers = (workerStages ?? [])
+            .Select(w => w.ServiceName)
+            .OrderBy(n => n, StringComparer.Ordinal);
+        return $" with build stage(s) {string.Join(", ", after)} for worker(s) {string.Join(", ", workers)}";
     }
 
     /// <summary>

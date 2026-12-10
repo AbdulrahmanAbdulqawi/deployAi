@@ -1,3 +1,4 @@
+using DeployAI.Core.Deployments.Generation;
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -131,7 +132,7 @@ public class DeploymentJobRunnerCommitPinTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()))
             .ReturnsAsync(new ServerDockerfileResult(
                 "api", "/Dockerfile", 8080, DockerfileProvisionOutcome.Updated, CommitSha: "dockerfile-sha"));
 

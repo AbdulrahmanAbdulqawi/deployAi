@@ -1,6 +1,7 @@
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Detection;
+using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
@@ -792,8 +793,85 @@ public class DeploymentOrchestratorTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()))
             .ReturnsAsync(result);
+
+    // Plan item 3.33: the server's Dockerfile carries a stage for each worker of its unit, so the
+    // orchestrator hands the provisioner the workers the reconcile creates from this server -- and
+    // never a cron, which runs inside the server's own container.
+
+    private static async Task AddWorkersOnTheServersUnitAsync(DeploymentJobRunnerBuildConfigSyncTests.Harness harness)
+    {
+        var server = await harness.Db.Services.SingleAsync();
+        server.UnitPath = "backend/src/YemenHub.Api";
+        foreach (var (name, kind) in new[] { ("mailer", ServiceKindValues.Worker), ("nightly", ServiceKindValues.Cron) })
+        {
+            harness.Db.Services.Add(new Service
+            {
+                Id = Guid.NewGuid(),
+                ProjectId = server.ProjectId,
+                Name = name,
+                Kind = kind,
+                UnitPath = "backend/src/YemenHub.Api",
+                Origin = Service.Origins.Declared,
+                StartCommand = $"dotnet YemenHub.Api.dll --{name}",
+                ConfirmedAt = DateTimeOffset.UtcNow,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow
+            });
+        }
+
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChangeTracker.Clear();
+    }
+
+    [Fact]
+    public async Task RunAsync_AConfirmedWorkerOnTheServersUnit_IsPassedToTheProvisioner_AndTheLogNamesItsStage()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify, ServerAtItsOwnFolder, withService: true);
+        await AddWorkersOnTheServersUnitAsync(harness);
+        DetectionAnswers(harness, Bound(YemenHubShape(), "backend/src/YemenHub.Api"));
+        SetUpUnitDockerfile(harness, new ServerDockerfileResult(
+            "backend/src", "/Dockerfile", 8080, DockerfileProvisionOutcome.Created, CommitSha: "def456")
+        {
+            WorkerStages = ["deployat-worker-mailer"]
+        });
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(),
+            It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(),
+            It.Is<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>(w =>
+                w != null && w.Count == 1 && w[0].ServiceName == "mailer" && w[0].Command == "dotnet YemenHub.Api.dll --mailer")),
+            Times.Once);
+        Assert.Single(await harness.LogLinesAsync(), l => l ==
+            "DeployAt's Dockerfile for this server also builds deployat-worker-mailer for the worker 'mailer'.");
+    }
+
+    [Fact]
+    public async Task RunAsync_AUsersDockerfileWithoutTheWorkersStage_IsNamedInTheLog()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify, ServerAtItsOwnFolder, withService: true);
+        await AddWorkersOnTheServersUnitAsync(harness);
+        DetectionAnswers(harness, Bound(YemenHubShape(), "backend/src/YemenHub.Api"));
+        SetUpUnitDockerfile(harness, new ServerDockerfileResult(
+            "backend/src", "/Dockerfile", 8080, DockerfileProvisionOutcome.UserOwned)
+        {
+            MissingWorkerStages = ["deployat-worker-mailer"]
+        });
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Single(await harness.LogLinesAsync(), l => l ==
+            "Your Dockerfile has no stage for the worker(s) 'mailer' (deployat-worker-mailer); DeployAt will not change it. "
+            + "The worker waits until a stage is added (DeployAt opens a pull request for it when the worker deploys).");
+    }
 
     [Fact]
     public async Task RunAsync_ABoundDotnetUnit_IsBuiltFromItsDetectedContext_NotTheConfiguredFolder()
@@ -810,7 +888,7 @@ public class DeploymentOrchestratorTests
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), "tester", "demo", "main",
             It.Is<DeployableUnit>(u => u.ManifestPath == "backend/src/YemenHub.Api/YemenHub.Api.csproj"),
-            snapshot, It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()), Times.Once);
+            snapshot, It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()), Times.Once);
 
         var sync = DeploymentJobRunnerBuildConfigSyncTests.LastBuildConfigBeforeDeploy(coolify);
         Assert.Equal("dockerfile", sync.GetProperty("build_pack").GetString());
@@ -862,7 +940,7 @@ public class DeploymentOrchestratorTests
 
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()), Times.Never);
+            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()), Times.Never);
 
         var lines = await harness.LogLinesAsync();
         Assert.Single(lines, l => l ==
@@ -890,7 +968,7 @@ public class DeploymentOrchestratorTests
 
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()), Times.Never);
+            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()), Times.Never);
         Assert.Single(await harness.LogLinesAsync(), l => l ==
             "No Dockerfile was generated: DeployAt could not tell which app this target is "
             + "(part of backend/ could not be listed). The app builds with its current settings.");
@@ -938,7 +1016,7 @@ public class DeploymentOrchestratorTests
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(),
-            "backend/src/YemenHub.Api/Dockerfile", It.IsAny<IReadOnlyCollection<string>?>()), Times.Once);
+            "backend/src/YemenHub.Api/Dockerfile", It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()), Times.Once);
         var moved = Assert.Single(await harness.LogLinesAsync(), l => l.Contains("moved", StringComparison.Ordinal));
         Assert.Contains("removed its old Dockerfile at backend/src/YemenHub.Api/Dockerfile", moved);
         Assert.DoesNotContain("left in place", moved);
@@ -958,7 +1036,7 @@ public class DeploymentOrchestratorTests
         harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(),
-            (string?)null, It.IsAny<IReadOnlyCollection<string>?>()), Times.Once);
+            (string?)null, It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()), Times.Once);
     }
 
     [Fact]
@@ -973,9 +1051,9 @@ public class DeploymentOrchestratorTests
         harness.Dockerfiles
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
-                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
-            .Callback<string, string, string, string, DeployableUnit, RepositorySnapshot, CancellationToken, Action<string>?, string?, IReadOnlyCollection<string>?>(
-                (_, _, _, _, _, _, _, declined, _, _) => declined?.Invoke("the snapshot holds no text for it"))
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()))
+            .Callback<string, string, string, string, DeployableUnit, RepositorySnapshot, CancellationToken, Action<string>?, string?, IReadOnlyCollection<string>?, IReadOnlyList<DockerfileProcessStages.ProcessStage>?>(
+                (_, _, _, _, _, _, _, declined, _, _, _) => declined?.Invoke("the snapshot holds no text for it"))
             .ReturnsAsync((ServerDockerfileResult?)null);
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);

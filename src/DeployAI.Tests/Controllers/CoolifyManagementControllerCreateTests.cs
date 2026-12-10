@@ -1,3 +1,4 @@
+using DeployAI.Core.Deployments.Generation;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -271,7 +272,7 @@ public class CoolifyManagementControllerCreateTests
         harness.Provisioner
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 GitHubToken, "acme", "shop", "main", unit, It.IsAny<RepositorySnapshot>(),
-                It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
+                It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()))
             .ReturnsAsync(new ServerDockerfileResult("/", "/src/Api/Dockerfile", 8080, DockerfileProvisionOutcome.Created));
 
         var result = await harness.Controller.CreateCoolifyProject(
@@ -302,8 +303,8 @@ public class CoolifyManagementControllerCreateTests
         harness.Provisioner
             .Setup(p => p.EnsureDockerfileForUnitAsync(
                 GitHubToken, "acme", "shop", "main", unit, It.IsAny<RepositorySnapshot>(),
-                It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()))
-            .Callback((string _, string _, string _, string _, DeployableUnit _, RepositorySnapshot _, CancellationToken _, Action<string>? declined, string? _, IReadOnlyCollection<string>? _) =>
+                It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()))
+            .Callback((string _, string _, string _, string _, DeployableUnit _, RepositorySnapshot _, CancellationToken _, Action<string>? declined, string? _, IReadOnlyCollection<string>? _, IReadOnlyList<DockerfileProcessStages.ProcessStage>? _) =>
                 declined?.Invoke("the project file could not be read"))
             .ReturnsAsync((ServerDockerfileResult?)null);
 
@@ -368,7 +369,7 @@ public class CoolifyManagementControllerCreateTests
 
         harness.Provisioner.Verify(p => p.EnsureDockerfileForUnitAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeployableUnit>(),
-            It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>()), Times.Never);
+            It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()), Times.Never);
 
         var body = harness.Body();
         Assert.NotEqual("dockerfile", Field(body, "build_pack"));

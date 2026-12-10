@@ -1779,6 +1779,174 @@ public class ServerDockerfileProvisionerTests
         return written.Value!;
     }
 
+    // Plan item 3.33: a server's generated Dockerfile carries one build stage per worker of its unit,
+    // regenerated every deploy. A worker then deploys as its own application from the same image with
+    // `--target deployat-worker-<name>`; the default build is still the web app.
+
+    private static readonly IReadOnlyList<DockerfileProcessStages.ProcessStage> Mailer =
+        [new DockerfileProcessStages.ProcessStage("mailer", "dotnet My.Api.dll --mailer")];
+
+    private static Task<ServerDockerfileResult?> EnsureApiWithWorkersAsync(
+        Mock<IGitHubService> github, IReadOnlyList<DockerfileProcessStages.ProcessStage>? workers)
+    {
+        var (unit, snapshot) = Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("api/My.Api.csproj", WebCsproj)
+            .Build(), "api");
+        return Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None, workerStages: workers);
+    }
+
+    private static void ExistingApiDockerfile(Mock<IGitHubService> github, string content) =>
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(content, "sha-1"));
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_WithAWorker_CommitsItsStage_AndTheMessageNamesIt()
+    {
+        var github = SingleProject();
+        var written = CaptureUpsert(github, out _, out var message, out _);
+
+        var result = await EnsureApiWithWorkersAsync(github, Mailer);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.Created, result.Outcome);
+        Assert.True(DockerfileProcessStages.HasStage(written.Value, "deployat-worker-mailer"));
+        Assert.Contains("""CMD ["/bin/sh","-c","dotnet My.Api.dll --mailer"]""", written.Value);
+        Assert.StartsWith(GeneratedDockerfile.Marker + "\n", written.Value);
+        Assert.Contains("with build stage(s) deployat-worker-mailer for worker(s) mailer", message.Value);
+        Assert.Equal(["deployat-worker-mailer"], result.WorkerStages);
+        Assert.True(result.MissingWorkerStages is null or { Count: 0 });
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_WithTheSameWorkerAgain_CommitsNothing()
+    {
+        var first = SingleProject();
+        var written = CaptureUpsert(first, out _);
+        await EnsureApiWithWorkersAsync(first, Mailer);
+
+        var second = SingleProject();
+        ExistingApiDockerfile(second, written.Value!);
+        CaptureUpsert(second, out _);
+
+        var result = await EnsureApiWithWorkersAsync(second, Mailer);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.Unchanged, result.Outcome);
+        Assert.Equal(["deployat-worker-mailer"], result.WorkerStages);
+        second.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AWorkerRemoved_IsOneCommitWithoutTheSection()
+    {
+        var first = SingleProject();
+        var withWorker = CaptureUpsert(first, out _);
+        await EnsureApiWithWorkersAsync(first, Mailer);
+
+        var second = SingleProject();
+        ExistingApiDockerfile(second, withWorker.Value!);
+        var written = CaptureUpsert(second, out _, out var message, out _);
+
+        var result = await EnsureApiWithWorkersAsync(second, []);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.Updated, result.Outcome);
+        Assert.DoesNotContain(DockerfileProcessStages.SectionBegin, written.Value);
+        Assert.False(DockerfileProcessStages.HasStage(written.Value, "deployat-worker-mailer"));
+        Assert.Contains("without worker stages", message.Value);
+        Assert.True(result.WorkerStages is null or { Count: 0 });
+        second.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_WithNoWorkers_WritesTheSameBytesAsBefore()
+    {
+        // An app with no workers -- every app before plan 3.33 -- must see no commit from this change.
+        var before = SingleProject();
+        var withoutParameter = await GenerateOnceAsync(before);
+
+        var after = SingleProject();
+        var written = CaptureUpsert(after, out _, out var message, out _);
+        await EnsureApiWithWorkersAsync(after, []);
+
+        Assert.Equal(withoutParameter, written.Value);
+        Assert.DoesNotContain("worker", message.Value, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static (DeployableUnit Unit, RepositorySnapshot Snapshot) UsersOwnRootDockerfile(string? extraStages = null) =>
+        Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("Dockerfile", """
+                FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+                WORKDIR /src
+                COPY . .
+                RUN dotnet publish src/Mirqab.Api/Mirqab.Api.csproj -c Release -o /app
+
+                FROM mcr.microsoft.com/dotnet/aspnet:8.0 AS app
+                WORKDIR /app
+                COPY --from=build /app .
+                EXPOSE 5000
+                ENTRYPOINT ["dotnet", "Mirqab.Api.dll"]
+                """ + (extraStages ?? string.Empty))
+            .File("src/Mirqab.Api/Mirqab.Api.csproj", Web(@"..\Mirqab.Domain\Mirqab.Domain.csproj"))
+            .File("src/Mirqab.Domain/Mirqab.Domain.csproj", Lib())
+            .Build(), "src/Mirqab.Api");
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AUsersOwnDockerfile_IsNotWritten_AndNamesTheMissingStage()
+    {
+        var github = new Mock<IGitHubService>();
+        var (unit, snapshot) = UsersOwnRootDockerfile();
+        Assert.Equal(Builder.UserDockerfile, unit.Build.Builder.Value);
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None, workerStages: Mailer);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal(["deployat-worker-mailer"], result.MissingWorkerStages);
+        Assert.True(result.WorkerStages is null or { Count: 0 });
+        github.Verify(g => g.UpsertFileAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        github.Verify(g => g.CommitChangesAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<IReadOnlyList<(string, string)>>(), It.IsAny<IReadOnlyList<string>>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AUsersOwnDockerfileThatHasTheStage_ReportsItPresent()
+    {
+        var github = new Mock<IGitHubService>();
+        var (unit, snapshot) = UsersOwnRootDockerfile("""
+
+
+            FROM app AS deployat-worker-mailer
+            CMD ["dotnet", "Mirqab.Api.dll", "--mailer"]
+
+            FROM app
+            """);
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None, workerStages: Mailer);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal(["deployat-worker-mailer"], result.WorkerStages);
+        Assert.True(result.MissingWorkerStages is null or { Count: 0 });
+    }
+
     private sealed class CapturingLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
     {
         public List<string> Messages { get; } = [];

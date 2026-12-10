@@ -657,10 +657,10 @@ public sealed class DeploymentJobRunner
             else if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                      DeploymentPartRoles.Is(coolifyConfig.Role, DeploymentPartRoles.Worker))
             {
-                // Plan item 3.16: a worker runs the server's code under its own command. It gets no
-                // Dockerfile (one generated for its unit starts the web server, which is what a worker
-                // copied from a Dockerfile app would run), no bucket of its own (the server provisions
-                // the app's), and no website wiring. What its code needs from its settings is checked
+                // Plan item 3.16: a worker runs the server's code under its own command. Nothing writes a
+                // Dockerfile here: since plan 3.33 its build stage is in the server's Dockerfile, written
+                // by the server's deploy (building the worker from that stage is 3.35). It gets no bucket
+                // of its own (the server provisions the app's) and no website wiring. What its code needs from its settings is checked
                 // all the same: a worker that crash-loops on a missing key fails as quietly as a server.
                 await CheckRequiredConfigurationAsync(project, deployTarget, target, deployment, cancellationToken);
             }
@@ -1596,6 +1596,14 @@ public sealed class DeploymentJobRunner
         var githubToken = _encryption.Decrypt(user.GitHubTokenEncrypted);
 
         await LogAsync(target, deployment.Id, DescribeBoundBuild(unit), cancellationToken);
+
+        // Plan item 3.33: the workers that run this server's code get a stage each in its Dockerfile,
+        // read fresh every deploy so a worker added or removed since the last one reaches the file now.
+        var services = await _db.Services.AsNoTracking()
+            .Where(s => s.ProjectId == project.Id)
+            .ToListAsync(cancellationToken);
+        var workers = WorkerStages.For(services.FirstOrDefault(s => s.Id == serverTarget.ServiceId), services);
+
         string? declined = null;
         // Where the target last built from (plan item 2.15): only the stored config knows, and without
         // it DeployAt's Dockerfile at the old context is left behind for good when the context moves.
@@ -1603,7 +1611,8 @@ public sealed class DeploymentJobRunner
             githubToken, parts[0], parts[1], deployment.Branch, unit, snapshot, cancellationToken,
             reason => declined = reason,
             previousDockerfilePath: GeneratedDockerfileMove.PreviousPath(config),
-            otherUnitsDockerfilePaths: GeneratedDockerfileMove.OtherUnitsDockerfiles(detection.Result, unit));
+            otherUnitsDockerfilePaths: GeneratedDockerfileMove.OtherUnitsDockerfiles(detection.Result, unit),
+            workerStages: workers);
 
         // A bound path that declines must not leave the user's log at "Building X from Y" with nothing
         // after it. It no longer falls back to the configured folders either (plan item 1.41).
@@ -1617,6 +1626,8 @@ public sealed class DeploymentJobRunner
                 cancellationToken);
             return null;
         }
+
+        await LogWorkerStagesAsync(target, deployment.Id, result, workers, cancellationToken);
 
         // A context that moved used to leave DeployAt's Dockerfile at the old one in the repository,
         // where nothing built it and the user could not tell which of two generated files Coolify used.
@@ -1648,6 +1659,46 @@ public sealed class DeploymentJobRunner
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// What the server's Dockerfile does for its workers (plan item 3.33), one line each way: the stages
+    /// DeployAt's file builds, or the ones a user's file lacks and DeployAt will not add.
+    /// </summary>
+    private async Task LogWorkerStagesAsync(
+        DeploymentTarget target,
+        Guid deploymentId,
+        ServerDockerfileResult result,
+        IReadOnlyList<DockerfileProcessStages.ProcessStage> workers,
+        CancellationToken cancellationToken)
+    {
+        // Both lists are in worker-name order, so a stage pairs with its worker by position; the stage
+        // name alone is not enough, because Apply suffixes one whose slug collides with another's.
+        if (result.WorkerStages is { Count: > 0 } stages && result.Outcome != DockerfileProvisionOutcome.UserOwned)
+        {
+            var described = stages.Count == workers.Count
+                ? stages.Select((stage, i) => $"{stage} for the worker '{workers[i].ServiceName}'")
+                : stages;
+            await LogAsync(
+                target,
+                deploymentId,
+                $"DeployAt's Dockerfile for this server also builds {string.Join(", ", described)}.",
+                cancellationToken);
+        }
+
+        if (result.MissingWorkerStages is { Count: > 0 } missing)
+        {
+            var named = missing.Select(stage =>
+                workers.FirstOrDefault(w => DockerfileProcessStages.StageName(w.ServiceName) == stage) is { } worker
+                    ? $"'{worker.ServiceName}' ({stage})"
+                    : stage);
+            await LogAsync(
+                target,
+                deploymentId,
+                $"Your Dockerfile has no stage for the worker(s) {string.Join(", ", named)}; DeployAt will not change it. "
+                + "The worker waits until a stage is added (DeployAt opens a pull request for it when the worker deploys).",
+                cancellationToken);
+        }
     }
 
     /// <summary>
