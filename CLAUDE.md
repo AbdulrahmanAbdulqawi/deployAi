@@ -18,7 +18,7 @@ before proposing one.
 | `src/DeployAI.Providers` | Provider implementations: Coolify, Railway, Vercel, and Hetzner object storage |
 | `src/DeployAI.Providers.Railway.GraphQL` | Strawberry Shake typed Railway client, generated at build time from committed `Operations/**/*.graphql` + `schema.graphql` |
 | `src/DeployAI.Data` | EF Core entities, `DeployAIDbContext`, migrations |
-| `src/DeployAI.Tests` | xUnit — about 200 test files, 3931 executed tests (2026-12-10) |
+| `src/DeployAI.Tests` | xUnit — about 200 test files, 4083 executed tests (2026-12-10) |
 | `client/` | Angular 18 SPA |
 | `docs/` | Planning docs (`00-README.md` is the index), `gaps/` narratives, the Coolify smoke test, the split-origin playbook |
 | `.claude/skills/` | `diagnose-coolify-deploy`, `verify-deploy`, `curate-project-knowledge` — invoke these rather than re-deriving what they encode |
@@ -124,7 +124,7 @@ migration with:
 dotnet ef migrations add <Name> --project src/DeployAI.Data --startup-project src/DeployAI.Api
 ```
 
-Migrations are few and long-lived (17 as of writing). `MigrationChainTests` fails CI on a
+Migrations are few and long-lived (19 as of writing). `MigrationChainTests` fails CI on a
 duplicated table, an out-of-order id, or a model change no migration captures. Before adding one,
 check the standing rule on validating the chain — a migration that duplicates a table or lands out of order applies to
 no database at all.
@@ -427,6 +427,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   neither is verified live. On Coolify the wrapper keys off the build pack the config sync resolves, so a
   Defaulted-Nixpacks unit is wrapped (2.19, assumed default, owner may overturn). Compose apps and
   Dockerfile-built non-.NET apps on Coolify still meet an empty database.
+- Coolify can create MySQL, MariaDB and MongoDB (plan 3.27, `EnsureDatastoreAsync`) and render.yaml datastores are read (3.29), but no wizard or settings path calls the provisioner yet, so a user cannot get one without it being wired (plan item e).
 - A provisioned Coolify database is reachable from outside only after a human turns on Coolify's public access; `data-info` now answers for it (`6a67d38`), but DeployAI never turns that on.
 
 ### Object storage — [docs/gaps/object-storage.md](docs/gaps/object-storage.md)
