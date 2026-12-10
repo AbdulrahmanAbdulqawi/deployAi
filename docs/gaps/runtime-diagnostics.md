@@ -84,3 +84,15 @@ that channel is down, a Livewire component's *current* server-rendered state is 
 its `wire:snapshot` DOM attribute. That snapshot carries no streaming log content, so it can confirm
 configuration (e.g. `parsedServiceDomains.web.domain`) but never substitutes for the log stream. See
 the `diagnose-coolify-deploy` skill for the concrete steps.
+
+## Update 2026-12-10 — crash loop and early exit at deploy time (plan 4.35)
+
+Coolify v4.7.10's application payload carries `restart_count`, `last_restart_at` and
+`last_restart_type` (since v4.0.0-beta.443) and `restart_limit_reached` (since v4.4), and resets
+them when the app is fully exited. After a deploy Coolify calls finished, DeployAt now reads them:
+three crash restarts since the deploy started, or the restart limit reached, fails the release
+as a crash loop; `exited` fails it as an early exit; both are confirmed by a second reading 30 s
+later. The status mapping also stopped reading `restarting:unknown` / `degraded:unhealthy` as
+running. Still open: Coolify exposes no exit code and no OOMKilled on any version (only
+`docker inspect` over SSH has them), the hourly monitor does not use this reading, and a compose
+app with a finished one-shot service may now read failed permanently. Unverified live.

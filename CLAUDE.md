@@ -399,7 +399,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   `Program.cs` calls `Migrate()` with no pre-check, so it fails partway through. DeployAI's own
   committed chain is now guarded in CI (`MigrationChainTests`), and since plan 2.9 a deployed app's
   EF Core or Prisma chain is checked from the repository tree before the build (duplicate ids, names
-  or timestamps, a missing designer file or `migration.sql`; advisory, Coolify non-compose only).
+  or timestamps, a missing designer file or `migration.sql`; advisory except duplicate EF migration ids or class names, which stop the deploy before it builds with a "Deploy anyway" override (4.33); Coolify non-compose only).
   Order against what the database already applied, duplicate tables, and a database from another
   lineage are not checked.
 - An app whose every deploy has failed for weeks still reports healthy — it is serving a container
@@ -519,7 +519,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   `DetachAllDeployTargetChanges` no longer restores job-start values (plan item 1.6), and keys
   `DeployTargetConfig` does not model (`coolifyGitBranch`, `coolifyBuildPack`) now survive every
   round-trip writer.
-- Releases and rollback (plan 4.1-4.9, unverified live): every Coolify deploy records a release (stage, settings and env hashes, env snapshot, image tag, failure reason) and moves the target's current-release pointer only on success; a service can go back to a retained release from Activity (rollback depth is about the last 2 images Coolify keeps), and a push arriving during a running deploy now replaces the older pending one instead of being dropped. Open: an identical-release deploy is not yet a no-op, manual UI deploys are not coalesced, container early-exit/crash-loop/OOM reasons are not produced, and the old Restore button does not use the ledger.
+- Releases and rollback (plan 4.1-4.9, unverified live): every Coolify deploy records a release (stage, settings and env hashes, env snapshot, image tag, failure reason) and moves the target's current-release pointer only on success; a service can go back to a retained release from Activity (rollback depth is about the last 2 images Coolify keeps), and a push arriving during a running deploy now replaces the older pending one instead of being dropped. A crash loop or early exit after a Coolify deploy now fails the release with that reason (4.35, from `restart_count`/`restart_limit_reached`, confirmed by a second read), and a newer pipeline deploy cancels an older queued one on 4.7+ (4.32); both unverified live. Open: an identical-release deploy is not yet a no-op, manual UI deploys are not coalesced, exit codes and OOM kills are not reported by Coolify at all (only `docker inspect` over SSH has them), and the old Restore button does not use the ledger.
 - Coolify health checks are now set every deploy for non-compose apps on a Dockerfile DeployAt
   generated (.NET with the generated `/api/v1/health`, SSR/static sites on `/`), on a Nixpacks app
   whose repository declares a health path or whose user set one (curl added to `NIXPACKS_APT_PKGS`
@@ -538,7 +538,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~The split-origin template writes `railway.toml`, which Railway stops reading on 2027-01-01~~ —
   closed; the Dockerfile path and restart policy go on the service instance through
   `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
-- A worker on a Dockerfile build is now deployed from its own Dockerfile stage (plans 3.31-3.35: stages written into the generated server Dockerfile, a PR for a user's own Dockerfile, `dockerfile_target_build` on Coolify 4.6+), and MySQL, MariaDB and MongoDB are requested from the wizard or Settings and ensured every deploy (3.36-3.39); all unverified on a live Coolify. Open: the create path writes no worker stages until the next deploy, a worker waiting on its stage PR makes the deployment `partial`, and crons get no stage (Coolify runs them in the owning app's container).
+- A worker on a Dockerfile build is now deployed from its own Dockerfile stage (plans 3.31-3.35: stages written into the generated server Dockerfile, a PR for a user's own Dockerfile, `dockerfile_target_build` on Coolify 4.6+), and MySQL, MariaDB and MongoDB are requested from the wizard or Settings and ensured every deploy (3.36-3.39); all unverified on a live Coolify. Open: the create path writes no worker stages until the next deploy, a worker waiting on its stage PR is now "waiting for you" with the PR link and no longer makes the deployment `partial` (4.30), and crons get no stage (Coolify runs them in the owning app's container).
 - No standalone workers, cron jobs, MySQL/Mongo, PR previews, or migrations for
   non-.NET stacks outside Coolify Nixpacks builds and Railway servers (plans 2.5, 2.12); Elixir (Phoenix, since 2.20), Deno (since 2.23) and Bun servers (since 2.25) are detected, all unverified live (Python, Go and Rust are, since plan
   1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8; Ruby — Rails and Rack — since 2.11; Java — single-module
