@@ -69,7 +69,18 @@
 
       <section class="u-card overview__card">
         <div class="u-title-lg">Custom domain</div>
-        <p class="overview__muted">Connect an address like mystorefront.com instead of the default.</p>
+        <!--
+          Plan item 4.25: the wizard no longer asks for a domain, so this card is where one is offered.
+          It says the app is already reachable, so "Connect domain" does not read as a missing step.
+        -->
+        @if (context.liveUrls()[0]; as primary) {
+          <p class="overview__muted">
+            Your app is live on its free address, <span class="u-code-sm">{{ displayUrl(primary.url) }}</span>.
+            Connect your own, like mystorefront.com.
+          </p>
+        } @else {
+          <p class="overview__muted">Your app publishes on a free address; connect your own, like mystorefront.com, after the first deploy.</p>
+        }
         <a routerLink="../domains">
           <app-ui-button variant="secondary">Connect domain</app-ui-button>
         </a>

@@ -154,28 +154,14 @@
     }
 
     <!--
-      Without a domain, Coolify autogenerates one at the application level — which for a compose
-      resource attaches to no service, so the proxy answers 404 and the deployment looks broken
-      despite both containers running.
+      Plan item 4.25: no domain question here. A compose app's domain cannot route until a deploy
+      has parsed its compose file, so asking up front only delayed the first deploy; the API gives
+      the web service a free address (5967a81), and a domain is added from Domains afterwards.
     -->
-    @if (showDomainField) {
-      <div class="plan-card__config">
-        <div class="plan-card__config-header">
-          <span class="u-label-caps">Domain</span>
-        </div>
-        <label class="plan-card__destination">
-          <span class="u-visually-hidden">Domain for this app</span>
-          <input
-            type="text"
-            [ngModel]="customDomain"
-            (ngModelChange)="customDomainChange.emit($event)"
-            placeholder="breeze.example.com" />
-        </label>
-        <p class="plan-card__hint">
-          Point this name at your server first. Leave it blank and your server picks a temporary
-          address, which for a compose app may not route until you set a domain yourself.
-        </p>
-      </div>
+    @if (isCoolifyFullStackPlan() || hasCoolifyPart()) {
+      <p class="plan-card__hint">
+        Your app publishes on a free address first. Add your own domain from its Domains page after the first deploy.
+      </p>
     }
 
     <!--

@@ -42,9 +42,6 @@ export class DeployPlanComponent {
    */
   @Input() newDestinationId = '';
   @Input() newDestinationName = '';
-  /** Only offered for shapes where the domain has to be attached explicitly. */
-  @Input() showDomainField = false;
-  @Input() customDomain = '';
   /** GitHub Apps configured in Coolify — needed to grant it access to a private repo. */
   @Input() githubApps: { id: string; name: string }[] = [];
   @Input() selectedGithubAppId = '';
@@ -122,7 +119,6 @@ export class DeployPlanComponent {
 
   @Output() serverChange = new EventEmitter<string>();
 
-  @Output() customDomainChange = new EventEmitter<string>();
   @Output() destinationChange = new EventEmitter<string>();
   @Output() newDestinationNameChange = new EventEmitter<string>();
 
@@ -225,6 +221,10 @@ export class DeployPlanComponent {
       this.isSingleOriginComposePlan() ||
       (this.activeParts.some(part => part.role === 'website' && isCoolifyProvider(part.providerName)) &&
         this.activeParts.some(part => part.role === 'server' && isCoolifyProvider(part.providerName)));
+  }
+
+  hasCoolifyPart(): boolean {
+    return this.activeParts.some(part => isCoolifyProvider(part.providerName));
   }
 
   destinationProviderLabel(part: DeploymentPlanPart): string {
