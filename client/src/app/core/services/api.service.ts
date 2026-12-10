@@ -78,7 +78,8 @@ import {
   SetSpecOverrideRequest,
   SpecOverrideField,
   SpecOverrideList,
-  PublishResult
+  PublishResult,
+  RestoreTargetStatus
 } from '../models/api.models';
 
 @Injectable({ providedIn: 'root' })
@@ -692,7 +693,7 @@ export class ApiService {
     return this.http.post<{
       deploymentId: string;
       status: string;
-      targets: { providerName: string; status: string; message?: string | null }[];
+      targets: { providerName: string; status: RestoreTargetStatus; message?: string | null }[];
     }>(`/api/deployments/${id}/restore`, {});
   }
 

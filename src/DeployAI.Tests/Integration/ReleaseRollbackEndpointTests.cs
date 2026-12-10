@@ -32,6 +32,10 @@ public sealed class ReleaseRollbackEndpointTests : IClassFixture<DeployAIWebAppl
     {
         var provider = new Mock<IDeploymentProvider>();
         provider.As<IProviderCommitPinning>();
+        provider
+            .Setup(p => p.TriggerDeploymentAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentResponse("dep-build", null));
         var rollback = provider.As<IProviderReleaseRollback>();
         rollback
             .Setup(r => r.ListRetainedImagesAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -116,6 +120,48 @@ public sealed class ReleaseRollbackEndpointTests : IClassFixture<DeployAIWebAppl
         using var scope = _app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
         Assert.False(await db.Deployments.AnyAsync(d => d.ProjectId == owner.ProjectId && d.TriggeredBy == DeploymentTriggeredByValues.Rollback));
+    }
+
+    // Plan item 4.39 through the real restore endpoint: a failed Coolify deploy after a recorded release goes
+    // back through the release rollback — a rollback deployment is written and pushes are held — rather than
+    // the pinned redeploy, which did neither. The release it goes back to is the one still recorded current.
+    [Fact]
+    public async Task RestoringAFailedCoolifyDeployment_GoesBackThroughTheReleaseRollback()
+    {
+        var seeded = await SeedAsync();
+        Guid failedId;
+        using (var scope = _app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+            var targetId = (await db.DeployTargets.SingleAsync(t => t.ProjectId == seeded.ProjectId)).Id;
+            var failed = new Deployment
+            {
+                Id = Guid.NewGuid(), ProjectId = seeded.ProjectId, Branch = "main", Status = DeploymentStatuses.Failed,
+                CreatedAt = DateTimeOffset.UtcNow, GitCommitSha = "ccccccc"
+            };
+            failed.Targets.Add(new DeploymentTarget
+            {
+                Id = Guid.NewGuid(), DeploymentId = failed.Id, DeployTargetId = targetId, ProviderName = "coolify",
+                Status = DeploymentStatuses.Failed, Stage = ServiceReleaseStageValues.Failed, ProviderDeploymentId = "dep-failed"
+            });
+            db.Deployments.Add(failed);
+            await db.SaveChangesAsync();
+            failedId = failed.Id;
+        }
+
+        var response = await Client(seeded.UserId).PostAsync($"/api/deployments/{failedId}/restore", null);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using (var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync()))
+        {
+            var target = Assert.Single(document.RootElement.GetProperty("targets").EnumerateArray());
+            Assert.Equal("going_back", target.GetProperty("status").GetString());
+        }
+
+        using var read = _app.Services.CreateScope();
+        var readDb = read.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+        Assert.True(await readDb.Deployments.AnyAsync(d => d.ProjectId == seeded.ProjectId && d.TriggeredBy == DeploymentTriggeredByValues.Rollback));
+        Assert.True((await readDb.Projects.SingleAsync(p => p.Id == seeded.ProjectId)).AutoDeployPausedByRollback);
     }
 
     private sealed record Seeded(Guid UserId, Guid ProjectId, Guid OldRelease);

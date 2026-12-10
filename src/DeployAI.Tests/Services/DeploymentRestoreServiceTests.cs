@@ -1,4 +1,6 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Releases;
+using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Data;
@@ -455,6 +457,218 @@ public class DeploymentRestoreServiceTests
         provider.Verify(p => p.TriggerDeploymentAsync(It.IsAny<ProviderCredentials>(), "svc_1", "main", It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    // Plan item 4.39. Restore on Coolify redeployed the previous commit through its own path, so it never
+    // put back the settings that version ran with and never held automatic deploys, while "Go back to this
+    // version" (4.7) did both. A target whose earlier release the ledger recorded now goes through the
+    // release rollback; only a target from before the ledger falls back, and says so.
+    [Fact]
+    public async Task RestorePreviousAsync_OnCoolify_WithARecordedRelease_GoesBackThroughTheReleaseRollback()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, Guid.NewGuid(), deployTargetId, "coolify");
+        var (failedDeploymentId, previousRowId) = SeedFailedAfterSuccessWithRows(
+            db, projectId, deployTargetId, "coolify", "old-sha", ServiceReleaseStageValues.Live);
+        await db.SaveChangesAsync();
+
+        var (provider, pinning, factory) = CoolifyProviderWithReleaseRollback();
+        var rollback = new Mock<IReleaseRollbackService>(MockBehavior.Strict);
+        rollback
+            .Setup(r => r.RestoreReleaseAsync(previousRowId, userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ReleaseRollbackOutcome(true, Guid.NewGuid(), Guid.NewGuid(), ReleaseRestoreKind.Instant,
+                "Going back to old-sha using the image Coolify kept."));
+
+        var service = CreateService(db, providerFactory: factory, token: CoolifyToken, releaseRollback: rollback.Object);
+        var result = await service.RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        var target = Assert.Single(result.Targets);
+        Assert.Equal("going_back", target.Status);
+        Assert.Equal("Going back to old-sha using the image Coolify kept.", target.Message);
+        rollback.Verify(r => r.RestoreReleaseAsync(previousRowId, userId, It.IsAny<CancellationToken>()), Times.Once);
+        pinning.Verify(p => p.PinCommitAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        provider.Verify(p => p.TriggerDeploymentAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RestorePreviousAsync_OnCoolify_WhenTheRollbackStandsAside_IsSkippedWithItsReason()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, Guid.NewGuid(), deployTargetId, "coolify");
+        var (failedDeploymentId, previousRowId) = SeedFailedAfterSuccessWithRows(
+            db, projectId, deployTargetId, "coolify", "old-sha", ServiceReleaseStageValues.Live);
+        await db.SaveChangesAsync();
+
+        var (_, _, factory) = CoolifyProviderWithReleaseRollback();
+        var rollback = new Mock<IReleaseRollbackService>(MockBehavior.Strict);
+        rollback
+            .Setup(r => r.RestoreReleaseAsync(previousRowId, userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ReleaseRollbackOutcome(false, null, null, null, "A deploy of this app is still running; go back once it finishes."));
+
+        var service = CreateService(db, providerFactory: factory, token: CoolifyToken, releaseRollback: rollback.Object);
+        var result = await service.RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        var target = Assert.Single(result.Targets);
+        Assert.Equal("skipped", target.Status);
+        Assert.Equal("A deploy of this app is still running; go back once it finishes.", target.Message);
+    }
+
+    [Fact]
+    public async Task RestorePreviousAsync_OnCoolify_WithNoRecordedRelease_FallsBackToThePinnedRedeploy_AndSaysSoInTheLog()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, Guid.NewGuid(), deployTargetId, "coolify");
+        // Stage null: recorded before the release ledger (plan 4.4) existed.
+        var (failedDeploymentId, _) = SeedFailedAfterSuccessWithRows(db, projectId, deployTargetId, "coolify", "old-sha", previousStage: null);
+        await db.SaveChangesAsync();
+
+        var (provider, pinning, factory) = CoolifyProviderWithReleaseRollback();
+        provider
+            .Setup(p => p.TriggerDeploymentAsync(It.IsAny<ProviderCredentials>(), "svc_1", "main", It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentResponse("dep-restore", null));
+        var jobs = new Mock<IBackgroundJobClient>();
+        jobs.Setup(j => j.Create(It.IsAny<Job>(), It.IsAny<IState>())).Returns("job-1");
+        var rollback = new Mock<IReleaseRollbackService>(MockBehavior.Strict);
+
+        var service = CreateService(db, providerFactory: factory, backgroundJobs: jobs.Object, token: CoolifyToken, releaseRollback: rollback.Object);
+        var result = await service.RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        var target = Assert.Single(result.Targets);
+        Assert.Equal("redeployed", target.Status);
+        Assert.Equal(DeploymentRestoreService.NoRecordedReleaseLine, target.Message);
+        pinning.Verify(p => p.PinCommitAsync(It.IsAny<ProviderCredentials>(), "svc_1", "main", "old-sha", It.IsAny<CancellationToken>()), Times.Once);
+        rollback.Verify(r => r.RestoreReleaseAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        var failedRowId = (await db.Deployments.Include(d => d.Targets).SingleAsync(d => d.Id == failedDeploymentId)).Targets.Single().Id;
+        var lines = await db.DeploymentLogs.Where(l => l.DeploymentTargetId == failedRowId).Select(l => l.Line).ToListAsync();
+        Assert.Contains(DeploymentRestoreService.NoRecordedReleaseLine, lines);
+    }
+
+    [Fact]
+    public async Task RestorePreviousAsync_OnRailway_WithARecordedRelease_KeepsTheProviderRollback()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, Guid.NewGuid(), deployTargetId, "railway");
+        var (failedDeploymentId, _) = SeedFailedAfterSuccessWithRows(
+            db, projectId, deployTargetId, "railway", "old-sha", ServiceReleaseStageValues.Live);
+        await db.SaveChangesAsync();
+
+        var serviceOps = new Mock<IProviderServiceOperations>();
+        serviceOps
+            .Setup(ops => ops.RollbackDeploymentAsync(It.IsAny<ProviderCredentials>(), "dep_prev", It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var serviceOpsFactory = new Mock<IProviderServiceOperationsFactory>();
+        serviceOpsFactory.Setup(f => f.GetServiceOperations("railway")).Returns(serviceOps.Object);
+        var rollback = new Mock<IReleaseRollbackService>(MockBehavior.Strict);
+
+        var service = CreateService(db, serviceOpsFactory: serviceOpsFactory.Object, releaseRollback: rollback.Object);
+        var result = await service.RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        Assert.Equal("restored", Assert.Single(result.Targets).Status);
+        serviceOps.Verify(ops => ops.RollbackDeploymentAsync(It.IsAny<ProviderCredentials>(), "dep_prev", It.IsAny<CancellationToken>()), Times.Once);
+        rollback.Verify(r => r.RestoreReleaseAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RestorePreviousAsync_OnVercel_WithARecordedRelease_KeepsTheRedeploy()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, Guid.NewGuid(), deployTargetId, "vercel");
+        var (failedDeploymentId, _) = SeedFailedAfterSuccessWithRows(
+            db, projectId, deployTargetId, "vercel", "old-sha", ServiceReleaseStageValues.Live);
+        await db.SaveChangesAsync();
+
+        var provider = new Mock<IDeploymentProvider>();
+        provider
+            .Setup(p => p.TriggerDeploymentAsync(It.IsAny<ProviderCredentials>(), "svc_1", "main", It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentResponse("dep-vercel", null));
+        var factory = new Mock<IProviderFactory>();
+        factory.Setup(f => f.GetProvider("vercel")).Returns(provider.Object);
+        var rollback = new Mock<IReleaseRollbackService>(MockBehavior.Strict);
+
+        var service = CreateService(db, providerFactory: factory.Object, releaseRollback: rollback.Object);
+        var result = await service.RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        Assert.Equal("redeployed", Assert.Single(result.Targets).Status);
+        provider.Verify(p => p.TriggerDeploymentAsync(It.IsAny<ProviderCredentials>(), "svc_1", "main", It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()), Times.Once);
+        rollback.Verify(r => r.RestoreReleaseAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // Plan item 4.30 left a worker waiting on its stage pull request out of DeploymentOrchestrator.RollUpStatus,
+    // but restore kept its own roll-up, which counted that worker as not-success: restoring the one failed
+    // service of such an app reported the deployment partial for good.
+    [Fact]
+    public async Task RestorePreviousAsync_LeavesATargetWaitingForYouOutOfTheRollUp()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, Guid.NewGuid(), deployTargetId, "railway");
+        var (failedDeploymentId, _) = SeedFailedAfterSuccessWithRows(db, projectId, deployTargetId, "railway", "old-sha", previousStage: null);
+        await db.SaveChangesAsync();
+        var failed = await db.Deployments.Include(d => d.Targets).SingleAsync(d => d.Id == failedDeploymentId);
+        failed.Status = DeploymentStatuses.Partial;
+        db.DeploymentTargets.Add(new DeploymentTarget
+        {
+            Id = Guid.NewGuid(), DeploymentId = failedDeploymentId, DeployTargetId = Guid.NewGuid(),
+            ProviderName = "railway", Status = DeploymentStatuses.WaitingForYou, ActionUrl = "https://github.com/tester/demo/pull/7"
+        });
+        await db.SaveChangesAsync();
+
+        var serviceOps = new Mock<IProviderServiceOperations>();
+        serviceOps
+            .Setup(ops => ops.RollbackDeploymentAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+        var serviceOpsFactory = new Mock<IProviderServiceOperationsFactory>();
+        serviceOpsFactory.Setup(f => f.GetServiceOperations("railway")).Returns(serviceOps.Object);
+
+        var result = await CreateService(db, serviceOpsFactory: serviceOpsFactory.Object)
+            .RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        Assert.Equal(DeploymentStatuses.Success, result.Status);
+    }
+
+    private static (Mock<IDeploymentProvider> Provider, Mock<IProviderCommitPinning> Pinning, IProviderFactory Factory) CoolifyProviderWithReleaseRollback()
+    {
+        var provider = new Mock<IDeploymentProvider>();
+        var pinning = provider.As<IProviderCommitPinning>();
+        provider.As<IProviderReleaseRollback>();
+        var factory = new Mock<IProviderFactory>();
+        factory.Setup(f => f.GetProvider("coolify")).Returns(provider.Object);
+        return (provider, pinning, factory.Object);
+    }
+
+    /// <summary>A failed deployment after a successful one; returns the failed deployment and the earlier target row.</summary>
+    private static (Guid FailedDeploymentId, Guid PreviousRowId) SeedFailedAfterSuccessWithRows(
+        DeployAIDbContext db,
+        Guid projectId,
+        Guid deployTargetId,
+        string providerName,
+        string previousCommit,
+        string? previousStage)
+    {
+        var failedDeploymentId = SeedFailedAfterSuccess(db, projectId, deployTargetId, providerName, previousCommit);
+        var previousRow = db.ChangeTracker.Entries<DeploymentTarget>()
+            .Select(e => e.Entity)
+            .Single(t => t.DeploymentId != failedDeploymentId && t.DeployTargetId == deployTargetId);
+        previousRow.Stage = previousStage;
+        return (failedDeploymentId, previousRow.Id);
+    }
+
     private static Guid SeedFailedAfterSuccess(
         DeployAIDbContext db,
         Guid projectId,
@@ -579,7 +793,8 @@ public class DeploymentRestoreServiceTests
         IProviderFactory? providerFactory = null,
         IBackgroundJobClient? backgroundJobs = null,
         string token = "token",
-        IDeployTargetRunGate? runGate = null)
+        IDeployTargetRunGate? runGate = null,
+        IReleaseRollbackService? releaseRollback = null)
     {
         var serviceOps = serviceOpsFactory ?? CreateDefaultServiceOpsFactory();
         var tokens = new Mock<IProviderCredentialTokenService>();
@@ -593,7 +808,8 @@ public class DeploymentRestoreServiceTests
             serviceOps,
             tokens.Object,
             backgroundJobs ?? new Mock<IBackgroundJobClient>().Object,
-            runGate ?? PassThroughRunGate.Instance);
+            runGate ?? PassThroughRunGate.Instance,
+            releaseRollback ?? new Mock<IReleaseRollbackService>(MockBehavior.Strict).Object);
     }
 
     private static IProviderServiceOperationsFactory CreateDefaultServiceOpsFactory()

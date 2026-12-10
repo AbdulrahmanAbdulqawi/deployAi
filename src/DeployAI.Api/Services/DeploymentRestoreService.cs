@@ -1,3 +1,4 @@
+using DeployAI.Api.Services.Releases;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
@@ -25,6 +26,18 @@ public sealed record RestoreDeploymentResult(
 /// <summary>One target's rollback outcome - succeeded, or a message explaining why not (e.g. provider doesn't support rollback).</summary>
 public sealed record RestoreTargetResult(string ProviderName, string Status, string? Message);
 
+/// <summary>Wire values of <see cref="RestoreTargetResult.Status"/>.</summary>
+public static class RestoreTargetStatusValues
+{
+    public const string Restored = "restored";
+    public const string Redeployed = "redeployed";
+    public const string Skipped = "skipped";
+    public const string Failed = "failed";
+
+    /// <summary>The target is going back to its earlier release through the release rollback (plan item 4.39).</summary>
+    public const string GoingBack = "going_back";
+}
+
 public sealed class DeploymentRestoreService : IDeploymentRestoreService
 {
     private readonly DeployAIDbContext _db;
@@ -33,6 +46,7 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
     private readonly IProviderCredentialTokenService _tokens;
     private readonly IBackgroundJobClient _backgroundJobs;
     private readonly IDeployTargetRunGate _runGate;
+    private readonly IReleaseRollbackService _releaseRollback;
 
     public DeploymentRestoreService(
         DeployAIDbContext db,
@@ -40,7 +54,8 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
         IProviderServiceOperationsFactory serviceOperationsFactory,
         IProviderCredentialTokenService tokens,
         IBackgroundJobClient backgroundJobs,
-        IDeployTargetRunGate runGate)
+        IDeployTargetRunGate runGate,
+        IReleaseRollbackService releaseRollback)
     {
         _db = db;
         _providerFactory = providerFactory;
@@ -48,7 +63,12 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
         _tokens = tokens;
         _backgroundJobs = backgroundJobs;
         _runGate = runGate;
+        _releaseRollback = releaseRollback;
     }
+
+    /// <summary>Said in the deploy log and the result when a Coolify target falls back to the pinned redeploy.</summary>
+    internal const string NoRecordedReleaseLine =
+        "The version before this update was deployed before DeployAt recorded releases, so it is rebuilt from its commit and its settings are not put back.";
 
     public async Task<RestoreDeploymentResult> RestorePreviousAsync(
         Guid deploymentId,
@@ -90,7 +110,14 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
             .OrderByDescending(d => d.CreatedAt)
             .ToListAsync(cancellationToken);
 
-        if (previousSuccesses.Count == 0)
+        // A release the ledger recorded can have gone live in a partial deployment, which the list above
+        // leaves out; restore must not call that "nothing to restore".
+        var failedDeployTargetIds = deployment.Targets
+            .Where(t => t.Status == DeploymentStatuses.Failed)
+            .Select(t => t.DeployTargetId)
+            .ToList();
+        if (previousSuccesses.Count == 0 &&
+            !await RecordedReleases(failedDeployTargetIds, deployment.CreatedAt).AnyAsync(cancellationToken))
         {
             throw new DeployAIException(
                 "no_previous",
@@ -112,14 +139,29 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
                 .FirstOrDefault(t => t.Id == target.DeployTargetId);
             if (deployTarget is null && removedTargetIds.Contains(target.DeployTargetId))
             {
-                results.Add(new RestoreTargetResult(target.ProviderName, "skipped", "This app was removed, so it is not restored."));
+                results.Add(new RestoreTargetResult(target.ProviderName, RestoreTargetStatusValues.Skipped, "This app was removed, so it is not restored."));
                 continue;
             }
 
             if (deployTarget?.Credential is null)
             {
-                results.Add(new RestoreTargetResult(target.ProviderName, "skipped", "Missing connection."));
+                results.Add(new RestoreTargetResult(target.ProviderName, RestoreTargetStatusValues.Skipped, "Missing connection."));
                 continue;
+            }
+
+            // Plan item 4.39: on a provider that can go back to a release (Coolify), restore puts back the
+            // release that was live when this deployment ran, through the same path as "Go back to this
+            // version" — so the settings that version ran with come back and pushes are held, which the
+            // pinned redeploy below never did. Only a target from before the release ledger falls back.
+            var goesBackByRelease = SupportsReleaseRollback(target.ProviderName);
+            if (goesBackByRelease)
+            {
+                var release = await FindReleaseLiveAsOfAsync(target.DeployTargetId, deployment.CreatedAt, cancellationToken);
+                if (release is not null)
+                {
+                    results.Add(await GoBackToReleaseAsync(target.ProviderName, release.Value, userId, cancellationToken));
+                    continue;
+                }
             }
 
             var previousSuccessful = previousSuccesses.FirstOrDefault(d => d.Targets.Any(t =>
@@ -128,7 +170,7 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
                 .FirstOrDefault(t => t.DeployTargetId == target.DeployTargetId && t.Status != DeploymentStatuses.Skipped);
             if (previousSuccessful is null || previousTarget is null || string.IsNullOrWhiteSpace(previousTarget.ProviderDeploymentId))
             {
-                results.Add(new RestoreTargetResult(target.ProviderName, "skipped", "No previous version found."));
+                results.Add(new RestoreTargetResult(target.ProviderName, RestoreTargetStatusValues.Skipped, "No previous version found."));
                 continue;
             }
 
@@ -142,7 +184,7 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
                     var serviceOps = _serviceOperationsFactory.GetServiceOperations("railway");
                     if (serviceOps is null)
                     {
-                        results.Add(new RestoreTargetResult(target.ProviderName, "skipped", "Rollback is not available."));
+                        results.Add(new RestoreTargetResult(target.ProviderName, RestoreTargetStatusValues.Skipped, "Rollback is not available."));
                         continue;
                     }
 
@@ -153,15 +195,23 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
                     target.Status = DeploymentStatuses.Success;
                     target.DeployUrl = previousTarget.DeployUrl;
                     target.CompletedAt = DateTimeOffset.UtcNow;
-                    results.Add(new RestoreTargetResult(target.ProviderName, "restored", null));
+                    results.Add(new RestoreTargetResult(target.ProviderName, RestoreTargetStatusValues.Restored, null));
                     continue;
                 }
 
                 var provider = _providerFactory.GetProvider(target.ProviderName);
                 if (provider is IProviderCommitPinning pinning)
                 {
-                    results.Add(await RedeployPinnedAsync(
-                        provider, pinning, credentials, deployTarget, previousSuccessful, cancellationToken));
+                    if (goesBackByRelease)
+                    {
+                        await AddLogLineAsync(target.Id, NoRecordedReleaseLine, cancellationToken);
+                    }
+
+                    var redeployed = await RedeployPinnedAsync(
+                        provider, pinning, credentials, deployTarget, previousSuccessful, cancellationToken);
+                    results.Add(goesBackByRelease && redeployed.Status == RestoreTargetStatusValues.Redeployed
+                        ? redeployed with { Message = redeployed.Message is null ? NoRecordedReleaseLine : $"{NoRecordedReleaseLine} {redeployed.Message}" }
+                        : redeployed);
                     continue;
                 }
 
@@ -171,20 +221,22 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
                     previousSuccessful.Branch,
                     new Dictionary<string, string>(),
                     cancellationToken);
-                results.Add(new RestoreTargetResult(target.ProviderName, "redeployed", null));
+                results.Add(new RestoreTargetResult(target.ProviderName, RestoreTargetStatusValues.Redeployed, null));
             }
             catch (Exception ex)
             {
                 var message = ex is DeployAIException deployAiException
                     ? deployAiException.Message
                     : "Could not restore this target.";
-                results.Add(new RestoreTargetResult(target.ProviderName, "failed", message));
+                results.Add(new RestoreTargetResult(target.ProviderName, RestoreTargetStatusValues.Failed, message));
             }
         }
 
         // A target the push skipped was never part of this failure; it must not hold the restore at partial.
+        // Nor may a worker waiting on its stage pull request: DeploymentOrchestrator.RollUpStatus left it out
+        // in plan 4.30, and this roll-up kept counting it, so restoring such an app stayed partial for good.
         var allTargetsSucceeded = deployment.Targets
-            .Where(t => t.Status != DeploymentStatuses.Skipped)
+            .Where(t => t.Status is not DeploymentStatuses.Skipped and not DeploymentStatuses.WaitingForYou)
             .All(t => t.Status == DeploymentStatuses.Success);
         deployment.Status = allTargetsSucceeded ? DeploymentStatuses.Success : DeploymentStatuses.Partial;
         deployment.CompletedAt = DateTimeOffset.UtcNow;
@@ -224,7 +276,7 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
         {
             return new RestoreTargetResult(
                 deployTarget.ProviderName,
-                "skipped",
+                RestoreTargetStatusValues.Skipped,
                 $"A deploy of this app started at {running.StartedAt.UtcDateTime:yyyy-MM-dd HH:mm} UTC is still running; restore once it finishes.");
         }
 
@@ -260,10 +312,84 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
         // is not the version that ran, so the result says so rather than reporting it restored.
         return new RestoreTargetResult(
             deployTarget.ProviderName,
-            "redeployed",
+            RestoreTargetStatusValues.Redeployed,
             string.IsNullOrWhiteSpace(commitSha)
                 ? $"That version's commit was not recorded, so {previousSuccessful.Branch} was redeployed as it is now."
                 : null);
+    }
+
+    private bool SupportsReleaseRollback(string providerName)
+    {
+        try
+        {
+            return _providerFactory.GetProvider(providerName) is IProviderReleaseRollback and IProviderCommitPinning;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // An unregistered provider has nothing to go back with; the path below reports it as before.
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Releases the ledger recorded live for these deploy targets before <paramref name="asOf"/>. A row with no
+    /// stage predates the ledger (plan 4.4) and is not one: nothing recorded its settings or image.
+    /// </summary>
+    private IQueryable<DeploymentTarget> RecordedReleases(IReadOnlyCollection<Guid> deployTargetIds, DateTimeOffset asOf) =>
+        _db.DeploymentTargets
+            .AsNoTracking()
+            .Where(t => deployTargetIds.Contains(t.DeployTargetId)
+                && t.Status == DeploymentStatuses.Success
+                && t.Stage != null
+                && t.Stage != ServiceReleaseStageValues.Skipped
+                && t.Deployment.CreatedAt < asOf);
+
+    /// <summary>The release that was live for the deploy target when <paramref name="asOf"/>'s deployment ran.</summary>
+    private async Task<Guid?> FindReleaseLiveAsOfAsync(Guid deployTargetId, DateTimeOffset asOf, CancellationToken cancellationToken)
+    {
+        var rows = await RecordedReleases([deployTargetId], asOf)
+            .Select(t => new { t.Id, t.Deployment.CreatedAt })
+            .ToListAsync(cancellationToken);
+        // Ordered in memory: SQLite cannot order by DateTimeOffset.
+        return rows.OrderByDescending(r => r.CreatedAt).Select(r => (Guid?)r.Id).FirstOrDefault();
+    }
+
+    private async Task<RestoreTargetResult> GoBackToReleaseAsync(
+        string providerName,
+        Guid releaseId,
+        Guid userId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var outcome = await _releaseRollback.RestoreReleaseAsync(releaseId, userId, cancellationToken);
+            var status = !outcome.Started
+                ? RestoreTargetStatusValues.Skipped
+                : outcome.CouldNotStart
+                    ? RestoreTargetStatusValues.Failed
+                    : RestoreTargetStatusValues.GoingBack;
+            return new RestoreTargetResult(providerName, status, outcome.Message);
+        }
+        catch (DeployAIException ex)
+        {
+            return new RestoreTargetResult(providerName, RestoreTargetStatusValues.Failed, ex.Message);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new RestoreTargetResult(providerName, RestoreTargetStatusValues.Failed, "Could not restore this target.");
+        }
+    }
+
+    private async Task AddLogLineAsync(Guid deploymentTargetId, string line, CancellationToken cancellationToken)
+    {
+        var sequence = await _db.DeploymentLogs.CountAsync(l => l.DeploymentTargetId == deploymentTargetId, cancellationToken);
+        _db.DeploymentLogs.Add(new DeploymentLog
+        {
+            DeploymentTargetId = deploymentTargetId,
+            Sequence = sequence,
+            Line = line,
+            LoggedAt = DateTimeOffset.UtcNow
+        });
     }
 
     private static async Task TryReleaseAsync(

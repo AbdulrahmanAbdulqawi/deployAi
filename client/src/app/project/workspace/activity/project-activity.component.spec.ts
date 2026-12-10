@@ -6,6 +6,7 @@ import { of } from 'rxjs';
 import { ApiService } from '../../../core/services/api.service';
 import { DeploymentStatus, DeploymentSummary, ProjectDetail } from '../../../core/models/api.models';
 import { ToastService } from '../../../shared/ui/toast/toast.service';
+import { ConfirmService } from '../../../shared/ui/confirm/confirm.service';
 import { ProjectWorkspaceContext } from '../project-workspace-context.service';
 import { ProjectActivityComponent } from './project-activity.component';
 
@@ -147,5 +148,81 @@ describe('ProjectActivityComponent history entries', () => {
     expect(entry.textContent).toContain('Success');
     expect(entry.textContent).toContain('Waiting for you');
     expect(fixture.componentInstance.statusLabel(DeploymentStatus.WaitingForYou)).toBe('Waiting for you');
+  });
+});
+
+/**
+ * Plan item 4.39. On Coolify, Restore now goes back through the release rollback (4.7): it puts back the
+ * settings the earlier version ran with and holds new pushes. It used to start with no warning at all, so
+ * the button that undoes settings said less than "Go back to this version", which says the same thing.
+ */
+describe('ProjectActivityComponent restore', () => {
+  const failedOn = (providerName: string): DeploymentSummary => ({
+    id: `d-${providerName}`,
+    branch: 'main',
+    status: DeploymentStatus.Failed,
+    targets: [{ providerName, role: 'server', status: DeploymentStatus.Failed }]
+  });
+
+  let api: jasmine.SpyObj<ApiService>;
+  let confirm: jasmine.SpyObj<ConfirmService>;
+
+  function render(deployment: DeploymentSummary) {
+    api = jasmine.createSpyObj('ApiService', ['listDeployments', 'getProject', 'getReleases', 'rollbackRelease', 'restoreDeployment']);
+    api.listDeployments.and.returnValue(of({ deployments: [deployment] }) as any);
+    api.getReleases.and.returnValue(of({ services: [] }) as any);
+    api.getProject.and.returnValue(of({ id: 'p-1' }) as any);
+    api.restoreDeployment.and.returnValue(
+      of({ deploymentId: deployment.id, status: 'partial', targets: [{ providerName: 'coolify', status: 'going_back' }] }) as any
+    );
+    confirm = jasmine.createSpyObj('ConfirmService', ['ask']);
+    confirm.ask.and.resolveTo(true);
+    TestBed.configureTestingModule({
+      imports: [ProjectActivityComponent],
+      providers: [
+        provideRouter([]),
+        { provide: ApiService, useValue: api },
+        { provide: ConfirmService, useValue: confirm },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: 'p-1' }) } } }
+      ]
+    });
+    const fixture = TestBed.createComponent(ProjectActivityComponent);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  it('on Coolify, warns that newer settings are undone, migrations are not, and pushes are held, before restoring', async () => {
+    const deployment = failedOn('coolify');
+    const fixture = render(deployment);
+
+    await fixture.componentInstance.restoreDeployment(deployment, new Event('click'));
+
+    expect(confirm.ask).toHaveBeenCalledTimes(1);
+    const message = confirm.ask.calls.mostRecent().args[0].message;
+    expect(message).toContain('Setting changes made since then are undone.');
+    expect(message).toContain('Database migrations are not undone. New pushes will be held until you resume.');
+    expect(api.restoreDeployment).toHaveBeenCalledOnceWith('d-coolify');
+  });
+
+  it('on Coolify, restores nothing when the warning is declined', async () => {
+    const deployment = failedOn('coolify');
+    const fixture = render(deployment);
+    confirm.ask.and.resolveTo(false);
+
+    await fixture.componentInstance.restoreDeployment(deployment, new Event('click'));
+
+    expect(confirm.ask).toHaveBeenCalled();
+    expect(api.restoreDeployment).not.toHaveBeenCalled();
+  });
+
+  it('on Railway, restores as before without asking', async () => {
+    const deployment = failedOn('railway');
+    const fixture = render(deployment);
+
+    await fixture.componentInstance.restoreDeployment(deployment, new Event('click'));
+
+    expect(confirm.ask).not.toHaveBeenCalled();
+    expect(api.restoreDeployment).toHaveBeenCalledOnceWith('d-railway');
   });
 });

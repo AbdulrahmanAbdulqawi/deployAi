@@ -1,7 +1,9 @@
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { ApiService } from '../../../core/services/api.service';
-import { DeploymentStatus, DeploymentSummary } from '../../../core/models/api.models';
+import { DeploymentStatus, DeploymentSummary, RestoreTargetStatus } from '../../../core/models/api.models';
+import { RESTORE_GO_BACK_MESSAGE, restoreGoesBackByRelease } from '../../../core/utils/go-back-warning';
+import { ConfirmService } from '../../../shared/ui/confirm/confirm.service';
 import { EmptyStateComponent } from '../../../shared/empty-state/empty-state.component';
 import { StatusBadgeComponent } from '../../../shared/status-badge/status-badge.component';
 import { ButtonComponent } from '../../../shared/ui/button/button.component';
@@ -29,6 +31,7 @@ export class ProjectActivityComponent implements OnInit {
 
   /** Present inside the workspace; refreshed after a rollback so its auto-deploy-held banner appears. */
   private readonly workspace = inject(ProjectWorkspaceContext, { optional: true });
+  private readonly confirm = inject(ConfirmService);
 
   constructor(
     private readonly route: ActivatedRoute,
@@ -172,10 +175,23 @@ export class ProjectActivityComponent implements OnInit {
     return this.restoringDeploymentId() === deploymentId;
   }
 
-  restoreDeployment(item: DeploymentSummary, event: Event): void {
+  async restoreDeployment(item: DeploymentSummary, event: Event): Promise<void> {
     event.stopPropagation();
     if (this.restoringDeploymentId()) {
       return;
+    }
+
+    // Plan 4.39: on Coolify this is the release rollback, which undoes newer settings and holds pushes.
+    const goesBack = restoreGoesBackByRelease(item.targets);
+    if (goesBack) {
+      const confirmed = await this.confirm.ask({
+        title: 'Restore the previous version?',
+        message: RESTORE_GO_BACK_MESSAGE,
+        confirmLabel: 'Restore'
+      });
+      if (!confirmed) {
+        return;
+      }
     }
 
     this.restoringDeploymentId.set(item.id);
@@ -189,7 +205,12 @@ export class ProjectActivityComponent implements OnInit {
               : deployment
           )
         );
-        this.toast.success('Previous version restored.');
+        const wentBack = response.targets?.some(t => t.status === RestoreTargetStatus.GoingBack) ?? false;
+        this.toast.success(wentBack ? 'Going back to the previous version.' : 'Previous version restored.');
+        if (wentBack) {
+          // The rollback wrote a deployment and held pushes: show both, as "Go back to this version" does.
+          this.onRolledBack();
+        }
       },
       error: (err) => {
         this.restoringDeploymentId.set(null);

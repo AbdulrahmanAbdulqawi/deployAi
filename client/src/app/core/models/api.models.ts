@@ -857,7 +857,19 @@ export interface ReleaseSummary {
   stage?: ServiceReleaseStage | null;
   failureReason?: ReleaseFailureReason | null;
   isCurrent: boolean;
+  /** Whether the release recorded the settings it ran with; going back writes them back when it did. */
+  hasEnvSnapshot?: boolean;
   restoreKind: ReleaseRestoreKind;
+}
+
+/** One target's outcome of `POST /api/deployments/{id}/restore` (`RestoreTargetStatusValues`). */
+export enum RestoreTargetStatus {
+  Restored = 'restored',
+  Redeployed = 'redeployed',
+  Skipped = 'skipped',
+  Failed = 'failed',
+  /** A Coolify target going back through the release rollback (plan 4.39); pushes are now held. */
+  GoingBack = 'going_back'
 }
 
 /** One service's recent releases, newest first. */

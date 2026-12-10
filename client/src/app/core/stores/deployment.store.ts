@@ -5,12 +5,15 @@ import { DeploymentDetail, DeploymentStatus } from '../models/api.models';
 import { ActivityLine } from '../../shared/live-log-panel/live-log-panel.component';
 import { ProjectsStore } from './projects.store';
 import { computeDeploymentProgress } from '../utils/deployment-progress';
+import { RESTORE_GO_BACK_MESSAGE, restoreGoesBackByRelease } from '../utils/go-back-warning';
+import { ConfirmService } from '../../shared/ui/confirm/confirm.service';
 
 @Injectable({ providedIn: 'root' })
 export class DeploymentStore {
   private readonly api = inject(ApiService);
   private readonly signalR = inject(SignalRService);
   private readonly projectsStore = inject(ProjectsStore);
+  private readonly confirm = inject(ConfirmService);
 
   readonly deployment = signal<DeploymentDetail | null>(null);
   readonly activity = signal<ActivityLine[]>([]);
@@ -142,10 +145,23 @@ export class DeploymentStore {
     this.connectingLogs.set(true);
   }
 
-  restore(): void {
+  async restore(): Promise<void> {
     const deploymentId = this.activeDeploymentId;
     if (!deploymentId || this.restoring()) {
       return;
+    }
+
+    // Plan 4.39: on Coolify this is the release rollback, which undoes newer settings and holds pushes;
+    // it says so with the same words as Activity before anything changes.
+    if (restoreGoesBackByRelease(this.deployment()?.targets)) {
+      const confirmed = await this.confirm.ask({
+        title: 'Restore the previous version?',
+        message: RESTORE_GO_BACK_MESSAGE,
+        confirmLabel: 'Restore'
+      });
+      if (!confirmed || this.activeDeploymentId !== deploymentId) {
+        return;
+      }
     }
 
     this.restoring.set(true);

@@ -239,6 +239,22 @@ public sealed class ReleaseRollbackServiceTests : IAsyncLifetime
         Assert.False(await NewContext().Deployments.AnyAsync(d => d.TriggeredBy == DeploymentTriggeredByValues.Rollback));
     }
 
+    // Plan item 4.39: a failed deploy never moves the current-release pointer, so the release that was live
+    // before it is still the "current" one when the user presses Restore. Refusing it as "the one running now"
+    // made restore unable to put back the very version it exists to put back.
+    [Fact]
+    public async Task RestoringTheReleaseStillRecordedCurrent_GoesBackToIt()
+    {
+        Retains(CurrentSha);
+
+        var outcome = await Service().RestoreReleaseAsync(_currentRelease, _userId, CancellationToken.None);
+
+        Assert.True(outcome.Started);
+        Assert.Equal(ReleaseRestoreKind.Instant, outcome.RestoreKind);
+        _rollback.Verify(r => r.RollbackToCommitAsync(It.IsAny<ProviderCredentials>(), "app-uuid", CurrentSha, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.True((await NewContext().Projects.SingleAsync(p => p.Id == _projectId)).AutoDeployPausedByRollback);
+    }
+
     [Fact]
     public async Task AnotherUsersRelease_IsNotFound()
     {

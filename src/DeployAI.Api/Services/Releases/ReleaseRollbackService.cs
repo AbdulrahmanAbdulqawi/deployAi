@@ -98,6 +98,13 @@ public interface IReleaseRollbackService
     /// <summary>Starts going back to the release <paramref name="deploymentTargetId"/> names.</summary>
     Task<ReleaseRollbackOutcome> RollbackAsync(Guid deploymentTargetId, Guid userId, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Puts back the release <paramref name="deploymentTargetId"/> names for "restore" after a failed or partial
+    /// deployment (plan item 4.39): as <see cref="RollbackAsync"/>, except that the release may still be the one
+    /// recorded live.
+    /// </summary>
+    Task<ReleaseRollbackOutcome> RestoreReleaseAsync(Guid deploymentTargetId, Guid userId, CancellationToken cancellationToken);
+
     /// <summary>Lets pushes deploy again after a rollback held them.</summary>
     Task ResumeAutoDeployAsync(Guid projectId, Guid userId, CancellationToken cancellationToken);
 }
@@ -164,7 +171,18 @@ public sealed class ReleaseRollbackService(
         return new ProjectReleases(project.Id, project.AutoDeployPausedByRollback, project.AutoDeployPausedAt, services);
     }
 
-    public async Task<ReleaseRollbackOutcome> RollbackAsync(Guid deploymentTargetId, Guid userId, CancellationToken cancellationToken)
+    public Task<ReleaseRollbackOutcome> RollbackAsync(Guid deploymentTargetId, Guid userId, CancellationToken cancellationToken) =>
+        GoBackAsync(deploymentTargetId, userId, allowCurrent: false, cancellationToken);
+
+    /// <remarks>
+    /// A failed deploy never moves the current-release pointer, so after one the release that was live before
+    /// it is still recorded current — whether or not the app is still running it. Restore puts that release
+    /// back on purpose; refusing it as "the one running now" left restore unable to do its one job.
+    /// </remarks>
+    public Task<ReleaseRollbackOutcome> RestoreReleaseAsync(Guid deploymentTargetId, Guid userId, CancellationToken cancellationToken) =>
+        GoBackAsync(deploymentTargetId, userId, allowCurrent: true, cancellationToken);
+
+    private async Task<ReleaseRollbackOutcome> GoBackAsync(Guid deploymentTargetId, Guid userId, bool allowCurrent, CancellationToken cancellationToken)
     {
         var release = await db.DeploymentTargets
             .Include(t => t.Deployment)
@@ -182,7 +200,7 @@ public sealed class ReleaseRollbackService(
             throw new DeployAIException("invalid_state", NotSupportedMessage);
         }
 
-        if (deployTarget.CurrentReleaseId == release.Id)
+        if (!allowCurrent && deployTarget.CurrentReleaseId == release.Id)
         {
             throw new DeployAIException("invalid_state", "That version is the one running now.");
         }

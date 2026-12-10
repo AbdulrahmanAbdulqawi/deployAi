@@ -9,6 +9,7 @@ import {
 import { ButtonComponent } from '../../../../shared/ui/button/button.component';
 import { ConfirmService } from '../../../../shared/ui/confirm/confirm.service';
 import { ToastService } from '../../../../shared/ui/toast/toast.service';
+import { GO_BACK_CAVEATS, GO_BACK_SETTINGS_UNDONE } from '../../../../core/utils/go-back-warning';
 
 /** How many releases per service the list shows; doc 14's "one click returns to any of the last N". */
 const RELEASES_SHOWN = 10;
@@ -91,10 +92,9 @@ export class ReleaseHistoryComponent implements OnInit {
   }
 
   confirmationMessage(service: ServiceReleases, release: ReleaseSummary): string {
-    const warning =
-      `${this.serviceLabel(service)} goes back to ${this.shortSha(release)}. ` +
-      'Database migrations are not undone. New pushes will be held until you resume.';
-    return `${warning} ${this.restoreSentence(release.restoreKind)}`;
+    const warning = `${this.serviceLabel(service)} goes back to ${this.shortSha(release)}. ${GO_BACK_CAVEATS}`;
+    const settings = release.hasEnvSnapshot ? ` ${GO_BACK_SETTINGS_UNDONE}` : '';
+    return `${warning}${settings} ${this.restoreSentence(release.restoreKind)}`;
   }
 
   async goBack(service: ServiceReleases, release: ReleaseSummary): Promise<void> {

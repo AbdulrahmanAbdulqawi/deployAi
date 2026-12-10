@@ -411,7 +411,9 @@ public sealed class DeploymentsController : ControllerBase
 
     /// <summary>
     /// Re-triggers the project's most recent previously-successful deployment as a way to roll
-    /// back after a bad deploy at <paramref name="id"/>.
+    /// back after a bad deploy at <paramref name="id"/>. A Coolify target whose earlier release the
+    /// ledger recorded goes back through the release rollback instead (plan item 4.39) and reports
+    /// <c>going_back</c>.
     /// </summary>
     /// <param name="id">The (typically failed) deployment to roll back from.</param>
     [HttpPost("deployments/{id:guid}/restore")]

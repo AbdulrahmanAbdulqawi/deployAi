@@ -5,6 +5,7 @@ import { DeploymentEventHandlers, SignalRService } from '../services/signalr.ser
 import { DeploymentDetail, DeploymentStatus, ReleaseFailureReason } from '../models/api.models';
 import { DeploymentStore } from './deployment.store';
 import { ProjectsStore } from './projects.store';
+import { ConfirmService } from '../../shared/ui/confirm/confirm.service';
 
 describe('DeploymentStore', () => {
   const deploymentId = 'dep-1';
@@ -85,5 +86,77 @@ describe('DeploymentStore', () => {
     store.deployment.set({ ...detail, status: DeploymentStatus.WaitingForYou });
     expect(store.isComplete()).toBeTrue();
     expect(store.canRestore()).toBeFalse();
+  });
+});
+
+/**
+ * Plan item 4.39: the deployment page's "Restore version" goes back through the release rollback on
+ * Coolify, which undoes newer settings and holds pushes, so it asks first with the same warning as
+ * Activity. Railway and Vercel restore as before.
+ */
+describe('DeploymentStore restore', () => {
+  let api: jasmine.SpyObj<ApiService>;
+  let confirm: jasmine.SpyObj<ConfirmService>;
+  let store: DeploymentStore;
+
+  async function loadFailedOn(providerName: string): Promise<void> {
+    const failed: DeploymentDetail = {
+      id: 'dep-9',
+      projectId: 'project-1',
+      branch: 'main',
+      status: DeploymentStatus.Failed,
+      targets: [{ id: 't-9', deployTargetId: 'app-9', providerName, role: 'server', status: DeploymentStatus.Failed }]
+    };
+    api = jasmine.createSpyObj<ApiService>('ApiService', ['getDeployment', 'getDeploymentLogs', 'restoreDeployment']);
+    api.getDeployment.and.returnValue(of(failed));
+    api.getDeploymentLogs.and.returnValue(of({ logs: [] }));
+    api.restoreDeployment.and.returnValue(of({ deploymentId: 'dep-9', status: 'partial', targets: [] }));
+    confirm = jasmine.createSpyObj<ConfirmService>('ConfirmService', ['ask']);
+    confirm.ask.and.resolveTo(true);
+    const signalR = jasmine.createSpyObj<SignalRService>('SignalRService', ['connect', 'joinDeployment', 'leaveDeployment']);
+    signalR.connect.and.resolveTo();
+    signalR.joinDeployment.and.resolveTo();
+    signalR.leaveDeployment.and.resolveTo();
+    TestBed.configureTestingModule({
+      providers: [
+        DeploymentStore,
+        { provide: ApiService, useValue: api },
+        { provide: SignalRService, useValue: signalR },
+        { provide: ConfirmService, useValue: confirm },
+        { provide: ProjectsStore, useValue: jasmine.createSpyObj('ProjectsStore', ['updateProjectDeployment']) }
+      ]
+    });
+    store = TestBed.inject(DeploymentStore);
+    await store.load('dep-9');
+  }
+
+  it('on Coolify, asks with the go-back warning before restoring', async () => {
+    await loadFailedOn('coolify');
+
+    await store.restore();
+
+    expect(confirm.ask).toHaveBeenCalledTimes(1);
+    const message = confirm.ask.calls.mostRecent().args[0].message;
+    expect(message).toContain('Setting changes made since then are undone.');
+    expect(message).toContain('Database migrations are not undone. New pushes will be held until you resume.');
+    expect(api.restoreDeployment).toHaveBeenCalledOnceWith('dep-9');
+  });
+
+  it('on Coolify, restores nothing when declined', async () => {
+    await loadFailedOn('coolify');
+    confirm.ask.and.resolveTo(false);
+
+    await store.restore();
+
+    expect(api.restoreDeployment).not.toHaveBeenCalled();
+  });
+
+  it('on Vercel, restores without asking', async () => {
+    await loadFailedOn('vercel');
+
+    await store.restore();
+
+    expect(confirm.ask).not.toHaveBeenCalled();
+    expect(api.restoreDeployment).toHaveBeenCalledOnceWith('dep-9');
   });
 });

@@ -158,6 +158,21 @@ describe('ReleaseHistoryComponent', () => {
     expect(emitted).toBe(1);
   }));
 
+  // Plan item 4.39 (owner default): going back writes the release's settings snapshot back, so the warning
+  // says newer setting changes are undone — and only when there is a snapshot to write.
+  it('says newer setting changes are undone only when the version recorded its settings', async () => {
+    const withSnapshot = { ...release('r-snap', '1234567aaaa', ReleaseRestoreKind.Rebuild), hasEnvSnapshot: true };
+    const withoutSnapshot = release('r-nosnap', '7654321bbbb', ReleaseRestoreKind.Rebuild);
+    api.getReleases.and.returnValue(of({
+      services: [{ deployTargetId: 't-server', role: DeploymentPartRole.Server, releases: [withSnapshot, withoutSnapshot] }]
+    }) as any);
+    fixture.componentInstance.load();
+    fixture.detectChanges();
+
+    expect(await confirmedMessageFor('1234567aaaa')).toContain('Setting changes made since then are undone.');
+    expect(await confirmedMessageFor('7654321bbbb')).not.toContain('Setting changes made since then are undone.');
+  });
+
   it('does nothing when the confirmation is declined', fakeAsync(() => {
     confirm.ask.and.resolveTo(false);
     goBack('bbbbbbb2222')!.click();
