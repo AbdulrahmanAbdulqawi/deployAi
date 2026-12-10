@@ -555,7 +555,7 @@ public class DetectionPipelineTests
             .Path("config/application.rb")
             .Build());
 
-        Assert.Equal(14, result.PipelineVersion);
+        Assert.Equal(15, result.PipelineVersion);
         Assert.Equal("rails", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -589,7 +589,7 @@ public class DetectionPipelineTests
             .Path("main.ts")
             .Build());
 
-        Assert.Equal(14, result.PipelineVersion);
+        Assert.Equal(15, result.PipelineVersion);
         Assert.Equal("fresh", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -605,7 +605,7 @@ public class DetectionPipelineTests
             .Path("src/index.ts")
             .Build());
 
-        Assert.Equal(14, result.PipelineVersion);
+        Assert.Equal(15, result.PipelineVersion);
         var server = Assert.Single(result.Deployables);
         Assert.Equal(UnitRole.Server, server.Role);
         Assert.Equal("elysia", server.Framework.Value);
@@ -635,7 +635,7 @@ public class DetectionPipelineTests
             .File("mix.exs", "defmodule Hello.MixProject do\n  use Mix.Project\n  def project, do: [app: :hello, deps: deps()]\n  defp deps, do: [{:phoenix, \"~> 1.7\"}]\nend\n")
             .Build());
 
-        Assert.Equal(14, result.PipelineVersion);
+        Assert.Equal(15, result.PipelineVersion);
         Assert.Equal("phoenix", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -653,7 +653,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(14, result.PipelineVersion);
+        Assert.Equal(15, result.PipelineVersion);
         Assert.Equal("spring-boot", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -672,7 +672,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(14, result.PipelineVersion);
+        Assert.Equal(15, result.PipelineVersion);
         var app = Assert.Single(result.Deployables);
         Assert.Equal("api", app.AppRoot);
         Assert.Equal("", app.Build.BuildContext.Value);
@@ -712,7 +712,7 @@ public class DetectionPipelineTests
         Assert.Equal(UnitKind.Tooling, node.Kind);
         Assert.Equal("builds the Laravel app's front-end assets; the PHP app's build runs it", node.NotDeployedReason);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
-        Assert.Equal(14, result.PipelineVersion);
+        Assert.Equal(15, result.PipelineVersion);
         AssertSettled(result);
     }
 
@@ -1064,7 +1064,7 @@ public class DetectionPipelineTests
         var result = Detect(Fixture35WithMigrations("web: node server.js\n").Build());
 
         var app = Assert.Single(result.Deployables);
-        Assert.Equal(14, result.PipelineVersion);
+        Assert.Equal(15, result.PipelineVersion);
         Assert.NotNull(app.Run.ReleaseCommand);
         AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
         Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "package.json");
@@ -1231,6 +1231,50 @@ public class DetectionPipelineTests
         // and the evidence keeps the reference as written.
         Assert.Equal(("db", DeclaredDatastoreEngines.Postgres, (string?)null), (db.Name, db.Engine, db.Version));
         Assert.Contains(db.Evidence, e => e.Fact.Contains("postgres:${PG_VERSION:-16}"));
+    }
+
+    [Fact]
+    public void ARenderBlueprintsDatabasesAndKeyValue_AreDeclaredDatastores_AndItsServicesAreUnchanged()
+    {
+        const string services = """
+            services:
+              - type: web
+                name: api
+                runtime: node
+                startCommand: node server.js
+              - type: worker
+                name: mailer
+                runtime: node
+                startCommand: node worker.js
+            """;
+        const string datastores = """
+
+              - type: keyvalue
+                name: cache
+                ipAllowList: []
+            databases:
+              - name: main-db
+                postgresMajorVersion: 16
+            """;
+        SnapshotFixture Repo(string renderYaml) => SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"app","scripts":{"start":"node server.js"},"dependencies":{"express":"^4.19.0"}}""")
+            .Path("package-lock.json")
+            .File("render.yaml", renderYaml);
+
+        var without = Detect(Repo(services + "\n").Build());
+        var result = Detect(Repo(services + datastores + "\n").Build());
+
+        Assert.Equal(15, result.PipelineVersion);
+        Assert.Equal(
+            [("cache", DeclaredDatastoreEngines.Redis, (string?)null, "render.yaml"), ("main-db", DeclaredDatastoreEngines.Postgres, "16", "render.yaml")],
+            result.Datastores!.Select(d => (d.Name, d.Engine, d.Version, d.SourcePath)));
+        Assert.All(result.Datastores!, d => Assert.Contains(d.Evidence, e => e.Tier == EvidenceTiers.ExplicitConfig));
+
+        // The datastores change nothing about what deploys: the same server, the same worker beside it.
+        Assert.Empty(without.Datastores!);
+        Assert.Equal(DetectionJson.SerializeResult(without with { Datastores = [] }), DetectionJson.SerializeResult(result with { Datastores = [] }));
+        Assert.Equal("mailer", Assert.Single(result.Processes!).Name);
+        Assert.Single(result.Deployables);
     }
 
     [Fact]
@@ -1646,7 +1690,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(14, result.PipelineVersion);
+        Assert.Equal(15, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1746,7 +1790,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(14, pipeline.Version);
+        Assert.Equal(15, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 

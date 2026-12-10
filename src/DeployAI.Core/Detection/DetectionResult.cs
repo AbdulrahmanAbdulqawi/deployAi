@@ -92,7 +92,8 @@ public sealed record DeclaredProcess(
     DetectedValue<string>? Schedule = null);
 
 /// <summary>
-/// A datastore a compose file runs from a stock image rather than building it: <c>db: image: postgres:16</c>.
+/// A datastore a compose file runs from a stock image rather than building it (<c>db: image: postgres:16</c>),
+/// or a <c>render.yaml</c> declares (a <c>databases[]</c> entry, a <c>keyvalue</c> service; plan item 3.29).
 /// Recorded so the plan that provisions a database for the app can know which engine and version the
 /// repository already runs, without reading the repository again (DD-2).
 /// </summary>
@@ -105,7 +106,7 @@ public sealed record DeclaredProcess(
 /// <param name="Version">The image's tag (<c>16</c> in <c>postgres:16</c>); <c>null</c> when the image names none, or names it only
 /// through a compose variable (<c>postgres:${PG_VERSION:-16}</c>), which DeployAt does not resolve; the
 /// evidence keeps the reference as written.</param>
-/// <param name="SourcePath">The compose file that declares it.</param>
+/// <param name="SourcePath">The compose file or <c>render.yaml</c> that declares it.</param>
 /// <param name="Evidence">The compose file and service it was read from, at the explicit-config tier.</param>
 public sealed record DeclaredDatastore(
     string Name,

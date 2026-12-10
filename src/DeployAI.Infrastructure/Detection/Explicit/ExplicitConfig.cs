@@ -75,8 +75,15 @@ public sealed record ExplicitConfigResult(
     IReadOnlyList<ExplicitCompose> ComposeFiles,
     IReadOnlyList<string> InconclusiveReasons,
     IReadOnlyList<ExplicitProcfile>? Procfiles = null,
-    IReadOnlyList<ExplicitServiceDeclaration>? Services = null)
+    IReadOnlyList<ExplicitServiceDeclaration>? Services = null,
+    IReadOnlyList<ExplicitPlatformConfig>? PlatformConfigs = null)
 {
+    /// <summary>
+    /// Every <c>render.yaml</c>, <c>railway.json</c>/<c>railway.toml</c> and <c>deployat.json</c>, read, in
+    /// path order: what they declare beyond services (a Blueprint's datastores) is read from here.
+    /// </summary>
+    public IReadOnlyList<ExplicitPlatformConfig> PlatformConfigs { get; init; } = PlatformConfigs ?? [];
+
     /// <summary>Every file named exactly <c>Procfile</c>, in path order.</summary>
     public IReadOnlyList<ExplicitProcfile> Procfiles { get; init; } = Procfiles ?? [];
 
@@ -149,6 +156,7 @@ public static class ExplicitConfig
         // which reader produced it.
         var procfiles = new List<ExplicitProcfile>();
         var services = new List<ExplicitServiceDeclaration>();
+        var platformConfigs = new List<ExplicitPlatformConfig>();
         foreach (var file in snapshot.Tree.Files.Where(f => IsPlatformFile(f.Path)))
         {
             if (RepositoryPath.FileName(file.Path) == ProcfileReader.FileName)
@@ -162,6 +170,7 @@ public static class ExplicitConfig
             }
 
             var config = PlatformConfigReader.Read(snapshot, file.Path);
+            platformConfigs.Add(config);
             reasons.AddRange(config.Reasons.Select(r => Prefixed(config.Path, r)));
             services.AddRange(config.Services);
         }
@@ -172,7 +181,7 @@ public static class ExplicitConfig
             .Where(u => u.Reason is UnreadableReason.TreeTruncated or UnreadableReason.Submodule)
             .Select(u => $"the repository listing could not see inside {Label(u.Path)}, so a Dockerfile, compose file or platform config file there is not read"));
 
-        return new ExplicitConfigResult(dockerfiles, composeFiles, reasons, procfiles, services);
+        return new ExplicitConfigResult(dockerfiles, composeFiles, reasons, procfiles, services, platformConfigs);
     }
 
     /// <summary>

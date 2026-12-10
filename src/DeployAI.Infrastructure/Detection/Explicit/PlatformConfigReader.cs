@@ -81,7 +81,15 @@ public sealed record ExplicitPlatformConfig(
     ExplicitSource Source,
     bool IsInconclusive,
     IReadOnlyList<string> Reasons,
-    IReadOnlyList<ExplicitServiceDeclaration> Services);
+    IReadOnlyList<ExplicitServiceDeclaration> Services)
+{
+    /// <summary>
+    /// The datastores a <c>render.yaml</c> declares (<c>databases[]</c>, and <c>keyvalue</c>/<c>redis</c>
+    /// services); empty for every other format and for a file that could not be read. Read through
+    /// <see cref="PlatformConfigReader.RenderDatastores"/>.
+    /// </summary>
+    public IReadOnlyList<DeclaredDatastore> Datastores { get; init; } = [];
+}
 
 /// <summary>
 /// Reads the files in which a repository tells another platform how to build and run it —
@@ -91,7 +99,8 @@ public sealed record ExplicitPlatformConfig(
 /// throws; it is an inconclusive result with a reason.
 /// </summary>
 /// <remarks>
-/// <para><b>render.yaml</b>: <c>services[]</c> only (databases and env groups are not services).
+/// <para><b>render.yaml</b>: <c>services[]</c> as services; <c>databases[]</c> and <c>keyvalue</c>/<c>redis</c>
+/// services as <see cref="ExplicitPlatformConfig.Datastores"/> (plan item 3.29); env groups are not read.
 /// <c>type</c> maps web/pserv → server, worker → worker, cron → job, static (or web with
 /// <c>runtime: static</c>) → website. <c>rootDir</c> is relative to the file's directory and
 /// defaults to it; <c>dockerfilePath</c>, <c>dockerContext</c> and <c>staticPublishPath</c> are relative
@@ -185,6 +194,20 @@ public static class PlatformConfigReader
     }
 
     /// <summary>
+    /// The datastores <paramref name="config"/> declares, when it is a <c>render.yaml</c>: each
+    /// <c>databases[]</c> entry is a postgres (Render offers no other database), at its
+    /// <c>postgresMajorVersion</c> when that is a plain integer; each <c>keyvalue</c> service (or the
+    /// deprecated <c>redis</c>) is a redis with no version. Read, never written (DD-6). Empty for every
+    /// other format and for a file that could not be read, which is its own reason; an entry with no
+    /// name is skipped with a reason in <see cref="ExplicitPlatformConfig.Reasons"/>, not silently.
+    /// </summary>
+    public static IReadOnlyList<DeclaredDatastore> RenderDatastores(ExplicitPlatformConfig config)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        return config.Source == ExplicitSource.RenderYaml ? config.Datastores : [];
+    }
+
+    /// <summary>
     /// A Procfile's processes as declarations: <c>web</c> is a server with its start command;
     /// <c>release</c> is the web declaration's release command (fixture 35), and is not a service of its
     /// own; every other process is a worker named after it. Heroku runs <c>release</c> once per app
@@ -249,13 +272,14 @@ public static class PlatformConfigReader
             return Inconclusive(file.Path, file.Source, $"{file.Path} is not a Blueprint (its top level is not a mapping)");
 
         if (!map.Children.TryGetValue(new YamlScalarNode("services"), out var servicesNode))
-            return new ExplicitPlatformConfig(file.Path, file.Source, false, file.Reasons, []);
-        if (servicesNode is not YamlSequenceNode services)
+            servicesNode = null;
+        else if (servicesNode is not YamlSequenceNode)
             return Inconclusive(file.Path, file.Source, $"{file.Path}: services is not a list");
 
         var declarations = new List<ExplicitServiceDeclaration>();
+        var datastores = new List<DeclaredDatastore>();
         var index = 0;
-        foreach (var node in services)
+        foreach (var node in (servicesNode as YamlSequenceNode)?.Children ?? [])
         {
             index++;
             if (node is not YamlMappingNode service)
@@ -264,23 +288,91 @@ public static class PlatformConfigReader
                 continue;
             }
 
-            if (ReadRenderService(file, service, index) is { } declaration)
+            if (ReadRenderService(file, service, index, datastores) is { } declaration)
                 declarations.Add(declaration);
         }
 
-        return new ExplicitPlatformConfig(file.Path, file.Source, false, file.Reasons, declarations);
+        ReadRenderDatabases(file, map, datastores);
+        return new ExplicitPlatformConfig(file.Path, file.Source, false, file.Reasons, declarations)
+        {
+            Datastores = datastores,
+        };
     }
 
-    private static ExplicitServiceDeclaration? ReadRenderService(FileContext file, YamlMappingNode service, int index)
+    /// <summary>
+    /// <c>databases[]</c>: Render's managed Postgres, provisioned rather than built from the repository.
+    /// Before plan item 3.29 the section was not read at all, so a Blueprint that declared its database
+    /// read as a repository that runs none.
+    /// </summary>
+    private static void ReadRenderDatabases(FileContext file, YamlMappingNode map, List<DeclaredDatastore> datastores)
+    {
+        if (!map.Children.TryGetValue(new YamlScalarNode("databases"), out var databasesNode))
+            return;
+        // `databases:` with nothing under it declares none; it is not a value set aside.
+        if (databasesNode is YamlScalarNode { Value: var empty } && string.IsNullOrWhiteSpace(empty))
+            return;
+        if (databasesNode is not YamlSequenceNode databases)
+        {
+            file.Reasons.Add($"{file.Path}: databases is not a list, so the databases it declares are unknown");
+            return;
+        }
+
+        for (var i = 0; i < databases.Children.Count; i++)
+        {
+            var entry = $"databases[{i}]";
+            if (databases.Children[i] is not YamlMappingNode database)
+            {
+                file.Reasons.Add($"{file.Path}: {entry} is not a mapping, so it is not read");
+                continue;
+            }
+
+            var name = YamlScalar(file, database, "name", entry);
+            if (name is null)
+            {
+                file.Reasons.Add($"{file.Path}: {entry} declares no name, so the database is not read");
+                continue;
+            }
+
+            var declared = YamlScalar(file, database, "postgresMajorVersion", entry);
+            string? version = null;
+            if (declared is not null && PlainInteger.IsMatch(declared))
+                version = declared;
+            else if (declared is not null)
+                file.Reasons.Add($"{file.Path}, {entry} '{name}': postgresMajorVersion: {declared} is not a major version, so its version is unknown");
+
+            datastores.Add(new DeclaredDatastore(name, DeclaredDatastoreEngines.Postgres, version, file.Path,
+            [
+                ExplicitConfig.Evidence(file.Path,
+                    $"{file.Path}, {entry} '{name}': a Render Postgres database"
+                    + (declared is null ? "" : $", postgresMajorVersion: {declared}")),
+            ]));
+        }
+    }
+
+    private static readonly Regex PlainInteger = new("^[0-9]+$", RegexOptions.CultureInvariant);
+
+    private static ExplicitServiceDeclaration? ReadRenderService(
+        FileContext file, YamlMappingNode service, int index, List<DeclaredDatastore> datastores)
     {
         var name = YamlScalar(file, service, "name", index);
         var label = name is null ? $"services entry {index}" : $"service '{name}'";
         var type = YamlScalar(file, service, "type", index);
         var runtime = YamlScalar(file, service, "runtime", index) ?? YamlScalar(file, service, "env", index);
 
-        // Key-value stores are provisioned like databases, not built from the repository.
+        // Key-value stores are provisioned like databases, not built from the repository: a datastore,
+        // never a service (plan item 3.29; before it they were dropped without a trace).
         if (type is "redis" or "keyvalue")
+        {
+            var entry = $"services[{index - 1}]";
+            if (name is null)
+                file.Reasons.Add($"{file.Path}: {entry} (type: {type}) declares no name, so the key-value store is not read");
+            else
+                datastores.Add(new DeclaredDatastore(name, DeclaredDatastoreEngines.Redis, null, file.Path,
+                [
+                    ExplicitConfig.Evidence(file.Path, $"{file.Path}, {entry} '{name}': type: {type}, a Render Key Value (redis) store"),
+                ]));
             return null;
+        }
 
         UnitRole? role = type switch
         {
@@ -334,14 +426,17 @@ public static class PlatformConfigReader
         return builder.Build();
     }
 
-    private static string? YamlScalar(FileContext file, YamlMappingNode map, string key, int index)
+    private static string? YamlScalar(FileContext file, YamlMappingNode map, string key, int index) =>
+        YamlScalar(file, map, key, $"services entry {index}");
+
+    private static string? YamlScalar(FileContext file, YamlMappingNode map, string key, string entry)
     {
         if (!map.Children.TryGetValue(new YamlScalarNode(key), out var node))
             return null;
         if (node is YamlScalarNode { Value: { } value })
             return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
-        file.Reasons.Add($"{file.Path}, services entry {index}: {key} is not a single value, so it is not read");
+        file.Reasons.Add($"{file.Path}, {entry}: {key} is not a single value, so it is not read");
         return null;
     }
 

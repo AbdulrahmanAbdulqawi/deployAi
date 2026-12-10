@@ -107,8 +107,11 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// <c>deploy.cronSchedule</c>, <c>deployat.json</c>'s <c>schedule</c>), and the result records the
     /// datastores compose files pull as stock images (plan item 3.3); a version-13 result dropped both, so a
     /// later plan would have had to read the repository again to learn them (DD-2), so it is stale.
+    /// 15: a <c>render.yaml</c>'s <c>databases[]</c> and <c>keyvalue</c>/<c>redis</c> services are recorded as
+    /// declared datastores beside the compose ones (plan item 3.29); a version-14 result never read render.yaml
+    /// datastores and reported a Blueprint's Postgres and Key Value as none, so it is stale.
     /// </remarks>
-    public int Version => 14;
+    public int Version => 15;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a
@@ -201,9 +204,11 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
                 .ToList(),
             // Every compose file, deployed or not (plan item 3.3): fixture 20's postgres:16 and redis:7
             // were dropped here before, so nothing could say the repository runs a database beside its apps.
-            // A compose file that could not be read is already an inconclusive reason above.
+            // A compose file that could not be read is already an inconclusive reason above. A render.yaml's
+            // databases and key-value stores join them (plan item 3.29); its unread entries are reasons too.
             explicitConfig.ComposeFiles
                 .SelectMany(ComposeEvidenceReader.Datastores)
+                .Concat(explicitConfig.PlatformConfigs.SelectMany(PlatformConfigReader.RenderDatastores))
                 .OrderBy(d => d.SourcePath, StringComparer.Ordinal)
                 .ThenBy(d => d.Name, StringComparer.Ordinal)
                 .ToList());

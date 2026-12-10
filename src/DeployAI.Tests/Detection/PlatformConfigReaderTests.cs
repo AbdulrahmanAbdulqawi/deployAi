@@ -147,6 +147,122 @@ public class PlatformConfigReaderTests
         Assert.Contains(config.Reasons, r => r.Contains("render.yaml", StringComparison.Ordinal));
     }
 
+    // ---- render.yaml datastores (plan item 3.29) -------------------------------------------------
+
+    [Fact]
+    public void RenderYaml_ADatabaseWithAPostgresMajorVersion_IsAPostgresDatastoreOfThatVersion()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("render.yaml", """
+                services:
+                  - type: web
+                    name: api
+                    runtime: node
+                    startCommand: node server.js
+                databases:
+                  - name: main-db
+                    postgresMajorVersion: 16
+                  - name: analytics
+                    postgresMajorVersion: "15"
+                """)
+            .Build();
+
+        var datastores = PlatformConfigReader.RenderDatastores(Read(snapshot, "render.yaml"));
+
+        Assert.Equal(
+            [("main-db", DeclaredDatastoreEngines.Postgres, "16", "render.yaml"), ("analytics", DeclaredDatastoreEngines.Postgres, "15", "render.yaml")],
+            datastores.Select(d => (d.Name, d.Engine, d.Version, d.SourcePath)));
+        Assert.Contains(datastores[0].Evidence, e => e.Path == "render.yaml" && e.Tier == EvidenceTiers.ExplicitConfig
+                                                     && e.Fact.Contains("databases[0]", StringComparison.Ordinal));
+        Assert.Contains(datastores[1].Evidence, e => e.Fact.Contains("databases[1]", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void RenderYaml_ADatabaseWhoseVersionIsNotAPlainInteger_HasNoVersion_AndSaysWhy()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("render.yaml", "databases:\n  - name: db\n    postgresMajorVersion: latest\n  - name: plain\n")
+            .Build();
+
+        var config = Read(snapshot, "render.yaml");
+        var datastores = PlatformConfigReader.RenderDatastores(config);
+
+        Assert.Equal([("db", (string?)null), ("plain", (string?)null)], datastores.Select(d => (d.Name, d.Version)));
+        Assert.Contains(config.Reasons, r => r.Contains("postgresMajorVersion", StringComparison.Ordinal) && r.Contains("latest", StringComparison.Ordinal));
+        // A database that names no version gets Render's default: nothing was set aside.
+        Assert.DoesNotContain(config.Reasons, r => r.Contains("plain", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("keyvalue")]
+    [InlineData("redis")]
+    public void RenderYaml_AKeyValueService_IsARedisDatastore_NotAService(string type)
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("render.yaml", $"services:\n  - type: {type}\n    name: cache\n    ipAllowList: []\n")
+            .Build();
+
+        var config = Read(snapshot, "render.yaml");
+        var datastore = Assert.Single(PlatformConfigReader.RenderDatastores(config));
+
+        Assert.Empty(config.Services);
+        Assert.Equal(("cache", DeclaredDatastoreEngines.Redis, (string?)null, "render.yaml"),
+            (datastore.Name, datastore.Engine, datastore.Version, datastore.SourcePath));
+        Assert.Contains(datastore.Evidence, e => e.Path == "render.yaml" && e.Tier == EvidenceTiers.ExplicitConfig
+                                                 && e.Fact.Contains("services[0]", StringComparison.Ordinal));
+        Assert.Empty(config.Reasons);
+    }
+
+    [Fact]
+    public void RenderYaml_ANamelessDatastore_IsSkippedWithAReason_NotSilently()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("render.yaml", """
+                services:
+                  - type: keyvalue
+                databases:
+                  - postgresMajorVersion: 16
+                  - name: kept
+                """)
+            .Build();
+
+        var config = Read(snapshot, "render.yaml");
+
+        Assert.Equal(["kept"], PlatformConfigReader.RenderDatastores(config).Select(d => d.Name));
+        Assert.False(config.IsInconclusive);
+        Assert.Contains(config.Reasons, r => r.Contains("databases[0]", StringComparison.Ordinal) && r.Contains("no name", StringComparison.Ordinal));
+        Assert.Contains(config.Reasons, r => r.Contains("services[0]", StringComparison.Ordinal) && r.Contains("no name", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("databases:\n")]
+    public void RenderYaml_WithoutDatabases_DeclaresNoDatastores(string databases)
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("render.yaml", "services:\n  - type: web\n    name: api\n    startCommand: node server.js\n" + databases)
+            .Build();
+
+        var config = Read(snapshot, "render.yaml");
+
+        Assert.Empty(PlatformConfigReader.RenderDatastores(config));
+        Assert.Empty(config.Reasons);
+        Assert.Single(config.Services);
+    }
+
+    [Fact]
+    public void RenderYaml_DatabasesThatAreNotAList_IsAReason()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("render.yaml", "databases: main\n")
+            .Build();
+
+        var config = Read(snapshot, "render.yaml");
+
+        Assert.Empty(PlatformConfigReader.RenderDatastores(config));
+        Assert.Contains(config.Reasons, r => r.Contains("databases is not a list", StringComparison.Ordinal));
+    }
+
     // ---- railway.json / railway.toml -------------------------------------------------------------
 
     [Fact]
