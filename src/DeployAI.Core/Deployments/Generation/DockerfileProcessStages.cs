@@ -108,16 +108,27 @@ public static class DockerfileProcessStages
     /// gives the same text. Line endings follow the input, and the first line (the
     /// <see cref="GeneratedDockerfile.Marker"/>) stays first. A file with no <c>FROM</c> gets no
     /// section; <see cref="HasStage"/> is how a caller finds out its stage is not there.
+    /// A stage name the user already owns (<see cref="OwnerOf"/>, plan item 4.11) is left out, and
+    /// their stage left as it is: Docker refuses two stages of one name. Collision suffixes are given
+    /// before that, over every stage, so leaving one out never renames another. When every stage is
+    /// the user's, no section is written and an old one is removed.
     /// </remarks>
     public static string Apply(string dockerfile, IReadOnlyList<ProcessStage> stages)
     {
         ArgumentNullException.ThrowIfNull(dockerfile);
         ArgumentNullException.ThrowIfNull(stages);
 
+        // Names first, over every stage, then the user's dropped: a user-owned name must not shift the
+        // -2/-3 suffixes of the others, which the orchestrator derives without reading the file
+        // (StageNameAmong) and would otherwise build the wrong stage by.
+        var written = Named(stages)
+            .Where(named => OwnerOf(dockerfile, named.Name) != StageOwner.User)
+            .ToList();
+
         var crlf = dockerfile.Contains("\r\n", StringComparison.Ordinal);
         var lines = dockerfile.Replace("\r\n", "\n").Split('\n').ToList();
         var removed = RemoveSection(lines);
-        if (stages.Count == 0)
+        if (written.Count == 0)
         {
             return removed ? Join(lines, crlf) : dockerfile;
         }
@@ -145,7 +156,7 @@ public static class DockerfileProcessStages
         }
 
         lines.Add(string.Empty);
-        lines.AddRange(Section(appStage, stages));
+        lines.AddRange(Section(appStage, written));
         lines.Add(string.Empty);
         return Join(lines, crlf);
     }
@@ -154,6 +165,68 @@ public static class DockerfileProcessStages
     /// case-insensitively as Docker does; false for a null file or a name only in a comment.</summary>
     public static bool HasStage(string? dockerfile, string stageName) =>
         StageNames(dockerfile).Any(name => string.Equals(name, stageName, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Who wrote the stage of a name: <see cref="OwnerOf"/>'s answer.</summary>
+    public enum StageOwner
+    {
+        /// <summary>The file has no stage of that name (or there is no file).</summary>
+        None,
+        /// <summary>Every stage of that name is inside DeployAt's section.</summary>
+        DeployAt,
+        /// <summary>A stage of that name is outside DeployAt's section: the user wrote it.</summary>
+        User
+    }
+
+    /// <summary>
+    /// Whose stage <paramref name="stageName"/> is: DeployAt's when its <c>FROM</c> sits between
+    /// <see cref="SectionBegin"/> and <see cref="SectionEnd"/> (a begin with no end runs to the end of
+    /// the file, as <see cref="Apply"/> removes it), the user's otherwise. Names compare
+    /// case-insensitively, as <see cref="HasStage"/> does. A name both inside and outside the section
+    /// is the user's: theirs is the one DeployAt must not build over or shadow.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 4.11 (owner decision D-D). <see cref="HasStage"/> alone called a hand-written
+    /// <c>deployat-worker-x</c> present, so the worker was built from a stage that may run something
+    /// other than its command, and <see cref="Apply"/> could write a second stage of the same name,
+    /// which Docker refuses.
+    /// </remarks>
+    public static StageOwner OwnerOf(string? dockerfile, string stageName)
+    {
+        if (dockerfile is null)
+        {
+            return StageOwner.None;
+        }
+
+        var owner = StageOwner.None;
+        foreach (var (name, inSection) in NamedFroms(dockerfile))
+        {
+            if (!string.Equals(name, stageName, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!inSection)
+            {
+                return StageOwner.User;
+            }
+
+            owner = StageOwner.DeployAt;
+        }
+
+        return owner;
+    }
+
+    /// <summary>The stage names <see cref="Apply"/> would write for <paramref name="stages"/> that the
+    /// user already owns in <paramref name="dockerfile"/>, in the order Apply names them. Apply leaves
+    /// these out, so the workers they belong to have no stage of DeployAt's.</summary>
+    public static IReadOnlyList<string> UserOwnedWorkerStageNames(string? dockerfile, IReadOnlyList<ProcessStage> stages)
+    {
+        ArgumentNullException.ThrowIfNull(stages);
+        return Named(stages)
+            .Where(named => OwnerOf(dockerfile, named.Name) == StageOwner.User)
+            .Select(named => named.Name)
+            .ToList();
+    }
 
     /// <summary>Every named stage in the file, in order, for messages.</summary>
     public static IReadOnlyList<string> StageNames(string? dockerfile)
@@ -170,13 +243,13 @@ public static class DockerfileProcessStages
             .ToList();
     }
 
-    private static IEnumerable<string> Section(string appStage, IReadOnlyList<ProcessStage> stages)
+    private static IEnumerable<string> Section(string appStage, IReadOnlyList<(ProcessStage Stage, string Name)> written)
     {
         yield return SectionBegin;
         yield return "# Written by DeployAt: one stage per worker process, each deployed as its own application";
         yield return "# built with that stage as its target. Each reuses the app's image and changes only what runs.";
 
-        foreach (var (stage, name) in Named(stages))
+        foreach (var (stage, name) in written)
         {
             var command = JsonSerializer.Serialize(new[] { "/bin/sh", "-c", stage.Command ?? string.Empty }, CmdJson);
             yield return string.Empty;
@@ -269,6 +342,47 @@ public static class DockerfileProcessStages
 
         lines.AddRange(after.Count == 0 ? [string.Empty] : after);
         return true;
+    }
+
+    /// <summary>Each named <c>FROM</c> in the file and whether it starts inside DeployAt's section,
+    /// with the section bounded as <see cref="RemoveSection"/> bounds it and instructions joined as
+    /// <see cref="FinalFrom"/> joins them.</summary>
+    private static IEnumerable<(string Name, bool InSection)> NamedFroms(string dockerfile)
+    {
+        var lines = dockerfile.Replace("\r\n", "\n").Split('\n').ToList();
+        var begin = lines.FindIndex(l => l.TrimEnd() == SectionBegin);
+        var end = begin < 0 ? -1 : lines.FindIndex(begin + 1, l => l.TrimEnd() == SectionEnd);
+        bool Inside(int line) => begin >= 0 && line > begin && (end < 0 || line < end);
+
+        var pending = new StringBuilder();
+        var start = -1;
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i].TrimStart('\uFEFF').Trim();
+            if (line.StartsWith('#') || (line.Length == 0 && pending.Length > 0))
+            {
+                continue;
+            }
+
+            if (pending.Length == 0)
+            {
+                start = i;
+            }
+
+            if (line.EndsWith('\\'))
+            {
+                pending.Append(line[..^1]).Append(' ');
+                continue;
+            }
+
+            pending.Append(line);
+            var match = FromInstruction.Match(pending.ToString().Trim());
+            pending.Clear();
+            if (match.Success && match.Groups["name"].Success)
+            {
+                yield return (match.Groups["name"].Value, Inside(start));
+            }
+        }
     }
 
     private sealed record FromLine(int LastLine, string? Name);

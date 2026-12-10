@@ -1928,14 +1928,17 @@ public class ServerDockerfileProvisionerTests
     [Fact]
     public async Task EnsureDockerfileForUnitAsync_AUsersOwnDockerfileThatHasTheStage_ReportsItPresent()
     {
+        // The stage as DeployAt's merged pull request leaves it: inside DeployAt's section.
         var github = new Mock<IGitHubService>();
         var (unit, snapshot) = UsersOwnRootDockerfile("""
 
 
+            # DeployAt worker stages: begin
             FROM app AS deployat-worker-mailer
             CMD ["dotnet", "Mirqab.Api.dll", "--mailer"]
 
             FROM app
+            # DeployAt worker stages: end
             """);
 
         var result = await Create(github).EnsureDockerfileForUnitAsync(
@@ -1945,6 +1948,37 @@ public class ServerDockerfileProvisionerTests
         Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
         Assert.Equal(["deployat-worker-mailer"], result.WorkerStages);
         Assert.True(result.MissingWorkerStages is null or { Count: 0 });
+        Assert.True(result.CollidingWorkerStages is null or { Count: 0 });
+    }
+
+    /// <summary>
+    /// Plan item 4.11 (D-D): a stage the user wrote by hand under the worker's name, outside DeployAt's
+    /// section, is neither the worker's stage nor a missing one. It is theirs, the worker is skipped,
+    /// and the notice says so.
+    /// </summary>
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_AUsersOwnStageOfTheWorkersName_Collides_NotPresentNorMissing()
+    {
+        var github = new Mock<IGitHubService>();
+        var (unit, snapshot) = UsersOwnRootDockerfile("""
+
+
+            FROM app AS deployat-worker-mailer
+            CMD ["dotnet", "Mirqab.Api.dll", "--something-else"]
+
+            FROM app
+            """);
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None, workerStages: Mailer);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.UserOwned, result.Outcome);
+        Assert.Equal(["deployat-worker-mailer"], result.CollidingWorkerStages);
+        Assert.True(result.WorkerStages is null or { Count: 0 });
+        Assert.True(result.MissingWorkerStages is null or { Count: 0 });
+        Assert.Contains("already has its own stage named 'deployat-worker-mailer'", result.Notice);
+        Assert.Contains("'mailer'", result.Notice);
     }
 
     private sealed class CapturingLogger<T> : Microsoft.Extensions.Logging.ILogger<T>

@@ -51,6 +51,46 @@ public class WorkerStagePullRequestServiceTests
         f.AssertNoWrites();
     }
 
+    // Plan item 4.11 (D-D): a stage the user wrote under the worker's name is theirs. It is left
+    // alone and never offered a second time; Docker refuses two stages of one name.
+    private const string UserDockerfileWithWorkerStage =
+        "FROM node:20 AS base\nWORKDIR /app\nCOPY . .\n\nFROM base AS deployat-worker-worker\nCMD [\"node\", \"own.js\"]\n\nFROM base\nCMD [\"node\", \"server.js\"]\n";
+
+    [Fact]
+    public async Task AUserStageNamedLikeTheOnlyWorker_UserOwnsStage_NoWrites()
+    {
+        var f = new Fake();
+        f.Files[(Base, Path)] = UserDockerfileWithWorkerStage;
+
+        var result = await f.Service().EnsureAsync(Token, Owner, Repo, Base, Path, Stages, CancellationToken.None);
+
+        Assert.Equal(WorkerStagePullRequestStatus.UserOwnsStage, result.Status);
+        Assert.Null(result.Number);
+        f.AssertNoWrites();
+    }
+
+    [Fact]
+    public async Task AUserStageNamedLikeOneWorker_ThePullRequestLeavesItOut_AndItsBodySaysWhy()
+    {
+        var f = new Fake();
+        f.Files[(Base, Path)] = UserDockerfileWithWorkerStage;
+        IReadOnlyList<DockerfileProcessStages.ProcessStage> stages = [new("worker", "node worker.js"), new("billing", "node billing.js")];
+
+        var result = await f.Service().EnsureAsync(Token, Owner, Repo, Base, Path, stages, CancellationToken.None);
+
+        Assert.Equal(WorkerStagePullRequestStatus.Opened, result.Status);
+        var commit = Assert.Single(f.Commits);
+        var content = Assert.Single(commit.Files).Content;
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(content, "AS deployat-worker-worker\\b"));
+        Assert.Contains("CMD [\"node\", \"own.js\"]", content);
+        Assert.DoesNotContain("node worker.js", content);
+        Assert.Contains("AS deployat-worker-billing", content);
+        Assert.DoesNotContain("deployat-worker-worker", commit.Message);
+        var body = Assert.Single(f.CreatedPulls).Body;
+        Assert.Contains("'worker'", body);
+        Assert.Contains("already has its own stage named 'deployat-worker-worker'", body);
+    }
+
     [Fact]
     public async Task NoOpenPullRequest_CreatesBranchCommitsTheAppliedFileAndOpensOne()
     {

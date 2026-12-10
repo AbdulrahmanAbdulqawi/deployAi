@@ -170,6 +170,77 @@ public class DockerfileProcessStagesTests
         Assert.Equal("deployat-worker-other", StageNameAmong(stages, "other"));
     }
 
+    // Plan item 4.11 (owner decision D-D): a stage of DeployAt's name that the user wrote outside
+    // DeployAt's section is theirs. HasStage alone called it present, so the worker was built from a
+    // stage that may run something else, and Apply could add a second stage of the same name.
+    private const string UserMailerStage =
+        "FROM node:20 AS base\nWORKDIR /app\n\nFROM base AS deployat-worker-mailer\nCMD [\"node\", \"mail.js\"]\n\nFROM base\n";
+
+    [Fact]
+    public void OwnerOf_InsideTheSectionIsDeployAts_OutsideIsTheUsers_AbsentIsNone()
+    {
+        var staged = Apply("FROM node:20\nCMD [\"node\", \"server.js\"]\n", [Mailer]);
+        Assert.Equal(StageOwner.DeployAt, OwnerOf(staged, "deployat-worker-mailer"));
+        Assert.Equal(StageOwner.DeployAt, OwnerOf(staged, "DEPLOYAT-WORKER-MAILER"));
+        Assert.Equal(StageOwner.User, OwnerOf(staged, AppStageName));
+        Assert.Equal(StageOwner.User, OwnerOf(UserMailerStage, "deployat-worker-mailer"));
+        Assert.Equal(StageOwner.None, OwnerOf(UserMailerStage, "deployat-worker-billing"));
+        Assert.Equal(StageOwner.None, OwnerOf(null, "deployat-worker-mailer"));
+    }
+
+    [Fact]
+    public void OwnerOf_AnUnterminatedSectionRunsToTheEndOfTheFile()
+    {
+        var unterminated = "FROM node:20 AS app\n" + Begin + "\nFROM app AS deployat-worker-mailer\nCMD [\"x\"]\n";
+        Assert.Equal(StageOwner.DeployAt, OwnerOf(unterminated, "deployat-worker-mailer"));
+        Assert.Equal(StageOwner.User, OwnerOf(unterminated, "app"));
+    }
+
+    [Fact]
+    public void Apply_LeavesOutAUserOwnedStageName_AndIsIdempotent()
+    {
+        var billing = new ProcessStage("billing", "node billing.js");
+        var staged = Apply(UserMailerStage, [Mailer, billing]);
+
+        Assert.Equal(1, Regex.Matches(staged, "AS deployat-worker-mailer\\b", RegexOptions.IgnoreCase).Count);
+        Assert.Contains("CMD [\"node\", \"mail.js\"]", staged);
+        Assert.Contains("AS deployat-worker-billing\n", staged);
+        Assert.Equal(StageOwner.DeployAt, OwnerOf(staged, "deployat-worker-billing"));
+        Assert.Equal(StageOwner.User, OwnerOf(staged, "deployat-worker-mailer"));
+        Assert.Equal(staged, Apply(staged, [Mailer, billing]));
+        Assert.Equal(["deployat-worker-mailer"], UserOwnedWorkerStageNames(staged, [Mailer, billing]));
+    }
+
+    [Fact]
+    public void Apply_EveryStageUserOwned_WritesNoSection_AndRemovesAnOldOne()
+    {
+        Assert.Equal(UserMailerStage, Apply(UserMailerStage, [Mailer]));
+        Assert.Equal(["deployat-worker-mailer"], UserOwnedWorkerStageNames(UserMailerStage, [Mailer]));
+
+        var withOldSection = Apply(UserMailerStage, [new ProcessStage("billing", "node billing.js")]);
+        Assert.Contains(Begin, withOldSection);
+        var after = Apply(withOldSection, [Mailer]);
+        Assert.DoesNotContain(Begin, after);
+        Assert.Equal(StageOwner.User, OwnerOf(after, "deployat-worker-mailer"));
+        Assert.Equal(after, Apply(after, [Mailer]));
+    }
+
+    [Fact]
+    public void Apply_AUserOwnedNameNeverShiftsTheSuffixesOfTheOthers()
+    {
+        // "Mail Er" sorts first and takes the bare name; the user owns it, so it is left out -- and
+        // "mail-er" still gets -2, the name the orchestrator derives with StageNameAmong.
+        const string userOwnsBare =
+            "FROM node:20 AS base\nFROM base AS deployat-worker-mail-er\nCMD [\"x\"]\nFROM base\n";
+        ProcessStage[] stages = [new("Mail Er", "a"), new("mail-er", "b")];
+        var staged = Apply(userOwnsBare, stages);
+
+        Assert.Contains("AS deployat-worker-mail-er-2\n", staged);
+        Assert.Equal(StageOwner.DeployAt, OwnerOf(staged, StageNameAmong(stages, "mail-er")));
+        Assert.Equal(1, Regex.Matches(staged, "AS deployat-worker-mail-er\\n").Count);
+        Assert.Equal(["deployat-worker-mail-er"], UserOwnedWorkerStageNames(userOwnsBare, stages));
+    }
+
     [Theory]
     [InlineData("mailer", "deployat-worker-mailer")]
     [InlineData("Mail Er", "deployat-worker-mail-er")]

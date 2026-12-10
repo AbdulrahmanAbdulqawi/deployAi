@@ -331,6 +331,78 @@ public class DeploymentJobRunnerWorkerTargetTests
         harness.WorkerStagePullRequests.VerifyNoOtherCalls();
     }
 
+    /// <summary>
+    /// Plan item 4.11 (owner decision D-D): a stage the user wrote under the worker's stage name is
+    /// theirs. Before, HasStage called it present and the worker was deployed from it -- a stage that
+    /// may run something other than the worker's command. It is left alone and the worker is skipped,
+    /// which leaves the deployment's status to the targets that ran.
+    /// </summary>
+    [Fact]
+    public async Task AUserDockerfileWithItsOwnStageOfTheWorkersName_SkipsTheWorker_AndSaysWhy()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished") { InstanceVersion = "4.6.0" };
+        await using var harness = await Harness.CreateAsync(coolify, WorkerConfig, withService: true);
+        await ArrangeServerAsync(harness, RecordedDockerfileServer, workerName: "mailer");
+        DockerfileAt(harness, "api/Dockerfile",
+            "FROM node:20 AS base\nWORKDIR /app\nCOPY . .\n\nFROM base AS deployat-worker-mailer\nCMD [\"node\", \"something-else.js\"]\n\nFROM base\nCMD [\"node\", \"server.js\"]\n");
+
+        // The server of the same deployment, already finished: the worker's skip must not make it partial.
+        harness.Db.ChangeTracker.Clear();
+        var workerRow = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        var serverTarget = await harness.Db.DeployTargets.SingleAsync(t => t.ProviderProjectId == "server-uuid");
+        harness.Db.DeploymentTargets.Add(new DeploymentTarget
+        {
+            Id = Guid.NewGuid(),
+            DeploymentId = workerRow.DeploymentId,
+            DeployTargetId = serverTarget.Id,
+            ProviderName = ProviderNameValues.Coolify,
+            Status = DeploymentStatuses.Success,
+            StartedAt = DateTimeOffset.UtcNow,
+            CompletedAt = DateTimeOffset.UtcNow
+        });
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChangeTracker.Clear();
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        const string expected =
+            "Your Dockerfile already has its own stage named 'deployat-worker-mailer', so DeployAt left it as it is and did not deploy the worker 'mailer': "
+            + "building that stage might run something other than the worker's command. Rename or remove that stage to let DeployAt add the worker's own, then redeploy.";
+        Assert.Empty(coolify.DockerfileTargetPatches);
+        Assert.Equal(-1, coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy")));
+        Assert.Contains(expected, await harness.LogLinesAsync());
+
+        harness.Db.ChangeTracker.Clear();
+        var row = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Skipped, row.Status);
+        Assert.NotNull(row.CompletedAt);
+        Assert.Equal(ServiceReleaseStageValues.Skipped, row.Stage);
+        Assert.Equal(expected, row.SkipReason);
+        var deployment = await harness.Db.Deployments.SingleAsync(d => d.Id == workerRow.DeploymentId);
+        Assert.Equal(DeploymentStatuses.Success, deployment.Status);
+        harness.WorkerStagePullRequests.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task ADeployAtMarkedDockerfileWithAHandWrittenStageOutsideItsSection_SkipsTheWorker()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished") { InstanceVersion = "4.6.0" };
+        await using var harness = await Harness.CreateAsync(coolify, WorkerConfig, withService: true);
+        await ArrangeServerAsync(harness, RecordedDockerfileServer, workerName: "mailer");
+        // Review of 4.11: the marker makes the file DeployAt's, but this stage sits outside its section.
+        DockerfileAt(harness, "api/Dockerfile",
+            GeneratedDockerfile.Marker + "\n" + AppDockerfileBody
+            + "\nFROM node:20-slim AS deployat-worker-mailer\nCMD [\"node\", \"something-else.js\"]\n");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Empty(coolify.DockerfileTargetPatches);
+        harness.Db.ChangeTracker.Clear();
+        var row = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Skipped, row.Status);
+        Assert.Contains("already has its own stage named 'deployat-worker-mailer'", row.SkipReason);
+    }
+
     [Fact]
     public async Task AWorkerOfANixpacksServer_KeepsItsStartCommandAndGetsNoDockerfileTarget()
     {
@@ -363,13 +435,13 @@ public class DeploymentJobRunnerWorkerTargetTests
     /// Turns the harness's one target into the worker '<c>jobs</c>' on unit <c>api</c>, and adds the
     /// server it was copied from: a Coolify server-role target whose service has the same unit.
     /// </summary>
-    private static async Task ArrangeServerAsync(Harness harness, string serverConfig)
+    private static async Task ArrangeServerAsync(Harness harness, string serverConfig, string workerName = WorkerName)
     {
         var db = harness.Db;
         db.ChangeTracker.Clear();
         var worker = await db.DeployTargets.SingleAsync();
         var workerService = await db.Services.SingleAsync(s => s.Id == worker.ServiceId);
-        workerService.Name = WorkerName;
+        workerService.Name = workerName;
         workerService.Kind = "worker";
         workerService.UnitPath = "api";
         workerService.StartCommand = WorkerCommand;

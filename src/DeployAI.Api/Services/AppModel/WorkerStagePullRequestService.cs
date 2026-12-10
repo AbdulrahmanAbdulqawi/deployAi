@@ -17,12 +17,17 @@ public enum WorkerStagePullRequestStatus
     /// <summary>DeployAt's open pull request was stale and got one commit on its own branch.</summary>
     Updated,
     /// <summary>Nothing could be done; <see cref="WorkerStagePullRequestResult.Reason"/> says why.</summary>
-    CouldNot
+    CouldNot,
+    /// <summary>The file already has a stage, written by the user, under the name of every worker's
+    /// stage (plan item 4.11): it is theirs, so nothing is offered and no pull request is opened.
+    /// <see cref="WorkerStagePullRequestResult.Reason"/> names the stages.</summary>
+    UserOwnsStage
 }
 
 /// <param name="Number">The pull request's number, when there is one.</param>
 /// <param name="Url">The pull request's page, when there is one.</param>
-/// <param name="Reason">Why nothing was done, in words a user can read; set for <see cref="WorkerStagePullRequestStatus.CouldNot"/>.</param>
+/// <param name="Reason">Why nothing was done, in words a user can read; set for <see cref="WorkerStagePullRequestStatus.CouldNot"/>
+/// and <see cref="WorkerStagePullRequestStatus.UserOwnsStage"/>.</param>
 public sealed record WorkerStagePullRequestResult(WorkerStagePullRequestStatus Status, int? Number, string? Url, string? Reason);
 
 /// <summary>
@@ -124,6 +129,23 @@ public sealed class WorkerStagePullRequestService(IGitHubService gitHub) : IWork
             return CouldNot("the Dockerfile is DeployAt's, so it is regenerated rather than changed by pull request");
         }
 
+        // Plan item 4.11 (owner decision D-D): a stage the user wrote under a worker's stage name is
+        // theirs. Apply leaves it out; offering it anyway would add a second stage of that name,
+        // which Docker refuses. The worker it belongs to is skipped at deploy and named in the body.
+        var userOwned = DockerfileProcessStages.UserOwnedWorkerStageNames(content, stages)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var skipped = stages
+            .Where(stage => userOwned.Contains(DockerfileProcessStages.StageNameAmong(stages, stage.ServiceName)))
+            .OrderBy(stage => stage.ServiceName, StringComparer.Ordinal)
+            .ToList();
+        var offered = stages.Except(skipped).ToList();
+        if (offered.Count == 0)
+        {
+            return new WorkerStagePullRequestResult(
+                WorkerStagePullRequestStatus.UserOwnsStage, null, null,
+                $"{path} already has its own stage(s) {string.Join(", ", userOwned.Order(StringComparer.Ordinal))}, which DeployAt leaves as they are");
+        }
+
         var desired = DockerfileProcessStages.Apply(content, stages);
         var stageNames = WorkerStageNames(content, desired);
         if (stageNames.Count == 0)
@@ -135,12 +157,13 @@ public sealed class WorkerStagePullRequestService(IGitHubService gitHub) : IWork
         // HasStage alone would call a stage with a changed command present; the file is current only
         // when applying the stages would not change it.
         if (string.Equals(desired, content, StringComparison.Ordinal) &&
-            stages.All(stage => DockerfileProcessStages.HasStage(content, DockerfileProcessStages.StageName(stage.ServiceName))))
+            offered.All(stage => DockerfileProcessStages.OwnerOf(
+                content, DockerfileProcessStages.StageNameAmong(stages, stage.ServiceName)) == DockerfileProcessStages.StageOwner.DeployAt))
         {
             return new WorkerStagePullRequestResult(WorkerStagePullRequestStatus.AlreadyHasStages, null, null, null);
         }
 
-        var workerNames = string.Join(", ", stages.Select(s => s.ServiceName).OrderBy(n => n, StringComparer.Ordinal));
+        var workerNames = string.Join(", ", offered.Select(s => s.ServiceName).OrderBy(n => n, StringComparer.Ordinal));
         var stageList = string.Join(", ", stageNames);
         var files = new List<(string Path, string Content)> { (path, desired) };
 
@@ -187,7 +210,8 @@ public sealed class WorkerStagePullRequestService(IGitHubService gitHub) : IWork
             token, owner, repo,
             $"Add worker build stages to {path}",
             head, baseBranch,
-            Body(path, workerNames, stageList),
+            Body(path, workerNames, stageList, skipped.Select(stage =>
+                (stage.ServiceName, DockerfileProcessStages.StageNameAmong(stages, stage.ServiceName))).ToList()),
             ct);
         return pull is null
             ? CouldNot($"GitHub would not open the pull request from {head} into {baseBranch}")
@@ -206,7 +230,8 @@ public sealed class WorkerStagePullRequestService(IGitHubService gitHub) : IWork
             .ToList();
     }
 
-    private static string Body(string path, string workerNames, string stageList) =>
+    private static string Body(
+        string path, string workerNames, string stageList, IReadOnlyList<(string Worker, string Stage)> skipped) =>
         $"""
         DeployAt runs your worker process(es) ({workerNames}) as their own applications on Coolify. Coolify builds
         each worker from its own stage of `{path}`, so this pull request adds one stage per worker: {stageList}.
@@ -217,7 +242,9 @@ public sealed class WorkerStagePullRequestService(IGitHubService gitHub) : IWork
 
         Until this pull request is merged, the worker is not deployed. Nothing else in `{path}` is changed,
         apart from naming your last stage when it had no name, so the worker stages can start from it.
-        """;
+        """ + string.Concat(skipped.Select(s =>
+            $"\n\nThe worker '{s.Worker}' is not in this pull request: `{path}` already has its own stage named '{s.Stage}', "
+            + "so DeployAt left it as it is and does not deploy that worker. Rename or remove that stage to let DeployAt add the worker's own."));
 
     private static WorkerStagePullRequestResult CouldNot(string reason) =>
         new(WorkerStagePullRequestStatus.CouldNot, null, null, reason);

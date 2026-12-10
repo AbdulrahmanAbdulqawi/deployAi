@@ -184,6 +184,11 @@ public sealed record ServerDockerfileResult(
     /// it. Null when the file is DeployAt's, or when it could not be read -- "could not look" is not
     /// "has none".</summary>
     public IReadOnlyList<string>? MissingWorkerStages { get; init; }
+
+    /// <summary>For a user's own Dockerfile, the worker stage names it already uses for a stage of its
+    /// own, outside DeployAt's section (plan item 4.11): neither present nor missing. DeployAt leaves
+    /// that stage alone and skips its worker. Null when the file is DeployAt's or could not be read.</summary>
+    public IReadOnlyList<string>? CollidingWorkerStages { get; init; }
 }
 
 /// <summary>What DeployAt learned about a path the built app answers its health check on.</summary>
@@ -582,41 +587,69 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
                       + $"the worker(s) {string.Join(", ", workerStages!.Select(w => $"'{w.ServiceName}'"))}.";
         }
 
+        notice += CollidesNotice(stages.Collides, workerStages);
+
         return new ServerDockerfileResult(
             buildRoot, "/" + relative, port, DockerfileProvisionOutcome.UserOwned, Notice: notice,
             DeclaredPort: declaredPort, Healthcheck: healthcheck)
         {
             WorkerStages = stages.Present,
-            MissingWorkerStages = stages.Missing
+            MissingWorkerStages = stages.Missing,
+            CollidingWorkerStages = stages.Collides
         };
     }
 
     /// <summary>
-    /// Which worker stages a user's Dockerfile has and lacks, by <see cref="DockerfileProcessStages.HasStage"/>
-    /// on its text at the commit the deploy builds. Never written: the user's file is theirs. Both null
-    /// when no workers were asked about, and when the text could not be read (<c>Unreadable</c>), because
-    /// "could not look" must not read as "the stage is missing".
+    /// Which worker stages a user's Dockerfile has, lacks, and already uses for a stage of its own, on
+    /// its text at the commit the deploy builds. Never written: the user's file is theirs. A stage of
+    /// the worker's name outside DeployAt's section is the user's (<see cref="DockerfileProcessStages.OwnerOf"/>,
+    /// plan item 4.11), so it is neither present nor missing but <c>Collides</c>: its worker is skipped.
+    /// All null when no workers were asked about, and when the text could not be read (<c>Unreadable</c>),
+    /// because "could not look" must not read as "the stage is missing".
     /// </summary>
-    private static (IReadOnlyList<string>? Present, IReadOnlyList<string>? Missing, bool Unreadable) UserWorkerStages(
+    private static (IReadOnlyList<string>? Present, IReadOnlyList<string>? Missing, IReadOnlyList<string>? Collides, bool Unreadable) UserWorkerStages(
         string? builtText, IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages)
     {
         if (workerStages is not { Count: > 0 })
         {
-            return (null, null, false);
+            return (null, null, null, false);
         }
 
         if (builtText is null)
         {
-            return (null, null, true);
+            return (null, null, null, true);
         }
 
-        var names = workerStages
+        // The names Apply gives, suffixes included, so a worker whose slug collides with another's is
+        // looked up under the stage it would actually build.
+        var owners = workerStages
             .OrderBy(w => w.ServiceName, StringComparer.Ordinal)
-            .Select(w => DockerfileProcessStages.StageName(w.ServiceName))
+            .Select(w => DockerfileProcessStages.StageNameAmong(workerStages, w.ServiceName))
+            .Select(name => (Name: name, Owner: DockerfileProcessStages.OwnerOf(builtText, name)))
             .ToList();
-        return (names.Where(n => DockerfileProcessStages.HasStage(builtText, n)).ToList(),
-                names.Where(n => !DockerfileProcessStages.HasStage(builtText, n)).ToList(),
+        return (owners.Where(o => o.Owner == DockerfileProcessStages.StageOwner.DeployAt).Select(o => o.Name).ToList(),
+                owners.Where(o => o.Owner == DockerfileProcessStages.StageOwner.None).Select(o => o.Name).ToList(),
+                owners.Where(o => o.Owner == DockerfileProcessStages.StageOwner.User).Select(o => o.Name).ToList(),
                 false);
+    }
+
+    /// <summary>The notice's sentence naming each worker whose stage name the user's own stage holds,
+    /// and why it is skipped; empty when there are none.</summary>
+    private static string CollidesNotice(
+        IReadOnlyList<string>? collides, IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages)
+    {
+        if (collides is not { Count: > 0 } || workerStages is null)
+        {
+            return string.Empty;
+        }
+
+        return string.Concat(collides.Select(stage =>
+        {
+            var worker = workerStages.FirstOrDefault(w =>
+                string.Equals(DockerfileProcessStages.StageNameAmong(workerStages, w.ServiceName), stage, StringComparison.Ordinal));
+            return $" Your Dockerfile already has its own stage named '{stage}', so DeployAt left it as it is and does not deploy "
+                   + $"the worker '{worker?.ServiceName ?? stage}': building that stage might run something other than the worker's command.";
+        }));
     }
 
     /// <summary>
@@ -1019,13 +1052,15 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
                 dockerfilePath, owner, repo, branch, port);
 
             var userStages = UserWorkerStages(builtText, workerStages);
+            notice += CollidesNotice(userStages.Collides, workerStages);
             return new ServerDockerfileResult(
                 buildDirectory, coolifyLocation, port, DockerfileProvisionOutcome.UserOwned, nodeMajor, notice,
                 DeclaredPort: declaredPort,
                 Healthcheck: GeneratedDockerfile.DeclaredHealthcheck(builtText))
             {
                 WorkerStages = userStages.Present,
-                MissingWorkerStages = userStages.Missing
+                MissingWorkerStages = userStages.Missing,
+                CollidingWorkerStages = userStages.Collides
             };
         }
 

@@ -1512,6 +1512,18 @@ public sealed class DeploymentJobRunner
                 }
             }
         }
+        catch (WorkerSkippedException skippedWorker)
+        {
+            // Plan item 4.11 (owner decision D-D): the user's own stage holds the worker's stage name.
+            // Nothing failed and nothing will change until the user renames it, so the worker is
+            // skipped with the reason -- RollUpStatus leaves Skipped out, so the deployment is not
+            // partial for it -- rather than failed every deploy.
+            target.Status = DeploymentStatuses.Skipped;
+            target.CompletedAt = DateTimeOffset.UtcNow;
+            await RecordInLedgerAsync(
+                target.Id, "skipped", ct => _releaseLedger.RecordSkippedAsync(target.Id, skippedWorker.Message, ct), cancellationToken);
+            await LogAsync(target, deployment.Id, skippedWorker.Message, cancellationToken);
+        }
         catch (WorkerNotDeployedException notDeployed)
         {
             // Plan item 3.35: a worker that cannot build its own stage is not deployed, and that ends
@@ -2072,7 +2084,7 @@ public sealed class DeploymentJobRunner
         if (result.MissingWorkerStages is { Count: > 0 } missing)
         {
             var named = missing.Select(stage =>
-                workers.FirstOrDefault(w => DockerfileProcessStages.StageName(w.ServiceName) == stage) is { } worker
+                workers.FirstOrDefault(w => DockerfileProcessStages.StageNameAmong(workers, w.ServiceName) == stage) is { } worker
                     ? $"'{worker.ServiceName}' ({stage})"
                     : stage);
             await LogAsync(
@@ -2099,6 +2111,14 @@ public sealed class DeploymentJobRunner
 
     /// <summary>A worker this run must not deploy; the message is the deploy log's line saying why.</summary>
     private sealed class WorkerNotDeployedException(string message) : Exception(message);
+
+    /// <summary>A worker this run skips on purpose (plan item 4.11): its stage name is a stage the user
+    /// wrote. The message is the deploy log's line and the target's skip reason.</summary>
+    private sealed class WorkerSkippedException(string message) : Exception(message);
+
+    private static string WorkerStageUserOwnedLine(string stage, string name) =>
+        $"Your Dockerfile already has its own stage named '{stage}', so DeployAt left it as it is and did not deploy the worker '{name}': "
+        + "building that stage might run something other than the worker's command. Rename or remove that stage to let DeployAt add the worker's own, then redeploy.";
 
     /// <summary>
     /// The worker's stage of its server's Dockerfile, or null when its server does not build from a
@@ -2236,6 +2256,17 @@ public sealed class DeploymentJobRunner
                 $"The server builds {build.RepositoryPath}, which is not in the repository at this commit, so the worker '{name}' has no stage to build and was not deployed; the next deploy retries.");
         }
 
+        // Plan item 4.11 (owner decision D-D): a stage of this name the user wrote outside DeployAt's
+        // section is not the worker's. HasStage called it present, and the worker was built from a
+        // stage that may run something else entirely.
+        // Review of 4.11: not gated on the file's ownership. A file that carries DeployAt's marker can
+        // still hold a stage of this name outside the section (a hand edit); Apply leaves that name out
+        // too, so the stage that exists is the user's either way.
+        if (DockerfileProcessStages.OwnerOf(content, stage) == DockerfileProcessStages.StageOwner.User)
+        {
+            throw new WorkerSkippedException(WorkerStageUserOwnedLine(stage, name));
+        }
+
         if (DockerfileProcessStages.HasStage(content, stage))
         {
             return (build, unit);
@@ -2257,13 +2288,16 @@ public sealed class DeploymentJobRunner
             build.RepositoryPath,
             workerStages,
             cancellationToken);
-        throw new WorkerNotDeployedException(WorkerWaitsLine(name, deployment.Branch, offered));
+        throw new WorkerNotDeployedException(WorkerWaitsLine(name, stage, deployment.Branch, offered));
     }
 
     /// <summary>What a worker whose stage is missing from the user's Dockerfile is waiting on.</summary>
-    private static string WorkerWaitsLine(string name, string branch, WorkerStagePullRequestResult offered) =>
+    private static string WorkerWaitsLine(string name, string stage, string branch, WorkerStagePullRequestResult offered) =>
         offered.Status switch
         {
+            // Plan item 4.11: a deploy skips the worker before asking when the commit it builds has the
+            // user's stage; this is the base branch having one that commit lacks. Same words either way.
+            WorkerStagePullRequestStatus.UserOwnsStage => WorkerStageUserOwnedLine(stage, name),
             WorkerStagePullRequestStatus.Opened =>
                 $"The worker '{name}' waits on pull request #{offered.Number} ({offered.Url}), which adds its build stage to your Dockerfile. Merge it and redeploy.",
             WorkerStagePullRequestStatus.AlreadyOpen =>
