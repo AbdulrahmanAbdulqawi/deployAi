@@ -109,8 +109,12 @@ public class CronCommandWrapperTests
         var workDir = Directory.CreateTempSubdirectory("cronwrap-").FullName;
         try
         {
-            var script = CronCommandWrapper.Wrap(name, "sleep 3; echo first-finished", 60);
-            var first = Task.Run(() => RunSh(["-c", script], workDir, TimeSpan.FromSeconds(30)));
+            // The first run holds the lock until the test opens a gate file, not for a fixed time: under a
+            // loaded full-suite run a timed sleep let the first run finish before the second one started,
+            // which failed this test once at the end of Phase 3.
+            var gate = Path.Combine(workDir, "gate");
+            var script = CronCommandWrapper.Wrap(name, $"while [ ! -e '{gate}' ]; do sleep 0.1; done; echo first-finished", 60);
+            var first = Task.Run(() => RunSh(["-c", script], workDir, TimeSpan.FromSeconds(60)));
 
             var deadline = DateTime.UtcNow.AddSeconds(10);
             while (!Directory.Exists(lockDir) && DateTime.UtcNow < deadline)
@@ -125,6 +129,7 @@ public class CronCommandWrapperTests
             Assert.Contains($"DeployAt: the previous run of {name} is still going; this run was skipped.", second.Output);
             Assert.DoesNotContain("first-finished", second.Output);
 
+            File.WriteAllText(gate, "go");
             var firstResult = await first;
             Assert.Equal(0, firstResult.Exit);
             Assert.Contains("first-finished", firstResult.Output);
