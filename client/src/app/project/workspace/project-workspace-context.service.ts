@@ -1,6 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { ApiService } from '../../core/services/api.service';
-import { AiSetupPreferenceService } from '../../core/services/ai-setup-preference.service';
 import { ProjectsStore } from '../../core/stores/projects.store';
 import { ToastService } from '../../shared/ui/toast/toast.service';
 import {
@@ -26,7 +25,6 @@ export interface LiveUrl {
 export class ProjectWorkspaceContext {
   private readonly api = inject(ApiService);
   private readonly toast = inject(ToastService);
-  private readonly aiSetup = inject(AiSetupPreferenceService);
   private readonly projectsStore = inject(ProjectsStore);
 
   readonly projectId = signal<string | null>(null);
@@ -39,7 +37,6 @@ export class ProjectWorkspaceContext {
 
   readonly overallStatus = computed(() => this.latestDeployment()?.status ?? 'idle');
   readonly hasSplitOrigin = computed(() => this.deploymentReadiness()?.usesSplitOrigin ?? false);
-  readonly aiSetupEnabled = computed(() => this.aiSetup.enabled());
   readonly publishing = computed(() => this.projectsStore.deployingProjectId() === this.projectId());
 
   readonly lastDeployedLabel = computed<string | null>(() => {
@@ -116,15 +113,13 @@ export class ProjectWorkspaceContext {
     this.deploymentReadiness.set(null);
     this.loading.set(true);
 
-    this.aiSetup.hydrateForProject(projectId);
-
     this.api.getProject(projectId).subscribe({
       next: (project) => {
         this.project.set(project);
         this.loading.set(false);
-        if (this.aiSetup.enabled()) {
-          this.loadDeploymentReadiness(projectId, project.defaultBranch);
-        }
+        // Read for every app: it was gated on the AI switch (removed, D-L), which left the drift banner
+        // and the setup strip blind to split origin on every device that had never turned it on.
+        this.loadDeploymentReadiness(projectId, project.defaultBranch);
       },
       error: (err) => {
         this.loading.set(false);

@@ -3,7 +3,6 @@ import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { catchError, forkJoin, map, Observable, of, switchMap } from 'rxjs';
 import { ApiService } from '../../../core/services/api.service';
-import { AiSetupPreferenceService } from '../../../core/services/ai-setup-preference.service';
 import { ToastService } from '../../../shared/ui/toast/toast.service';
 import {
   DeploymentDetail,
@@ -53,8 +52,7 @@ export class ProjectTroubleshootTabComponent implements OnInit {
     private readonly route: ActivatedRoute,
     private readonly router: Router,
     private readonly api: ApiService,
-    private readonly toast: ToastService,
-    readonly aiSetup: AiSetupPreferenceService
+    private readonly toast: ToastService
   ) {}
 
   ngOnInit(): void {
@@ -62,20 +60,11 @@ export class ProjectTroubleshootTabComponent implements OnInit {
     this.loadPage();
   }
 
-  setAiSetupEnabled(enabled: boolean): void {
-    if (this.projectId) {
-      this.aiSetup.setEnabledForProject(this.projectId, enabled);
-    } else {
-      this.aiSetup.setEnabled(enabled);
-    }
-
-    this.loadDeploymentReadiness();
-  }
-
   /**
-   * Setup for either shape DeployAt writes files for, AI on or off: the toggle only chooses who writes
-   * them. Gated on split origin and AI, a compose app's "Fix setup" (Applyat, 2026-12-10) landed on a
-   * page with nothing to fix it with.
+   * Setup for either shape DeployAt writes files for. Who writes them is not offered here (D-L, plan
+   * 4.26): Claude when the server has a key, templates otherwise. Gated on split origin and an AI
+   * switch, a compose app's "Fix setup" (Applyat, 2026-12-10) landed on a page with nothing to fix it
+   * with; the switch itself read off on every device that had never touched it.
    */
   showSetupPanel(): boolean {
     const readiness = this.deploymentReadiness();
@@ -249,16 +238,8 @@ export class ProjectTroubleshootTabComponent implements OnInit {
     this.loadError.set(null);
 
     this.api
-      .getAiSetupPreference(this.projectId)
+      .getProject(this.projectId)
       .pipe(
-        catchError(() => of({ enabled: null as boolean | null })),
-        switchMap((preference) => {
-          if (preference.enabled !== null && preference.enabled !== undefined) {
-            this.aiSetup.enabled.set(preference.enabled);
-          }
-
-          return this.api.getProject(this.projectId);
-        }),
         switchMap((project) =>
           this.loadDeploymentForPage().pipe(
             switchMap((deployment) =>

@@ -8,18 +8,10 @@
       <app-project-health-banner [health]="project.health" />
     }
 
-    @if (aiSetup.enabled()) {
-      <app-readiness-scorecard
-        [projectId]="context.projectId()!"
-        [readiness]="context.deploymentReadiness()"
-        [loading]="context.loadingDeploymentReadiness()" />
-    } @else {
-      <app-deployment-status-strip
-        [projectId]="context.projectId()!"
-        [readiness]="context.deploymentReadiness()"
-        [aiSetupEnabled]="aiSetup.enabled()"
-        [loading]="context.loadingDeploymentReadiness()" />
-    }
+    <app-deployment-status-strip
+      [projectId]="context.projectId()!"
+      [readiness]="context.deploymentReadiness()"
+      [loading]="context.loadingDeploymentReadiness()" />
 
     <div class="overview__grid">
       <section class="u-card overview__preview">

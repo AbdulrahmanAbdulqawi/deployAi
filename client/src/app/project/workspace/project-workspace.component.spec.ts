@@ -4,7 +4,6 @@ import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { of } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
-import { AiSetupPreferenceService } from '../../core/services/ai-setup-preference.service';
 import { ProjectsStore } from '../../core/stores/projects.store';
 import { ToastService } from '../../shared/ui/toast/toast.service';
 import { ProjectWorkspaceComponent } from './project-workspace.component';
@@ -37,6 +36,7 @@ describe('ProjectWorkspaceComponent routing', () => {
     api.getProject.and.callFake((id: string) => of(project(id)) as any);
     api.getProjectServices.and.returnValue(of({ applicationServices: [], dataServices: [], hasManagedServer: false }) as any);
     api.listDeployments.and.returnValue(of({ deployments: [] }) as any);
+    api.getProjectDeploymentReadiness.and.returnValue(of(null) as any);
 
     TestBed.configureTestingModule({
       providers: [
@@ -52,10 +52,6 @@ describe('ProjectWorkspaceComponent routing', () => {
           }
         ]),
         { provide: ApiService, useValue: api },
-        {
-          provide: AiSetupPreferenceService,
-          useValue: { enabled: () => false, hydrateForProject: jasmine.createSpy('hydrateForProject') }
-        },
         {
           provide: ProjectsStore,
           useValue: { deployingProjectId: () => null, triggerDeploy: jasmine.createSpy('triggerDeploy') }

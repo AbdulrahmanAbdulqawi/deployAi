@@ -186,8 +186,7 @@ export class ApiService {
     ref: string,
     parts: DeploymentPlanPart[],
     projectId?: string,
-    forceRegenerate = false,
-    useAi?: boolean
+    forceRegenerate = false
   ): Observable<DeploymentSetupStreamEvent> {
     return new Observable<DeploymentSetupStreamEvent>((subscriber) => {
       const abortController = new AbortController();
@@ -206,8 +205,7 @@ export class ApiService {
               gitRef: ref,
               parts,
               projectId: projectId ?? null,
-              forceRegenerate,
-              useAi: useAi ?? null
+              forceRegenerate
             }),
             signal: abortController.signal
           });
@@ -316,19 +314,6 @@ export class ApiService {
     return this.http.post<UseBranchDeployResult>(
       `/api/projects/${projectId}/use-branch-and-deploy`,
       { branch, deploy }
-    );
-  }
-
-  getAiSetupPreference(projectId: string) {
-    return this.http.get<{ enabled: boolean | null }>(
-      `/api/projects/${projectId}/settings/ai-setup`
-    );
-  }
-
-  setAiSetupPreference(projectId: string, enabled: boolean) {
-    return this.http.put<{ enabled: boolean }>(
-      `/api/projects/${projectId}/settings/ai-setup`,
-      { enabled }
     );
   }
 

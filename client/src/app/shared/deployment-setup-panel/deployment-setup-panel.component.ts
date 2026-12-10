@@ -1,6 +1,5 @@
 import { Component, inject, input, output, signal } from '@angular/core';
 import { ApiService } from '../../core/services/api.service';
-import { AiSetupPreferenceService } from '../../core/services/ai-setup-preference.service';
 import {
   DeploymentPlanPart,
   DeploymentReadinessResult,
@@ -32,7 +31,6 @@ export class DeploymentSetupPanelComponent {
   readonly error = signal<string | null>(null);
 
   private readonly api = inject(ApiService);
-  private readonly aiSetup = inject(AiSetupPreferenceService);
 
   toggleCollapsed(): void {
     this.collapsed.update(value => !value);
@@ -56,14 +54,12 @@ export class DeploymentSetupPanelComponent {
   }
 
   /**
-   * A compose deployment's files come from the deployment graph — the services the repository
-   * declares, rendered — whatever the AI-setup preference says, because topology is read rather
-   * than written. Offering "Generate setup with AI" for it promises a mechanism that will not run.
+   * One plain action for every shape. A compose deployment's files come from the deployment graph,
+   * and a split-origin one's from Claude when the server has a key and the templates otherwise (D-L,
+   * plan 4.26) — so "Generate setup with AI" promised a mechanism that often would not run.
    */
   generateLabel(): string {
-    return this.readiness()?.usesSingleOriginCompose
-      ? 'Set these up for me'
-      : 'Generate setup with AI';
+    return 'Set these up for me';
   }
 
   hasMissingFiles(): boolean {
@@ -102,8 +98,7 @@ export class DeploymentSetupPanelComponent {
       this.gitRef(),
       this.parts(),
       this.projectId() ?? undefined,
-      false,
-      this.aiSetup.enabled()
+      false
     );
 
   readonly runRegenerate = () =>
@@ -113,8 +108,7 @@ export class DeploymentSetupPanelComponent {
       this.gitRef(),
       this.parts(),
       this.projectId() ?? undefined,
-      true,
-      this.aiSetup.enabled()
+      true
     );
 
   onMergeComplete(result: DeploymentSetupMergeResult | void): void {

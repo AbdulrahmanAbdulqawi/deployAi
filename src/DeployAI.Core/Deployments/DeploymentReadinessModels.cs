@@ -50,8 +50,7 @@ public sealed record DeploymentSetupRequest(
     IReadOnlyList<DeploymentPlanPart> Parts,
     Guid? ProjectId = null,
     bool Regenerate = true,
-    bool ForceRegenerate = false,
-    bool? UseAi = null);
+    bool ForceRegenerate = false);
 
 /// <summary>A setup pull request that is open and waiting to be merged.</summary>
 public sealed record PendingDeploymentSetup(

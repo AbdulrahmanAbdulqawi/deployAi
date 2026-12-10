@@ -26,24 +26,6 @@
       </div>
     </header>
 
-    <div class="troubleshoot__ai-toggle">
-      <div class="settings-toggle-list">
-        <label class="settings-toggle">
-          <span class="settings-toggle__text">
-            <strong>AI deployment setup</strong>
-            <span class="settings-toggle__hint">
-              Let Claude generate and fix this app's deployment files. When off, DeployAt uses built-in templates.
-            </span>
-          </span>
-          <input
-            type="checkbox"
-            [checked]="aiSetup.enabled()"
-            (change)="setAiSetupEnabled($any($event.target).checked)"
-          />
-        </label>
-      </div>
-    </div>
-
     @if (loadingReadiness()) {
       <section class="troubleshoot__section">
         <div class="troubleshoot__loading u-glass-panel">

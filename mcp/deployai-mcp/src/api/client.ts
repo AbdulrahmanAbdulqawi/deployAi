@@ -157,7 +157,6 @@ export class DeployAIApiClient {
     options?: {
       projectId?: string;
       forceRegenerate?: boolean;
-      useAi?: boolean;
     }
   ): Promise<StreamAggregateResult<DeploymentSetupStreamEvent & { type: 'complete' }>> {
     return this.streamRequest(`/api/github/repos/${owner}/${repo}/deployment-setup`, {
@@ -165,7 +164,6 @@ export class DeployAIApiClient {
       parts,
       projectId: options?.projectId ?? null,
       forceRegenerate: options?.forceRegenerate ?? false,
-      useAi: options?.useAi ?? null,
     });
   }
 

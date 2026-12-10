@@ -25,10 +25,8 @@ describe('ProjectTroubleshootTabComponent setup panel', () => {
     warnings: []
   };
 
-  async function render(readiness: DeploymentReadinessResult, aiEnabled: boolean): Promise<void> {
-    localStorage.setItem('deployai-ai-setup-enabled', aiEnabled ? 'true' : 'false');
+  async function render(readiness: DeploymentReadinessResult): Promise<void> {
     const api = {
-      getAiSetupPreference: jasmine.createSpy('getAiSetupPreference').and.returnValue(of({ enabled: aiEnabled })),
       getProject: jasmine.createSpy('getProject').and.returnValue(of({
         id: 'p1', name: 'applyat', githubRepoFullName: 'tester/applyat', defaultBranch: 'main', targets: []
       })),
@@ -59,15 +57,31 @@ describe('ProjectTroubleshootTabComponent setup panel', () => {
     fixture.detectChanges();
   }
 
-  it('offers setup for a compose app with AI off', async () => {
-    await render(composeReadiness, false);
+  /**
+   * D-L (plan 4.26): who writes the deployment files is not a user decision — Claude when a key is
+   * configured, templates otherwise. The switch here read off on every device that had never touched
+   * it, so a configured key went unused because of a checkbox on a troubleshooting page.
+   */
+  it('offers no switch for who writes the deployment files, and never asks the server for one', async () => {
+    await render(composeReadiness);
+
+    const host = fixture.nativeElement as HTMLElement;
+    const text = (host.textContent ?? '').toLowerCase();
+    expect(host.querySelector('input[type="checkbox"]')).toBeNull();
+    expect(text).not.toContain('ai deployment setup');
+    expect(text).not.toContain('when off');
+    // The API mock no longer has the preference call, so asking for it would throw and fail the render.
+  });
+
+  it('offers setup for a compose app', async () => {
+    await render(composeReadiness);
 
     expect(fixture.componentInstance.showSetupPanel()).toBeTrue();
     expect(fixture.nativeElement.querySelector('app-deployment-setup-panel')).not.toBeNull();
   });
 
   it('does not describe a compose app as split origin, Vercel or Railway', async () => {
-    await render(composeReadiness, true);
+    await render(composeReadiness);
 
     const text = (fixture.nativeElement.textContent as string).toLowerCase();
     expect(text).not.toContain('split-origin');
@@ -75,7 +89,7 @@ describe('ProjectTroubleshootTabComponent setup panel', () => {
   });
 
   it('hands setup both halves of a compose app from its one target', async () => {
-    await render(composeReadiness, false);
+    await render(composeReadiness);
     fixture.componentInstance.project.set({
       id: 'p1', name: 'applyat', githubRepoFullName: 'tester/applyat', defaultBranch: 'main',
       targets: [{
@@ -94,8 +108,8 @@ describe('ProjectTroubleshootTabComponent setup panel', () => {
       .toEqual(['/docker-compose.coolify.yml', '/docker-compose.coolify.yml']);
   });
 
-  it('offers setup for a split-origin app with AI off, where the templates write it', async () => {
-    await render({ ...composeReadiness, usesSplitOrigin: true, usesSingleOriginCompose: false }, false);
+  it('offers setup for a split-origin app', async () => {
+    await render({ ...composeReadiness, usesSplitOrigin: true, usesSingleOriginCompose: false });
 
     expect(fixture.componentInstance.showSetupPanel()).toBeTrue();
   });

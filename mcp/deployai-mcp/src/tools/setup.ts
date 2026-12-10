@@ -22,7 +22,7 @@ export function registerSetupTools(server: McpServer, client: DeployAIApiClient)
   registerTool(
     server,
     'generate_deployment_setup',
-    'Generate split-origin deployment files using Claude AI or templates. May take several minutes for large repos.',
+    'Generate deployment files (Claude when the server has an Anthropic key, built-in templates otherwise). May take several minutes for large repos.',
     {
       owner: z.string().describe('GitHub repository owner.'),
       repo: z.string().describe('GitHub repository name.'),
@@ -30,7 +30,6 @@ export function registerSetupTools(server: McpServer, client: DeployAIApiClient)
       parts: z.array(deploymentPlanPartSchema).describe('Deployment plan parts.'),
       project_id: z.string().optional().describe('Optional linked DeployAI project UUID.'),
       force_regenerate: z.boolean().optional().describe('Force regeneration even if files exist.'),
-      use_ai: z.boolean().optional().describe('Use Claude AI setup (default: project preference or server default).'),
     },
     async (args) =>
       client.generateDeploymentSetup(
@@ -41,7 +40,6 @@ export function registerSetupTools(server: McpServer, client: DeployAIApiClient)
         {
           projectId: args.project_id ? String(args.project_id) : undefined,
           forceRegenerate: args.force_regenerate === true,
-          useAi: typeof args.use_ai === 'boolean' ? args.use_ai : undefined,
         }
       )
   );

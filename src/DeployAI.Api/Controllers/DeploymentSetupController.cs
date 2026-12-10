@@ -12,9 +12,9 @@ using System.Text.Json;
 namespace DeployAI.Api.Controllers;
 
 /// <summary>
-/// Scans a repo/project for split-origin deployment readiness, and generates (via Claude), merges,
-/// and adopts the setup files/PRs needed to make a repo deployable - plus the related AI-setup
-/// preference and "use this branch" project settings.
+/// Scans a repo/project for split-origin deployment readiness, and generates (with Claude when a key is configured, templates otherwise), merges,
+/// and adopts the setup files/PRs needed to make a repo deployable - plus the "use this branch"
+/// project setting.
 /// </summary>
 [ApiController]
 [Authorize]
@@ -248,32 +248,6 @@ public sealed class DeploymentSetupController : ControllerBase
         return Ok(new { merged = true });
     }
 
-    /// <summary>Gets whether AI-generated deployment setup is enabled for a project.</summary>
-    /// <param name="projectId">The project to check.</param>
-    [HttpGet("~/api/projects/{projectId:guid}/settings/ai-setup")]
-    public async Task<IActionResult> GetAiSetupPreference(
-        Guid projectId,
-        CancellationToken cancellationToken)
-    {
-        var userId = RequireUserId();
-        var enabled = await _setupService.GetAiSetupPreferenceAsync(userId, projectId, cancellationToken);
-        return Ok(new { enabled });
-    }
-
-    /// <summary>Enables or disables AI-generated deployment setup for a project.</summary>
-    /// <param name="projectId">The project to update.</param>
-    /// <param name="request">The new preference value.</param>
-    [HttpPut("~/api/projects/{projectId:guid}/settings/ai-setup")]
-    public async Task<IActionResult> SetAiSetupPreference(
-        Guid projectId,
-        [FromBody] AiSetupPreferenceRequest request,
-        CancellationToken cancellationToken)
-    {
-        var userId = RequireUserId();
-        await _setupService.SetAiSetupPreferenceAsync(userId, projectId, request.Enabled, cancellationToken);
-        return Ok(new { enabled = request.Enabled });
-    }
-
     /// <summary>
     /// Switches a project to deploy from a different existing branch (e.g. one containing manually
     /// authored setup files, as an alternative to the AI-generated setup flow).
@@ -327,6 +301,5 @@ public sealed class DeploymentSetupController : ControllerBase
 
     public sealed record MergeSetupRequest(int PullRequestNumber, Guid? ProjectId = null);
     public sealed record UseSetupBranchRequest(string Branch);
-    public sealed record AiSetupPreferenceRequest(bool Enabled);
     public sealed record ScanReadinessRequest(string Ref, IReadOnlyList<DeploymentPlanPart> Parts);
 }

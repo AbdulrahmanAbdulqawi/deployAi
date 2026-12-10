@@ -615,7 +615,6 @@ public class DeploymentSetupServiceTests
         selector
             .Setup(s => s.SelectAsync(
                 It.IsAny<IReadOnlyList<DeploymentPlanPart>>(),
-                It.IsAny<bool?>(),
                 It.IsAny<Func<string, Task>?>()))
             .ReturnsAsync(new DeploymentFileGeneratorSelection(generator, mode));
         return selector.Object;

@@ -1,7 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
-import { AiSetupPreferenceService } from '../../core/services/ai-setup-preference.service';
 import { ProjectsStore } from '../../core/stores/projects.store';
 import { ToastService } from '../../shared/ui/toast/toast.service';
 import { ProjectWorkspaceContext } from './project-workspace-context.service';
@@ -34,10 +33,6 @@ describe('ProjectWorkspaceContext', () => {
       providers: [
         ProjectWorkspaceContext,
         { provide: ApiService, useValue: api },
-        {
-          provide: AiSetupPreferenceService,
-          useValue: { enabled: () => true, hydrateForProject: jasmine.createSpy('hydrateForProject') }
-        },
         {
           provide: ProjectsStore,
           useValue: { deployingProjectId: () => null, triggerDeploy: jasmine.createSpy('triggerDeploy') }

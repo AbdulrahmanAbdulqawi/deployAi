@@ -5,9 +5,7 @@ import { ProjectServiceView } from '../../../core/models/api.models';
 import { databaseEngineLabel, providerLabel } from '../../../core/utils/target-config';
 import { EnvironmentDriftBannerComponent } from '../../../shared/environment-drift-banner/environment-drift-banner.component';
 import { ProjectHealthBannerComponent } from '../../../shared/project-health-banner/project-health-banner.component';
-import { ReadinessScorecardComponent } from '../../../shared/readiness-scorecard/readiness-scorecard.component';
 import { DeploymentStatusStripComponent } from '../../../shared/deployment-status-strip/deployment-status-strip.component';
-import { AiSetupPreferenceService } from '../../../core/services/ai-setup-preference.service';
 import { IconComponent } from '../../../shared/ui/icon/icon.component';
 import { ButtonComponent } from '../../../shared/ui/button/button.component';
 import { ToastService } from '../../../shared/ui/toast/toast.service';
@@ -24,7 +22,6 @@ interface ConnectedItem {
     RouterLink,
     EnvironmentDriftBannerComponent,
     ProjectHealthBannerComponent,
-    ReadinessScorecardComponent,
     DeploymentStatusStripComponent,
     IconComponent,
     ButtonComponent
@@ -34,7 +31,6 @@ interface ConnectedItem {
 })
 export class ProjectOverviewComponent {
   readonly context = inject(ProjectWorkspaceContext);
-  readonly aiSetup = inject(AiSetupPreferenceService);
   private readonly toast = inject(ToastService);
 
   displayUrl(url: string): string {

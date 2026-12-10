@@ -25,26 +25,31 @@ public class DeploymentFileGeneratorSelectorTests
         new("server", "coolify", RootDirectory: "server", Framework: "dotnet")
     ];
 
+    /// <summary>
+    /// Owner decision D-L (plan 4.26): who writes the deployment files is not a user decision.
+    /// The Troubleshoot switch read off on every device that had never touched it, so with a key
+    /// configured most setups still went to the templates because a checkbox said so. The selector
+    /// takes no choice any more: whether a key is configured is the only thing that decides.
+    /// </summary>
     [Fact]
-    public async Task SelectAsync_ReturnsHybrid_WhenAiRequestedAndConfigured()
+    public async Task SelectAsync_UsesClaude_WhenAKeyIsConfigured()
     {
-        var (selector, hybrid, _, _, _) = CreateSelector(apiKey: "sk-test", preferAiSetup: true);
+        var (selector, hybrid, _, _, _) = CreateSelector(apiKey: "sk-test");
 
-        var selection = await selector.SelectAsync(SplitOriginParts, useAi: true, reportActivity: null);
+        var selection = await selector.SelectAsync(SplitOriginParts, reportActivity: null);
 
         Assert.Same(hybrid, selection.Generator);
         Assert.Equal(DeploymentFileGeneratorSelector.AiMode, selection.Mode);
     }
 
     [Fact]
-    public async Task SelectAsync_FallsBackToTemplate_WhenAiRequestedButNotConfigured()
+    public async Task SelectAsync_UsesTheTemplates_WhenNoKeyIsConfigured()
     {
-        var (selector, _, template, _, _) = CreateSelector(apiKey: "", preferAiSetup: true);
+        var (selector, _, template, _, _) = CreateSelector(apiKey: "");
         var messages = new List<string>();
 
         var selection = await selector.SelectAsync(
             SplitOriginParts,
-            useAi: true,
             reportActivity: message =>
             {
                 messages.Add(message);
@@ -52,33 +57,11 @@ public class DeploymentFileGeneratorSelectorTests
             });
 
         Assert.Same(template, selection.Generator);
-        Assert.Equal(DeploymentFileGeneratorSelector.TemplateFallbackMode, selection.Mode);
-        Assert.Contains(messages, m => m.Contains("not configured", StringComparison.OrdinalIgnoreCase));
-    }
-
-    [Fact]
-    public async Task SelectAsync_ReturnsTemplate_WhenAiDisabled()
-    {
-        var (selector, _, template, _, _) = CreateSelector(apiKey: "sk-test", preferAiSetup: true);
-
-        var selection = await selector.SelectAsync(SplitOriginParts, useAi: false, reportActivity: null);
-
-        Assert.Same(template, selection.Generator);
         Assert.Equal(DeploymentFileGeneratorSelector.TemplateMode, selection.Mode);
-    }
-
-    [Fact]
-    public async Task SelectAsync_UsesServerDefault_WhenPreferenceUnset()
-    {
-        var (aiSelector, hybrid, _, _, _) = CreateSelector(apiKey: "sk-test", preferAiSetup: true);
-        var aiSelection = await aiSelector.SelectAsync(SplitOriginParts, useAi: null, reportActivity: null);
-        Assert.Same(hybrid, aiSelection.Generator);
-        Assert.Equal(DeploymentFileGeneratorSelector.AiMode, aiSelection.Mode);
-
-        var (templateSelector, _, template, _, _) = CreateSelector(apiKey: "sk-test", preferAiSetup: false);
-        var templateSelection = await templateSelector.SelectAsync(SplitOriginParts, useAi: null, reportActivity: null);
-        Assert.Same(template, templateSelection.Generator);
-        Assert.Equal(DeploymentFileGeneratorSelector.TemplateMode, templateSelection.Mode);
+        // No key is the policy, not a failure the user could act on: the line says who writes the
+        // files, never that something is missing or switched off.
+        Assert.DoesNotContain(messages, m => m.Contains("not configured", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(messages, m => m.Contains("template", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
@@ -89,14 +72,13 @@ public class DeploymentFileGeneratorSelectorTests
     /// templates for.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    [InlineData(null)]
-    public async Task SelectAsync_BuildsAComposePlanFromTheGraph_WhateverTheAiPreference(bool? useAi)
+    [InlineData("sk-test")]
+    [InlineData("")]
+    public async Task SelectAsync_BuildsAComposePlanFromTheGraph_WhetherOrNotAKeyIsConfigured(string apiKey)
     {
-        var (selector, _, _, graph, _) = CreateSelector(apiKey: "sk-test", preferAiSetup: true);
+        var (selector, _, _, graph, _) = CreateSelector(apiKey);
 
-        var selection = await selector.SelectAsync(ComposeParts, useAi, reportActivity: null);
+        var selection = await selector.SelectAsync(ComposeParts, reportActivity: null);
 
         Assert.Same(graph, selection.Generator);
         Assert.Equal(DeploymentFileGeneratorSelector.GraphMode, selection.Mode);
@@ -107,13 +89,9 @@ public class DeploymentFileGeneratorSelectorTests
         HybridDeploymentFileGenerator Hybrid,
         TemplateDeploymentFileGenerator Template,
         GraphComposeFileGenerator Graph,
-        AnthropicMessageClient Anthropic) CreateSelector(string apiKey, bool preferAiSetup)
+        AnthropicMessageClient Anthropic) CreateSelector(string apiKey)
     {
-        var options = Options.Create(new AnthropicOptions
-        {
-            ApiKey = apiKey,
-            PreferAiSetup = preferAiSetup
-        });
+        var options = Options.Create(new AnthropicOptions { ApiKey = apiKey });
         var anthropic = new AnthropicMessageClient(new HttpClient(), options);
         var gitHub = new Mock<IGitHubService>().Object;
         var catalog = new DeploymentTemplateCatalog();
@@ -131,7 +109,7 @@ public class DeploymentFileGeneratorSelectorTests
             new FrameworkAdapterFactory([new AngularAdapter(), new DotnetAdapter()]),
             template,
             new Mock<DeployAI.Api.Services.Detection.IDetectionService>().Object);
-        var selector = new DeploymentFileGeneratorSelector(hybrid, template, graph, anthropic, options);
+        var selector = new DeploymentFileGeneratorSelector(hybrid, template, graph, anthropic);
         return (selector, hybrid, template, graph, anthropic);
     }
 }

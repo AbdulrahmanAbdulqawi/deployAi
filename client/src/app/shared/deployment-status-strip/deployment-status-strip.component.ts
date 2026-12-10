@@ -15,14 +15,9 @@ export type DeploymentStatusStripState = 'blocking' | 'recommended' | 'hidden';
 export class DeploymentStatusStripComponent {
   readonly readiness = input<DeploymentReadinessResult | null>(null);
   readonly projectId = input.required<string>();
-  readonly aiSetupEnabled = input(true);
   readonly loading = input(false);
 
   readonly state = computed((): DeploymentStatusStripState => {
-    if (!this.aiSetupEnabled()) {
-      return 'hidden';
-    }
-
     const readiness = this.readiness();
     if (!readiness?.usesSplitOrigin) {
       return 'hidden';
