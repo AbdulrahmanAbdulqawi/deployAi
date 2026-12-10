@@ -29,6 +29,7 @@ public class DeployAIDbContext : DbContext
     public DbSet<ProjectSpecOverride> SpecOverrides => Set<ProjectSpecOverride>();
     public DbSet<Service> Services => Set<Service>();
     public DbSet<DeployEnvironment> Environments => Set<DeployEnvironment>();
+    public DbSet<RemovalProposal> RemovalProposals => Set<RemovalProposal>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -119,6 +120,33 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.EnvBindingsJson).IsRequired().HasDefaultValue("[]");
             entity.HasOne(e => e.Project).WithMany(p => p.Services).HasForeignKey(e => e.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RemovalProposal>(entity =>
+        {
+            entity.ToTable("removal_proposals");
+            entity.HasKey(e => e.Id);
+            // One row per removal in its scope. DeployTargetId is nullable and PostgreSQL treats NULLs
+            // as distinct in a unique index (the Npgsql default), so the database enforces uniqueness for
+            // target-scoped rows only, and RemovalConsentService keeps project-wide rows unique by
+            // matching on (project, kind, null target, subject) before inserting. Deleting a target
+            // cascades to its proposals: SetNull would move them into the project-wide scope, where an
+            // approval given for one target's removal would read as approved for the whole project.
+            entity.HasIndex(e => new { e.ProjectId, e.Kind, e.DeployTargetId, e.Subject }).IsUnique();
+            entity.HasIndex(e => new { e.ProjectId, e.Status });
+            entity.Property(e => e.Kind).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.Status).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.Subject).IsRequired().HasMaxLength(512);
+            entity.Property(e => e.Reason).IsRequired().HasMaxLength(2000);
+            entity.Property(e => e.Outcome).HasMaxLength(2000);
+            entity.HasOne(e => e.Project).WithMany().HasForeignKey(e => e.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(e => e.DeployTarget).WithMany().HasForeignKey(e => e.DeployTargetId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(e => e.Service).WithMany().HasForeignKey(e => e.ServiceId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasOne(e => e.DecidedByUser).WithMany().HasForeignKey(e => e.DecidedByUserId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<Deployment>(entity =>
