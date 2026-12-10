@@ -21,7 +21,8 @@ public class DeploymentFailureAnalysisJsonTests
         { ReleaseFailureReason.EarlyExit, "early_exit" },
         { ReleaseFailureReason.CrashLoop, "crash_loop" },
         { ReleaseFailureReason.ProviderError, "provider_error" },
-        { ReleaseFailureReason.Inconclusive, "inconclusive" }
+        { ReleaseFailureReason.Inconclusive, "inconclusive" },
+        { ReleaseFailureReason.PreflightBlocked, "preflight_blocked" }
     };
 
     [Fact]

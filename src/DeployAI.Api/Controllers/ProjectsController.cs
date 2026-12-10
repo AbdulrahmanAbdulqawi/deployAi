@@ -613,7 +613,11 @@ public sealed class ProjectsController : ControllerBase
 
         if (request.Targets is not null)
         {
-            ApplyTargetUpdates(project, request.Targets);
+            var removedAt = DateTimeOffset.UtcNow;
+            foreach (var removed in ApplyTargetUpdates(project, request.Targets))
+            {
+                await _db.SoftRemoveTargetAsync(project, removed, removedAt, cancellationToken);
+            }
         }
 
         if (request.AutoDeployEnabled.HasValue)
@@ -762,9 +766,13 @@ public sealed class ProjectsController : ControllerBase
     /// Applies the settings page's target list: an existing target is matched by its id when one is
     /// sent, otherwise by provider+role, and the sent config is merged into the stored one (see
     /// <see cref="DeployTargetConfig.MergeUpdate"/> for how a field is cleared); a sent target that
-    /// matches nothing is added; an app target the list leaves out is removed.
+    /// matches nothing is added; an app target the list leaves out is soft-removed (owner decision D-G):
+    /// never deployed again, but its runs stay in the project's history. It used to be deleted, and its
+    /// runs and logs went with it. Sending the same provider+role again later makes a new target.
+    /// Returns the targets left out, already taken out of <paramref name="project"/>'s collection; the
+    /// caller marks them removed with <see cref="DeployAIDbContext.SoftRemoveTargetAsync"/>.
     /// </summary>
-    private static void ApplyTargetUpdates(Project project, IReadOnlyList<ProjectTargetRequest> targets)
+    private static List<DeployTarget> ApplyTargetUpdates(Project project, IReadOnlyList<ProjectTargetRequest> targets)
     {
         // Keyed by provider+role (not just provider) so a project can hold more than one
         // target per provider - e.g. a Coolify full-stack app has separate website and
@@ -816,13 +824,16 @@ public sealed class ProjectsController : ControllerBase
             });
         }
 
-        foreach (var removable in existingAppTargets
+        var removed = existingAppTargets
             .Where(kvp => !updatedKeys.Contains(kvp.Key))
             .Select(kvp => kvp.Value)
-            .ToList())
+            .ToList();
+        foreach (var removable in removed)
         {
             project.DeployTargets.Remove(removable);
         }
+
+        return removed;
     }
 
     /// <summary>

@@ -12,6 +12,7 @@ using Hangfire.Common;
 using Hangfire.States;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Data.Sqlite;
 using Moq;
 using Xunit;
 
@@ -306,6 +307,57 @@ public class AppReconcileServiceTests
         Assert.Contains(result.LogLines, l => l.StartsWith("Removed 'worker'", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Owner decision D-G (plan 4.10): removing an app keeps its deploy history. The removal used to
+    /// delete the target, and the database cascade took its runs and their logs with it, so an app
+    /// the user approved removing vanished from Activity as if it had never been deployed. Run on
+    /// SQLite so the cascade is the database's, not the change tracker's.
+    /// </summary>
+    [Fact]
+    public async Task AnApprovedRemoval_KeepsTheTargetRowMarkedRemoved_AndItsRunsAndLogs()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true, sqlite: true);
+        var (workerTargetId, runId) = await fixture.SeedWorkerRunAsync();
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+        await fixture.ApproveAsync(Assert.Single(await fixture.RemovalsAsync()).Id);
+
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+
+        Assert.Single(fixture.DeletesSent);
+        fixture.Db.ChangeTracker.Clear();
+        var kept = await fixture.Db.DeployTargets.IgnoreQueryFilters().SingleOrDefaultAsync(t => t.Id == workerTargetId);
+        Assert.NotNull(kept);
+        Assert.NotNull(fixture.Db.Entry(kept!).Property<DateTimeOffset?>("RemovedAt").CurrentValue);
+        Assert.Null(kept!.ServiceId);
+        Assert.True(await fixture.Db.DeploymentTargets.AnyAsync(t => t.Id == runId && t.DeployTargetId == workerTargetId));
+        Assert.Equal(2, await fixture.Db.DeploymentLogs.CountAsync(l => l.DeploymentTargetId == runId));
+        Assert.Empty(await fixture.WorkerTargetsAsync());
+        Assert.False(await fixture.Db.Services.AnyAsync(s => s.Id == fixture.WorkerService.Id));
+    }
+
+    [Fact]
+    public async Task AnApprovedRemoval_TakesTheRemovedAppsDomainsWithIt()
+    {
+        // The old delete cascaded these away; a kept row must not leave them listed and probed hourly.
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true, sqlite: true);
+        var worker = Assert.Single(await fixture.WorkerTargetsAsync());
+        fixture.Db.ProjectDomains.Add(new ProjectDomain
+        {
+            Id = Guid.NewGuid(), ProjectId = worker.ProjectId, DeployTargetId = worker.Id, Hostname = "worker.example.com",
+            DisplayHostname = "worker.example.com", Status = DomainStatus.Active,
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await fixture.Db.SaveChangesAsync();
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+        await fixture.ApproveAsync(Assert.Single(await fixture.RemovalsAsync()).Id);
+
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+
+        fixture.Db.ChangeTracker.Clear();
+        Assert.True(await fixture.Db.DeployTargets.IgnoreQueryFilters().AnyAsync(t => t.Id == worker.Id));
+        Assert.False(await fixture.Db.ProjectDomains.AnyAsync(d => d.DeployTargetId == worker.Id));
+    }
+
     [Fact]
     public async Task AnApprovedRemovalCoolifyReportsAlreadyGone_IsRecordedAppliedAndForgotten()
     {
@@ -469,12 +521,31 @@ public class AppReconcileServiceTests
         public IEnumerable<ReconcileAction.DeleteApplication> DeletesSent =>
             Applied.SelectMany(p => p.Actions).OfType<ReconcileAction.DeleteApplication>().Where(d => !d.RequiresConsent);
 
-        public static async Task<Fixture> CreateAsync(bool workerConfirmed, bool workerTarget = false, string provider = ProviderNameValues.Coolify)
+        public static async Task<Fixture> CreateAsync(
+            bool workerConfirmed, bool workerTarget = false, string provider = ProviderNameValues.Coolify, bool sqlite = false)
         {
-            var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
-                .UseInMemoryDatabase(Guid.NewGuid().ToString())
-                .Options);
-            var fixture = new Fixture(db);
+            // SQLite where a test needs the database's own cascades and foreign keys; InMemory has neither.
+            SqliteConnection? connection = null;
+            var options = new DbContextOptionsBuilder<DeployAIDbContext>();
+            if (sqlite)
+            {
+                connection = new SqliteConnection("DataSource=:memory:");
+                await connection.OpenAsync();
+                options.UseSqlite(connection)
+                    .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning));
+            }
+            else
+            {
+                options.UseInMemoryDatabase(Guid.NewGuid().ToString());
+            }
+
+            var db = new DeployAIDbContext(options.Options);
+            if (sqlite)
+            {
+                await db.Database.EnsureCreatedAsync();
+            }
+
+            var fixture = new Fixture(db) { _connection = connection };
             await fixture.SeedAsync(workerConfirmed, workerTarget, provider);
             fixture.Service = fixture.Build();
             return fixture;
@@ -488,6 +559,31 @@ public class AppReconcileServiceTests
                 new AppModelSyncResult([], 0, [], noLongerDeclared) { DeclarationsRead = declarationsRead }, CancellationToken.None);
             await Db.SaveChangesAsync();
             return result;
+        }
+
+        /// <summary>One finished run of the worker target, with two log lines: the history a removal must keep.</summary>
+        public async Task<(Guid WorkerTargetId, Guid RunId)> SeedWorkerRunAsync()
+        {
+            var worker = Assert.Single(await WorkerTargetsAsync());
+            var now = DateTimeOffset.UtcNow;
+            var run = new DeploymentTarget
+            {
+                Id = Guid.NewGuid(), DeployTargetId = worker.Id, ProviderName = worker.ProviderName,
+                Status = DeploymentStatuses.Success, StartedAt = now, CompletedAt = now,
+                Logs =
+                [
+                    new DeploymentLog { Sequence = 1, Line = "building", LoggedAt = now },
+                    new DeploymentLog { Sequence = 2, Line = "done", LoggedAt = now }
+                ]
+            };
+            Db.Deployments.Add(new Deployment
+            {
+                Id = Guid.NewGuid(), ProjectId = ProjectId, Branch = "main", Status = DeploymentStatuses.Success,
+                CreatedAt = now, Targets = [run]
+            });
+            await Db.SaveChangesAsync();
+            Db.ChangeTracker.Clear();
+            return (worker.Id, run.Id);
         }
 
         public async Task SetWorkerConfigAsync(DeployTargetConfig config)
@@ -621,6 +717,15 @@ public class AppReconcileServiceTests
             _ => new ActionOutcome(action, ReconcileActionStatus.Unchanged)
         };
 
-        public async ValueTask DisposeAsync() => await Db.DisposeAsync();
+        private SqliteConnection? _connection;
+
+        public async ValueTask DisposeAsync()
+        {
+            await Db.DisposeAsync();
+            if (_connection is not null)
+            {
+                await _connection.DisposeAsync();
+            }
+        }
     }
 }

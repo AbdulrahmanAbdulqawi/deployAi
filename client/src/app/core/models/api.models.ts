@@ -806,6 +806,12 @@ export interface DeploymentSummary {
     failureReason?: ReleaseFailureReason | null;
     /** Whether this target's release is the one its service is serving now. */
     isCurrent?: boolean;
+    /** Why this target was skipped in the release; null when it was not. */
+    skipReason?: string | null;
+    /** A link the user must act on before this target can go further (D-C); null when nothing is asked. */
+    actionUrl?: string | null;
+    /** Whether the app this run deployed has since been removed (D-G); its history is kept. */
+    removed?: boolean;
   }[];
 }
 
@@ -876,7 +882,9 @@ export enum DeploymentStatus {
   Failed = 'failed',
   Partial = 'partial',
   Cancelled = 'cancelled',
-  Skipped = 'skipped'
+  Skipped = 'skipped',
+  /** The target waits on the user, such as merging a pull request (D-C); not a failure. */
+  WaitingForYou = 'waiting_for_you'
 }
 
 /**
@@ -894,6 +902,8 @@ export enum ReleaseFailureReason {
   CrashLoop = 'crash_loop',
   ProviderError = 'provider_error',
   Inconclusive = 'inconclusive',
+  /** DeployAt stopped the release before building because it was certain to fail (D-I). */
+  PreflightBlocked = 'preflight_blocked',
 }
 
 export interface DeploymentFailureAnalysis {
@@ -1170,6 +1180,8 @@ export interface AppService {
   unitPath?: string | null;
   confirmed: boolean;
   instanceTargetId?: string | null;
+  /** Why DeployAt changed a kind the user set (D-F); null when nothing did. */
+  kindNotice?: string | null;
 }
 
 export interface CronRun {

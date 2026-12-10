@@ -138,6 +138,8 @@ public sealed class ReleaseRollbackService(
             .FirstOrDefaultAsync(p => p.Id == projectId && p.UserId == userId, cancellationToken)
             ?? throw new DeployAIException("not_found", "We couldn't find that app.");
 
+        // The project's targets are the live ones: a removed app (D-G) lists no versions to go back to.
+        // A live target's releases are read by id below, with no navigation the filter could empty.
         var services = new List<ServiceReleaseList>();
         foreach (var target in project.DeployTargets
                      .Where(t => DeployTargetConfig.Parse(t.ConfigJson).IsDeployableTarget)

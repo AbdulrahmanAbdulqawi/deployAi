@@ -61,6 +61,12 @@ public class Service
     /// </summary>
     public string? UserKind { get; set; }
 
+    /// <summary>
+    /// Why DeployAt changed a kind the user set, in words Settings shows (owner decision D-F, written by
+    /// plan 4.17). Null when nothing overrode the user's choice.
+    /// </summary>
+    public string? KindNotice { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 

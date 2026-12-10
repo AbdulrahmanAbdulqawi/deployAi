@@ -119,6 +119,8 @@ public sealed class DeploymentsController : ControllerBase
             .Where(d => d.ProjectId == projectId)
             .Include(d => d.Targets)
                 .ThenInclude(t => t.DeployTarget)
+            // History keeps a removed target's runs (D-G): the filter would drop them from the join.
+            .IgnoreQueryFilters()
             .OrderByDescending(d => d.CreatedAt);
 
         var total = await query.CountAsync(cancellationToken);
@@ -144,6 +146,8 @@ public sealed class DeploymentsController : ControllerBase
         var deployment = await _db.Deployments
             .Include(d => d.Targets)
                 .ThenInclude(t => t.DeployTarget)
+            // History keeps a removed target's runs (D-G): the filter would drop them from the join.
+            .IgnoreQueryFilters()
             .Include(d => d.Project)
             .FirstOrDefaultAsync(d => d.Id == id && d.Project.UserId == userId, cancellationToken);
 
@@ -213,6 +217,8 @@ public sealed class DeploymentsController : ControllerBase
         var deployment = await _db.Deployments
             .Include(d => d.Targets)
                 .ThenInclude(t => t.DeployTarget)
+            // History keeps a removed target's runs (D-G): the filter would drop them from the join.
+            .IgnoreQueryFilters()
             .Include(d => d.Project)
             .FirstOrDefaultAsync(d => d.Id == id && d.Project.UserId == userId, cancellationToken);
 
@@ -530,7 +536,10 @@ public sealed class DeploymentsController : ControllerBase
                 stage = t.Stage,
                 failureReason = t.FailureReason,
                 isCurrent = IsCurrentRelease(t),
-                imageTag = t.ImageTag
+                imageTag = t.ImageTag,
+                skipReason = t.SkipReason,
+                actionUrl = t.ActionUrl,
+                removed = IsRemoved(t)
             })
         };
     }
@@ -541,6 +550,10 @@ public sealed class DeploymentsController : ControllerBase
     /// </summary>
     private static bool IsCurrentRelease(Data.Entities.DeploymentTarget target) =>
         target.DeployTarget?.CurrentReleaseId == target.Id;
+
+    /// <summary>Whether the app this run deployed has since been removed (owner decision D-G); false when the target was not loaded.</summary>
+    private static bool IsRemoved(Data.Entities.DeploymentTarget target) =>
+        target.DeployTarget?.RemovedAt is not null;
 
     /// <summary>
     /// The role lives in the linked DeployTarget's config rather than on the deployment target
@@ -587,6 +600,9 @@ public sealed class DeploymentsController : ControllerBase
                     failureReason = t.FailureReason,
                     isCurrent = IsCurrentRelease(t),
                     imageTag = t.ImageTag,
+                    skipReason = t.SkipReason,
+                    actionUrl = t.ActionUrl,
+                    removed = IsRemoved(t),
                     failureAnalysis = analysis is null
                         ? null
                         : new

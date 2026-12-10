@@ -225,7 +225,8 @@ public sealed class ProjectAppServicesController(
         service.CronSchedule,
         service.UnitPath,
         service.ConfirmedAt is not null,
-        targets.Where(t => t.ServiceId == service.Id).OrderBy(t => t.CreatedAt).Select(t => (Guid?)t.Id).FirstOrDefault());
+        targets.Where(t => t.ServiceId == service.Id).OrderBy(t => t.CreatedAt).Select(t => (Guid?)t.Id).FirstOrDefault(),
+        service.KindNotice);
 
     private Task<List<DeployTarget>> TargetsOfAsync(Guid projectId, CancellationToken ct) =>
         db.DeployTargets.AsNoTracking()
@@ -262,7 +263,8 @@ public sealed record AppServiceResponse(
     string? CronSchedule,
     string? UnitPath,
     bool Confirmed,
-    Guid? InstanceTargetId);
+    Guid? InstanceTargetId,
+    string? KindNotice);
 
 /// <summary>The body of <c>GET app-services/{id}/runs</c>.</summary>
 public sealed record CronRunsResponse(string State, string? Reason, IReadOnlyList<CronRunResponse> Runs)

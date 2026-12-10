@@ -81,6 +81,40 @@ public class DeploymentRestoreServiceTests
         Assert.Equal("no_previous", ex.ErrorCode);
     }
 
+    /// <summary>
+    /// D-G (plan 4.10): a removed app keeps its runs, so a failed update can name one. Restoring it is
+    /// skipped and says the app was removed, not that its connection is missing.
+    /// </summary>
+    [Fact]
+    public async Task RestorePreviousAsync_ForARemovedApp_SkipsItAndSaysItWasRemoved()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var deployTargetId = Guid.NewGuid();
+        SeedProject(db, userId, projectId, deployTargetId: deployTargetId, providerName: "railway");
+        var failedDeploymentId = Guid.NewGuid();
+        foreach (var (id, status, age) in new[] { (Guid.NewGuid(), DeploymentStatuses.Success, 1), (failedDeploymentId, DeploymentStatuses.Failed, 0) })
+        {
+            db.Deployments.Add(new Deployment
+            {
+                Id = id, ProjectId = projectId, Branch = "main", Status = status, CreatedAt = DateTimeOffset.UtcNow.AddHours(-age),
+                Targets = [new DeploymentTarget { Id = Guid.NewGuid(), DeployTargetId = deployTargetId, ProviderName = "railway", ProviderDeploymentId = "dep", Status = status }]
+            });
+        }
+
+        await db.SaveChangesAsync();
+        (await db.DeployTargets.SingleAsync(t => t.Id == deployTargetId)).RemovedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var result = await CreateService(db).RestorePreviousAsync(failedDeploymentId, userId, CancellationToken.None);
+
+        var target = Assert.Single(result.Targets);
+        Assert.Equal("skipped", target.Status);
+        Assert.Equal("This app was removed, so it is not restored.", target.Message);
+    }
+
     [Fact]
     public async Task RestorePreviousAsync_WhenRailwayTargetFailed_RollsBackToPreviousDeployment()
     {

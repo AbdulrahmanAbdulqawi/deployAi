@@ -39,6 +39,12 @@ public class DeploymentTarget
     public string? SkipReason { get; set; }
 
     /// <summary>
+    /// A link the user must act on before this target can go further, such as the pull request a waiting
+    /// worker needs (owner decision D-C, filled by plan 4.13). Null when nothing is asked of the user.
+    /// </summary>
+    public string? ActionUrl { get; set; }
+
+    /// <summary>
     /// The environment variables this release ran with, as an encrypted JSON blob written through
     /// IEncryptionService — same discipline as Project.EnvironmentVariablesEncrypted. Never stored or
     /// logged in plaintext: a rollback redeploys with exactly these values, secrets included.

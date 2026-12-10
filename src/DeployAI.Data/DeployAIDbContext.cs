@@ -28,7 +28,7 @@ public class DeployAIDbContext : DbContext
 
         using var transaction = Database.CurrentTransaction is null ? Database.BeginTransaction() : null;
         var ids = pointing.Select(e => e.Entity.Id).ToList();
-        DeployTargets.Where(t => ids.Contains(t.Id))
+        DeployTargets.IgnoreQueryFilters().Where(t => ids.Contains(t.Id))
             .ExecuteUpdate(s => s.SetProperty(t => t.CurrentReleaseId, (Guid?)null));
         ForgetPointers(pointing);
         var written = base.SaveChanges(acceptAllChangesOnSuccess);
@@ -51,7 +51,7 @@ public class DeployAIDbContext : DbContext
             ? await Database.BeginTransactionAsync(cancellationToken)
             : null;
         var ids = pointing.Select(e => e.Entity.Id).ToList();
-        await DeployTargets.Where(t => ids.Contains(t.Id))
+        await DeployTargets.IgnoreQueryFilters().Where(t => ids.Contains(t.Id))
             .ExecuteUpdateAsync(s => s.SetProperty(t => t.CurrentReleaseId, (Guid?)null), cancellationToken);
         ForgetPointers(pointing);
         var written = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
@@ -77,6 +77,47 @@ public class DeployAIDbContext : DbContext
             pointer.CurrentValue = null;
             pointer.OriginalValue = null;
         }
+    }
+
+    /// <summary>
+    /// Marks a tracked target removed (owner decision D-G) and takes it out of its project's in-memory
+    /// collection, so a caller still holding the project (the orchestrator building this run's targets)
+    /// no longer sees it. The row and its runs stay; the query filter hides it from then on.
+    /// </summary>
+    /// <remarks>
+    /// The target's domains go with it, as they did when the delete cascaded them away. Kept, they stayed
+    /// listed on the project and the hourly sweep kept probing their certificate and DNS, so an app the
+    /// user had removed went on producing warnings once those probes failed: nothing reading
+    /// <see cref="ProjectDomains"/> joins through the target, so the filter never hid them. As before,
+    /// a DNS record DeployAt wrote for such a domain is not released.
+    /// </remarks>
+    public async Task SoftRemoveTargetAsync(
+        Project project, DeployTarget target, DateTimeOffset removedAt, CancellationToken cancellationToken = default)
+    {
+        var domains = await ProjectDomains
+            .Where(d => d.DeployTargetId == target.Id)
+            .ToListAsync(cancellationToken);
+        ProjectDomains.RemoveRange(domains);
+
+        target.RemovedAt = removedAt;
+        project.DeployTargets.Remove(target);
+
+        // Out of a required relationship's collection the target is an orphan, and EF deletes orphans:
+        // left alone, the save would delete the row and the database cascade would take the history this
+        // method exists to keep. Let EF see the removal now, without cascading to any tracked runs, then
+        // put the row back to an update.
+        var cascade = ChangeTracker.CascadeDeleteTiming;
+        ChangeTracker.CascadeDeleteTiming = CascadeTiming.Never;
+        try
+        {
+            ChangeTracker.DetectChanges();
+        }
+        finally
+        {
+            ChangeTracker.CascadeDeleteTiming = cascade;
+        }
+
+        Entry(target).State = EntityState.Modified;
     }
 
     public DbSet<User> Users => Set<User>();
@@ -141,6 +182,25 @@ public class DeployAIDbContext : DbContext
             entity.ToTable("deploy_targets");
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => e.ProjectId);
+            // A removed app is soft-removed (owner decision D-G): hidden from every query, so nothing
+            // deploys, reconciles or lists it again, while its row keeps its runs and their logs. Before,
+            // removal deleted the target and the cascade took that history with it. The filter also
+            // empties a required navigation to it (an Include drops the dependent row), so:
+            // - Ignore the filter, because they show or settle history: DeploymentsController's list,
+            //   detail and logs; DeploymentRestoreService's lookups (to say "this app was removed");
+            //   GitHubReleaseStatusReporter's release load (a commit status for a run already recorded);
+            //   DeploymentOrchestrator.SkipRunOfRemovedTargetAsync (a run queued before the removal is
+            //   skipped, not left pending); SaveChanges' release-pointer nulling (teardown must see removed
+            //   rows); and ProjectTeardownService, which deletes removed rows with the project.
+            // - Keep the filter, because acting on a removed app is wrong: ReleaseRollbackService (lists
+            //   live targets only, and a rollback or release of a removed app finds nothing),
+            //   DeploymentFixService (a fix for a removed app's run reports the target not found),
+            //   GitHubReleaseStatusReporter.FindPreviousLiveUrlAsync (never points at a removed app), the
+            //   orchestrator, reconcile and every check.
+            // - Rows keyed to a target but read without joining it are not hidden by the filter:
+            //   SoftRemoveTargetAsync deletes its ProjectDomains (listed and probed hourly otherwise);
+            //   TargetConfigManifests stay, read only through a live target.
+            entity.HasQueryFilter(e => e.RemovedAt == null);
             entity.HasOne(e => e.Project).WithMany(p => p.DeployTargets).HasForeignKey(e => e.ProjectId);
             entity.HasOne(e => e.Credential).WithMany(c => c.DeployTargets).HasForeignKey(e => e.CredentialId);
             // A target outlives its service and environment rows: deleting either unlinks the target
@@ -193,6 +253,7 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.ProcessName).HasMaxLength(128);
             entity.Property(e => e.CronSchedule).HasMaxLength(128);
             entity.Property(e => e.UserKind).HasMaxLength(32);
+            entity.Property(e => e.KindNotice).HasMaxLength(512);
             entity.Property(e => e.EnvBindingsJson).IsRequired().HasDefaultValue("[]");
             entity.HasOne(e => e.Project).WithMany(p => p.Services).HasForeignKey(e => e.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
@@ -289,6 +350,7 @@ public class DeployAIDbContext : DbContext
             // "The last service release of this target that reached stage X" is the release model's
             // common question (rollback candidates, skip-if-unchanged).
             entity.HasIndex(e => new { e.DeployTargetId, e.Stage });
+            entity.Property(e => e.ActionUrl).HasMaxLength(2048);
         });
 
         modelBuilder.Entity<DeploymentLog>(entity =>

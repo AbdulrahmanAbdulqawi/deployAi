@@ -10,6 +10,13 @@ public class DeployTarget
     public string ConfigJson { get; set; } = "{}";
     public DateTimeOffset CreatedAt { get; set; }
 
+    /// <summary>
+    /// When the app was removed; null while it is live. A removed target is never deployed again and is
+    /// hidden by the context's query filter, but its row stays so its runs and their logs stay in the
+    /// project's history (owner decision D-G). Deleting the project still deletes it.
+    /// </summary>
+    public DateTimeOffset? RemovedAt { get; set; }
+
     /// <summary>The service this target is an instance of; null until the app model has been built for it.</summary>
     public Guid? ServiceId { get; set; }
 

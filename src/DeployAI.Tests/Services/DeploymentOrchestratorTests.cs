@@ -1746,6 +1746,35 @@ public class DeploymentOrchestratorTests
         return second.Id;
     }
 
+    /// <summary>
+    /// D-G (plan 4.10): a removal now keeps the target's row, so a run queued just before the app was
+    /// removed no longer disappears with it. Hidden by the query filter, it would have stayed pending and
+    /// held its deployment in progress for good.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_ARunQueuedBeforeItsAppWasRemoved_IsSkippedWithItsReason_AndNothingIsSentToCoolify()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        var secondRunId = await AddSecondTargetAsync(harness);
+        var second = await harness.Db.DeploymentTargets.Include(t => t.DeployTarget).SingleAsync(t => t.Id == secondRunId);
+        second.DeployTarget.RemovedAt = DateTimeOffset.UtcNow;
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChangeTracker.Clear();
+        var requestsBefore = coolify.Requests.Count;
+
+        await harness.Runner.RunAsync(secondRunId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var skipped = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == secondRunId);
+        Assert.Equal(DeploymentStatuses.Skipped, skipped.Status);
+        Assert.Equal("this app was removed before it was deployed", skipped.SkipReason);
+        Assert.NotNull(skipped.CompletedAt);
+        Assert.Contains("Skipped: this app was removed before it was deployed",
+            await harness.Db.DeploymentLogs.Where(l => l.DeploymentTargetId == secondRunId).Select(l => l.Line).ToListAsync());
+        Assert.Equal(requestsBefore, coolify.Requests.Count);
+    }
+
     private static async Task<Guid> DeploymentIdAsync(DeploymentJobRunnerBuildConfigSyncTests.Harness harness)
     {
         harness.Db.ChangeTracker.Clear();

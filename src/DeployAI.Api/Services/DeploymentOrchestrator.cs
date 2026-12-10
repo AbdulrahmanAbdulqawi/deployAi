@@ -537,6 +537,35 @@ public sealed class DeploymentJobRunner
         _logger = logger;
     }
 
+    /// <summary>
+    /// A queued run whose app was removed before it started (owner decision D-G). The query filter hides
+    /// its target, so the run would stay pending and hold its deployment in progress for good; when the
+    /// removal deleted the target the cascade took the run too. It is skipped, saying why, and the
+    /// deployment is finalized without it.
+    /// </summary>
+    private async Task SkipRunOfRemovedTargetAsync(Guid deploymentTargetId, CancellationToken cancellationToken)
+    {
+        var run = await _db.DeploymentTargets
+            .IgnoreQueryFilters()
+            .Include(t => t.DeployTarget)
+            .FirstOrDefaultAsync(t => t.Id == deploymentTargetId, cancellationToken);
+        if (run?.DeployTarget?.RemovedAt is null || run.Status is not (DeploymentStatuses.Pending or DeploymentStatuses.InProgress))
+        {
+            return;
+        }
+
+        const string reason = "this app was removed before it was deployed";
+        var now = _time.GetUtcNow();
+        run.Status = DeploymentStatuses.Skipped;
+        run.Stage = ServiceReleaseStageValues.Skipped;
+        run.SkipReason = reason;
+        run.CompletedAt = now;
+        _db.DeploymentLogs.Add(new DeploymentLog { DeploymentTargetId = run.Id, Sequence = 0, Line = $"Skipped: {reason}", LoggedAt = now });
+        await _db.SaveChangesAsync(cancellationToken);
+        await BroadcastStatusAsync(run.DeploymentId, run.ProviderName, run.Status);
+        await FinalizeDeploymentAsync(run.DeploymentId, cancellationToken);
+    }
+
     /// <summary>Entry point invoked by Hangfire for a single deployment target; a no-op if the target was already cancelled.</summary>
     public async Task RunAsync(Guid deploymentTargetId, CancellationToken cancellationToken)
     {
@@ -548,6 +577,7 @@ public sealed class DeploymentJobRunner
 
         if (target is null)
         {
+            await SkipRunOfRemovedTargetAsync(deploymentTargetId, cancellationToken);
             return;
         }
 

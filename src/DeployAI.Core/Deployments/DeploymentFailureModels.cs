@@ -51,7 +51,13 @@ public enum ReleaseFailureReason
     ProviderError,
 
     /// <summary>The logs did not say why; DeployAt cannot tell.</summary>
-    Inconclusive
+    Inconclusive,
+
+    /// <summary>
+    /// DeployAt stopped the release before building because a preflight finding made it certain to fail,
+    /// such as duplicate migration ids (owner decision D-I). Nothing produces it yet (plan 4.16 will).
+    /// </summary>
+    PreflightBlocked
 }
 
 /// <summary>The persisted and wire form of each <see cref="ReleaseFailureReason"/>.</summary>
@@ -67,6 +73,7 @@ public static class ReleaseFailureReasonValues
     public const string CrashLoop = "crash_loop";
     public const string ProviderError = "provider_error";
     public const string Inconclusive = "inconclusive";
+    public const string PreflightBlocked = "preflight_blocked";
 
     /// <summary>The snake_case string for <paramref name="reason"/>; null for null.</summary>
     public static string? ToValue(ReleaseFailureReason? reason) => reason switch
@@ -82,6 +89,7 @@ public static class ReleaseFailureReasonValues
         ReleaseFailureReason.CrashLoop => CrashLoop,
         ReleaseFailureReason.ProviderError => ProviderError,
         ReleaseFailureReason.Inconclusive => Inconclusive,
+        ReleaseFailureReason.PreflightBlocked => PreflightBlocked,
         _ => null
     };
 
@@ -103,6 +111,7 @@ public static class ReleaseFailureReasonValues
         CrashLoop => ReleaseFailureReason.CrashLoop,
         ProviderError => ReleaseFailureReason.ProviderError,
         Inconclusive => ReleaseFailureReason.Inconclusive,
+        PreflightBlocked => ReleaseFailureReason.PreflightBlocked,
         _ => null
     };
 }

@@ -71,6 +71,14 @@ public sealed class ProjectTeardownService : IProjectTeardownService
                 ". Nothing was deleted from DeployAt, so you can try again once that is sorted.");
         }
 
+        // Removed apps (D-G) are hidden from the load above, which also keeps the provider teardown to
+        // the live ones, as before D-G when a removed target's row was already gone. Their rows are part
+        // of the project's record and go with it, deleted here rather than left to a database cascade.
+        var removedTargets = await _db.DeployTargets
+            .IgnoreQueryFilters()
+            .Where(t => t.ProjectId == project.Id && t.RemovedAt != null)
+            .ToListAsync(cancellationToken);
+        _db.DeployTargets.RemoveRange(removedTargets);
         _db.Projects.Remove(project);
         await _db.SaveChangesAsync(cancellationToken);
     }

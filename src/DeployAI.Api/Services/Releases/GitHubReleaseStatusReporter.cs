@@ -162,6 +162,8 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
             .Include(d => d.Project)
             .Include(d => d.Targets)
             .ThenInclude(t => t.DeployTarget)
+            // What this release did, including a run of an app removed since (D-G).
+            .IgnoreQueryFilters()
             .FirstOrDefaultAsync(d => d.Id == deploymentId, cancellationToken);
         if (deployment is null)
         {
@@ -314,6 +316,7 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
             ReleaseFailureReason.OomKilled => "The new version ran out of memory",
             ReleaseFailureReason.EarlyExit or ReleaseFailureReason.CrashLoop => "The new version kept stopping after it started",
             ReleaseFailureReason.ProviderError => "The hosting provider failed during the release",
+            ReleaseFailureReason.PreflightBlocked => "DeployAt stopped this release before building because it was certain to fail",
             _ => "The release failed"
         };
     }

@@ -14,6 +14,14 @@ public static class DeploymentStatuses
     /// rebuilt (plan item 3.46). Never counts towards success, failure or partial.
     /// </summary>
     public const string Skipped = "skipped";
+
+    /// <summary>
+    /// The target cannot go further until the user acts, such as merging the pull request a worker's
+    /// Dockerfile stage waits on (owner decision D-C). Not a failure, and it does not make the deployment
+    /// <see cref="Partial"/>; <c>DeploymentTarget.ActionUrl</c> carries the link. Nothing produces it yet
+    /// (plan 4.13 will).
+    /// </summary>
+    public const string WaitingForYou = "waiting_for_you";
 }
 
 public class Deployment
@@ -28,6 +36,12 @@ public class Deployment
     public DateTimeOffset CreatedAt { get; set; }
     public string? GitCommitSha { get; set; }
     public string? GitCommitMessage { get; set; }
+
+    /// <summary>
+    /// The user chose "Deploy anyway" over a preflight finding that would otherwise stop this deploy
+    /// (owner decision D-I). Read by plan 4.16; false for every deployment before it.
+    /// </summary>
+    public bool PreflightOverride { get; set; }
 
     public Project Project { get; set; } = null!;
     public ICollection<DeploymentTarget> Targets { get; set; } = [];

@@ -80,6 +80,8 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
         // otherwise a website-only push made the server unrestorable ("No previous version found").
         var previousSuccesses = await _db.Deployments
             .Include(d => d.Targets)
+            // History, so a removed app's runs count as history too (owner decision D-G).
+            .IgnoreQueryFilters()
             .Where(d =>
                 d.ProjectId == deployment.ProjectId &&
                 d.Id != deployment.Id &&
@@ -95,11 +97,25 @@ public sealed class DeploymentRestoreService : IDeploymentRestoreService
                 "There isn't a previous successful version to restore.");
         }
 
+        // The project's targets above are the live ones; a run of an app removed since (D-G) has none, and
+        // must say so rather than blame a missing connection.
+        var removedTargetIds = await _db.DeployTargets
+            .IgnoreQueryFilters()
+            .Where(t => t.ProjectId == deployment.ProjectId && t.RemovedAt != null)
+            .Select(t => t.Id)
+            .ToListAsync(cancellationToken);
+
         var results = new List<RestoreTargetResult>();
         foreach (var target in deployment.Targets.Where(t => t.Status == DeploymentStatuses.Failed))
         {
             var deployTarget = deployment.Project.DeployTargets
                 .FirstOrDefault(t => t.Id == target.DeployTargetId);
+            if (deployTarget is null && removedTargetIds.Contains(target.DeployTargetId))
+            {
+                results.Add(new RestoreTargetResult(target.ProviderName, "skipped", "This app was removed, so it is not restored."));
+                continue;
+            }
+
             if (deployTarget?.Credential is null)
             {
                 results.Add(new RestoreTargetResult(target.ProviderName, "skipped", "Missing connection."));

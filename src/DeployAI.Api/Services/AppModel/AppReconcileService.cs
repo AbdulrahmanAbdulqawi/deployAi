@@ -449,7 +449,7 @@ public sealed class AppReconcileService(
             var line = outcome.Status == ReconcileActionStatus.Applied
                 ? ReconcilePlan.DescribeOutcome(outcome)
                 : $"'{name}' was already gone from Coolify, so there was nothing left to remove; DeployAt has stopped deploying it.";
-            Forget(project, members.FirstOrDefault(m => m.Service.Name == name));
+            await ForgetAsync(project, members.FirstOrDefault(m => m.Service.Name == name), ct);
 
             // One save for both: the row says applied only together with the target and service gone.
             await consent.RecordOutcomeAsync(row.Id, applied: true, line, ct);
@@ -463,12 +463,14 @@ public sealed class AppReconcileService(
     }
 
     /// <summary>
-    /// Drops the deploy target and service row of a service whose application is gone. The precedent is
-    /// ProjectsController removing a target the user took out; as there, the target's run history
-    /// (its DeploymentTarget rows and their logs) cascades with it. Kept, the target would be deployed on
-    /// every later run against an application that no longer exists, and fail each time.
+    /// Retires the deploy target and drops the service row of a service whose application is gone. The
+    /// target is soft-removed, not deleted (owner decision D-G): it is never deployed again, but its runs
+    /// and their logs stay in the project's history. Until D-G the target was deleted and the cascade took
+    /// that history with it, so an app the user approved removing vanished from Activity as if it had never
+    /// run. Live, the target would be deployed on every later run against an application that no longer
+    /// exists, and fail each time.
     /// </summary>
-    private void Forget(Project project, Member? member)
+    private async Task ForgetAsync(Project project, Member? member, CancellationToken ct)
     {
         if (member is null)
         {
@@ -477,9 +479,11 @@ public sealed class AppReconcileService(
 
         if (member.Own is { } target)
         {
+            // The service row goes below; a removed target must not point at it.
+            target.ServiceId = null;
+            target.Service = null;
             // Out of the caller's navigation too: the orchestrator makes this run's targets from it next.
-            project.DeployTargets.Remove(target);
-            db.DeployTargets.Remove(target);
+            await db.SoftRemoveTargetAsync(project, target, DateTimeOffset.UtcNow, ct);
         }
 
         db.Services.Remove(member.Service);
