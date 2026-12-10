@@ -3,6 +3,7 @@ using DeployAI.Api.Services.AppModel;
 using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
+using DeployAI.Core.Providers;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
 using Microsoft.AspNetCore.Authorization;
@@ -24,8 +25,16 @@ namespace DeployAI.Api.Controllers;
 [ApiController]
 [Authorize]
 [Route("api/projects/{projectId:guid}/app-services")]
-public sealed class ProjectAppServicesController(DeployAIDbContext db, ICurrentUserService currentUser) : ControllerBase
+public sealed class ProjectAppServicesController(
+    DeployAIDbContext db,
+    ICurrentUserService currentUser,
+    IProviderFactory providers,
+    IProviderCredentialTokenService tokens,
+    ILogger<ProjectAppServicesController> logger) : ControllerBase
 {
+    /// <summary>The most characters of one run's output the runs endpoint returns.</summary>
+    public const int MaxRunMessageLength = 2000;
+
     /// <summary>Lists the project's services.</summary>
     [HttpGet]
     public async Task<IActionResult> List(Guid projectId, CancellationToken ct)
@@ -133,6 +142,78 @@ public sealed class ProjectAppServicesController(DeployAIDbContext db, ICurrentU
         return Ok(Map(service, targets));
     }
 
+    /// <summary>
+    /// A cron job's recent runs, newest first, read from the app that runs its code. "Never scheduled"
+    /// and "could not ask" are different answers: <c>not_scheduled</c> and <c>could_not_read</c>.
+    /// </summary>
+    [HttpGet("{serviceId:guid}/runs")]
+    public async Task<IActionResult> Runs(Guid projectId, Guid serviceId, [FromQuery] int take = 20, CancellationToken ct = default)
+    {
+        var service = await GetOwnedServiceAsync(projectId, serviceId, ct);
+        if (!string.Equals(service.Kind, ServiceKindValues.Cron, StringComparison.Ordinal))
+        {
+            throw new DeployAIException("service_not_cron", $"'{service.Name}' is not a cron job, so it has no runs to show.");
+        }
+
+        take = Math.Clamp(take, 1, 50);
+        var owner = await CronTaskSync.FindOwnerAsync(db, service, ct);
+        if (owner is null)
+        {
+            return Ok(CronRunsResponse.NotScheduled(
+                $"No server of this app runs the code in {UnitWords(service.UnitPath)}, so '{service.Name}' has nowhere to run."));
+        }
+
+        if (string.IsNullOrWhiteSpace(owner.ProviderProjectId))
+        {
+            return Ok(CronRunsResponse.NotScheduled("The app that runs this cron job has not been created yet."));
+        }
+
+        IProviderScheduledTasks? scheduler;
+        try
+        {
+            scheduler = providers.GetProvider(owner.ProviderName) as IProviderScheduledTasks;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "No provider {Provider} for target {TargetId}", owner.ProviderName, owner.Id);
+            scheduler = null;
+        }
+
+        if (scheduler is null)
+        {
+            return Ok(CronRunsResponse.NotScheduled("Cron jobs run only on Coolify so far."));
+        }
+
+        ScheduledTaskRunsRead read;
+        try
+        {
+            var credentials = new ProviderCredentials(await tokens.GetTokenAsync(owner.Credential, ct));
+            read = await scheduler.ReadRunsAsync(credentials, owner.ProviderProjectId, CronTaskSync.TaskName(service.Name), take, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // The exception text stays in the server log: a provider's response can carry a token.
+            logger.LogWarning(ex, "Could not read the runs of cron service {ServiceId}", service.Id);
+            return Ok(new CronRunsResponse(CronRunsStateValues.CouldNotRead,
+                $"DeployAt could not read the runs: {CronTaskSync.Describe(ex)}.", []));
+        }
+
+        return Ok(read.State switch
+        {
+            LiveReadState.Found => new CronRunsResponse(CronRunsStateValues.Found, read.Reason,
+                read.Runs.Take(take).Select(r => new CronRunResponse(r.StartedAt, r.FinishedAt, r.Status, Truncate(r.Message))).ToList()),
+            LiveReadState.NotFound => CronRunsResponse.NotScheduled(
+                read.Reason ?? $"'{service.Name}' is not scheduled on its app yet; a confirmed cron job is scheduled on the next deploy."),
+            _ => new CronRunsResponse(CronRunsStateValues.CouldNotRead, read.Reason ?? "The provider did not say why.", [])
+        });
+    }
+
+    private static string UnitWords(string? unitPath) =>
+        string.IsNullOrEmpty(unitPath) ? "the root of your repository" : $"'{unitPath}'";
+
+    private static string? Truncate(string? message) =>
+        message is { Length: > MaxRunMessageLength } ? message[..MaxRunMessageLength] : message;
+
     private static AppServiceResponse Map(Service service, IReadOnlyList<DeployTarget> targets) => new(
         service.Id,
         service.Name,
@@ -182,6 +263,23 @@ public sealed record AppServiceResponse(
     string? UnitPath,
     bool Confirmed,
     Guid? InstanceTargetId);
+
+/// <summary>The body of <c>GET app-services/{id}/runs</c>.</summary>
+public sealed record CronRunsResponse(string State, string? Reason, IReadOnlyList<CronRunResponse> Runs)
+{
+    public static CronRunsResponse NotScheduled(string reason) => new(CronRunsStateValues.NotScheduled, reason, []);
+}
+
+/// <summary>One run of a cron job; <c>Message</c> is cut to <see cref="ProjectAppServicesController.MaxRunMessageLength"/> characters.</summary>
+public sealed record CronRunResponse(DateTimeOffset? StartedAt, DateTimeOffset? FinishedAt, string Status, string? Message);
+
+/// <summary>The <c>state</c> values of a cron job's runs, as sent on the wire.</summary>
+public static class CronRunsStateValues
+{
+    public const string Found = "found";
+    public const string NotScheduled = "not_scheduled";
+    public const string CouldNotRead = "could_not_read";
+}
 
 /// <summary>Who decided a service's kind, as sent on the wire.</summary>
 public static class KindSetByValues

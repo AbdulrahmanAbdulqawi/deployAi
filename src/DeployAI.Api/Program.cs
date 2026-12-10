@@ -76,6 +76,9 @@ builder.Services.AddScoped<ISpecOverrideService, SpecOverrideService>();
 // creation, so a project made before the model existed gets it on its next deploy.
 builder.Services.AddScoped<IAppModelService, AppModelService>();
 builder.Services.AddScoped<IServiceEnvironmentWriter, ServiceEnvironmentWriter>();
+// Confirmed cron services as scheduled tasks on the app that runs their code (plan item 3.15).
+// Not yet called by the deploy; plan item 3.18 wires it.
+builder.Services.AddScoped<ICronTaskSync, CronTaskSync>();
 // The layout the server-side deploy-time file readers read through: the detected unit at the
 // pinned ref, the one-level resolver only when detection has no unit (plan item 1.19).
 builder.Services.AddScoped<IBoundUnitLayoutSource, BoundUnitLayoutSource>();
