@@ -6,6 +6,7 @@ using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Checks;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Api.Services.DeploymentTemplates;
+using DeployAI.Api.Services.Releases;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Data;
@@ -158,6 +159,8 @@ builder.Services.AddScoped<IProjectCheckContributor, ConfigurationCheck>();
 builder.Services.AddSingleton<IProviderCredentialValidationCache, ProviderCredentialValidationCache>();
 builder.Services.AddScoped<IGitHubWebhookRegistrationService, GitHubWebhookRegistrationService>();
 builder.Services.AddScoped<IGitHubWebhookHandler, GitHubWebhookHandler>();
+// A push replaces a deployment of its project that has not started (plan item 4.5, DD-14).
+builder.Services.AddScoped<IDeploymentCoalescer, DeploymentCoalescer>();
 builder.Services.AddScoped<IDeploymentNotificationService, DeploymentNotificationService>();
 builder.Services.AddScoped<IDeploymentRestoreService, DeploymentRestoreService>();
 builder.Services.AddSingleton<IProviderHealthService, ProviderHealthService>();

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DeployAI.Api.Services.AppModel;
+using DeployAI.Api.Services.Releases;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Data;
@@ -19,6 +20,7 @@ public interface IGitHubWebhookHandler
     /// Verifies the payload's HMAC signature against the configured webhook secret, then, for each project
     /// tracking the pushed branch, deploys the services whose watched files the push changed (plan item 3.46)
     /// and records each skipped one with its reason; a push that does not say what changed deploys them all.
+    /// A push replaces any deployment of the project that has not started (plan item 4.5, DD-14).
     /// </summary>
     Task HandlePushAsync(string payload, string? signatureHeader, CancellationToken cancellationToken);
 }
@@ -27,17 +29,20 @@ public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
 {
     private readonly DeployAIDbContext _db;
     private readonly IDeploymentOrchestrator _deploymentOrchestrator;
+    private readonly IDeploymentCoalescer _coalescer;
     private readonly GitHubOptions _gitHubOptions;
     private readonly ILogger<GitHubWebhookHandler> _logger;
 
     public GitHubWebhookHandler(
         DeployAIDbContext db,
         IDeploymentOrchestrator deploymentOrchestrator,
+        IDeploymentCoalescer coalescer,
         IOptions<GitHubOptions> gitHubOptions,
         ILogger<GitHubWebhookHandler> logger)
     {
         _db = db;
         _deploymentOrchestrator = deploymentOrchestrator;
+        _coalescer = coalescer;
         _gitHubOptions = gitHubOptions.Value;
         _logger = logger;
     }
@@ -94,21 +99,11 @@ public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
                 continue;
             }
 
-            var hasActiveDeployment = await _db.Deployments.AnyAsync(
-                d => d.ProjectId == project.Id &&
-                     (d.Status == DeploymentStatuses.Pending || d.Status == DeploymentStatuses.InProgress),
-                cancellationToken);
-            if (hasActiveDeployment)
-            {
-                _logger.LogInformation(
-                    "Skipping auto-deploy for project {ProjectId} because a deployment is already active.",
-                    project.Id);
-                continue;
-            }
-
             try
             {
                 var scope = await ScopeAsync(project.Id, push, cancellationToken);
+                var pendingTargetIds = await PendingTargetIdsAsync(project.Id, cancellationToken);
+                scope = WidenToPending(scope, pendingTargetIds);
                 if (scope is { DeployTargetIds.Count: 0, SkipReasons.Count: > 0 })
                 {
                     await _deploymentOrchestrator.RecordSkippedAsync(
@@ -120,13 +115,26 @@ public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
                     continue;
                 }
 
-                await _deploymentOrchestrator.TriggerAsync(
+                var triggered = await _deploymentOrchestrator.TriggerAsync(
                     project.Id,
                     project.UserId,
                     project.DefaultBranch,
                     scope,
                     DeploymentTriggeredBy.Webhook,
                     cancellationToken);
+
+                // Only now: superseding first cancelled an older deployment as "replaced" even when the
+                // trigger then failed as not ready, and nothing had replaced it.
+                if (pendingTargetIds.Count > 0)
+                {
+                    var superseded = await _coalescer.SupersedePendingAsync(
+                        project.Id, push.CommitSha, triggered.DeploymentId, cancellationToken);
+                    _logger.LogInformation(
+                        "Push {CommitSha} to project {ProjectId} superseded {Superseded} deployment(s) that had not started.",
+                        push.CommitSha,
+                        project.Id,
+                        superseded);
+                }
             }
             catch (DeployAIException ex) when (ex.ErrorCode is "deployment_not_ready" or "no_targets")
             {
@@ -136,6 +144,50 @@ public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
                     ex.Message);
             }
         }
+    }
+
+    /// <summary>
+    /// The targets of the project's deployments that have not started: what a push replaces (plan item
+    /// 4.5, DD-14). Read before the trigger, because once cancelled they look like targets a user cancelled.
+    /// </summary>
+    private async Task<IReadOnlyList<Guid>> PendingTargetIdsAsync(Guid projectId, CancellationToken cancellationToken) =>
+        await _db.DeploymentTargets
+            .AsNoTracking()
+            .Where(t => t.Deployment.ProjectId == projectId &&
+                        t.Deployment.Status == DeploymentStatuses.Pending &&
+                        t.Status == DeploymentStatuses.Pending)
+            .Select(t => t.DeployTargetId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+    /// <summary>
+    /// Widens <paramref name="scope"/> to every target the pending deployments would have deployed.
+    /// </summary>
+    /// <remarks>
+    /// This push used to be dropped while any deployment of the project was pending or running, so its
+    /// commit never deployed until somebody pushed again. Now a running deployment is left to finish, the
+    /// pending ones are cancelled as superseded once this push's deployment exists, and that deployment
+    /// waits at the run gate behind the running one. A superseded deployment's targets deploy here even
+    /// where this push did not touch what they watch: the change that queued them was never deployed, and
+    /// this push's commit contains it. A deployment the run gate starts in between is not superseded, and
+    /// its targets then deploy once more here, which costs a build and loses nothing. Manual deploys from
+    /// the UI do not coalesce.
+    /// </remarks>
+    private static DeployScope WidenToPending(DeployScope scope, IReadOnlyList<Guid> pendingTargetIds)
+    {
+        var widened = pendingTargetIds.Where(scope.Skips).ToList();
+        if (widened.Count == 0)
+        {
+            return scope;
+        }
+
+        var skipReasons = scope.SkipReasons
+            .Where(r => !widened.Contains(r.Key))
+            .ToDictionary(r => r.Key, r => r.Value);
+        return new DeployScope(
+            [.. scope.DeployTargetIds, .. widened],
+            skipReasons,
+            [.. scope.Notes, $"Also deploys {widened.Count} service(s) from a deployment this push replaced before it started."]);
     }
 
     /// <summary>GitHub lists at most this many commits in a push payload; a push of more is cut to it.</summary>
