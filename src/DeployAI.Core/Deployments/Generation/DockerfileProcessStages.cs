@@ -176,10 +176,8 @@ public static class DockerfileProcessStages
         yield return "# Written by DeployAt: one stage per worker process, each deployed as its own application";
         yield return "# built with that stage as its target. Each reuses the app's image and changes only what runs.";
 
-        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var stage in stages.OrderBy(s => s.ServiceName, StringComparer.Ordinal))
+        foreach (var (stage, name) in Named(stages))
         {
-            var name = UniqueName(StageName(stage.ServiceName), used);
             var command = JsonSerializer.Serialize(new[] { "/bin/sh", "-c", stage.Command ?? string.Empty }, CmdJson);
             yield return string.Empty;
             yield return "# Worker: " + OneLine(stage.ServiceName);
@@ -196,6 +194,40 @@ public static class DockerfileProcessStages
         yield return "# before these stages existed.";
         yield return "FROM " + appStage;
         yield return SectionEnd;
+    }
+
+    /// <summary>
+    /// The stage <see cref="Apply"/> writes for <paramref name="serviceName"/> among
+    /// <paramref name="stages"/>: <see cref="StageName"/>, or that with <c>-2</c>, <c>-3</c>, ... when
+    /// its slug collides with a service ordered before it. A service not in the list gets
+    /// <see cref="StageName"/>.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 3.35's review: the orchestrator derived the bare name, so of two workers whose slugs
+    /// collide the second was built from the first one's stage and ran the wrong command.
+    /// </remarks>
+    public static string StageNameAmong(IReadOnlyList<ProcessStage> stages, string serviceName)
+    {
+        ArgumentNullException.ThrowIfNull(stages);
+        foreach (var (stage, name) in Named(stages))
+        {
+            if (string.Equals(stage.ServiceName, serviceName, StringComparison.Ordinal))
+            {
+                return name;
+            }
+        }
+
+        return StageName(serviceName);
+    }
+
+    /// <summary>Each stage with the name <see cref="Apply"/> gives it, in the order it writes them.</summary>
+    private static IEnumerable<(ProcessStage Stage, string Name)> Named(IReadOnlyList<ProcessStage> stages)
+    {
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var stage in stages.OrderBy(s => s.ServiceName, StringComparer.Ordinal))
+        {
+            yield return (stage, UniqueName(StageName(stage.ServiceName), used));
+        }
     }
 
     private static string UniqueName(string name, HashSet<string> used)

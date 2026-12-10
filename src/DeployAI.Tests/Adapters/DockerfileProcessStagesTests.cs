@@ -158,6 +158,18 @@ public class DockerfileProcessStagesTests
         Assert.Contains("AS deployat-worker-mail-er-2\n", staged);
     }
 
+    [Fact]
+    public void StageNameAmong_GivesEachCollidingServiceTheNameApplyWroteForIt()
+    {
+        ProcessStage[] stages = [new("mail-er", "b"), new("Mail Er", "a")];
+        var staged = Apply(Dotnet(), stages);
+
+        Assert.Equal("deployat-worker-mail-er", StageNameAmong(stages, "Mail Er"));
+        Assert.Equal("deployat-worker-mail-er-2", StageNameAmong(stages, "mail-er"));
+        Assert.True(HasStage(staged, StageNameAmong(stages, "mail-er")));
+        Assert.Equal("deployat-worker-other", StageNameAmong(stages, "other"));
+    }
+
     [Theory]
     [InlineData("mailer", "deployat-worker-mailer")]
     [InlineData("Mail Er", "deployat-worker-mail-er")]

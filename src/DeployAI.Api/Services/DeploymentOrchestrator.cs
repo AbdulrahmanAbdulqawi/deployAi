@@ -354,6 +354,7 @@ public sealed class DeploymentJobRunner
     private readonly AppModel.IServiceEnvironmentWriter _serviceEnvironmentWriter;
     private readonly AppModel.ICronTaskSync _cronTasks;
     private readonly AppModel.IDatastoreProvisioningService _datastores;
+    private readonly AppModel.IWorkerStagePullRequestService _workerStagePullRequests;
     private readonly ISsrWebsiteBuildProvisioner _ssrWebsiteBuildProvisioner;
     private readonly IObjectStorageAutoProvisioner _objectStorageAutoProvisioner;
     private readonly IRequiredConfigurationCheck _requiredConfiguration;
@@ -382,6 +383,7 @@ public sealed class DeploymentJobRunner
         AppModel.IServiceEnvironmentWriter serviceEnvironmentWriter,
         AppModel.ICronTaskSync cronTasks,
         AppModel.IDatastoreProvisioningService datastores,
+        AppModel.IWorkerStagePullRequestService workerStagePullRequests,
         ISsrWebsiteBuildProvisioner ssrWebsiteBuildProvisioner,
         IObjectStorageAutoProvisioner objectStorageAutoProvisioner,
         IRequiredConfigurationCheck requiredConfiguration,
@@ -409,6 +411,7 @@ public sealed class DeploymentJobRunner
         _serviceEnvironmentWriter = serviceEnvironmentWriter;
         _cronTasks = cronTasks;
         _datastores = datastores;
+        _workerStagePullRequests = workerStagePullRequests;
         _ssrWebsiteBuildProvisioner = ssrWebsiteBuildProvisioner;
         _objectStorageAutoProvisioner = objectStorageAutoProvisioner;
         _requiredConfiguration = requiredConfiguration;
@@ -509,6 +512,12 @@ public sealed class DeploymentJobRunner
             // the user as "DeployAt did not build this image".
             ServerDockerfileResult? dockerfileBuild = null;
             var dockerfileStepFailed = false;
+
+            // The worker's own stage of its server's Dockerfile (plan item 3.35); null for anything that
+            // is not a worker of a Dockerfile-built server. The unit description is the one the worker
+            // step already asked for, reused by the config sync rather than detected twice.
+            WorkerStageBuild? workerStage = null;
+            (TargetDetection? Detection, CoolifyUnitBuild? Build)? workerUnit = null;
 
             var coolifyConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
 
@@ -657,12 +666,20 @@ public sealed class DeploymentJobRunner
             else if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                      DeploymentPartRoles.Is(coolifyConfig.Role, DeploymentPartRoles.Worker))
             {
-                // Plan item 3.16: a worker runs the server's code under its own command. Nothing writes a
-                // Dockerfile here: since plan 3.33 its build stage is in the server's Dockerfile, written
-                // by the server's deploy (building the worker from that stage is 3.35). It gets no bucket
-                // of its own (the server provisions the app's) and no website wiring. What its code needs from its settings is checked
-                // all the same: a worker that crash-loops on a missing key fails as quietly as a server.
+                // Plan item 3.16: a worker runs the server's code under its own command. It gets no bucket
+                // of its own (the server provisions the app's) and no website wiring. What its code needs
+                // from its settings is checked all the same: a worker that crash-loops on a missing key
+                // fails as quietly as a server.
                 await CheckRequiredConfigurationAsync(project, deployTarget, target, deployment, cancellationToken);
+
+                // Plan item 3.35. A worker copied from a Dockerfile-built server silently ran the web
+                // server: Coolify ignores a start command for a Dockerfile app and runs the image's own
+                // CMD, so the "worker" was a second copy of the API. When its server builds from a
+                // Dockerfile, the worker builds its own stage of that file (written by the server's
+                // deploy, 3.33, or offered to a user's file as a pull request, 3.34) or is not deployed
+                // at all, and the log says which. A worker on Nixpacks keeps its start command.
+                (workerStage, workerUnit) = await ResolveWorkerStageAsync(
+                    project, deployTarget, target, deployment, targetConfig, cancellationToken);
             }
 
             var provider = _providerFactory.GetProvider(target.ProviderName);
@@ -901,7 +918,7 @@ public sealed class DeploymentJobRunner
                 // a path it could not see (D8/D12). Per deploy and never written to ConfigJson (DD-7).
                 var (unitDetection, unitBuild) = targetConfig.IsComposeTarget
                     ? (null, null)
-                    : await DescribeUnitBuildAsync(project, deployTarget, deployment, targetConfig, cancellationToken);
+                    : workerUnit ?? await DescribeUnitBuildAsync(project, deployTarget, deployment, targetConfig, cancellationToken);
 
                 // A worker shares its unit with the server it was copied from, so the unit's start is the
                 // server's; sent as is, the worker would run a second web server (plan item 3.16).
@@ -959,6 +976,20 @@ public sealed class DeploymentJobRunner
                         await NextSequenceAsync(target.Id, cancellationToken),
                         unitBuild.LogLine,
                         cancellationToken);
+                }
+
+                // Plan item 3.35: the worker builds the server's Dockerfile as the server's last deploy
+                // recorded it, not as the worker was copied -- a worker copied before the server's
+                // context moved follows it. The stage itself is set right after this sync.
+                if (isWorker && workerStage is not null)
+                {
+                    syncRequest = syncRequest with
+                    {
+                        CoolifyBuildPack = CoolifyBuildPackValues.Dockerfile,
+                        DockerfilePath = workerStage.DockerfilePath,
+                        BuildContextDirectory = workerStage.BuildContextDirectory,
+                        RootDirectory = workerStage.RootDirectory ?? syncRequest.RootDirectory,
+                    };
                 }
 
                 // Plan item 2.19 (assumed default, owner may overturn). Every detector Defaults its
@@ -1048,6 +1079,12 @@ public sealed class DeploymentJobRunner
                     deployTarget.ProviderProjectId,
                     syncRequest,
                     cancellationToken);
+
+                if (isWorker && workerStage is not null)
+                {
+                    await ApplyWorkerStageTargetAsync(
+                        provider, credentials, deployTarget, target, deployment, workerStage, cancellationToken);
+                }
 
                 if (syncRequest.ClearStartCommand)
                 {
@@ -1301,6 +1338,16 @@ public sealed class DeploymentJobRunner
                     await ReportListeningPortAsync(target, deployment, started.Listening, startedRoutedPort, cancellationToken);
                 }
             }
+        }
+        catch (WorkerNotDeployedException notDeployed)
+        {
+            // Plan item 3.35: a worker that cannot build its own stage is not deployed, and that ends
+            // the target as Failed, so the deployment reads as partial. Whether a worker waiting on a
+            // pull request should count as failed, rather than as a state of its own, is a product
+            // question still open; failed is the answer that cannot be mistaken for "it runs".
+            target.Status = DeploymentStatuses.Failed;
+            target.CompletedAt = DateTimeOffset.UtcNow;
+            await LogAsync(target, deployment.Id, notDeployed.Message, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -1699,6 +1746,238 @@ public sealed class DeploymentJobRunner
                 + "The worker waits until a stage is added (DeployAt opens a pull request for it when the worker deploys).",
                 cancellationToken);
         }
+    }
+
+    /// <summary>How a worker builds its own stage of its server's Dockerfile (plan item 3.35).</summary>
+    /// <param name="Stage">The build target, <see cref="DockerfileProcessStages.StageName"/> of the worker's service.</param>
+    /// <param name="RepositoryPath">The Dockerfile's path in the repository, for reading it and for the log.</param>
+    /// <param name="DockerfilePath">What the server's config sync sends as the Dockerfile location.</param>
+    /// <param name="BuildContextDirectory">The server's recorded build context, when it has one.</param>
+    /// <param name="RootDirectory">The server's root directory, the base directory when no context is recorded.</param>
+    private sealed record WorkerStageBuild(
+        string Stage,
+        string RepositoryPath,
+        string? DockerfilePath,
+        string? BuildContextDirectory,
+        string? RootDirectory);
+
+    /// <summary>A worker this run must not deploy; the message is the deploy log's line saying why.</summary>
+    private sealed class WorkerNotDeployedException(string message) : Exception(message);
+
+    /// <summary>
+    /// The worker's stage of its server's Dockerfile, or null when its server does not build from a
+    /// Dockerfile (or it has none on the same unit) and the worker deploys on its own start command.
+    /// Throws <see cref="WorkerNotDeployedException"/> when the server builds from a Dockerfile that
+    /// has no stage for this worker at the commit this deploy builds -- or that could not be read --
+    /// because deploying it anyway would run a second copy of the web server.
+    /// </summary>
+    /// <remarks>
+    /// The server is found by the rule <c>AppReconcileService.TemplateFor</c> copied the worker by: a
+    /// Coolify server-role target whose service has the worker service's unit. The file is read at
+    /// <c>deployment.GitCommitSha</c>: the deploy order runs the server first (3.10), and its Dockerfile
+    /// step re-pinned the deployment to the commit holding this deploy's stages.
+    /// </remarks>
+    private async Task<(WorkerStageBuild? Stage, (TargetDetection? Detection, CoolifyUnitBuild? Build)? Unit)> ResolveWorkerStageAsync(
+        Data.Entities.Project project,
+        DeployTarget workerTarget,
+        DeploymentTarget target,
+        Deployment deployment,
+        DeployTargetConfig workerConfig,
+        CancellationToken cancellationToken)
+    {
+        if (workerTarget.ServiceId is not { } workerServiceId)
+        {
+            return (null, null);
+        }
+
+        var services = await _db.Services.AsNoTracking()
+            .Where(s => s.ProjectId == project.Id)
+            .ToListAsync(cancellationToken);
+        var servicesById = services.ToDictionary(s => s.Id);
+        if (!servicesById.TryGetValue(workerServiceId, out var workerService))
+        {
+            return (null, null);
+        }
+
+        Service? serverService = null;
+        var server = project.DeployTargets.FirstOrDefault(t =>
+            t.Id != workerTarget.Id
+            && string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(t.ProviderProjectId)
+            && DeploymentPartRoles.Is(DeployTargetConfig.Parse(t.ConfigJson).Role, DeploymentPartRoles.Server)
+            && t.ServiceId is { } id
+            && servicesById.TryGetValue(id, out serverService)
+            && serverService.Id != workerService.Id
+            && string.Equals(serverService.UnitPath ?? string.Empty, workerService.UnitPath ?? string.Empty, StringComparison.Ordinal));
+        if (server is null || serverService is null)
+        {
+            return (null, null);
+        }
+
+        // The name Apply wrote for this worker among its server's workers, not the bare slug: two
+        // names that slug alike get -2, -3 in the file, and the bare name would build the other's stage.
+        var workerStages = WorkerStages.For(serverService, services);
+        var stage = DockerfileProcessStages.StageNameAmong(workerStages, workerService.Name);
+        var serverConfig = DeployTargetConfig.Parse(server.ConfigJson);
+        WorkerStageBuild? build;
+        (TargetDetection? Detection, CoolifyUnitBuild? Build)? unit = null;
+        if (!string.IsNullOrWhiteSpace(serverConfig.DockerfilePath) &&
+            !string.IsNullOrWhiteSpace(serverConfig.BuildContextDirectory))
+        {
+            // DeployAt's own build, recorded with its context and a location inside it: the build
+            // CoolifyUnitBuild.From defers to for the server, so the worker follows it too.
+            var dockerfile = serverConfig.DockerfilePath.Trim();
+            build = new WorkerStageBuild(
+                stage,
+                InDirectory(RepositoryPath.Normalize(serverConfig.BuildContextDirectory) ?? string.Empty, dockerfile.TrimStart('/')),
+                dockerfile,
+                serverConfig.BuildContextDirectory,
+                serverConfig.RootDirectory);
+        }
+        else
+        {
+            // No context recorded: what this run's detection says the shared unit builds with, the same
+            // answer the server's own sync sends. A scan-chosen Dockerfile records a path from the
+            // repository root and no context; sent raw beside the server's root it made Coolify look for
+            // /api/api/Dockerfile (found in review of 3.35), so it is the fallback only when detection
+            // gives no Dockerfile build -- and then it is exactly what the server's own sync sends.
+            unit = await DescribeUnitBuildAsync(project, workerTarget, deployment, workerConfig, cancellationToken);
+            if (unit.Value.Build is { DockerfileLocation: { } location } unitBuild &&
+                string.Equals(unitBuild.BuildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase))
+            {
+                build = new WorkerStageBuild(
+                    stage,
+                    InDirectory(RepositoryPath.Normalize(unitBuild.BaseDirectory) ?? string.Empty, location.Trim().TrimStart('/')),
+                    location,
+                    unitBuild.BaseDirectory,
+                    unitBuild.BaseDirectory);
+            }
+            else if (!string.IsNullOrWhiteSpace(serverConfig.DockerfilePath))
+            {
+                var dockerfile = serverConfig.DockerfilePath.Trim();
+                build = new WorkerStageBuild(
+                    stage, dockerfile.Trim('/'), dockerfile, null, serverConfig.RootDirectory);
+            }
+            else
+            {
+                build = null;
+            }
+        }
+
+        if (build is null)
+        {
+            return (null, unit);
+        }
+
+        var name = workerService.Name;
+        var buildRef = deployment.GitCommitSha ?? deployment.Branch;
+        var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2)
+        {
+            throw new WorkerNotDeployedException(
+                $"DeployAt could not read {build.RepositoryPath} for the worker '{name}': the project's repository is not recorded as owner/name, so the worker was not deployed.");
+        }
+
+        string githubToken;
+        string? content;
+        try
+        {
+            var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
+            githubToken = _encryption.Decrypt(user.GitHubTokenEncrypted);
+            content = await _gitHubService.GetFileContentAsync(
+                githubToken, parts[0], parts[1], build.RepositoryPath, buildRef, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not read {Path} at {Ref} for worker target {TargetId}.", build.RepositoryPath, buildRef, target.Id);
+            throw new WorkerNotDeployedException(
+                $"DeployAt could not read {build.RepositoryPath} at this commit to find the build stage of the worker '{name}' ({ex.GetType().Name}), so the worker was not deployed; the next deploy retries.");
+        }
+
+        if (content is null)
+        {
+            throw new WorkerNotDeployedException(
+                $"The server builds {build.RepositoryPath}, which is not in the repository at this commit, so the worker '{name}' has no stage to build and was not deployed; the next deploy retries.");
+        }
+
+        if (DockerfileProcessStages.HasStage(content, stage))
+        {
+            return (build, unit);
+        }
+
+        if (GeneratedDockerfile.Classify(content) != DockerfileOwnership.User)
+        {
+            throw new WorkerNotDeployedException(
+                $"DeployAt's Dockerfile has no stage for the worker '{name}' at this commit (the server's Dockerfile step did not write it), so the worker was not deployed; the next deploy retries.");
+        }
+
+        // The user's file: never committed to (plan item 0.1), so the stage is offered as a pull request.
+        // Every worker of this server goes in it, so one merge serves them all.
+        var offered = await _workerStagePullRequests.EnsureAsync(
+            githubToken,
+            parts[0],
+            parts[1],
+            deployment.Branch,
+            build.RepositoryPath,
+            workerStages,
+            cancellationToken);
+        throw new WorkerNotDeployedException(WorkerWaitsLine(name, deployment.Branch, offered));
+    }
+
+    /// <summary>What a worker whose stage is missing from the user's Dockerfile is waiting on.</summary>
+    private static string WorkerWaitsLine(string name, string branch, WorkerStagePullRequestResult offered) =>
+        offered.Status switch
+        {
+            WorkerStagePullRequestStatus.Opened =>
+                $"The worker '{name}' waits on pull request #{offered.Number} ({offered.Url}), which adds its build stage to your Dockerfile. Merge it and redeploy.",
+            WorkerStagePullRequestStatus.AlreadyOpen =>
+                $"The worker '{name}' still waits on pull request #{offered.Number} ({offered.Url}), which adds its build stage to your Dockerfile. Merge it and redeploy.",
+            WorkerStagePullRequestStatus.Updated =>
+                $"The worker '{name}' waits on pull request #{offered.Number} ({offered.Url}), updated now to add its build stage to your Dockerfile. Merge it and redeploy.",
+            WorkerStagePullRequestStatus.AlreadyHasStages =>
+                $"Your Dockerfile on {branch} already has the build stage for the worker '{name}', but the commit this deploy builds does not, so the worker was not deployed. Redeploy to build it.",
+            _ =>
+                $"Your Dockerfile has no build stage for the worker '{name}', and DeployAt could not offer one as a pull request ({offered.Reason ?? "no reason was given"}), so the worker was not deployed; the next deploy tries again.",
+        };
+
+    /// <summary>
+    /// Tells Coolify to build the worker's own stage (plan item 3.35). Anything short of applied ends the
+    /// target before <c>/deploy</c>: built without its target, the worker would run the web server.
+    /// </summary>
+    private async Task ApplyWorkerStageTargetAsync(
+        IDeploymentProvider provider,
+        ProviderCredentials credentials,
+        DeployTarget deployTarget,
+        DeploymentTarget target,
+        Deployment deployment,
+        WorkerStageBuild workerStage,
+        CancellationToken cancellationToken)
+    {
+        var result = provider is IProviderDockerfileTarget dockerfileTarget
+            ? await dockerfileTarget.SetDockerfileTargetAsync(
+                credentials, deployTarget.ProviderProjectId ?? string.Empty, workerStage.Stage, cancellationToken)
+            : new DockerfileTargetResult(DockerfileTargetStatus.Unsupported, null,
+                "This provider cannot build a single stage of a Dockerfile.");
+
+        if (result.Status == DockerfileTargetStatus.Applied)
+        {
+            await LogAsync(
+                target,
+                deployment.Id,
+                $"This worker builds the {workerStage.Stage} stage of {workerStage.RepositoryPath}.",
+                cancellationToken);
+            return;
+        }
+
+        // The sync above has already moved the worker's app onto the server's Dockerfile, and nothing
+        // reverts it: a build Coolify starts on its own (a push with auto-deploy on) builds the image's
+        // final stage, the web server. That is what a copied worker already ran before 3.35, so the
+        // line says so rather than leave the user to find a second web server. Setting the target
+        // before the sync would avoid it, but whether Coolify accepts a target on an app not yet on
+        // the dockerfile pack is unverified.
+        throw new WorkerNotDeployedException(
+            $"{result.Reason ?? "The worker's build stage could not be set."} The worker was not deployed: built without its own stage it would run a second copy of the web server. "
+            + "Its Coolify app now points at the server's Dockerfile, so a build Coolify starts on its own runs the web server there until a deploy can set the worker's stage.");
     }
 
     /// <summary>

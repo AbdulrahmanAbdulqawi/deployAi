@@ -1314,6 +1314,9 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             return datastores;
         }
 
+        /// <summary>The worker-stage pull request (plan item 3.34); a recording mock that opens nothing unless a test says otherwise.</summary>
+        public Mock<IWorkerStagePullRequestService> WorkerStagePullRequests { get; } = new();
+
         /// <summary>The SignalR hub the runner broadcasts on; every client proxy is a recording mock.</summary>
         public Mock<IHubContext<DeploymentHub>> Hub { get; } = new() { DefaultValue = DefaultValue.Mock };
 
@@ -1515,6 +1518,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                     ? new CronTaskSync(db, providers.Object, NullLogger<CronTaskSync>.Instance)
                     : harness.CronTasks.Object,
                 harness.RequestedDatastores.Object,
+                harness.WorkerStagePullRequests.Object,
                 ssr,
                 storage.Object,
                 requiredConfiguration.Object,

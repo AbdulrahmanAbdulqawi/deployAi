@@ -352,6 +352,15 @@ public class DeploymentJobRunnerCommitPinTests
                         : Json($$"""{"deployment_uuid":"{{CoolifyDeploymentId}}","status":"{{deploymentStatus}}","logs":"[{\"output\":\"building\"}]"}""");
                 }
 
+                // Plan item 3.35: the provider reads the instance's version before it asks for a
+                // Dockerfile target (that field arrived in v4.6); unset, the version is unreadable.
+                if (request.Method == HttpMethod.Get && path.EndsWith("/version"))
+                {
+                    return InstanceVersion is null
+                        ? new HttpResponseMessage(HttpStatusCode.NotFound) { Content = new StringContent("""{"message":"not found"}""") }
+                        : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(InstanceVersion) };
+                }
+
                 if (request.Method == HttpMethod.Get && path.EndsWith($"/applications/{AppUuid}/scheduled-tasks"))
                 {
                     return Json("[]");
@@ -373,6 +382,14 @@ public class DeploymentJobRunnerCommitPinTests
                 return Json("{}");
             });
         }
+
+        /// <summary>What <c>GET /version</c> answers, as plain text; null makes it answer 404.</summary>
+        public string? InstanceVersion { get; set; }
+
+        /// <summary>Every application PATCH that carried <c>dockerfile_target_build</c>, in order.</summary>
+        public IReadOnlyList<RecordedRequest> DockerfileTargetPatches =>
+            Requests.Where(r => r.Method == HttpMethod.Patch && r.Body is not null &&
+                                r.Body.Contains("\"dockerfile_target_build\"", StringComparison.Ordinal)).ToList();
 
         /// <summary>The <c>start_command</c> <c>GET /applications/{uuid}</c> reports; null leaves the key out.</summary>
         public string? ApplicationStartCommand { get; set; }
@@ -689,6 +706,7 @@ public class DeploymentJobRunnerCommitPinTests
                 Mock.Of<DeployAI.Api.Services.AppModel.IServiceEnvironmentWriter>(w => w.WriteAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<Deployment>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()) == Task.FromResult(new DeployAI.Api.Services.AppModel.ServiceEnvWriteResult(false, Array.Empty<string>()))),
                 Mock.Of<DeployAI.Api.Services.AppModel.ICronTaskSync>(c => c.SyncAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()) == Task.FromResult(new DeployAI.Api.Services.AppModel.CronSyncResult(Array.Empty<string>()))),
                 Mock.Of<DeployAI.Api.Services.AppModel.IDatastoreProvisioningService>(d => d.EnsureRequestedAsync(It.IsAny<Project>(), It.IsAny<CancellationToken>()) == Task.FromResult<IReadOnlyList<string>>(Array.Empty<string>())),
+                Mock.Of<DeployAI.Api.Services.AppModel.IWorkerStagePullRequestService>(),
                 new Mock<ISsrWebsiteBuildProvisioner>().Object,
                 storage.Object,
                 requiredConfiguration.Object,
