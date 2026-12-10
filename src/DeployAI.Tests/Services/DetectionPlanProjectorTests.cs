@@ -539,4 +539,55 @@ public class DetectionPlanProjectorTests
     {
         Assert.Equal(expected, DetectionPlanProjector.LegacyFramework(slug, role, builder));
     }
+    /// <summary>
+    /// Plan item 3.26: the plan lists what the repository declares beside its deployables, so the wizard
+    /// can ask before the project exists instead of the first deploy recording it unconfirmed.
+    /// </summary>
+    [Fact]
+    public void DeclaredWorkersAndCronJobs_AreListed_AJobWithNoScheduleAsNotSchedulable()
+    {
+        var procfile = new Evidence("api/Procfile", "worker: node worker.js", "procfile", EvidenceTiers.ExplicitConfig);
+        var render = new Evidence("render.yaml", "cron service", "render", EvidenceTiers.ExplicitConfig);
+        var result = WithProcesses(
+            new DeclaredProcess("api", "worker", UnitRole.Worker, "node worker.js", [procfile],
+                DetectedValue<string>.NotApplicable("a worker runs continuously")),
+            new DeclaredProcess("api", "nightly", UnitRole.Job, "node nightly.js", [render],
+                DetectedValue<string>.Detected("0 3 * * *", 0.95, render)),
+            new DeclaredProcess("", "cleanup", UnitRole.Job, "node cleanup.js", [render],
+                DetectedValue<string>.Inconclusive("render.yaml declares cleanup with no schedule", render)));
+
+        var listed = DetectionPlanProjector.Project(result, null, preferCoolify: true).Detection.DeclaredProcesses;
+
+        Assert.Equal(
+            [
+                new PlanDeclaredProcess("", "cleanup", "cron", "node cleanup.js", null, "render.yaml", false),
+                new PlanDeclaredProcess("api", "nightly", "cron", "node nightly.js", "0 3 * * *", "render.yaml", true),
+                new PlanDeclaredProcess("api", "worker", "worker", "node worker.js", null, "api/Procfile", true),
+            ],
+            listed);
+    }
+
+    /// <summary>
+    /// A Go binary whose role is inferred from its directory (<c>cmd/migrate</c>) is a guess, not a
+    /// declaration; the app model never adopts one, so the plan never offers one.
+    /// </summary>
+    [Fact]
+    public void AnInferredProcess_BelowExplicitConfig_IsNotListed()
+    {
+        var guess = new Evidence("cmd/migrate/main.go", "package main", "go", EvidenceTiers.ConfigFileOnly);
+        var result = WithProcesses(new DeclaredProcess("", "migrate", UnitRole.Job, "/app/migrate", [guess],
+            DetectedValue<string>.Inconclusive("no schedule", guess)));
+
+        Assert.Empty(DetectionPlanProjector.Project(result, null, preferCoolify: true).Detection.DeclaredProcesses);
+    }
+
+    [Fact]
+    public void AnUnreadPlan_AndAResultThatNeverLookedForProcesses_ListNone()
+    {
+        Assert.Empty(DetectionPlanProjector.Unread("could not read").Detection.DeclaredProcesses);
+        Assert.Empty(DetectionPlanProjector.Project(WithProcesses(null), null, preferCoolify: true).Detection.DeclaredProcesses);
+    }
+
+    private static DetectionResult WithProcesses(params DeclaredProcess[]? processes) =>
+        new("abc123", 14, [], [], [], [], [], false, [], Processes: processes);
 }

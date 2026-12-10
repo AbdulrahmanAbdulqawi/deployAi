@@ -179,6 +179,17 @@ public sealed class AppReconcileService(
                 continue;
             }
 
+            // A worker confirmed in the wizard is stored with no command; the app model sync fills it from
+            // the repository (plan item 3.26). Until it has, a create would copy the server and run the
+            // server's own start command a second time, as a "worker".
+            if (own is null && kind == ServiceKind.Worker && string.IsNullOrWhiteSpace(service.StartCommand))
+            {
+                lines.Add(
+                    $"The worker '{service.Name}' has no command yet: DeployAt could not read it from the repository, " +
+                    "so it was not created. It will be on a deploy where the repository can be read.");
+                continue;
+            }
+
             // Only a worker is copied from its server here. A web or private service is a target the user
             // made, with a domain or a port of its own; a domainless copy of a sibling would not replace it.
             var template = kind == ServiceKind.Worker ? TemplateFor(service, own, coolify, servicesById) : null;

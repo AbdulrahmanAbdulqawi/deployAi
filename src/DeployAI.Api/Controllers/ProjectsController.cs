@@ -1,5 +1,6 @@
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.AppModel;
+using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
@@ -147,6 +148,20 @@ public sealed class ProjectsController : ControllerBase
     [HttpPost]
     public async Task<IActionResult> Create([FromBody] CreateProjectRequest request, CancellationToken cancellationToken)
     {
+        var project = await CreateProjectAsync(request, [], cancellationToken);
+        return Created($"/api/projects/{project.Id}", await MapProjectAsync(project.Id, cancellationToken));
+    }
+
+    /// <summary>
+    /// Creates the project and its targets, builds its app model, records the declared processes the
+    /// user confirmed (<paramref name="confirmedProcesses"/>, already validated), and provisions the
+    /// databases a server target's repository needs.
+    /// </summary>
+    private async Task<Project> CreateProjectAsync(
+        CreateProjectRequest request,
+        IReadOnlyList<ConfirmedProcess> confirmedProcesses,
+        CancellationToken cancellationToken)
+    {
         var userId = RequireUserId();
         if (request.Targets.Count == 0)
         {
@@ -209,6 +224,10 @@ public sealed class ProjectsController : ControllerBase
         // The app model is built here so a new project has its services from the start, and again on
         // every deploy so one made before it existed catches up. Advisory: it never fails a create.
         await _appModel.EnsureAsync(project, project.DefaultBranch, cancellationToken);
+        if (confirmedProcesses.Count > 0)
+        {
+            await RecordConfirmedProcessesAsync(project.Id, confirmedProcesses, cancellationToken);
+        }
 
         var serverTarget = project.DeployTargets.FirstOrDefault(t =>
         {
@@ -228,8 +247,80 @@ public sealed class ProjectsController : ControllerBase
         }
 
         await _db.SaveChangesAsync(cancellationToken);
+        return project;
+    }
 
-        return Created($"/api/projects/{project.Id}", await MapProjectAsync(project.Id, cancellationToken));
+    /// <summary>
+    /// Records each process the user confirmed in the wizard as a confirmed declared service (plan item
+    /// 3.26). Only which process and which kind come from the request: its command and schedule are
+    /// filled from the repository by the app model sync, on this creation or the first deploy, so a
+    /// client can never choose what runs on the user's server.
+    /// </summary>
+    /// <remarks>
+    /// Runs after the creation's own sync, which may already have recorded the same process unconfirmed
+    /// from the repository. That row is confirmed rather than a second service made beside it: the next
+    /// sync matches the first row it finds, and a confirmed copy beside it would never be read. A cron
+    /// job is confirmed only on such a row, since only the sync can give it the schedule it needs.
+    /// </remarks>
+    private async Task RecordConfirmedProcessesAsync(
+        Guid projectId,
+        IReadOnlyList<ConfirmedProcess> confirmedProcesses,
+        CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var services = await _db.Services
+            .Where(s => s.ProjectId == projectId)
+            .ToListAsync(cancellationToken);
+        var taken = new HashSet<string>(services.Select(s => s.Name), StringComparer.OrdinalIgnoreCase);
+
+        foreach (var process in confirmedProcesses)
+        {
+            var existing = services.FirstOrDefault(s =>
+                s.Origin == Service.Origins.Declared &&
+                string.Equals(s.UnitPath ?? string.Empty, process.UnitPath, StringComparison.Ordinal) &&
+                string.Equals(s.ProcessName, process.Name, StringComparison.Ordinal));
+            if (existing is not null)
+            {
+                if (existing.ConfirmedAt is null)
+                {
+                    existing.ConfirmedAt = now;
+                    existing.UpdatedAt = now;
+                }
+
+                continue;
+            }
+
+            // A cron job is valid only with a schedule, and the sync fills a schedule only for a job the
+            // repository declares with one - which it has just recorded above if so. A confirmed cron made
+            // here would stay scheduleless, and the reference wiring validates the whole app before it
+            // writes: every later deploy refused the server's CORS and database wiring until someone
+            // deleted the row. Such a job (listed as not schedulable, a stale plan, or a repository that
+            // could not be read) is left for the first deploy's sync to record once it has a schedule.
+            if (process.Kind == ServiceKind.Cron)
+            {
+                continue;
+            }
+
+            var unitPath = process.UnitPath.Length == 0 ? null : process.UnitPath;
+            var service = new Service
+            {
+                Id = Guid.NewGuid(),
+                ProjectId = projectId,
+                Name = ServiceNaming.Suggest(process.Name, unitPath, taken),
+                Kind = ServiceKindValues.ToValue(process.Kind),
+                UnitPath = unitPath,
+                Origin = Service.Origins.Declared,
+                ProcessName = process.Name,
+                ConfirmedAt = now,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            _db.Services.Add(service);
+            services.Add(service);
+            taken.Add(service.Name);
+        }
+
+        await _db.SaveChangesAsync(cancellationToken);
     }
 
     /// <summary>
@@ -244,6 +335,17 @@ public sealed class ProjectsController : ControllerBase
         [FromBody] CreateProjectFromPlanRequest request,
         CancellationToken cancellationToken)
     {
+        // Validated before anything is created, so a refused request leaves no half-made project.
+        var confirmed = ParseConfirmedProcesses(request.ConfirmedProcesses);
+        // Workers and cron jobs run only through the Coolify reconcile; on a plan with no Coolify part
+        // nothing would ever start them, so nothing is recorded as agreed to run.
+        if (!request.Parts.Any(part =>
+                !string.Equals(part.Role, DeploymentPartRoles.Database, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(part.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase)))
+        {
+            confirmed = [];
+        }
+
         var targets = request.Parts
             .Where(part => !string.Equals(part.Role, "database", StringComparison.OrdinalIgnoreCase))
             .Select(part => new ProjectTargetRequest(
@@ -262,8 +364,63 @@ public sealed class ProjectsController : ControllerBase
             request.IncludeRedis ?? false,
             request.LogoKey);
 
-        return await Create(createRequest, cancellationToken);
+        var project = await CreateProjectAsync(createRequest, confirmed, cancellationToken);
+        return Created($"/api/projects/{project.Id}", await MapProjectAsync(project.Id, cancellationToken));
     }
+
+    /// <summary>The longest process name accepted; a declaring file never needs more.</summary>
+    private const int MaxProcessNameLength = 100;
+
+    /// <summary>
+    /// The confirmed processes, validated, with a process sent twice (same unit, same name) kept once.
+    /// Throws for a kind that is not a worker or cron job, a blank or overlong name, or a unit path
+    /// outside the repository.
+    /// </summary>
+    private static IReadOnlyList<ConfirmedProcess> ParseConfirmedProcesses(List<ConfirmedProcessRequest>? requested)
+    {
+        if (requested is null || requested.Count == 0)
+        {
+            return [];
+        }
+
+        var parsed = new List<ConfirmedProcess>();
+        foreach (var process in requested)
+        {
+            if (process is null ||
+                !ServiceKindValues.TryParse(process.Kind, out var kind) ||
+                kind is not (ServiceKind.Worker or ServiceKind.Cron))
+            {
+                throw new DeployAIException(
+                    "invalid_process_kind",
+                    "A process to run beside the app must be a background worker or a scheduled job.");
+            }
+
+            if (string.IsNullOrWhiteSpace(process.Name) || process.Name.Length > MaxProcessNameLength)
+            {
+                throw new DeployAIException(
+                    "invalid_process_name",
+                    "A process to run beside the app needs the name its file gives it.");
+            }
+
+            var unitPath = string.IsNullOrEmpty(process.UnitPath) ? string.Empty : NormalizeDetectionUnitPath(process.UnitPath);
+            if (unitPath is null)
+            {
+                throw new DeployAIException(
+                    "invalid_process_unit",
+                    "A process to run beside the app must belong to a folder inside the repository.");
+            }
+
+            if (!parsed.Any(p => p.UnitPath == unitPath && p.Name == process.Name))
+            {
+                parsed.Add(new ConfirmedProcess(unitPath, process.Name, kind));
+            }
+        }
+
+        return parsed;
+    }
+
+    /// <summary>A validated <see cref="ConfirmedProcessRequest"/>; <c>""</c> is the repository root.</summary>
+    private sealed record ConfirmedProcess(string UnitPath, string Name, ServiceKind Kind);
 
     /// <summary>Gets a single project, including its deploy targets and latest deployment.</summary>
     /// <param name="id">The project to fetch (must be owned by the current user).</param>
@@ -754,7 +911,14 @@ public sealed class ProjectsController : ControllerBase
         List<PlanPartTargetRequest> Parts,
         bool? IncludePostgres = null,
         bool? IncludeRedis = null,
-        string? LogoKey = null);
+        string? LogoKey = null,
+        List<ConfirmedProcessRequest>? ConfirmedProcesses = null);
+
+    /// <summary>A declared worker or cron job the user agreed, in the wizard, to run (plan item 3.26).</summary>
+    /// <param name="UnitPath">The plan's <c>declaredProcesses[].unitPath</c>.</param>
+    /// <param name="Name">The plan's <c>declaredProcesses[].name</c>.</param>
+    /// <param name="Kind"><c>worker</c> or <c>cron</c>.</param>
+    public sealed record ConfirmedProcessRequest(string UnitPath, string Name, string Kind);
 
     public sealed record PlanPartTargetRequest(
         string Role,

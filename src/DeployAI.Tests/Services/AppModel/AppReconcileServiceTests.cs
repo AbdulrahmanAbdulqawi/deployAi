@@ -115,6 +115,26 @@ public class AppReconcileServiceTests
         Assert.Contains(result.LogLines, l => l.Contains("'worker' is declared but not confirmed", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Plan item 3.26: a worker confirmed in the wizard is stored with no command, which the app model
+    /// sync fills from the repository. Where it could not (the repository was unreadable at the deploy),
+    /// creating it would copy the server and run the server's own start command a second time.
+    /// </summary>
+    [Fact]
+    public async Task AConfirmedDeclaredWorkerWithNoCommandYet_IsNotCreated_AndTheLogSaysWhy()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true);
+        var worker = await fixture.Db.Services.SingleAsync(s => s.Id == fixture.WorkerService.Id);
+        worker.StartCommand = null;
+        await fixture.Db.SaveChangesAsync();
+
+        var result = await fixture.ReconcileAsync();
+
+        Assert.Empty(await fixture.WorkerTargetsAsync());
+        Assert.DoesNotContain(fixture.Applied.SelectMany(p => p.Actions), a => a is ReconcileAction.CreateApplication);
+        Assert.Contains(result.LogLines, l => l.Contains("'worker'", StringComparison.Ordinal) && l.Contains("no command", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task ARefusedCreateFromADockerfileServerGivesALogLineAndNoTarget()
     {

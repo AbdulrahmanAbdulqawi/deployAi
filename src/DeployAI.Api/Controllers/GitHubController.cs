@@ -316,6 +316,16 @@ public sealed class GitHubController : ControllerBase
                     reason = a.Reason,
                 }),
                 unsupported = detection.Unsupported.Select(u => new { unitPath = u.UnitPath, role = u.Role }),
+                declaredProcesses = detection.DeclaredProcesses.Select(p => new
+                {
+                    unitPath = p.UnitPath,
+                    name = p.Name,
+                    kind = p.Kind,
+                    command = p.Command,
+                    schedule = p.Schedule,
+                    declaredIn = p.DeclaredIn,
+                    schedulable = p.Schedulable,
+                }),
             },
         };
     }

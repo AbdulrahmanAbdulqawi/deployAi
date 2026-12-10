@@ -1,3 +1,4 @@
+using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
@@ -61,13 +62,41 @@ public sealed record UnsupportedDeployable(string UnitPath, string Role);
 /// <param name="Reasons">Why, in words a user can read.</param>
 /// <param name="Ambiguities">Every question detection left open, including the one the plan asks.</param>
 /// <param name="Unsupported">Deployables the plan cannot deploy yet (workers, jobs), listed rather than dropped.</param>
+/// <param name="DeclaredProcesses">
+/// The workers and cron jobs the repository declares (plan item 3.26), for the wizard to offer before the
+/// project exists; empty when none is declared, and when the repository was not read.
+/// </param>
 public sealed record PlanDetectionSummary(
     PlanDetectionSource Source,
     string? CommitSha,
     bool Inconclusive,
     IReadOnlyList<string> Reasons,
     IReadOnlyList<Ambiguity> Ambiguities,
-    IReadOnlyList<UnsupportedDeployable> Unsupported);
+    IReadOnlyList<UnsupportedDeployable> Unsupported,
+    IReadOnlyList<PlanDeclaredProcess>? DeclaredProcesses = null)
+{
+    /// <inheritdoc cref="PlanDetectionSummary" path="/param[@name='DeclaredProcesses']"/>
+    public IReadOnlyList<PlanDeclaredProcess> DeclaredProcesses { get; init; } = DeclaredProcesses ?? [];
+}
+
+/// <summary>A worker or cron job the repository declares, as the deployment plan lists it (plan item 3.26).</summary>
+/// <param name="UnitPath">The app root of the unit it runs beside; <c>""</c> is the repository root.</param>
+/// <param name="Name">Its name in the declaring file (<c>worker</c>, a Render service name).</param>
+/// <param name="Kind">A <c>ServiceKindValues</c> value: <c>worker</c> or <c>cron</c>.</param>
+/// <param name="Command">The command it runs, as declared.</param>
+/// <param name="Schedule">A cron job's schedule; <c>null</c> for a worker, and for a job declared with none.</param>
+/// <param name="DeclaredIn">The file that declares it.</param>
+/// <param name="Schedulable">
+/// <c>false</c> for a cron job declared with no schedule: the deploy will not record it until its file gives one.
+/// </param>
+public sealed record PlanDeclaredProcess(
+    string UnitPath,
+    string Name,
+    string Kind,
+    string Command,
+    string? Schedule,
+    string DeclaredIn,
+    bool Schedulable);
 
 /// <summary>A deployment plan in the shape the wizard reads, with what detection adds to it.</summary>
 /// <param name="Plan">The plan, every field meaning what it meant when the classifier answered.</param>
@@ -273,7 +302,8 @@ public static class DetectionPlanProjector
             result.IsInconclusive,
             reasons,
             ambiguities,
-            unsupported);
+            unsupported,
+            DeclaredProcesses(result));
 
         DeploymentPlanPart ToPart(DeployableUnit unit, UnitRole role)
         {
@@ -346,6 +376,54 @@ public static class DetectionPlanProjector
                 PlanKind: PlanKind(result, finalParts, hasWebsite, hasServer, preferCoolify)),
             details,
             summary);
+    }
+
+    /// <summary>
+    /// The workers and cron jobs the repository declares, as the plan offers them (plan item 3.26). The
+    /// same filter the app model adopts by (<c>AppModelService</c>): a declaration at the explicit-config
+    /// tier or above, so a Go binary whose role is only inferred from its directory is never offered to
+    /// run. A job declared with no schedule is listed as not schedulable rather than dropped — the user
+    /// sees why it will not run instead of not seeing it at all.
+    /// </summary>
+    /// <remarks>
+    /// A result with no process list came from a pipeline that never looked; it lists none, and the
+    /// first deploy's sync says it was not checked.
+    /// </remarks>
+    public static IReadOnlyList<PlanDeclaredProcess> DeclaredProcesses(DetectionResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        if (result.Processes is null)
+            return [];
+
+        var listed = new List<PlanDeclaredProcess>();
+        foreach (var process in result.Processes)
+        {
+            var declaredIn = process.Evidence
+                .Where(e => e.Tier >= EvidenceTiers.ExplicitConfig)
+                .Select(e => e.Path)
+                .FirstOrDefault();
+            if (declaredIn is null || process.Role is not (UnitRole.Worker or UnitRole.Job))
+                continue;
+
+            var schedule = process.Role == UnitRole.Job
+                           && process.Schedule is { Status: DetectionStatus.Detected, Value: { } value }
+                           && !string.IsNullOrWhiteSpace(value)
+                ? value
+                : null;
+            listed.Add(new PlanDeclaredProcess(
+                process.UnitPath ?? string.Empty,
+                process.Name,
+                ServiceKindValues.ToValue(process.Role == UnitRole.Job ? ServiceKind.Cron : ServiceKind.Worker),
+                process.Command,
+                schedule,
+                declaredIn,
+                Schedulable: process.Role == UnitRole.Worker || schedule is not null));
+        }
+
+        return listed
+            .OrderBy(p => p.UnitPath, StringComparer.Ordinal)
+            .ThenBy(p => p.Name, StringComparer.Ordinal)
+            .ToList();
     }
 
     /// <summary>

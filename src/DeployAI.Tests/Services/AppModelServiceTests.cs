@@ -220,6 +220,55 @@ public class AppModelServiceTests
     }
 
     /// <summary>
+    /// Plan item 3.26: a process the user confirmed in the wizard is stored by <c>from-plan</c> with no
+    /// command or schedule — the client is never trusted for either. The first sync must match it by
+    /// unit and process name (a root unit stored as null), fill both from the repository, keep the
+    /// confirmation, and not record a second, unconfirmed copy beside it.
+    /// </summary>
+    [Fact]
+    public async Task AProcessConfirmedAtCreation_IsMatchedAtTheFirstSync_FilledFromTheRepository_AndStaysConfirmed()
+    {
+        await SeedAsync(Server);
+        var confirmedAt = new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero);
+        await using (var seed = NewDb())
+        {
+            seed.Services.AddRange(
+                new Service
+                {
+                    Id = Guid.NewGuid(), ProjectId = _projectId, Name = "worker", Kind = ServiceKindValues.Worker,
+                    Origin = Service.Origins.Declared, ProcessName = "worker", UnitPath = "api",
+                    ConfirmedAt = confirmedAt, CreatedAt = confirmedAt, UpdatedAt = confirmedAt
+                },
+                new Service
+                {
+                    Id = Guid.NewGuid(), ProjectId = _projectId, Name = "nightly", Kind = ServiceKindValues.Cron,
+                    Origin = Service.Origins.Declared, ProcessName = "nightly", UnitPath = null,
+                    ConfirmedAt = confirmedAt, CreatedAt = confirmedAt, UpdatedAt = confirmedAt
+                });
+            await seed.SaveChangesAsync();
+        }
+
+        _detection.Processes =
+        [
+            Worker("api", "worker", "node worker.js", "api/Procfile"),
+            Job("", "nightly", "node jobs/nightly.js", "render.yaml", "0 3 * * *")
+        ];
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var declared = await db.Services.Where(s => s.Origin == Service.Origins.Declared).ToListAsync();
+        Assert.Equal(2, declared.Count);
+        Assert.All(declared, s => Assert.Equal(confirmedAt, s.ConfirmedAt));
+        Assert.Equal("node worker.js", declared.Single(s => s.ProcessName == "worker").StartCommand);
+        var nightly = declared.Single(s => s.ProcessName == "nightly");
+        Assert.Equal("node jobs/nightly.js", nightly.StartCommand);
+        Assert.Equal("0 3 * * *", nightly.CronSchedule);
+        Assert.DoesNotContain("worker", result.CreatedServices);
+        Assert.DoesNotContain("nightly", result.CreatedServices);
+        Assert.DoesNotContain(result.Notes, n => n.Contains("Confirm it in Settings"));
+    }
+
+    /// <summary>
     /// A service made from a deploy target is the app the user already chose to deploy, so it is
     /// confirmed — including one stored before confirmation existed, on its project's next sync, since
     /// the migration carries no backfill (the fix has to reach the resources that already exist).
