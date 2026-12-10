@@ -201,19 +201,10 @@ public sealed class ServiceEnvironmentWriter(
                 StartCommand: service.StartCommand));
         }
 
-        var datastores = new List<(DatastoreSpec Spec, DeployTarget Target)>();
-        foreach (var database in targets.Where(t => DeployTargetConfig.Parse(t.ConfigJson).IsDatabaseTarget))
-        {
-            if (!DatastoreEngineValues.TryParse(DeployTargetConfig.Parse(database.ConfigJson).DatabaseEngine, out var engine))
-            {
-                continue;
-            }
-
-            // Named by engine; a second one of the same engine, by age, is "postgres-2".
-            var value = DatastoreEngineValues.ToValue(engine);
-            var count = datastores.Count(d => d.Spec.Engine == engine);
-            datastores.Add((new DatastoreSpec(count == 0 ? value : $"{value}-{count + 1}", engine), database));
-        }
+        var rows = await db.Datastores
+            .Where(d => d.ProjectId == project.Id)
+            .ToListAsync(cancellationToken);
+        var datastores = Datastores(targets, rows);
 
         var environment = target.EnvironmentId is { } environmentId
             ? await db.Environments.FirstOrDefaultAsync(e => e.Id == environmentId, cancellationToken)
@@ -262,7 +253,73 @@ public sealed class ServiceEnvironmentWriter(
             userSetKeys,
             cancellationToken);
 
-        return new ServiceEnvWriteResult(true, LogLines(mine, built, own.Name, removals));
+        return new ServiceEnvWriteResult(true, LogLines(mine, built, own.Name, [.. NotProvisioned(rows, datastores, built, own.Name), .. removals]));
+    }
+
+    /// <summary>
+    /// The datastores references can resolve against: each database target, under the name its datastore
+    /// row holds (plan item 3.30). Named by engine and age on every deploy, deleting the older Postgres
+    /// renamed the younger one and moved every reference to it; the row's name never changes. A database
+    /// target with no row yet (its first deploy, before the app-model sync recorded it) falls back to that
+    /// rule, skipping the names rows already hold. Rows with no live target are not resolvable and are left
+    /// out. Kept in target age order: the builder binds the first datastore of an engine.
+    /// </summary>
+    internal static List<(DatastoreSpec Spec, DeployTarget Target)> Datastores(
+        IReadOnlyList<DeployTarget> targets,
+        IReadOnlyList<Datastore> rows)
+    {
+        var taken = new HashSet<string>(rows.Select(r => r.Name), StringComparer.OrdinalIgnoreCase);
+        var datastores = new List<(DatastoreSpec Spec, DeployTarget Target)>();
+        foreach (var database in targets.Where(t => DeployTargetConfig.Parse(t.ConfigJson).IsDatabaseTarget))
+        {
+            if (!DatastoreEngineValues.TryParse(DeployTargetConfig.Parse(database.ConfigJson).DatabaseEngine, out var engine))
+            {
+                continue;
+            }
+
+            var name = rows.FirstOrDefault(r => r.DeployTargetId == database.Id)?.Name;
+            if (name is null)
+            {
+                name = ServiceNaming.Suggest(DatastoreEngineValues.ToValue(engine), null, taken);
+                taken.Add(name);
+            }
+
+            datastores.Add((new DatastoreSpec(name, engine), database));
+        }
+
+        return datastores;
+    }
+
+    /// <summary>
+    /// One line per declared datastore nothing has provisioned yet that this service would have been bound
+    /// to: the app reads a key of its kind and no provisioned datastore of that engine answers it. A
+    /// declaration nothing reads is not worth a line on every deploy.
+    /// </summary>
+    private static IEnumerable<string> NotProvisioned(
+        IReadOnlyList<Datastore> rows,
+        IReadOnlyList<(DatastoreSpec Spec, DeployTarget Target)> datastores,
+        AppSpecBuildResult built,
+        string service)
+    {
+        var resolvable = datastores.Select(d => d.Target.Id).ToHashSet();
+        var provisionedEngines = datastores.Select(d => d.Spec.Engine).ToHashSet();
+        var wanted = built.Notes
+            .Where(n => n.Service == service && n.Key is not null)
+            .Select(n => AppSpecBuilder.EngineReading(n.Key!))
+            .OfType<DatastoreEngine>()
+            .Where(e => !provisionedEngines.Contains(e))
+            .ToHashSet();
+
+        foreach (var row in rows
+                     .Where(r => r.DeployTargetId is not { } id || !resolvable.Contains(id))
+                     .Where(r => r.Origin == DatastoreOriginValues.Declared)
+                     .OrderBy(r => r.Name, StringComparer.Ordinal))
+        {
+            if (DatastoreEngineValues.TryParse(row.Engine, out var engine) && wanted.Contains(engine))
+            {
+                yield return $"Not provisioned yet: {row.Name} ({row.Engine}, declared in {row.DeclaredIn ?? "the repository"}).";
+            }
+        }
     }
 
     /// <summary>

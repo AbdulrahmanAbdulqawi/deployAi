@@ -163,8 +163,8 @@ public sealed class AppModelService(
         {
             var changed = false;
 
-            // Databases and buckets live in the environment too, but get no service: until the
-            // datastore table lands they are named by engine (plan item 3.9).
+            // Databases and buckets live in the environment too, but get no service: a database gets a
+            // datastore row instead (plan item 3.30, below).
             if (target.EnvironmentId is null)
             {
                 target.EnvironmentId = production.Id;
@@ -201,10 +201,19 @@ public sealed class AppModelService(
         foreach (var service in services.Where(s => s.Origin == Service.Origins.Target))
             ApplyTargetServiceRules(service, now);
 
+        // Services and datastores share one namespace in the spec: a reference names either.
+        var datastores = await db.Datastores
+            .Where(d => d.ProjectId == project.Id)
+            .ToListAsync(ct);
+        var datastoreNames = new HashSet<string>(taken.Concat(datastores.Select(d => d.Name)), StringComparer.OrdinalIgnoreCase);
+        SyncTargetDatastores(project, targets, datastores, datastoreNames, now);
+
         if (db.ChangeTracker.HasChanges())
             await db.SaveChangesAsync(ct);
 
-        var declarationsRead = await SyncDeclaredProcessesAsync(project, gitRef, services, taken, created, notes, noLongerDeclared, now, ct);
+        var (declarationsRead, detected) = await SyncDeclaredProcessesAsync(project, gitRef, services, taken, created, notes, noLongerDeclared, now, ct);
+        if (detected is not null)
+            SyncDeclaredDatastores(project, detected, datastores, datastoreNames, taken, notes, now);
 
         if (db.ChangeTracker.HasChanges())
             await db.SaveChangesAsync(ct);
@@ -217,7 +226,7 @@ public sealed class AppModelService(
     /// explicit declaration is adopted: a Go binary whose role is inferred from its directory name
     /// (<c>cmd/migrate</c>) is a guess, and a guessed service would be run on a schedule nobody chose.
     /// </summary>
-    private async Task<bool> SyncDeclaredProcessesAsync(
+    private async Task<(bool Read, DetectionResult? Result)> SyncDeclaredProcessesAsync(
         Project project,
         string gitRef,
         List<Service> services,
@@ -228,6 +237,7 @@ public sealed class AppModelService(
         DateTimeOffset now,
         CancellationToken ct)
     {
+        DetectionResult result;
         IReadOnlyList<DeclaredProcess>? processes;
         bool partial;
         try
@@ -236,17 +246,18 @@ public sealed class AppModelService(
             if (detected.Result is null)
             {
                 notes.Add(CouldNotLookNote + Reason(detected.FailureReason));
-                return false;
+                return (false, null);
             }
 
-            processes = detected.Result.Processes;
+            result = detected.Result;
+            processes = result.Processes;
             partial = detected.Result.IsInconclusive;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             logger.LogWarning(ex, "Detection failed during the app model sync for project {ProjectId}", project.Id);
             notes.Add(CouldNotLookNote + ".");
-            return false;
+            return (false, null);
         }
 
         if (processes is null)
@@ -254,7 +265,7 @@ public sealed class AppModelService(
             // A stored result from a pipeline that never looked for declared processes: "none found"
             // would be a confident answer to a question nobody asked the repository.
             notes.Add("DeployAt's reading of this repository predates declared workers and cron jobs, so they were not checked.");
-            return false;
+            return (false, result);
         }
 
         var stillDeclared = new HashSet<(string Unit, string Name)>();
@@ -343,7 +354,7 @@ public sealed class AppModelService(
             // Part of the repository could not be read, so a declaration missing from this result may
             // only be unseen. Saying "no longer declared" would turn a blind spot into a confident answer.
             notes.Add("DeployAt could not read all of the repository, so the declared workers and cron jobs above may be incomplete.");
-            return false;
+            return (false, result);
         }
 
         foreach (var orphan in services.Where(s =>
@@ -360,8 +371,161 @@ public sealed class AppModelService(
                 "removing a service needs your go-ahead.");
         }
 
-        return true;
+        return (true, result);
     }
+
+    /// <summary>
+    /// Gives every database target a datastore row, named once at insert with the engine-order rule the
+    /// writer used to apply on every deploy (<c>postgres</c>, then <c>postgres-2</c>). Never renames a row:
+    /// when the older Postgres was deleted, that rule renamed the younger one to <c>postgres</c> on the next
+    /// deploy and every <c>${{postgres-2.*}}</c> reference moved with it (plan item 3.30). A row whose target
+    /// is gone keeps its name, so the next database of that engine cannot take over references to it.
+    /// </summary>
+    private void SyncTargetDatastores(
+        Project project,
+        IReadOnlyList<DeployTarget> targets,
+        List<Datastore> datastores,
+        HashSet<string> names,
+        DateTimeOffset now)
+    {
+        foreach (var target in targets.OrderBy(t => t.CreatedAt).ThenBy(t => t.Id))
+        {
+            var config = DeployTargetConfig.Parse(target.ConfigJson);
+            if (!config.IsDatabaseTarget || !DatastoreEngineValues.TryParse(config.DatabaseEngine, out var engine))
+                continue;
+
+            var existing = datastores.FirstOrDefault(d => d.DeployTargetId == target.Id);
+            if (existing is not null)
+            {
+                if (existing.EnvironmentId is null && target.EnvironmentId is not null)
+                {
+                    existing.EnvironmentId = target.EnvironmentId;
+                    existing.UpdatedAt = now;
+                }
+
+                continue;
+            }
+
+            var row = new Datastore
+            {
+                Id = Guid.NewGuid(),
+                ProjectId = project.Id,
+                EnvironmentId = target.EnvironmentId,
+                Name = ServiceNaming.Suggest(DatastoreEngineValues.ToValue(engine), null, names),
+                Engine = DatastoreEngineValues.ToValue(engine),
+                DeployTargetId = target.Id,
+                Origin = DatastoreOriginValues.Target,
+                CreatedAt = now,
+                UpdatedAt = now
+            };
+            db.Datastores.Add(row);
+            datastores.Add(row);
+            names.Add(row.Name);
+        }
+    }
+
+    /// <summary>
+    /// Records each datastore the repository declares (a compose <c>db: image: postgres:16</c>, a
+    /// <c>render.yaml</c> database) as a row with no target, so it can be offered for provisioning without
+    /// reading the repository again. The declaration is the source of its version; its name, once stored,
+    /// never changes. A row whose declaration disappeared is kept and named in a note, and only after the
+    /// repository was read in full: deleting it needs the user's consent (DD-7), and a declaration missing
+    /// from a partial read may only be unseen.
+    /// </summary>
+    private void SyncDeclaredDatastores(
+        Project project,
+        DetectionResult detected,
+        List<Datastore> datastores,
+        HashSet<string> names,
+        HashSet<string> serviceNames,
+        List<string> notes,
+        DateTimeOffset now)
+    {
+        // A service adopted after the target rows were named shares the namespace too.
+        names.UnionWith(serviceNames);
+        var declared = datastores.Where(d => d.Origin == DatastoreOriginValues.Declared).ToList();
+        if (detected.Datastores is null)
+        {
+            // A stored result from a pipeline that never looked for declared datastores.
+            if (declared.Count > 0)
+                notes.Add("DeployAt's reading of this repository predates declared databases, so they were not checked.");
+            return;
+        }
+
+        var matched = new HashSet<Datastore>();
+        foreach (var declaration in detected.Datastores)
+        {
+            if (!DatastoreEngineValues.TryParse(declaration.Engine, out var parsed))
+                continue;
+
+            var engine = DatastoreEngineValues.ToValue(parsed);
+            var slug = ServiceNaming.Slug(declaration.Name);
+            var unmatched = declared.Where(d => !matched.Contains(d)).ToList();
+            var row = unmatched.FirstOrDefault(d => IsRowOf(d, declaration.SourcePath, engine, slug, exact: true))
+                ?? unmatched.FirstOrDefault(d => IsRowOf(d, declaration.SourcePath, engine, slug, exact: false));
+            if (row is null)
+            {
+                row = new Datastore
+                {
+                    Id = Guid.NewGuid(),
+                    ProjectId = project.Id,
+                    Name = ServiceNaming.Suggest(slug.Length > 0 ? slug : engine, null, names),
+                    Engine = engine,
+                    Version = Truncate(declaration.Version, 64),
+                    Origin = DatastoreOriginValues.Declared,
+                    DeclaredIn = Truncate(declaration.SourcePath, 512),
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                db.Datastores.Add(row);
+                datastores.Add(row);
+                declared.Add(row);
+                names.Add(row.Name);
+            }
+            else if (row.Version != Truncate(declaration.Version, 64))
+            {
+                row.Version = Truncate(declaration.Version, 64);
+                row.UpdatedAt = now;
+            }
+
+            matched.Add(row);
+        }
+
+        if (detected.IsInconclusive)
+            return;
+
+        foreach (var orphan in declared.Where(d => !matched.Contains(d) && d.DeployTargetId is null))
+        {
+            notes.Add(
+                $"The database '{orphan.Name}' ({orphan.Engine}) is no longer declared in {orphan.DeclaredIn ?? "the repository"}. " +
+                "DeployAt has kept its record; removing it needs your go-ahead.");
+        }
+    }
+
+    /// <summary>
+    /// Whether a declared row is the one recorded for a declaration: same file, same engine, and the name
+    /// the declaration was given, or that name made unique (<c>postgres-2</c> beside a provisioned
+    /// <c>postgres</c>) when it was taken at insert.
+    /// </summary>
+    private static bool IsRowOf(Datastore row, string sourcePath, string engine, string slug, bool exact)
+    {
+        if (!string.Equals(row.DeclaredIn, Truncate(sourcePath, 512), StringComparison.Ordinal) ||
+            !string.Equals(row.Engine, engine, StringComparison.Ordinal))
+            return false;
+
+        var stem = slug.Length > 0 ? slug : engine;
+        if (exact)
+            return string.Equals(row.Name, stem, StringComparison.OrdinalIgnoreCase);
+
+        var dash = row.Name.LastIndexOf('-');
+        return dash > 0 &&
+               dash < row.Name.Length - 1 &&
+               row.Name[(dash + 1)..].All(char.IsAsciiDigit) &&
+               string.Equals(row.Name[..dash], stem, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? Truncate(string? value, int max) =>
+        value is null || value.Length <= max ? value : value[..max];
 
     /// <summary>
     /// Drops what this sync added and puts the targets' two links back: to what the store holds when
@@ -373,10 +537,10 @@ public sealed class AppModelService(
         {
             switch (entry.Entity)
             {
-                case Service or DeployEnvironment when entry.State == EntityState.Added:
+                case Service or DeployEnvironment or Datastore when entry.State == EntityState.Added:
                     entry.State = EntityState.Detached;
                     break;
-                case Service when entry.State == EntityState.Modified:
+                case Service or Datastore when entry.State == EntityState.Modified:
                     if (readStoredTargets)
                         await entry.ReloadAsync(ct);
                     else

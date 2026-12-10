@@ -459,6 +459,182 @@ public class AppModelServiceTests
         Assert.Equal(2, result.CreatedServices.Count);
     }
 
+    // Plan item 3.30: a datastore's name is chosen once, when its row is inserted. Before, the writer
+    // named database targets by engine and age on every deploy, so deleting the older Postgres renamed
+    // the other one and every ${{postgres-2.*}} reference moved with it.
+    [Fact]
+    public async Task TwoPostgresTargets_GetPostgresAndPostgres2_ByAge()
+    {
+        await SeedAsync(Server, Postgres, Postgres);
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var databases = await db.DeployTargets.Where(t => t.ConfigJson == Postgres).OrderBy(t => t.CreatedAt).ToListAsync();
+        var rows = await db.Datastores.Where(d => d.ProjectId == _projectId).ToListAsync();
+        Assert.Equal(2, rows.Count);
+        var first = Assert.Single(rows, r => r.DeployTargetId == databases[0].Id);
+        var second = Assert.Single(rows, r => r.DeployTargetId == databases[1].Id);
+        Assert.Equal(("postgres", DatastoreEngineValues.Postgres, DatastoreOriginValues.Target), (first.Name, first.Engine, first.Origin));
+        Assert.Equal(("postgres-2", DatastoreEngineValues.Postgres, DatastoreOriginValues.Target), (second.Name, second.Engine, second.Origin));
+        Assert.All(rows, r => Assert.Equal(databases[0].EnvironmentId, r.EnvironmentId));
+        Assert.All(rows, r => Assert.Null(r.DeclaredIn));
+    }
+
+    [Fact]
+    public async Task DeletingTheOlderPostgres_KeepsTheOtherNamedPostgres2()
+    {
+        await SeedAsync(Server, Postgres, Postgres);
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+
+        Guid survivor;
+        await using (var delete = NewDb())
+        {
+            var databases = await delete.DeployTargets.Where(t => t.ConfigJson == Postgres).OrderBy(t => t.CreatedAt).ToListAsync();
+            survivor = databases[1].Id;
+            delete.DeployTargets.Remove(databases[0]);
+            await delete.SaveChangesAsync();
+        }
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Equal("postgres-2", (await db.Datastores.SingleAsync(d => d.DeployTargetId == survivor)).Name);
+    }
+
+    /// <summary>
+    /// A deleted target's row keeps its name on purpose (references must not move), so a Postgres created
+    /// afterwards is named past it. Bindings are made by engine, not name, so nothing breaks; pinned so the
+    /// choice is not made by accident.
+    /// </summary>
+    [Fact]
+    public async Task ARecreatedPostgres_IsNamedPastTheDeletedOnesRetainedName()
+    {
+        await SeedAsync(Server, Postgres);
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+
+        await using (var delete = NewDb())
+        {
+            delete.DeployTargets.Remove(await delete.DeployTargets.SingleAsync(t => t.ConfigJson == Postgres));
+            await delete.SaveChangesAsync();
+        }
+
+        await using var db = NewDb();
+        db.DeployTargets.Add(new DeployTarget
+        {
+            Id = Guid.NewGuid(),
+            ProjectId = _projectId,
+            ProviderName = "coolify",
+            CredentialId = Guid.NewGuid(),
+            ProviderProjectId = $"app-{Guid.NewGuid():N}",
+            ConfigJson = Postgres,
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(1)
+        });
+        await db.SaveChangesAsync();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var newTarget = await db.DeployTargets.OrderByDescending(t => t.CreatedAt).FirstAsync();
+        Assert.Equal("postgres-2", (await db.Datastores.SingleAsync(d => d.DeployTargetId == newTarget.Id)).Name);
+        Assert.Contains(await db.Datastores.ToListAsync(), d => d.Name == "postgres");
+    }
+
+    [Fact]
+    public async Task AComposePostgres16Declaration_IsRecordedAsADeclaredDatastore_WithItsVersion()
+    {
+        await SeedAsync(Server);
+        _detection.Datastores = [Declared("db", DeclaredDatastoreEngines.Postgres, "16", "docker-compose.yml")];
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var row = await db.Datastores.SingleAsync(d => d.ProjectId == _projectId);
+        Assert.Equal(
+            ("db", DatastoreEngineValues.Postgres, "16", DatastoreOriginValues.Declared, "docker-compose.yml"),
+            (row.Name, row.Engine, row.Version, row.Origin, row.DeclaredIn));
+        Assert.Null(row.DeployTargetId);
+    }
+
+    [Fact]
+    public async Task ADeclarationWhoseNameIsTaken_IsMadeUnique_AndMatchedAgainOnTheNextSync()
+    {
+        await SeedAsync(Server, Postgres);
+        _detection.Datastores = [Declared("postgres", DeclaredDatastoreEngines.Postgres, "16", "compose.yaml")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+
+        await using (var second = NewDb())
+            await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+
+        await using var db = NewDb();
+        var rows = await db.Datastores.OrderBy(d => d.Name).ToListAsync();
+        Assert.Equal(["postgres", "postgres-2"], rows.Select(r => r.Name));
+        Assert.Equal(DatastoreOriginValues.Target, rows[0].Origin);
+        Assert.Equal(DatastoreOriginValues.Declared, rows[1].Origin);
+    }
+
+    [Fact]
+    public async Task ASecondSync_WithDatastoresUnchanged_WritesNothing()
+    {
+        await SeedAsync(Server, Postgres, Postgres);
+        _detection.Datastores =
+        [
+            Declared("db", DeclaredDatastoreEngines.Postgres, "16", "docker-compose.yml"),
+            Declared("cache", DeclaredDatastoreEngines.Redis, null, "docker-compose.yml")
+        ];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+
+        var saves = new SaveCounter();
+        await using (var counted = NewDb(saves))
+            await NewService(counted).EnsureAsync(await LoadAsync(counted), "abc123", CancellationToken.None);
+
+        Assert.Equal(0, saves.ChangedRows);
+        await using var db = NewDb();
+        Assert.Equal(["cache", "db", "postgres", "postgres-2"], (await db.Datastores.ToListAsync()).Select(d => d.Name).Order());
+    }
+
+    [Fact]
+    public async Task ADatastoreDeclarationRemoved_KeepsTheRow_AndSaysSo_OnlyAfterAFullRead()
+    {
+        await SeedAsync(Server);
+        _detection.Datastores = [Declared("db", DeclaredDatastoreEngines.Postgres, "16", "docker-compose.yml")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+
+        _detection.Datastores = [];
+        _detection.Inconclusive = true;
+        AppModelSyncResult partial;
+        await using (var second = NewDb())
+            partial = await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+
+        _detection.Inconclusive = false;
+        await using var db = NewDb();
+        var full = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.DoesNotContain(partial.Notes, n => n.Contains("database 'db'"));
+        Assert.Contains(full.Notes, n => n.Contains("database 'db'") && n.Contains("no longer declared") && n.Contains("docker-compose.yml"));
+        Assert.Single(await db.Datastores.ToListAsync());
+    }
+
+    [Fact]
+    public async Task ALostUniqueIndexRace_LeavesOneDatastorePerDatabaseTarget()
+    {
+        await SeedAsync(Server, Postgres);
+        var failOnce = new FailFirstSave();
+
+        await using var db = NewDb(failOnce);
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.True(failOnce.Failed);
+        await using var check = NewDb();
+        Assert.Equal("postgres", (await check.Datastores.SingleAsync()).Name);
+    }
+
+    private static DeclaredDatastore Declared(string name, string engine, string? version, string file) =>
+        new(name, engine, version, file, [new Evidence(file, $"{name}: image", "compose", EvidenceTiers.ExplicitConfig)]);
+
     [Theory]
     [InlineData("web", "apps/Admin Panel", new[] { "web" }, "admin-panel")]
     [InlineData("web", "apps/admin", new[] { "web", "admin" }, "web-2")]
@@ -512,8 +688,10 @@ public class AppModelServiceTests
             CreatedAt = DateTimeOffset.UtcNow,
             UpdatedAt = DateTimeOffset.UtcNow
         };
+        var created = DateTimeOffset.UtcNow;
         foreach (var config in configs)
         {
+            created = created.AddSeconds(1);
             project.DeployTargets.Add(new DeployTarget
             {
                 Id = Guid.NewGuid(),
@@ -522,7 +700,7 @@ public class AppModelServiceTests
                 CredentialId = Guid.NewGuid(),
                 ProviderProjectId = $"app-{Guid.NewGuid():N}",
                 ConfigJson = config,
-                CreatedAt = DateTimeOffset.UtcNow
+                CreatedAt = created
             });
         }
 
@@ -533,6 +711,7 @@ public class AppModelServiceTests
     private sealed class FakeDetection : IDetectionService
     {
         public IReadOnlyList<DeclaredProcess>? Processes { get; set; } = [];
+        public IReadOnlyList<DeclaredDatastore>? Datastores { get; set; } = [];
         public string? FailureReason { get; set; }
         public bool Throw { get; set; }
         public bool Inconclusive { get; set; }
@@ -546,7 +725,7 @@ public class AppModelServiceTests
 
             var result = new DetectionResult(
                 gitRef, 14, [], [], [], [], [], Inconclusive,
-                Inconclusive ? ["a directory listing failed"] : [], Processes: Processes);
+                Inconclusive ? ["a directory listing failed"] : [], Processes: Processes, Datastores: Datastores);
             return Task.FromResult(new ProjectDetection(null, result, null, result));
         }
 

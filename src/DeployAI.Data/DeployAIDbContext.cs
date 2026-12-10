@@ -30,6 +30,7 @@ public class DeployAIDbContext : DbContext
     public DbSet<Service> Services => Set<Service>();
     public DbSet<DeployEnvironment> Environments => Set<DeployEnvironment>();
     public DbSet<RemovalProposal> RemovalProposals => Set<RemovalProposal>();
+    public DbSet<Datastore> Datastores => Set<Datastore>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -120,6 +121,30 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.EnvBindingsJson).IsRequired().HasDefaultValue("[]");
             entity.HasOne(e => e.Project).WithMany(p => p.Services).HasForeignKey(e => e.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<Datastore>(entity =>
+        {
+            entity.ToTable("datastores");
+            entity.HasKey(e => e.Id);
+            // The name is what references resolve against; two datastores sharing one would make every
+            // reference to it ambiguous.
+            entity.HasIndex(e => new { e.ProjectId, e.Name }).IsUnique();
+            // How a deploy finds the row for a database target.
+            entity.HasIndex(e => new { e.ProjectId, e.DeployTargetId });
+            entity.Property(e => e.Name).IsRequired().HasMaxLength(64);
+            entity.Property(e => e.Engine).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.Version).HasMaxLength(64);
+            entity.Property(e => e.Origin).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.DeclaredIn).HasMaxLength(512);
+            entity.HasOne(e => e.Project).WithMany().HasForeignKey(e => e.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(e => e.Environment).WithMany().HasForeignKey(e => e.EnvironmentId)
+                .OnDelete(DeleteBehavior.SetNull);
+            // Deleting a database target keeps its row, and with it the name: the next database of that
+            // engine must not inherit "postgres" and silently take over every reference to it.
+            entity.HasOne(e => e.DeployTarget).WithMany().HasForeignKey(e => e.DeployTargetId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<RemovalProposal>(entity =>

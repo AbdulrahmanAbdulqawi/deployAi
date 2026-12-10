@@ -139,6 +139,57 @@ public class ServiceEnvironmentWriterTests
     }
 
     /// <summary>
+    /// Plan item 3.30: a datastore's name comes from its row, chosen once, not from the target's age on
+    /// this deploy. Named by age, deleting the older Postgres renamed this one and moved every reference.
+    /// </summary>
+    [Fact]
+    public async Task ADatastoreIsNamedFromItsRow_NotByEngineOrder()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.Db.Datastores.Add(Row(fixture, "postgres-2", DatastoreEngineValues.Postgres, fixture.DatabaseTarget.Id));
+        await fixture.Db.SaveChangesAsync();
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        Assert.Contains("ConnectionStrings__Default <- postgres-2 (secret, value hidden)", string.Join("\n", result.LogLines));
+        fixture.Db.ChangeTracker.Clear();
+        var api = await fixture.Db.Services.SingleAsync(s => s.Name == "api");
+        Assert.Contains("${{postgres-2.CONNECTION_STRING}}", api.EnvBindingsJson, StringComparison.Ordinal);
+        Assert.Equal(
+            "Host=db-pg;Port=5432;Database=app;Username=postgres;Password=secret",
+            fixture.Management.Batches.Single().Requests.Single(r => r.Key == "ConnectionStrings__Default").Value);
+    }
+
+    [Fact]
+    public async Task ADeclaredDatastoreNothingProvisioned_IsSkipped_AndNamedOnlyWhenTheAppReadsItsKind()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.ApiReadsRedis = true;
+        fixture.Db.Datastores.AddRange(
+            Row(fixture, "cache", DatastoreEngineValues.Redis, null, "docker-compose.yml"),
+            Row(fixture, "docs", DatastoreEngineValues.MongoDb, null, "docker-compose.yml"));
+        await fixture.Db.SaveChangesAsync();
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        var log = string.Join("\n", result.LogLines);
+        Assert.Contains("Not provisioned yet: cache (redis, declared in docker-compose.yml)", log);
+        Assert.DoesNotContain("docs", log);
+        Assert.DoesNotContain(fixture.Management.Batches.Single().Requests, r => r.Key == "REDIS_URL");
+        // The provisioned Postgres, which has no row yet, still binds under the old engine name.
+        Assert.Contains("ConnectionStrings__Default <- postgres (secret, value hidden)", log);
+    }
+
+    private static Datastore Row(Fixture fixture, string name, string engine, Guid? target, string? declaredIn = null) => new()
+    {
+        Id = Guid.NewGuid(), ProjectId = fixture.Project.Id, Name = name, Engine = engine, DeployTargetId = target,
+        Origin = target is null ? DatastoreOriginValues.Declared : DatastoreOriginValues.Target, DeclaredIn = declaredIn,
+        CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+    };
+
+    /// <summary>
     /// Bindings say what was written. Stored before a write that then failed, the runner's later save kept
     /// them, and the next deploy's "No longer set from references" compared against keys never written.
     /// </summary>
@@ -535,6 +586,10 @@ public class ServiceEnvironmentWriterTests
         public DeployTarget WebTarget { get; private set; } = null!;
         public DeployTarget ApiTarget { get; private set; } = null!;
         public DeployTarget? WorkerTarget { get; private set; }
+        public DeployTarget DatabaseTarget { get; private set; } = null!;
+
+        /// <summary>Makes the API's scan also find <c>REDIS_URL</c>, a key only a Redis datastore can bind.</summary>
+        public bool ApiReadsRedis { get; set; }
         public Deployment Deployment { get; private set; } = null!;
         public RecordingManagement Management { get; } = new();
         public RemovalConsentService Consent => _consent ??= new RemovalConsentService(Db, TimeProvider.System);
@@ -644,6 +699,7 @@ public class ServiceEnvironmentWriterTests
                 }
             }
 
+            DatabaseTarget = database;
             Db.DeployTargets.AddRange(WebTarget, ApiTarget, database);
             if (worker)
             {
@@ -701,7 +757,8 @@ public class ServiceEnvironmentWriterTests
                 inputs.AppsettingsContent == "api-appsettings"
                     ? new EnvScanResult(
                         [new DetectedEnvVar("Cors__Origins__0", false, Sources: ["appsettings"]),
-                         new DetectedEnvVar("ConnectionStrings__Default", true, Sources: ["appsettings"])],
+                         new DetectedEnvVar("ConnectionStrings__Default", true, Sources: ["appsettings"]),
+                         .. ApiReadsRedis ? [new DetectedEnvVar("REDIS_URL", true, Sources: ["appsettings"])] : Array.Empty<DetectedEnvVar>()],
                         ["appsettings"], [])
                     : inputs.DotEnvExampleContent == "web-dotenv"
                         ? new EnvScanResult([new DetectedEnvVar("NEXT_PUBLIC_API_URL", false, Sources: ["dotenv"])], ["dotenv"], [])

@@ -304,13 +304,17 @@ public static class AppSpecBuilder
 
         foreach (var (key, why) in candidates)
         {
-            var (datastore, field) = EnvKeyClassifier.Classify(key) switch
+            var datastore = EngineReading(key) switch
             {
-                EnvKeyClass.DatabaseUri => (postgres, ReferenceFields.DatabaseUrl),
-                EnvKeyClass.DotnetConnectionString => (postgres, ReferenceFields.ConnectionString),
-                EnvKeyClass.RedisConnectionString => (redis, ReferenceFields.ConnectionString),
-                EnvKeyClass.RedisUri => (redis, ReferenceFields.RedisUrl),
-                _ => ((DatastoreSpec?)null, string.Empty)
+                DatastoreEngine.Postgres => postgres,
+                DatastoreEngine.Redis => redis,
+                _ => null
+            };
+            var field = EnvKeyClassifier.Classify(key) switch
+            {
+                EnvKeyClass.DatabaseUri => ReferenceFields.DatabaseUrl,
+                EnvKeyClass.RedisUri => ReferenceFields.RedisUrl,
+                _ => ReferenceFields.ConnectionString
             };
 
             if (datastore is null)
@@ -333,6 +337,14 @@ public static class AppSpecBuilder
         or EnvKeyClass.DotnetConnectionString
         or EnvKeyClass.RedisConnectionString
         or EnvKeyClass.RedisUri;
+
+    /// <summary>The engine a key of this class is bound to; null for any other key. The one mapping the builder and the writer's "not provisioned yet" line share.</summary>
+    internal static DatastoreEngine? EngineReading(string key) => EnvKeyClassifier.Classify(key) switch
+    {
+        EnvKeyClass.DatabaseUri or EnvKeyClass.DotnetConnectionString => DatastoreEngine.Postgres,
+        EnvKeyClass.RedisConnectionString or EnvKeyClass.RedisUri => DatastoreEngine.Redis,
+        _ => null
+    };
 
     private static string Reference(string name, string field) => "${{" + name + "." + field + "}}";
 
