@@ -424,7 +424,12 @@ public class CoolifyProviderDatabaseTests
     [InlineData("rediss://:secret@redis:6379", "redis:6379,password=secret,ssl=true")]
     // Already-keyword values and unknown schemes pass through untouched.
     [InlineData("Host=db;Database=app;Username=u;Password=p", "Host=db;Database=app;Username=u;Password=p")]
-    [InlineData("mysql://user:pass@db:3306/app", "mysql://user:pass@db:3306/app")]
+    // MySqlConnector, like Npgsql, wants keywords; a mysql:// URI under ConnectionStrings__ fails at startup.
+    [InlineData("mysql://user:pass@db:3306/app", "Server=db;Port=3306;Database=app;User ID=user;Password=pass")]
+    [InlineData("mariadb://u%40x:p%3Aw@maria:3307/my-db", "Server=maria;Port=3307;Database=my-db;User ID=u@x;Password=p:w")]
+    [InlineData("mysql://user:pass@db/app", "Server=db;Port=3306;Database=app;User ID=user;Password=pass")]
+    // The Mongo driver takes a URI even under ConnectionStrings__: it is never rewritten.
+    [InlineData("mongodb://user:pass@mongo:27017/app?authSource=admin", "mongodb://user:pass@mongo:27017/app?authSource=admin")]
     public void ConvertUriToDotnetConnectionString_ConvertsPerScheme(string input, string expected)
     {
         Assert.Equal(expected, CoolifyProvider.ConvertUriToDotnetConnectionString(input));

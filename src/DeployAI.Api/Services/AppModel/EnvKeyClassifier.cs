@@ -33,7 +33,13 @@ public enum EnvKeyClass
     RedisConnectionString,
 
     /// <summary>A Redis URL (<c>redis://…</c>).</summary>
-    RedisUri
+    RedisUri,
+
+    /// <summary>A MongoDB URL (<c>mongodb://…</c>).</summary>
+    MongoUri,
+
+    /// <summary>A MySQL or MariaDB URL (<c>mysql://…</c>).</summary>
+    MySqlUri
 }
 
 /// <summary>
@@ -67,6 +73,12 @@ public static partial class EnvKeyClassifier
 
     private static readonly HashSet<string> DatabaseUriNames =
         new(["DATABASE_URL", "POSTGRES_URL"], StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> MongoUriNames =
+        new(["MONGODB_URI", "MONGODB_URL", "MONGO_URI", "MONGO_URL"], StringComparer.OrdinalIgnoreCase);
+
+    private static readonly HashSet<string> MySqlUriNames =
+        new(["MYSQL_URL", "MYSQL_URI", "MARIADB_URL"], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>The class of <paramref name="key"/>; <see cref="EnvKeyClass.Other"/> for null or blank.</summary>
     public static EnvKeyClass Classify(string? key)
@@ -125,6 +137,16 @@ public static partial class EnvKeyClassifier
         if (key.Equals("REDIS_URL", StringComparison.OrdinalIgnoreCase) || EndsWith(key, "_REDIS_URL"))
         {
             return EnvKeyClass.RedisUri;
+        }
+
+        if (MongoUriNames.Contains(key) || EndsWith(key, "_MONGODB_URI") || EndsWith(key, "_MONGO_URL"))
+        {
+            return EnvKeyClass.MongoUri;
+        }
+
+        if (MySqlUriNames.Contains(key) || EndsWith(key, "_MYSQL_URL"))
+        {
+            return EnvKeyClass.MySqlUri;
         }
 
         return EnvKeyClass.Other;

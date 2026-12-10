@@ -52,6 +52,20 @@ public class EnvKeyClassifierTests
     [InlineData("REDIS_URL", EnvKeyClass.RedisUri)]
     [InlineData("CACHE_REDIS_URL", EnvKeyClass.RedisUri)]
     [InlineData("redis_url", EnvKeyClass.RedisUri)]
+    // MongoDB and MySQL/MariaDB URLs: until plan 3.38 these were Other, so a provisioned MongoDB or
+    // MySQL existed and never reached the app that read it.
+    [InlineData("MONGODB_URI", EnvKeyClass.MongoUri)]
+    [InlineData("MONGODB_URL", EnvKeyClass.MongoUri)]
+    [InlineData("MONGO_URI", EnvKeyClass.MongoUri)]
+    [InlineData("MONGO_URL", EnvKeyClass.MongoUri)]
+    [InlineData("mongodb_uri", EnvKeyClass.MongoUri)]
+    [InlineData("APP_MONGODB_URI", EnvKeyClass.MongoUri)]
+    [InlineData("SESSION_MONGO_URL", EnvKeyClass.MongoUri)]
+    [InlineData("MYSQL_URL", EnvKeyClass.MySqlUri)]
+    [InlineData("MYSQL_URI", EnvKeyClass.MySqlUri)]
+    [InlineData("MARIADB_URL", EnvKeyClass.MySqlUri)]
+    [InlineData("mysql_url", EnvKeyClass.MySqlUri)]
+    [InlineData("REPORTS_MYSQL_URL", EnvKeyClass.MySqlUri)]
     // Everything else is the app's own business.
     [InlineData("JWT_SECRET", EnvKeyClass.Other)]
     [InlineData("Jwt__Key", EnvKeyClass.Other)]

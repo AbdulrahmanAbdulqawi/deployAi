@@ -65,6 +65,9 @@ public class AppSpecBuilderTests
 
     private static readonly DatastoreSpec Postgres = new("postgres", DatastoreEngine.Postgres);
     private static readonly DatastoreSpec Redis = new("redis", DatastoreEngine.Redis);
+    private static readonly DatastoreSpec MySql = new("mysql", DatastoreEngine.MySql);
+    private static readonly DatastoreSpec MariaDb = new("mariadb", DatastoreEngine.MariaDb);
+    private static readonly DatastoreSpec Mongo = new("mongodb", DatastoreEngine.MongoDb);
 
     [Fact]
     public void Build_DotnetBindingCorsOrigins_GetsOnlyThatKey_NotTheGuessedList()
@@ -211,6 +214,99 @@ public class AppSpecBuilderTests
         var result = Build([Server("node", Read(["dotenv"], Var("DATABASE_URL", "dotenv"), Var("REDIS_URL", "dotenv")))], [Redis]);
 
         Assert.Equal(["REDIS_URL"], Keys(result, "api"));
+    }
+
+    // Plan item 3.38: until then only the first Postgres and the first Redis were ever bound, so a
+    // provisioned MySQL or MongoDB existed and never reached the app that read it.
+    [Fact]
+    public void Build_MongoUriWithOneMongo_BindsItsDatabaseUrl()
+    {
+        var result = Build([Server("node", Read(["dotenv"], Var("MONGODB_URI", "dotenv")))], [Mongo]);
+
+        Assert.Equal(["MONGODB_URI"], Keys(result, "api"));
+        var binding = Binding(result, "api", "MONGODB_URI");
+        Assert.Equal("${{mongodb.DATABASE_URL}}", binding.Value);
+        Assert.True(binding.Secret);
+    }
+
+    [Fact]
+    public void Build_DatabaseUrlWithOnlyMySql_BindsTheMySql()
+    {
+        var result = Build([Server("node", Read(["dotenv"], Var("DATABASE_URL", "dotenv")))], [MySql]);
+
+        Assert.Equal("${{mysql.DATABASE_URL}}", Binding(result, "api", "DATABASE_URL").Value);
+    }
+
+    [Fact]
+    public void Build_DotnetConnectionStringWithOnlyMariaDb_BindsTheConnectionString()
+    {
+        var result = Build([Server("dotnet", Read(["appsettings"], Var("ConnectionStrings__Default", "appsettings")))], [MariaDb]);
+
+        Assert.Equal("${{mariadb.CONNECTION_STRING}}", Binding(result, "api", "ConnectionStrings__Default").Value);
+    }
+
+    [Fact]
+    public void Build_DotnetConnectionStringWithOnlyMongo_BindsTheUrl_BecauseTheMongoDriverTakesAUri()
+    {
+        var result = Build([Server("dotnet", Read(["appsettings"], Var("ConnectionStrings__Mongo", "appsettings")))], [Mongo]);
+
+        Assert.Equal("${{mongodb.DATABASE_URL}}", Binding(result, "api", "ConnectionStrings__Mongo").Value);
+    }
+
+    [Fact]
+    public void Build_PostgresAndMySql_DatabaseUrlGoesToPostgres_MySqlUrlToMySql()
+    {
+        var result = Build(
+            [Server("node", Read(["dotenv"], Var("DATABASE_URL", "dotenv"), Var("MYSQL_URL", "dotenv")))],
+            [MySql, Postgres]);
+
+        Assert.Equal("${{postgres.DATABASE_URL}}", Binding(result, "api", "DATABASE_URL").Value);
+        Assert.Equal("${{mysql.DATABASE_URL}}", Binding(result, "api", "MYSQL_URL").Value);
+    }
+
+    [Fact]
+    public void Build_TwoMySqlDatabases_BindNeither_AndSayWhy()
+    {
+        var result = Build(
+            [Server("node", Read(["dotenv"], Var("MYSQL_URL", "dotenv")))],
+            [MySql, new DatastoreSpec("mysql-2", DatastoreEngine.MySql)]);
+
+        Assert.Empty(Keys(result, "api"));
+        Assert.Contains(result.Notes, n => n.Key == "MYSQL_URL"
+            && n.Why == "The app reads MYSQL_URL, and this app has 2 MySQL databases; DeployAt did not guess which one it means.");
+    }
+
+    [Fact]
+    public void Build_DatabaseUrlWithMySqlAndMongo_AndNoPostgres_BindsNothing()
+    {
+        var result = Build([Server("node", Read(["dotenv"], Var("DATABASE_URL", "dotenv")))], [MySql, Mongo]);
+
+        Assert.Empty(Keys(result, "api"));
+        Assert.Contains(result.Notes, n => n.Key == "DATABASE_URL");
+    }
+
+    [Fact]
+    public void Build_PostgresUrlWithOnlyMySql_BindsNothing()
+    {
+        var result = Build([Server("node", Read(["dotenv"], Var("POSTGRES_URL", "dotenv")))], [MySql]);
+
+        Assert.Empty(Keys(result, "api"));
+    }
+
+    [Fact]
+    public void Build_UnreadScanWithOnlyMySql_GuessesNoNamesForIt()
+    {
+        var result = Build([Server("node", Unread)], [MySql]);
+
+        Assert.Empty(Keys(result, "api"));
+    }
+
+    [Fact]
+    public void Build_NoDatabaseKeyRead_WithOnlyMySqlOrMongo_SetsNoDatabaseUrlFallback()
+    {
+        var result = Build([Server("node", Read(["dotenv"], Var("JWT_SECRET", "dotenv")))], [MySql, Mongo]);
+
+        Assert.Empty(Keys(result, "api"));
     }
 
     [Fact]

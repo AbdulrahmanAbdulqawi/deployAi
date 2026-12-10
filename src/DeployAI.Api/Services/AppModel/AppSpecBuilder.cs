@@ -85,8 +85,6 @@ public static class AppSpecBuilder
         var userSet = new HashSet<string>(
             (inputs.UserSetKeys ?? []).Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k.Trim()),
             StringComparer.OrdinalIgnoreCase);
-        var postgres = inputs.Datastores.FirstOrDefault(d => d.Engine == DatastoreEngine.Postgres);
-        var redis = inputs.Datastores.FirstOrDefault(d => d.Engine == DatastoreEngine.Redis);
 
         var websites = inputs.Services.Where(s => s.Role == AppServiceRole.Website).ToList();
         var webServers = inputs.Services.Where(s => s.Role == AppServiceRole.Server && s.Kind == ServiceKind.Web).ToList();
@@ -123,7 +121,7 @@ public static class AppSpecBuilder
 
             if (service.Role != AppServiceRole.Website && service.Kind != ServiceKind.Static)
             {
-                BindDatabases(env, service, inputs.Services, postgres, redis);
+                BindDatabases(env, service, inputs.Services, inputs.Datastores);
             }
 
             services.Add(new ServiceSpec(
@@ -241,8 +239,7 @@ public static class AppSpecBuilder
         BindingSet env,
         AppServiceInput service,
         IReadOnlyList<AppServiceInput> all,
-        DatastoreSpec? postgres,
-        DatastoreSpec? redis)
+        IReadOnlyList<DatastoreSpec> datastores)
     {
         // A worker or job with no scan of its own runs the server's code when it shares its unit, so it
         // reads the same settings.
@@ -296,54 +293,130 @@ public static class AppSpecBuilder
             }
         }
 
-        if (conclusive && postgres is not null
+        // Postgres only: whether a MySQL- or Mongo-only app wants a DATABASE_URL it never named is not
+        // something the scan can answer, so the common-name fallback stays where it always was.
+        if (conclusive && datastores.Any(d => d.Engine == DatastoreEngine.Postgres)
             && !candidates.Any(c => EnvKeyClassifier.Classify(c.Key) is EnvKeyClass.DatabaseUri or EnvKeyClass.DotnetConnectionString))
         {
             candidates.Add(("DATABASE_URL", $"No database setting found in {FilesRead(scan!)}; DeployAt set DATABASE_URL, the common name."));
         }
 
+        // The unread fallback names DATABASE_URL, ConnectionStrings__Default and POSTGRES_URL at once; aimed
+        // at a lone MySQL or MongoDB, all three would carry its address under names the app may never read.
+        // An unread service keeps the Postgres and Redis it always got; only a key seen read reaches the rest.
+        var pool = conclusive
+            ? datastores
+            : datastores.Where(d => d.Engine is DatastoreEngine.Postgres or DatastoreEngine.Redis).ToList();
+
         foreach (var (key, why) in candidates)
         {
-            var datastore = EngineReading(key) switch
-            {
-                DatastoreEngine.Postgres => postgres,
-                DatastoreEngine.Redis => redis,
-                _ => null
-            };
-            var field = EnvKeyClassifier.Classify(key) switch
-            {
-                EnvKeyClass.DatabaseUri => ReferenceFields.DatabaseUrl,
-                EnvKeyClass.RedisUri => ReferenceFields.RedisUrl,
-                _ => ReferenceFields.ConnectionString
-            };
-
-            if (datastore is null)
+            var reading = Read(key, pool);
+            if (reading.Datastore is not { } datastore)
             {
                 // Worth saying only when the app was seen to read the key; the unread fallback names
                 // keys for every engine on purpose.
                 if (conclusive)
                 {
-                    env.Note(key, $"The app reads {key}, but this app has no database of that kind, so DeployAt set nothing for it.");
+                    env.Note(key, reading.Ambiguous is { } ambiguous
+                        ? $"The app reads {key}, and this app has {ambiguous.Count} {ambiguous.Engine} databases; DeployAt did not guess which one it means."
+                        : $"The app reads {key}, but this app has no database of that kind, so DeployAt set nothing for it.");
                 }
 
                 continue;
             }
 
-            env.Add(key, Reference(datastore.Name, field), buildTime: false, secret: true, why);
+            env.Add(key, Reference(datastore.Name, Field(EnvKeyClassifier.Classify(key), datastore.Engine)), buildTime: false, secret: true, why);
         }
     }
 
     private static bool IsDatabaseClass(EnvKeyClass keyClass) => keyClass is EnvKeyClass.DatabaseUri
         or EnvKeyClass.DotnetConnectionString
         or EnvKeyClass.RedisConnectionString
-        or EnvKeyClass.RedisUri;
+        or EnvKeyClass.RedisUri
+        or EnvKeyClass.MongoUri
+        or EnvKeyClass.MySqlUri;
 
-    /// <summary>The engine a key of this class is bound to; null for any other key. The one mapping the builder and the writer's "not provisioned yet" line share.</summary>
-    internal static DatastoreEngine? EngineReading(string key) => EnvKeyClassifier.Classify(key) switch
+    /// <summary>
+    /// The datastore a key of this class is bound to among <paramref name="datastores"/>; null for any other
+    /// key, when none of its kind exists, or when two could answer it. The one mapping the builder and the
+    /// writer's "not provisioned yet" line share.
+    /// </summary>
+    internal static DatastoreSpec? EngineReading(string key, IReadOnlyList<DatastoreSpec> datastores) =>
+        Read(key, datastores).Datastore;
+
+    private readonly record struct Reading(DatastoreSpec? Datastore, (int Count, string Engine)? Ambiguous);
+
+    // Plan item 3.38: only the first Postgres and the first Redis were ever bound, so a provisioned MySQL
+    // or MongoDB existed and never reached the app that read it. A generic SQL key (DATABASE_URL,
+    // ConnectionStrings__X) still means Postgres whenever there is one; otherwise it goes to the only other
+    // database there is, and to none when two could answer it, because a guess binds the wrong data.
+    private static Reading Read(string key, IReadOnlyList<DatastoreSpec> datastores)
     {
-        EnvKeyClass.DatabaseUri or EnvKeyClass.DotnetConnectionString => DatastoreEngine.Postgres,
-        EnvKeyClass.RedisConnectionString or EnvKeyClass.RedisUri => DatastoreEngine.Redis,
-        _ => null
+        var postgres = datastores.Where(d => d.Engine == DatastoreEngine.Postgres).ToList();
+        var mySql = datastores.Where(d => d.Engine is DatastoreEngine.MySql or DatastoreEngine.MariaDb).ToList();
+        var mongo = datastores.Where(d => d.Engine == DatastoreEngine.MongoDb).ToList();
+
+        switch (EnvKeyClassifier.Classify(key))
+        {
+            case EnvKeyClass.RedisConnectionString or EnvKeyClass.RedisUri:
+                return new Reading(datastores.FirstOrDefault(d => d.Engine == DatastoreEngine.Redis), null);
+            case EnvKeyClass.MongoUri:
+                return Only(mongo, "MongoDB");
+            case EnvKeyClass.MySqlUri:
+                return Only(mySql, MySqlLabel(mySql));
+            case EnvKeyClass.DatabaseUri or EnvKeyClass.DotnetConnectionString:
+                if (postgres.Count > 0)
+                {
+                    return new Reading(postgres[0], null);
+                }
+
+                // A key that names Postgres (POSTGRES_URL, ConnectionStrings__Postgres) is never another engine's.
+                if (key.Contains("postgres", StringComparison.OrdinalIgnoreCase))
+                {
+                    return new Reading(null, null);
+                }
+
+                if (mySql.Count > 0 && mongo.Count == 0)
+                {
+                    return Only(mySql, MySqlLabel(mySql));
+                }
+
+                if (mongo.Count > 0 && mySql.Count == 0)
+                {
+                    return Only(mongo, "MongoDB");
+                }
+
+                return mySql.Count + mongo.Count > 0
+                    ? new Reading(null, (mySql.Count + mongo.Count, "MySQL, MariaDB or MongoDB"))
+                    : new Reading(null, null);
+            default:
+                return new Reading(null, null);
+        }
+
+        static Reading Only(List<DatastoreSpec> candidates, string engine) => candidates.Count switch
+        {
+            0 => new Reading(null, null),
+            1 => new Reading(candidates[0], null),
+            _ => new Reading(null, (candidates.Count, engine))
+        };
+
+        static string MySqlLabel(List<DatastoreSpec> candidates) =>
+            candidates.All(d => d.Engine == DatastoreEngine.MySql) ? "MySQL"
+            : candidates.All(d => d.Engine == DatastoreEngine.MariaDb) ? "MariaDB"
+            : "MySQL or MariaDB";
+    }
+
+    /// <summary>
+    /// The field a key of this class reads. The Mongo driver takes a URI even under
+    /// <c>ConnectionStrings__X</c>, so a MongoDB binding is always its URL; a .NET connection string for a
+    /// SQL engine gets the driver's keyword form.
+    /// </summary>
+    private static string Field(EnvKeyClass keyClass, DatastoreEngine engine) => (keyClass, engine) switch
+    {
+        (_, DatastoreEngine.MongoDb) => ReferenceFields.DatabaseUrl,
+        (EnvKeyClass.RedisUri, _) => ReferenceFields.RedisUrl,
+        (EnvKeyClass.DatabaseUri or EnvKeyClass.MySqlUri, _) => ReferenceFields.DatabaseUrl,
+        _ => ReferenceFields.ConnectionString
     };
 
     private static string Reference(string name, string field) => "${{" + name + "." + field + "}}";

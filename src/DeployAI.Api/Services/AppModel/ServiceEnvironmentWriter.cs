@@ -302,20 +302,30 @@ public sealed class ServiceEnvironmentWriter(
         string service)
     {
         var resolvable = datastores.Select(d => d.Target.Id).ToHashSet();
-        var provisionedEngines = datastores.Select(d => d.Spec.Engine).ToHashSet();
-        var wanted = built.Notes
-            .Where(n => n.Service == service && n.Key is not null)
-            .Select(n => AppSpecBuilder.EngineReading(n.Key!))
-            .OfType<DatastoreEngine>()
-            .Where(e => !provisionedEngines.Contains(e))
-            .ToHashSet();
-
+        var pending = new List<(DatastoreSpec Spec, Datastore Row)>();
         foreach (var row in rows
                      .Where(r => r.DeployTargetId is not { } id || !resolvable.Contains(id))
                      .Where(r => r.Origin == DatastoreOriginValues.Declared)
                      .OrderBy(r => r.Name, StringComparer.Ordinal))
         {
-            if (DatastoreEngineValues.TryParse(row.Engine, out var engine) && wanted.Contains(engine))
+            if (DatastoreEngineValues.TryParse(row.Engine, out var engine))
+            {
+                pending.Add((new DatastoreSpec(row.Name, engine), row));
+            }
+        }
+
+        // The spec's datastores as they will be once everything declared exists: a key the builder left
+        // unbound names a pending row only when that row is the one it would then bind.
+        IReadOnlyList<DatastoreSpec> all = [.. datastores.Select(d => d.Spec), .. pending.Select(p => p.Spec)];
+        var wanted = built.Notes
+            .Where(n => n.Service == service && n.Key is not null)
+            .Select(n => AppSpecBuilder.EngineReading(n.Key!, all))
+            .OfType<DatastoreSpec>()
+            .ToHashSet();
+
+        foreach (var (spec, row) in pending)
+        {
+            if (wanted.Contains(spec))
             {
                 yield return $"Not provisioned yet: {row.Name} ({row.Engine}, declared in {row.DeclaredIn ?? "the repository"}).";
             }

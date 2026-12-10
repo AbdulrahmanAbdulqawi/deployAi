@@ -182,6 +182,21 @@ public class ServiceEnvironmentWriterTests
         Assert.Contains("ConnectionStrings__Default <- postgres (secret, value hidden)", log);
     }
 
+    [Fact]
+    public async Task ADeclaredMongoNothingProvisioned_IsNamed_WhenTheAppReadsAMongoKey()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.ApiReadsMongo = true;
+        fixture.Db.Datastores.Add(Row(fixture, "docs", DatastoreEngineValues.MongoDb, null, "docker-compose.yml"));
+        await fixture.Db.SaveChangesAsync();
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        Assert.Contains("Not provisioned yet: docs (mongodb, declared in docker-compose.yml)", string.Join("\n", result.LogLines));
+        Assert.DoesNotContain(fixture.Management.Batches.Single().Requests, r => r.Key == "MONGODB_URI");
+    }
+
     private static Datastore Row(Fixture fixture, string name, string engine, Guid? target, string? declaredIn = null) => new()
     {
         Id = Guid.NewGuid(), ProjectId = fixture.Project.Id, Name = name, Engine = engine, DeployTargetId = target,
@@ -590,6 +605,9 @@ public class ServiceEnvironmentWriterTests
 
         /// <summary>Makes the API's scan also find <c>REDIS_URL</c>, a key only a Redis datastore can bind.</summary>
         public bool ApiReadsRedis { get; set; }
+
+        /// <summary>Makes the API's scan also find <c>MONGODB_URI</c>, a key only a MongoDB datastore can bind.</summary>
+        public bool ApiReadsMongo { get; set; }
         public Deployment Deployment { get; private set; } = null!;
         public RecordingManagement Management { get; } = new();
         public RemovalConsentService Consent => _consent ??= new RemovalConsentService(Db, TimeProvider.System);
@@ -758,7 +776,8 @@ public class ServiceEnvironmentWriterTests
                     ? new EnvScanResult(
                         [new DetectedEnvVar("Cors__Origins__0", false, Sources: ["appsettings"]),
                          new DetectedEnvVar("ConnectionStrings__Default", true, Sources: ["appsettings"]),
-                         .. ApiReadsRedis ? [new DetectedEnvVar("REDIS_URL", true, Sources: ["appsettings"])] : Array.Empty<DetectedEnvVar>()],
+                         .. ApiReadsRedis ? [new DetectedEnvVar("REDIS_URL", true, Sources: ["appsettings"])] : Array.Empty<DetectedEnvVar>(),
+                         .. ApiReadsMongo ? [new DetectedEnvVar("MONGODB_URI", true, Sources: ["appsettings"])] : Array.Empty<DetectedEnvVar>()],
                         ["appsettings"], [])
                     : inputs.DotEnvExampleContent == "web-dotenv"
                         ? new EnvScanResult([new DetectedEnvVar("NEXT_PUBLIC_API_URL", false, Sources: ["dotenv"])], ["dotenv"], [])

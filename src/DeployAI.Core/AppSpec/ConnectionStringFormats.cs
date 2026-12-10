@@ -9,9 +9,12 @@ public static class ConnectionStringFormats
 {
     /// <summary>
     /// postgres://user:pass@host:5432/db → Host=host;Port=5432;Database=db;Username=user;Password=pass
-    /// redis://:pass@host:6379 → host:6379,password=pass. Anything that isn't one of those URIs passes
-    /// through untouched — it may already be in the right shape. Npgsql cannot parse a postgres:// URI
-    /// out of ASP.NET configuration, and StackExchange.Redis wants host:port with options.
+    /// redis://:pass@host:6379 → host:6379,password=pass
+    /// mysql://user:pass@host:3306/db (or mariadb://) → Server=host;Port=3306;Database=db;User ID=user;Password=pass
+    /// Anything that isn't one of those URIs passes through untouched — it may already be in the right
+    /// shape. Npgsql and MySqlConnector cannot parse a URI out of ASP.NET configuration, and
+    /// StackExchange.Redis wants host:port with options. A mongodb:// URI is what the Mongo driver takes
+    /// even under <c>ConnectionStrings__</c>, so it is returned unchanged.
     /// </summary>
     public static string ToDotnet(string uri)
     {
@@ -30,6 +33,13 @@ public static class ConnectionStringFormats
                 var databaseName = Uri.UnescapeDataString(parsed.AbsolutePath.TrimStart('/'));
                 var port = parsed.Port > 0 ? parsed.Port : 5432;
                 return $"Host={parsed.Host};Port={port};Database={databaseName};Username={username};Password={password}";
+            }
+            case "mysql" or "mariadb":
+            {
+                var (username, password) = Credentials(parsed);
+                var databaseName = Uri.UnescapeDataString(parsed.AbsolutePath.TrimStart('/'));
+                var port = parsed.Port > 0 ? parsed.Port : 3306;
+                return $"Server={parsed.Host};Port={port};Database={databaseName};User ID={username};Password={password}";
             }
             case "redis" or "rediss":
             {
@@ -52,5 +62,11 @@ public static class ConnectionStringFormats
             default:
                 return uri;
         }
+    }
+
+    private static (string Username, string Password) Credentials(Uri parsed)
+    {
+        var userInfo = parsed.UserInfo.Split(':', 2);
+        return (Uri.UnescapeDataString(userInfo[0]), userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : string.Empty);
     }
 }
