@@ -157,12 +157,11 @@ export class ProjectWorkspaceContext {
     if (!projectId) {
       return;
     }
-    const readiness = this.deploymentReadiness();
-    if (this.aiSetupEnabled() && readiness?.usesSplitOrigin && !readiness.isReady) {
-      this.toast.error('Generate split-origin deployment files before publishing.');
-      return;
-    }
-    this.projectsStore.triggerDeploy(projectId);
+    // No readiness gate here (Applyat live run, 2026-12-10): one toasted "Generate split-origin
+    // deployment files" and never reached Publish, which adds the files DeployAt writes after one
+    // approval (plan item 4.21) and repairs a project stored in the wrong shape before it reads
+    // readiness (4.19). This page's readiness is from before that repair, so it cannot decide.
+    void this.projectsStore.triggerDeploy(projectId);
   }
 
   private relativeTime(value: string): string {
