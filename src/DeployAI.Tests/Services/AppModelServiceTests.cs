@@ -370,6 +370,8 @@ public class AppModelServiceTests
 
         Assert.Single(await db.Services.Where(s => s.Origin == Service.Origins.Declared).ToListAsync());
         Assert.Contains(result.Notes, n => n.Contains("'worker'") && n.Contains("no longer declared"));
+        Assert.True(result.DeclarationsRead);
+        Assert.Equal(["worker"], result.NoLongerDeclared);
     }
 
     [Fact]
@@ -387,6 +389,8 @@ public class AppModelServiceTests
 
         Assert.DoesNotContain(result.Notes, n => n.Contains("no longer declared"));
         Assert.Contains(result.Notes, n => n.Contains("could not read all of the repository"));
+        // Plan item 3.23: the reconcile reads this to tell "nothing removed" from "could not look".
+        Assert.False(result.DeclarationsRead);
     }
 
     [Fact]

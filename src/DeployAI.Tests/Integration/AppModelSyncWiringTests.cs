@@ -243,7 +243,7 @@ public sealed class AppModelSyncWiringTests : IClassFixture<DeployAIWebApplicati
         Assert.Contains(deployment.Targets, t => t.DeployTargetId == serverId);
         var runIds = deployment.Targets.Select(t => t.Id).ToList();
         var logs = await store.DeploymentLogs.AsNoTracking().Where(l => runIds.Contains(l.DeploymentTargetId)).ToListAsync();
-        Assert.Contains(logs, l => l.Line.Contains("Would create 'worker' as a worker service", StringComparison.Ordinal));
+        Assert.Contains(logs, l => l.Line.StartsWith("Created 'worker' as a worker service", StringComparison.Ordinal));
     }
 
     private static DeployTarget Target(Guid projectId, string config) => new()

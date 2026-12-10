@@ -190,6 +190,159 @@ public class AppReconcileServiceTests
         fixture.Providers.Verify(p => p.GetProvider(It.IsAny<string>()), Times.Never);
     }
 
+    // ---- Plan item 3.23: removals are recorded for consent, and only the approved ones are applied ----
+
+    [Fact]
+    public async Task AnAppliedCreateIsWordedAsDone_NotAsAPlan()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true);
+
+        var result = await fixture.ReconcileAsync();
+
+        var line = Assert.Single(result.LogLines, l => l.Contains("'worker' as a worker service", StringComparison.Ordinal));
+        Assert.False(line.StartsWith("Would", StringComparison.Ordinal), line);
+        Assert.StartsWith("Created 'worker'", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnOrphanedWorkerIsProposedOnce_AndTheApplyStillWaitsForConsent()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true);
+
+        var result = await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+
+        var row = Assert.Single(await fixture.RemovalsAsync());
+        Assert.Equal(RemovalKindValues.Application, row.Kind);
+        Assert.Equal(RemovalStatusValues.Proposed, row.Status);
+        Assert.Equal(WorkerApp, row.Subject);
+        Assert.Null(row.DeployTargetId);
+        Assert.Equal(fixture.WorkerService.Id, row.ServiceId);
+        Assert.Contains("'worker' is no longer declared in your repository", row.Reason, StringComparison.Ordinal);
+        Assert.Contains("volumes are kept", row.Reason, StringComparison.Ordinal);
+
+        Assert.NotEmpty(fixture.Applied.SelectMany(p => p.Actions).OfType<ReconcileAction.DeleteApplication>());
+        Assert.Empty(fixture.DeletesSent);
+        Assert.Contains(result.LogLines, l => l.Contains("Approve or dismiss it in Settings, Removals.", StringComparison.Ordinal));
+        Assert.Single(await fixture.WorkerTargetsAsync());
+    }
+
+    [Fact]
+    public async Task AnApprovedRemovalIsAppliedOnTheNextDeploy_AndItsTargetAndServiceAreGone()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true);
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+        await fixture.ApproveAsync(Assert.Single(await fixture.RemovalsAsync()).Id);
+
+        var result = await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+
+        var delete = Assert.Single(fixture.DeletesSent);
+        Assert.Equal(WorkerApp, delete.ApplicationId);
+        var row = Assert.Single(await fixture.RemovalsAsync());
+        Assert.Equal(RemovalStatusValues.Applied, row.Status);
+        Assert.NotNull(row.Outcome);
+        Assert.Empty(await fixture.WorkerTargetsAsync());
+        Assert.False(await fixture.Db.Services.AnyAsync(s => s.Id == fixture.WorkerService.Id));
+        Assert.True(await fixture.Db.DeployTargets.AnyAsync(t => t.Id == fixture.Server.Id));
+        Assert.Contains(result.LogLines, l => l.StartsWith("Removed 'worker'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnApprovedRemovalCoolifyReportsAlreadyGone_IsRecordedAppliedAndForgotten()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true);
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+        await fixture.ApproveAsync(Assert.Single(await fixture.RemovalsAsync()).Id);
+        fixture.DeleteStatus = ReconcileActionStatus.Unchanged;
+        fixture.DeleteReason = "it was already gone from Coolify";
+
+        var result = await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+
+        Assert.Equal(RemovalStatusValues.Applied, Assert.Single(await fixture.RemovalsAsync()).Status);
+        Assert.Empty(await fixture.WorkerTargetsAsync());
+        Assert.DoesNotContain(result.LogLines, l => l.StartsWith("Would", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AnApprovedRemovalThatFails_IsRecordedFailed_AndTheTargetIsKept()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true);
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+        await fixture.ApproveAsync(Assert.Single(await fixture.RemovalsAsync()).Id);
+        fixture.DeleteStatus = ReconcileActionStatus.Failed;
+        fixture.DeleteReason = "Coolify said 500";
+
+        var result = await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+
+        Assert.Single(fixture.DeletesSent);
+        var row = Assert.Single(await fixture.RemovalsAsync());
+        Assert.Equal(RemovalStatusValues.Failed, row.Status);
+        Assert.Contains("Coolify said 500", row.Outcome);
+        Assert.Single(await fixture.WorkerTargetsAsync());
+        Assert.True(await fixture.Db.Services.AnyAsync(s => s.Id == fixture.WorkerService.Id));
+        Assert.Contains(result.LogLines, l => l.Contains("could not be removed", StringComparison.Ordinal) && l.Contains("Coolify said 500", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AWorkerDeclaredAgain_WithdrawsItsApproval_AndNothingIsDeleted()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true);
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+        await fixture.ApproveAsync(Assert.Single(await fixture.RemovalsAsync()).Id);
+
+        await fixture.ReconcileAsync(noLongerDeclared: []);
+
+        Assert.Equal(RemovalStatusValues.Withdrawn, Assert.Single(await fixture.RemovalsAsync()).Status);
+        Assert.Empty(fixture.DeletesSent);
+        Assert.Single(await fixture.WorkerTargetsAsync());
+    }
+
+    [Fact]
+    public async Task ADismissedRemoval_IsNeverSent()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true);
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+        await fixture.DismissAsync(Assert.Single(await fixture.RemovalsAsync()).Id);
+
+        var result = await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+
+        Assert.Equal(RemovalStatusValues.Dismissed, Assert.Single(await fixture.RemovalsAsync()).Status);
+        Assert.Empty(fixture.DeletesSent);
+        Assert.Single(await fixture.WorkerTargetsAsync());
+        Assert.Contains(result.LogLines, l => l.Contains("you chose to keep it", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AGroupWhoseLiveReadThrows_LeavesTheApprovalUntouched()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true);
+        var synced = await fixture.Consent.SyncAsync(fixture.ProjectId, RemovalKind.Application, null,
+            [new RemovalCandidate(RemovalKind.Application, null, fixture.WorkerService.Id, WorkerApp, "no longer declared")], CancellationToken.None);
+        await fixture.ApproveAsync(synced[WorkerApp].Id);
+        fixture.LiveReadThrows = new HttpRequestException("coolify unreachable");
+
+        var result = await fixture.ReconcileAsync(noLongerDeclared: []);
+
+        Assert.Equal(RemovalStatusValues.Approved, Assert.Single(await fixture.RemovalsAsync()).Status);
+        Assert.Empty(fixture.DeletesSent);
+        Assert.Contains(result.LogLines, l => l.Contains("HttpRequestException", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ARunThatCouldNotReadTheDeclarations_LeavesTheApprovalUntouched()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true);
+        await fixture.ReconcileAsync(noLongerDeclared: ["worker"]);
+        await fixture.ApproveAsync(Assert.Single(await fixture.RemovalsAsync()).Id);
+
+        // A partial read reports nothing as no longer declared: that is "could not look", not "declared again".
+        await fixture.ReconcileAsync(noLongerDeclared: [], declarationsRead: false);
+
+        Assert.Equal(RemovalStatusValues.Approved, Assert.Single(await fixture.RemovalsAsync()).Status);
+        Assert.Empty(fixture.DeletesSent);
+    }
+
+
     [Fact]
     public void WebsiteServerPairingIgnoresAWorkerTarget()
     {
@@ -228,6 +381,34 @@ public class AppReconcileServiceTests
         public HashSet<string> GoneApplications { get; } = [];
         public string CreatedApplicationId { get; set; } = WorkerApp;
         public Exception? ApplyThrows { get; set; }
+        public Exception? LiveReadThrows { get; set; }
+        public ReconcileActionStatus DeleteStatus { get; set; } = ReconcileActionStatus.Applied;
+        public string? DeleteReason { get; set; }
+        public RemovalConsentService Consent { get; private set; } = null!;
+
+        public async Task<List<RemovalProposal>> RemovalsAsync()
+        {
+            Db.ChangeTracker.Clear();
+            return await Db.RemovalProposals.AsNoTracking().Where(r => r.ProjectId == ProjectId).ToListAsync();
+        }
+
+        public async Task ApproveAsync(Guid removalId)
+        {
+            Db.ChangeTracker.Clear();
+            var decided = await Consent.ApproveAsync(ProjectId, removalId, UserId, CancellationToken.None);
+            Assert.Equal(RemovalDecisionOutcome.Decided, decided.Outcome);
+        }
+
+        public async Task DismissAsync(Guid removalId)
+        {
+            Db.ChangeTracker.Clear();
+            var decided = await Consent.DismissAsync(ProjectId, removalId, UserId, CancellationToken.None);
+            Assert.Equal(RemovalDecisionOutcome.Decided, decided.Outcome);
+        }
+
+        /// <summary>The deletes handed to the provider carrying the user's go-ahead: the only ones it may send.</summary>
+        public IEnumerable<ReconcileAction.DeleteApplication> DeletesSent =>
+            Applied.SelectMany(p => p.Actions).OfType<ReconcileAction.DeleteApplication>().Where(d => !d.RequiresConsent);
 
         public static async Task<Fixture> CreateAsync(bool workerConfirmed, bool workerTarget = false, string provider = ProviderNameValues.Coolify)
         {
@@ -240,11 +421,12 @@ public class AppReconcileServiceTests
             return fixture;
         }
 
-        public async Task<AppReconcileResult> ReconcileAsync(IReadOnlyList<string>? noLongerDeclared = null)
+        public async Task<AppReconcileResult> ReconcileAsync(IReadOnlyList<string>? noLongerDeclared = null, bool declarationsRead = true)
         {
             Db.ChangeTracker.Clear();
             var project = await Db.Projects.Include(p => p.DeployTargets).SingleAsync(p => p.Id == ProjectId);
-            var result = await Service.ReconcileAsync(project, new AppModelSyncResult([], 0, [], noLongerDeclared), CancellationToken.None);
+            var result = await Service.ReconcileAsync(project,
+                new AppModelSyncResult([], 0, [], noLongerDeclared) { DeclarationsRead = declarationsRead }, CancellationToken.None);
             await Db.SaveChangesAsync();
             return result;
         }
@@ -332,6 +514,11 @@ public class AppReconcileServiceTests
                 .ReturnsAsync((ProviderCredentials _, LiveStateRequest request, CancellationToken _) =>
                 {
                     LiveReads.Add(request);
+                    if (LiveReadThrows is not null)
+                    {
+                        throw LiveReadThrows;
+                    }
+
                     return new ProviderLiveState(
                         request.Applications.Select(a => GoneApplications.Contains(a.Id)
                             ? new LiveApplication(a.Id, LiveReadState.NotFound, null, [], null, null, null, null, null, null)
@@ -356,7 +543,8 @@ public class AppReconcileServiceTests
             var tokens = new Mock<IProviderCredentialTokenService>();
             tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>())).ReturnsAsync("coolify-token-abc");
 
-            return new AppReconcileService(Db, Providers.Object, tokens.Object, NullLogger<AppReconcileService>.Instance);
+            Consent = new RemovalConsentService(Db, TimeProvider.System);
+            return new AppReconcileService(Db, Providers.Object, tokens.Object, Consent, NullLogger<AppReconcileService>.Instance);
         }
 
         private ActionOutcome Outcome(ReconcileAction action) => action switch
@@ -366,8 +554,10 @@ public class AppReconcileServiceTests
             ReconcileAction.CreateApplication =>
                 new ActionOutcome(action, ReconcileActionStatus.Applied, CreatedApplicationId: CreatedApplicationId,
                     CreatedPlacement: new KnownPlacement("proj-1", "env-1")),
-            ReconcileAction.DeleteApplication delete =>
+            ReconcileAction.DeleteApplication { RequiresConsent: true } delete =>
                 new ActionOutcome(action, ReconcileActionStatus.SkippedNeedsConsent, delete.Reason),
+            ReconcileAction.DeleteApplication =>
+                new ActionOutcome(action, DeleteStatus, DeleteReason),
             ReconcileAction.ApplyKindSettings => new ActionOutcome(action, ReconcileActionStatus.Unchanged),
             _ => new ActionOutcome(action, ReconcileActionStatus.Unchanged)
         };

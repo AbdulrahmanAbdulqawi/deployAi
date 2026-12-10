@@ -26,6 +26,13 @@ public sealed record AppModelSyncResult(
 {
     /// <inheritdoc cref="AppModelSyncResult" path="/param[@name='NoLongerDeclared']"/>
     public IReadOnlyList<string> NoLongerDeclared { get; init; } = NoLongerDeclared ?? [];
+
+    /// <summary>
+    /// True only when the repository's declared workers and cron jobs were read in full, so
+    /// <see cref="NoLongerDeclared"/> is an answer; false when they could not be (or were not) looked
+    /// at, and an empty <see cref="NoLongerDeclared"/> then means "could not look", not "nothing gone".
+    /// </summary>
+    public bool DeclarationsRead { get; init; }
 }
 
 /// <summary>
@@ -197,12 +204,12 @@ public sealed class AppModelService(
         if (db.ChangeTracker.HasChanges())
             await db.SaveChangesAsync(ct);
 
-        await SyncDeclaredProcessesAsync(project, gitRef, services, taken, created, notes, noLongerDeclared, now, ct);
+        var declarationsRead = await SyncDeclaredProcessesAsync(project, gitRef, services, taken, created, notes, noLongerDeclared, now, ct);
 
         if (db.ChangeTracker.HasChanges())
             await db.SaveChangesAsync(ct);
 
-        return new AppModelSyncResult(created, attached, notes, noLongerDeclared);
+        return new AppModelSyncResult(created, attached, notes, noLongerDeclared) { DeclarationsRead = declarationsRead };
     }
 
     /// <summary>
@@ -210,7 +217,7 @@ public sealed class AppModelService(
     /// explicit declaration is adopted: a Go binary whose role is inferred from its directory name
     /// (<c>cmd/migrate</c>) is a guess, and a guessed service would be run on a schedule nobody chose.
     /// </summary>
-    private async Task SyncDeclaredProcessesAsync(
+    private async Task<bool> SyncDeclaredProcessesAsync(
         Project project,
         string gitRef,
         List<Service> services,
@@ -229,7 +236,7 @@ public sealed class AppModelService(
             if (detected.Result is null)
             {
                 notes.Add(CouldNotLookNote + Reason(detected.FailureReason));
-                return;
+                return false;
             }
 
             processes = detected.Result.Processes;
@@ -239,7 +246,7 @@ public sealed class AppModelService(
         {
             logger.LogWarning(ex, "Detection failed during the app model sync for project {ProjectId}", project.Id);
             notes.Add(CouldNotLookNote + ".");
-            return;
+            return false;
         }
 
         if (processes is null)
@@ -247,7 +254,7 @@ public sealed class AppModelService(
             // A stored result from a pipeline that never looked for declared processes: "none found"
             // would be a confident answer to a question nobody asked the repository.
             notes.Add("DeployAt's reading of this repository predates declared workers and cron jobs, so they were not checked.");
-            return;
+            return false;
         }
 
         var stillDeclared = new HashSet<(string Unit, string Name)>();
@@ -336,7 +343,7 @@ public sealed class AppModelService(
             // Part of the repository could not be read, so a declaration missing from this result may
             // only be unseen. Saying "no longer declared" would turn a blind spot into a confident answer.
             notes.Add("DeployAt could not read all of the repository, so the declared workers and cron jobs above may be incomplete.");
-            return;
+            return false;
         }
 
         foreach (var orphan in services.Where(s =>
@@ -352,6 +359,8 @@ public sealed class AppModelService(
                 $"the repository{(string.IsNullOrEmpty(orphan.UnitPath) ? "" : $" under {orphan.UnitPath}")}. DeployAt has kept it; " +
                 "removing a service needs your go-ahead.");
         }
+
+        return true;
     }
 
     /// <summary>

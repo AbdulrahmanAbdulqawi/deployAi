@@ -211,3 +211,14 @@ state while the app still reads as Found. Closing it means adding `customDomains
 operation (and rebuilding `DeployAI.Providers.Railway.GraphQL` against `schema.graphql`). Separately,
 Railway's "service not found" error shape is assumed, not observed: a mismatch degrades to
 `CouldNotRead`, never to a false `NotFound`; confirm against a live Railway project.
+
+## An approved application removal is lost if the save after the delete fails
+
+`AppReconcileService` (plan 3.23) sends `DeleteApplication` only for an orphan whose
+`RemovalProposal` is approved, then records the row applied and removes the orphan's `DeployTarget`
+and `Service` in a later save. If Coolify deletes the application but that save fails, the next
+deploy plans no `DeleteApplication` because the application now reads `NotFound`; the empty sync
+withdraws the approval, and the dead target is kept and redeployed. The user approved a removal that
+happened and then watches it reappear in the project. Closing it means treating an approved row
+whose application is `NotFound` as applied (clean up the target and service) instead of
+withdrawing it. Unverified against a live Coolify.

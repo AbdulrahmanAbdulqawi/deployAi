@@ -43,14 +43,24 @@ public interface IAppReconcileService
 /// model knew it, nothing gave it an application, and the deploy said nothing about it.
 /// </para>
 /// <para>
-/// Nothing is deleted here. A service the repository no longer declares is shown as "would remove …
-/// waiting for your go-ahead"; carrying that go-ahead to the provider is a later item.
+/// A service the repository no longer declares is never deleted on the plan's say-so (doc 14 DD-7, plan
+/// item 3.23). Every run first plans every group, then records the deletes those plans show in the
+/// removal consent store, once and project-wide, and only a delete whose row the user approved reaches
+/// the provider with its consent flag cleared. A run that could not see everything (a group it could not
+/// read, or a repository whose declarations it could not read in full) records nothing: syncing a blind
+/// plan would withdraw an approval only because the removal went unseen.
+/// </para>
+/// <para>
+/// Once Coolify confirms the delete (or says the application was already gone), the orphan's deploy
+/// target and service row go too. Left behind, the target would be deployed on every later run against an
+/// application that no longer exists, failing each time.
 /// </para>
 /// </remarks>
 public sealed class AppReconcileService(
     DeployAIDbContext db,
     IProviderFactory providers,
     IProviderCredentialTokenService tokens,
+    IRemovalConsentService consent,
     ILogger<AppReconcileService> logger) : IAppReconcileService
 {
     /// <summary>One provider connection and placement; each is reconciled with its own read and apply.</summary>
@@ -58,6 +68,28 @@ public sealed class AppReconcileService(
 
     /// <summary>A service to reconcile, with the targets it is joined to.</summary>
     private sealed record Member(Service Service, ServiceKind Kind, DeployTarget? Own, DeployTarget? Template);
+
+    /// <summary>One group's plan, ready to apply with the connection it was read with.</summary>
+    private sealed record GroupPlan(
+        IReadOnlyList<Member> Members,
+        ProviderCredentials Credentials,
+        IProviderReconcileApply Applier,
+        ReconcilePlan Plan);
+
+    /// <summary>
+    /// What planning one group produced. <paramref name="Seen"/> is false when the group could not be
+    /// looked at in full, so a removal missing from its plan may only be unseen.
+    /// </summary>
+    private sealed record GroupPlanResult(GroupPlan? Plan, bool Seen);
+
+    /// <summary>The removal rows of this run: what the sync returned, and the approved ones among them.</summary>
+    private sealed record RemovalRows(
+        IReadOnlyDictionary<string, RemovalProposal> Synced,
+        IReadOnlyDictionary<string, RemovalProposal> Approved)
+    {
+        public static readonly RemovalRows None = new(
+            new Dictionary<string, RemovalProposal>(), new Dictionary<string, RemovalProposal>());
+    }
 
     public async Task<AppReconcileResult> ReconcileAsync(Project project, AppModelSyncResult appModel, CancellationToken ct)
     {
@@ -154,6 +186,10 @@ public sealed class AppReconcileService(
             groups[key].Add(new Member(service, kind, own, template));
         }
 
+        // Plan every group before applying any: the removals all the plans show are recorded for consent
+        // in one sync, and only after that may an approval reach a plan.
+        var plans = new List<GroupPlan>();
+        var blind = !appModel.DeclarationsRead;
         foreach (var (key, members) in groups)
         {
             if (members.Count == 0)
@@ -161,35 +197,113 @@ public sealed class AppReconcileService(
                 continue;
             }
 
-            await ReconcileGroupAsync(key, members, coolify, noLongerDeclared, lines, created, ct);
+            try
+            {
+                var planned = await PlanGroupAsync(key, members, coolify, noLongerDeclared, lines, ct);
+                blind |= !planned.Seen;
+                if (planned.Plan is { } plan)
+                {
+                    plans.Add(plan);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Planning a group of Coolify applications of project {ProjectId} failed", project.Id);
+                lines.Add(CouldNotLine(ex));
+                blind = true;
+            }
         }
 
-        if (db.ChangeTracker.Entries<DeployTarget>().Any(e => e.State is EntityState.Added or EntityState.Modified))
+        var (consented, rows) = await RecordRemovalsAsync(project.Id, plans, blind, lines, ct);
+        foreach (var plan in consented)
+        {
+            await ApplyGroupAsync(project, plan, rows, lines, created, ct);
+        }
+
+        if (db.ChangeTracker.Entries<DeployTarget>().Any(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted)
+            || db.ChangeTracker.Entries<Service>().Any(e => e.State == EntityState.Deleted))
         {
             await db.SaveChangesAsync(ct);
         }
     }
 
-    private async Task ReconcileGroupAsync(
+    /// <summary>
+    /// Records the application removals the plans show for consent and hands back the plans with every
+    /// approved delete's consent flag cleared. Skipped, and said, when any part of the run was blind.
+    /// </summary>
+    private async Task<(IReadOnlyList<GroupPlan> Plans, RemovalRows Rows)> RecordRemovalsAsync(
+        Guid projectId,
+        IReadOnlyList<GroupPlan> plans,
+        bool blind,
+        List<string> lines,
+        CancellationToken ct)
+    {
+        if (blind)
+        {
+            // Syncing would withdraw every approval whose removal this run could not see; applying an
+            // approval would rely on a sync that did not run. Neither: the rows stay as they are.
+            if (await db.RemovalProposals.AnyAsync(r => r.ProjectId == projectId
+                    && r.Kind == RemovalKindValues.Application
+                    && (r.Status == RemovalStatusValues.Proposed || r.Status == RemovalStatusValues.Approved), ct))
+            {
+                lines.Add("DeployAt left the removals in Settings, Removals as they were: it could not check every service this time, so it neither carried out nor withdrew any of them.");
+            }
+
+            return (plans, RemovalRows.None);
+        }
+
+        var candidates = plans
+            .SelectMany(p => p.Plan.Actions.OfType<ReconcileAction.DeleteApplication>().Select(d => new RemovalCandidate(
+                RemovalKind.Application,
+                // Project-wide, never the orphan's own target: target-scoped rows cascade-delete with the
+                // target (DeployAIDbContext), and the target is exactly what an applied removal deletes.
+                DeployTargetId: null,
+                ServiceId: p.Members.FirstOrDefault(m => m.Service.Name == d.ServiceName)?.Service.Id,
+                Subject: d.ApplicationId,
+                Reason: $"'{d.ServiceName}' is no longer declared in your repository; removing it deletes its Coolify application and container (its volumes are kept)")))
+            .ToList();
+
+        // Called with an empty list too: a service declared again must withdraw the approval it had.
+        var synced = await consent.SyncAsync(projectId, RemovalKind.Application, null, candidates, ct);
+        var approved = (await consent.ApprovedAsync(projectId, RemovalKind.Application, null, ct))
+            .ToDictionary(r => r.Subject, StringComparer.Ordinal);
+        if (approved.Count == 0)
+        {
+            return (plans, new RemovalRows(synced, approved));
+        }
+
+        var consented = plans
+            .Select(p => p with
+            {
+                Plan = new ReconcilePlan(p.Plan.Actions
+                    .Select(a => a is ReconcileAction.DeleteApplication d && approved.ContainsKey(d.ApplicationId)
+                        ? d with { RequiresConsent = false }
+                        : a)
+                    .ToList())
+            })
+            .ToList();
+        return (consented, new RemovalRows(synced, approved));
+    }
+
+    private async Task<GroupPlanResult> PlanGroupAsync(
         GroupKey key,
         IReadOnlyList<Member> members,
         IReadOnlyList<DeployTarget> coolify,
         IReadOnlySet<string> noLongerDeclared,
         List<string> lines,
-        List<DeployTarget> created,
         CancellationToken ct)
     {
         var credential = coolify.First(t => KeyOf(t) == key).Credential;
         if (credential is null)
         {
             lines.Add("DeployAt could not check this app's services on Coolify: its Coolify connection is missing. The deploy goes ahead with what it has.");
-            return;
+            return new GroupPlanResult(null, Seen: false);
         }
 
         var provider = providers.GetProvider(ProviderNameValues.Coolify);
         if (provider is not IProviderAppReconciler reader || provider is not IProviderReconcileApply applier)
         {
-            return;
+            return new GroupPlanResult(null, Seen: false);
         }
 
         var placement = key is { ProjectUuid: { Length: > 0 } projectUuid, EnvironmentUuid: { Length: > 0 } environmentUuid }
@@ -223,21 +337,44 @@ public sealed class AppReconcileService(
         // not named 'production', create) one on every deploy of every Coolify project.
         var planned = ReconcilePlanner.Plan(request, live);
         var plan = new ReconcilePlan(planned.Actions.Where(a => a is not ReconcileAction.EnsureEnvironment).ToList());
-        if (plan.Actions.Count == 0)
-        {
-            return;
-        }
+
+        // An orphan whose application the provider left out of its answer gets a note, not a delete;
+        // its removal is unseen rather than gone, so this group cannot speak for consent.
+        var answered = live.Applications.Select(a => a.Id).ToHashSet(StringComparer.Ordinal);
+        var seen = instances.All(i => !i.Orphaned || i.ApplicationId is null || answered.Contains(i.ApplicationId));
+
+        return new GroupPlanResult(
+            plan.Actions.Count == 0 ? null : new GroupPlan(members, credentials, applier, plan),
+            seen);
+    }
+
+    private async Task ApplyGroupAsync(
+        Project project,
+        GroupPlan group,
+        RemovalRows rows,
+        List<string> lines,
+        List<DeployTarget> created,
+        CancellationToken ct)
+    {
+        var members = group.Members;
 
         // Said only once the apply answered: a plan that never reached Coolify is one "could not" line,
         // not a list of things DeployAt would have done.
-        var applied = await applier.ApplyAsync(credentials, plan, ct);
+        var applied = await group.Applier.ApplyAsync(group.Credentials, group.Plan, ct);
 
         foreach (var outcome in applied.Outcomes)
         {
+            if (outcome.Action is ReconcileAction.DeleteApplication delete)
+            {
+                await SettleRemovalAsync(project, members, delete, outcome, rows, lines, ct);
+                continue;
+            }
+
             // The plan's own line only for what changed or is still open: a setting that already matched
             // is not a line in every deploy log, and a refusal or failure has its own wording below.
-            if (outcome.Status == ReconcileActionStatus.Applied
-                || outcome.Action is ReconcileAction.Note or ReconcileAction.DeleteApplication)
+            // DescribeOutcome, not Describe: 3.16 logged the plan's lines after applying them, so a
+            // worker DeployAt had just created read "Would create 'worker'".
+            if (outcome.Status == ReconcileActionStatus.Applied || outcome.Action is ReconcileAction.Note)
             {
                 lines.Add(ReconcilePlan.DescribeOutcome(outcome));
             }
@@ -253,6 +390,88 @@ public sealed class AppReconcileService(
                 await RecordInstanceAsync(member, appId, created, ct);
             }
         }
+    }
+
+    /// <summary>
+    /// What one delete came to: still waiting (said, with where to decide), or carried out with the
+    /// user's approval (recorded on the row, and the orphan's target and service forgotten), or failed
+    /// (recorded; the target is kept, and the next plan proposes the removal afresh).
+    /// </summary>
+    private async Task SettleRemovalAsync(
+        Project project,
+        IReadOnlyList<Member> members,
+        ReconcileAction.DeleteApplication delete,
+        ActionOutcome outcome,
+        RemovalRows rows,
+        List<string> lines,
+        CancellationToken ct)
+    {
+        var name = delete.ServiceName;
+        if (delete.RequiresConsent)
+        {
+            rows.Synced.TryGetValue(delete.ApplicationId, out var waiting);
+            if (waiting?.Status == RemovalStatusValues.Dismissed)
+            {
+                lines.Add($"'{name}' is no longer declared in your repository; you chose to keep it, so it keeps running. You can still approve its removal in Settings, Removals.");
+                return;
+            }
+
+            lines.Add(ReconcilePlan.DescribeOutcome(outcome));
+            lines.Add(waiting is null
+                ? $"'{name}' was not removed: removing a running service needs your go-ahead."
+                : $"'{name}' was not removed: removing a running service needs your go-ahead. Approve or dismiss it in Settings, Removals.");
+            return;
+        }
+
+        // A delete reaches here without consent only from an approved row (RecordRemovalsAsync); the
+        // store refuses an outcome for any other, which is the DD-7 guard holding.
+        var row = rows.Approved[delete.ApplicationId];
+        if (row.Status != RemovalStatusValues.Approved)
+        {
+            // Two services pointing at one application plan two deletes of it; the first settled the row.
+            return;
+        }
+
+        var reason = string.IsNullOrWhiteSpace(outcome.Reason) ? null : outcome.Reason.Trim();
+        if (outcome.Status is ReconcileActionStatus.Applied or ReconcileActionStatus.Unchanged)
+        {
+            var line = outcome.Status == ReconcileActionStatus.Applied
+                ? ReconcilePlan.DescribeOutcome(outcome)
+                : $"'{name}' was already gone from Coolify, so there was nothing left to remove; DeployAt has stopped deploying it.";
+            Forget(project, members.FirstOrDefault(m => m.Service.Name == name));
+
+            // One save for both: the row says applied only together with the target and service gone.
+            await consent.RecordOutcomeAsync(row.Id, applied: true, line, ct);
+            lines.Add(line);
+            return;
+        }
+
+        var why = reason ?? "Coolify gave no reason";
+        await consent.RecordOutcomeAsync(row.Id, applied: false, why, ct);
+        lines.Add($"'{name}' could not be removed this time: {why}. It keeps running, and its removal will be offered again for your go-ahead.");
+    }
+
+    /// <summary>
+    /// Drops the deploy target and service row of a service whose application is gone. The precedent is
+    /// ProjectsController removing a target the user took out; as there, the target's run history
+    /// (its DeploymentTarget rows and their logs) cascades with it. Kept, the target would be deployed on
+    /// every later run against an application that no longer exists, and fail each time.
+    /// </summary>
+    private void Forget(Project project, Member? member)
+    {
+        if (member is null)
+        {
+            return;
+        }
+
+        if (member.Own is { } target)
+        {
+            // Out of the caller's navigation too: the orchestrator makes this run's targets from it next.
+            project.DeployTargets.Remove(target);
+            db.DeployTargets.Remove(target);
+        }
+
+        db.Services.Remove(member.Service);
     }
 
     /// <summary>
@@ -345,7 +564,6 @@ public sealed class AppReconcileService(
         {
             ReconcileAction.CreateApplication c => c.ServiceName,
             ReconcileAction.ApplyKindSettings a => a.ServiceName,
-            ReconcileAction.DeleteApplication d => d.ServiceName,
             ReconcileAction.EnsureEnvironment e => $"environment {e.Name}",
             _ => null
         };
@@ -355,7 +573,6 @@ public sealed class AppReconcileService(
         {
             ReconcileActionStatus.Refused => $"'{name}' was not set up: {reason ?? "Coolify declined the change."}",
             ReconcileActionStatus.Failed => $"'{name}' could not be set up this time: {reason ?? "no reason was given."} The next deploy tries again.",
-            ReconcileActionStatus.SkippedNeedsConsent => $"'{name}' was not removed: removing a running service needs your go-ahead.",
             ReconcileActionStatus.Unchanged when reason is not null => $"'{name}': {reason}",
             _ => null
         };
