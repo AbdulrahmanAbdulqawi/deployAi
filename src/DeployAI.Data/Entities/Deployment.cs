@@ -39,7 +39,9 @@ public class Deployment
 
     /// <summary>
     /// The user chose "Deploy anyway" over a preflight finding that would otherwise stop this deploy
-    /// (owner decision D-I). Read by plan 4.16; false for every deployment before it.
+    /// (owner decision D-I). Set from <c>deployAnyway</c> on <c>POST /api/projects/{id}/deployments</c> and read
+    /// by the job runner, which builds past a certain-failure finding and says so in the log (plan item 4.33).
+    /// False for every deployment before it, and for every deploy a push or Publish starts.
     /// </summary>
     public bool PreflightOverride { get; set; }
 

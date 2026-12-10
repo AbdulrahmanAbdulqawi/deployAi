@@ -43,6 +43,18 @@ public static class ReleaseLogMarkers
     public const string EarlyExitPrefix = "Stopped after starting:";
 
     /// <summary>
+    /// The start of the deploy-log line DeployAt writes when it stops a deploy before the provider
+    /// builds, because a preflight finding makes it certain to fail (owner decision D-I, plan item 4.33).
+    /// </summary>
+    public const string PreflightBlockedPrefix = "Stopped before building:";
+
+    /// <summary>
+    /// The start of the deploy-log line DeployAt writes when the user chose "Deploy anyway" and a
+    /// finding that would have stopped the deploy was built past (plan item 4.33).
+    /// </summary>
+    public const string DeployAnywayPrefix = "Deploying anyway:";
+
+    /// <summary>
     /// What Coolify writes when a rolling update's new container fails its health check
     /// (docs/research/coolify-api.md section 4). Coolify's text, not ours: it cannot be reworded here.
     /// </summary>

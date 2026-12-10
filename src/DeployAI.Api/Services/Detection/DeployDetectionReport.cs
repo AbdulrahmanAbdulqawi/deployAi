@@ -1,8 +1,15 @@
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection;
 
 namespace DeployAI.Api.Services.Detection;
+
+/// <summary>One deploy-log line of the preflight report, and what it does to the deploy (owner decision D-I).</summary>
+/// <param name="Line">The line as the deploy log shows it.</param>
+/// <param name="Message">The finding itself, without the line's prefix, for the line that stops or overrides the deploy.</param>
+/// <param name="Severity">Whether the deploy is certain to fail on it.</param>
+internal sealed record PreflightReportLine(string Line, string Message, PreflightSeverity Severity);
 
 /// <summary>
 /// The deploy-log lines detection owes the user before the provider builds (plan item 1.26): the
@@ -12,7 +19,9 @@ namespace DeployAI.Api.Services.Detection;
 /// </summary>
 /// <remarks>
 /// <para>
-/// All are advisory — deploys are not blocked, by choice; blocking is an owner decision — but all are things DeployAt knew before
+/// Advisory unless certain (owner decision D-I, plan item 4.33): a finding the deploy is certain to fail
+/// on stops it before the provider builds, unless the user chose "Deploy anyway"; every other line is
+/// logged and the deploy goes on. All are things DeployAt knew before
 /// the build started and the user otherwise learned only from the provider's build log, or never.
 /// D12's <c>COPY apps/api/package.json</c> from an <c>apps/api</c> context failed minutes into the
 /// build; a kept choice the repository moved away from builds the old answer silently.
@@ -28,7 +37,14 @@ internal static class DeployDetectionReport
     /// <summary>The lines to log for <paramref name="detection"/>'s unit built as <paramref name="config"/> describes.</summary>
     /// <param name="detection">The target's detection at the commit being built.</param>
     /// <param name="config">The target's config as the provider will build it.</param>
-    public static IReadOnlyList<string> Lines(TargetDetection detection, DeployTargetConfig config)
+    public static IReadOnlyList<string> Lines(TargetDetection detection, DeployTargetConfig config) =>
+        Findings(detection, config).Select(f => f.Line).ToList();
+
+    /// <summary>
+    /// <see cref="Lines"/>, each with whether the deploy is certain to fail on it (owner decision D-I).
+    /// A changed-choice notice and every could-not-check are warnings: neither says the build will fail.
+    /// </summary>
+    public static IReadOnlyList<PreflightReportLine> Findings(TargetDetection detection, DeployTargetConfig config)
     {
         ArgumentNullException.ThrowIfNull(detection);
         ArgumentNullException.ThrowIfNull(config);
@@ -37,12 +53,12 @@ internal static class DeployDetectionReport
         if (detection.Unit is not { } unit)
             return [];
 
-        var lines = new List<string>();
-        lines.AddRange(ChangedChoiceNotices(detection.Result, unit));
+        var lines = new List<PreflightReportLine>();
+        lines.AddRange(ChangedChoiceNotices(detection.Result, unit).Select(Warning));
 
         if (detection.Snapshot is null)
         {
-            lines.Add($"Preflight could not check the build: {detection.Reason ?? "the repository could not be read at this commit"}.");
+            lines.Add(Warning($"Preflight could not check the build: {detection.Reason ?? "the repository could not be read at this commit"}."));
             return lines;
         }
 
@@ -50,8 +66,8 @@ internal static class DeployDetectionReport
         foreach (var finding in StaticPreflight.Check(detection.Snapshot, unit, context, dockerfile))
         {
             lines.Add(finding.Outcome == PreflightOutcome.Missing
-                ? $"Preflight: {finding.Message}"
-                : $"Preflight could not check {finding.Path}: {finding.Message}.");
+                ? new($"Preflight: {finding.Message}", finding.Message, finding.Severity)
+                : Warning($"Preflight could not check {finding.Path}: {finding.Message}."));
         }
 
         // Plan item 2.9: a server's committed migration chain, read off the same snapshot. A clean
@@ -61,13 +77,44 @@ internal static class DeployDetectionReport
             foreach (var finding in MigrationChainCheck.Check(detection.Snapshot, unit))
             {
                 lines.Add(finding.Outcome == PreflightOutcome.Missing
-                    ? $"Migration check: {finding.Message}"
-                    : $"Migration check could not check {finding.Path}: {finding.Message}.");
+                    ? new($"Migration check: {finding.Message}", finding.Message, finding.Severity)
+                    : Warning($"Migration check could not check {finding.Path}: {finding.Message}."));
             }
         }
 
         return lines;
     }
+
+    /// <summary>
+    /// The deploy-log line that says the deploy was stopped before building (owner decision D-I): what
+    /// makes it certain to fail, that nothing was built, and the way past it.
+    /// </summary>
+    public static string BlockedLine(IReadOnlyList<PreflightReportLine> certain) =>
+        $"{ReleaseLogMarkers.PreflightBlockedPrefix} this update is certain to fail, so DeployAt did not start it: "
+        + Reasons(certain)
+        + " Nothing was built, and whatever is running now keeps running. Fix this in your repository and publish again, "
+        + "or choose Deploy anyway to build it regardless.";
+
+    /// <summary>The deploy-log line that says the user chose to build past a certain-failure finding.</summary>
+    public static string OverriddenLine(IReadOnlyList<PreflightReportLine> certain) =>
+        $"{ReleaseLogMarkers.DeployAnywayPrefix} you chose to deploy this update even though DeployAt found it is certain to fail: "
+        + Reasons(certain);
+
+    /// <summary>The findings' messages as sentences: the first continues the line's colon, the rest start their own.</summary>
+    private static string Reasons(IReadOnlyList<PreflightReportLine> certain) =>
+        string.Join(" ", certain.Select((c, i) => Sentence(c.Message, capitalise: i > 0)));
+
+    private static string Sentence(string message, bool capitalise)
+    {
+        var trimmed = message.Trim();
+        if (trimmed.Length == 0)
+            return trimmed;
+        if (capitalise)
+            trimmed = char.ToUpperInvariant(trimmed[0]) + trimmed[1..];
+        return trimmed.EndsWith('.') ? trimmed : trimmed + ".";
+    }
+
+    private static PreflightReportLine Warning(string line) => new(line, line, PreflightSeverity.Warning);
 
     /// <summary>
     /// The context and Dockerfile Coolify builds from <paramref name="config"/>, as repository paths:

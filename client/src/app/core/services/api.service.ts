@@ -647,8 +647,15 @@ export class ApiService {
     return this.http.post<PublishResult>(`/api/projects/${projectId}/publish`, { approveSetupFiles });
   }
 
-  triggerDeployment(projectId: string, branch?: string) {
-    return this.http.post<TriggerDeploymentResponse>(`/api/projects/${projectId}/deployments`, { branch });
+  /**
+   * Starts a deploy of every target. `deployAnyway` is the user's choice to build past a finding
+   * DeployAt stopped the last deploy on as certain to fail (owner decision D-I).
+   */
+  triggerDeployment(projectId: string, branch?: string, deployAnyway = false) {
+    return this.http.post<TriggerDeploymentResponse>(
+      `/api/projects/${projectId}/deployments`,
+      deployAnyway ? { branch, deployAnyway } : { branch }
+    );
   }
 
   listDeployments(projectId: string, page = 1) {

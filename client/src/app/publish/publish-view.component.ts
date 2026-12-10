@@ -5,7 +5,7 @@ import { DeploymentStore } from '../core/stores/deployment.store';
 import { ApiService } from '../core/services/api.service';
 import { roleLabelForProvider } from '../core/utils/target-config';
 import { ActivityLine } from '../shared/live-log-panel/live-log-panel.component';
-import { DeploymentStatus, EnvironmentSyncState } from '../core/models/api.models';
+import { DeploymentDetail, DeploymentStatus, EnvironmentSyncState, ReleaseFailureReason } from '../core/models/api.models';
 import { StatusBadgeComponent } from '../shared/status-badge/status-badge.component';
 import { ProviderStatusCardComponent } from '../shared/provider-status-card/provider-status-card.component';
 import { IconComponent } from '../shared/ui/icon/icon.component';
@@ -39,6 +39,7 @@ export class PublishViewComponent implements OnInit, OnDestroy {
   readonly expandedTargets = signal<Record<string, boolean>>({});
   readonly redeployingTargets = signal<Record<string, boolean>>({});
   readonly syncingUrls = signal(false);
+  readonly deployingAnyway = signal(false);
   readonly environmentSync = signal<EnvironmentSyncState | null>(null);
   readonly githubRepoFullName = signal<string | null>(null);
   readonly projectName = signal<string | null>(null);
@@ -356,6 +357,39 @@ export class PublishViewComponent implements OnInit, OnDestroy {
     return target.status === 'failed' &&
       !!target.failureAnalysis?.canRequestClaudeFix &&
       this.store.isComplete();
+  }
+
+  /**
+   * The targets DeployAt stopped before building because the deploy was certain to fail (owner decision
+   * D-I). Only these get "Deploy anyway": for any other failure there is nothing to override.
+   */
+  preflightBlockedTargets(): DeploymentDetail['targets'] {
+    const deployment = this.store.deployment();
+    if (!deployment || !this.store.isComplete()) {
+      return [];
+    }
+    return deployment.targets.filter(t =>
+      t.status === 'failed' && t.failureAnalysis?.reason === ReleaseFailureReason.PreflightBlocked);
+  }
+
+  /** Deploys again with the user's override, so the finding is logged and built past instead of stopping it. */
+  deployAnyway(): void {
+    const deployment = this.store.deployment();
+    if (!deployment || this.deployingAnyway()) {
+      return;
+    }
+
+    this.deployingAnyway.set(true);
+    this.api.triggerDeployment(deployment.projectId, deployment.branch, true).subscribe({
+      next: (response) => {
+        this.deployingAnyway.set(false);
+        void this.router.navigate(['/projects', deployment.projectId, 'deploy', response.deploymentId]);
+      },
+      error: (err) => {
+        this.deployingAnyway.set(false);
+        this.toast.error(err?.error?.error?.message ?? 'Could not start the deploy.');
+      }
+    });
   }
 
   canSyncUrls(): boolean {

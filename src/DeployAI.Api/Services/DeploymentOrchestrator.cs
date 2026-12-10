@@ -62,12 +62,22 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         DeploymentTriggeredBy triggeredBy = DeploymentTriggeredBy.User) =>
         TriggerAsync(projectId, userId, branch, null, triggeredBy, cancellationToken);
 
+    public Task<TriggerDeploymentResult> TriggerAsync(
+        Guid projectId,
+        Guid userId,
+        string branch,
+        DeployScope? scope,
+        DeploymentTriggeredBy triggeredBy,
+        CancellationToken cancellationToken) =>
+        TriggerAsync(projectId, userId, branch, scope, triggeredBy, preflightOverride: false, cancellationToken);
+
     public async Task<TriggerDeploymentResult> TriggerAsync(
         Guid projectId,
         Guid userId,
         string branch,
         DeployScope? scope,
         DeploymentTriggeredBy triggeredBy,
+        bool preflightOverride,
         CancellationToken cancellationToken)
     {
         var project = await _db.Projects
@@ -118,7 +128,8 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             Status = DeploymentStatuses.Pending,
             CreatedAt = DateTimeOffset.UtcNow,
             GitCommitSha = commitSha,
-            GitCommitMessage = commitMessage
+            GitCommitMessage = commitMessage,
+            PreflightOverride = preflightOverride
         };
 
         var targetResults = new List<TriggerDeploymentTargetResult>();
@@ -1309,7 +1320,22 @@ public sealed class DeploymentJobRunner
                         await EnsurePortSettingAsync(project, target, deployTarget, deployment, credentials, targetConfig, port, cancellationToken);
                     }
 
-                    await ReportPreflightAsync(project, deployTarget, deployment, target, targetConfig, syncRequest, cancellationToken);
+                    var certain = await ReportPreflightAsync(project, deployTarget, deployment, target, targetConfig, syncRequest, cancellationToken);
+
+                    // Owner decision D-I (plan item 4.33): a .NET server whose chain held two migrations
+                    // with one id was built, started and failed at Migrate() minutes later, when the
+                    // repository had said so before the build. A finding that certain stops the deploy
+                    // here, before the commit is pinned or /deploy is queued, so nothing that is running
+                    // changes; "Deploy anyway" is the user's way past it, and the log says they took it.
+                    if (certain.Count > 0)
+                    {
+                        if (!deployment.PreflightOverride)
+                        {
+                            throw new PreflightBlockedException(DeployDetectionReport.BlockedLine(certain));
+                        }
+
+                        await LogAsync(target, deployment.Id, DeployDetectionReport.OverriddenLine(certain), cancellationToken);
+                    }
                 }
             }
 
@@ -1587,6 +1613,14 @@ public sealed class DeploymentJobRunner
             await RecordInLedgerAsync(
                 target.Id, "waiting", ct => _releaseLedger.RecordSkippedAsync(target.Id, waiting.Message, ct), cancellationToken);
             await LogAsync(target, deployment.Id, waiting.Message, cancellationToken);
+        }
+        catch (PreflightBlockedException blocked)
+        {
+            // Failed rather than a state of its own: the release did not go live, and the failure
+            // analysis reads the marker line as preflight_blocked, which is what offers "Deploy anyway".
+            target.Status = DeploymentStatuses.Failed;
+            target.CompletedAt = DateTimeOffset.UtcNow;
+            await LogAsync(target, deployment.Id, blocked.Message, cancellationToken);
         }
         catch (WorkerNotDeployedException notDeployed)
         {
@@ -2187,6 +2221,11 @@ public sealed class DeploymentJobRunner
         public string PullRequestUrl { get; } = pullRequestUrl;
     }
 
+    /// <summary>A deploy stopped before the provider builds, because a preflight finding makes it certain
+    /// to fail and the user did not choose "Deploy anyway" (owner decision D-I). The message is the deploy
+    /// log's line.</summary>
+    private sealed class PreflightBlockedException(string message) : Exception(message);
+
     private static string WorkerStageUserOwnedLine(string stage, string name) =>
         $"Your Dockerfile already has its own stage named '{stage}', so DeployAt left it as it is and did not deploy the worker '{name}': "
         + "building that stage might run something other than the worker's command. Rename or remove that stage to let DeployAt add the worker's own, then redeploy.";
@@ -2525,13 +2564,17 @@ public sealed class DeploymentJobRunner
     /// build the config sync just sent (plan item 1.26). Runs after the sync, so the provisioners and
     /// 1.22's mapping have settled the target, and at the deployment's commit as it stands now: a
     /// provisioner that committed a generated Dockerfile re-pinned it, and that commit is what Coolify
-    /// builds. Advisory: a failure logs a warning and the deploy goes on.
+    /// builds. A failure of the report itself logs a warning and the deploy goes on.
     /// </summary>
+    /// <returns>
+    /// The findings the deploy is certain to fail on (owner decision D-I); empty when there are none or
+    /// when the report could not be made — not being able to look is never a reason to stop.
+    /// </returns>
     /// <remarks>
     /// D12 failed minutes into Coolify's build on a COPY of a path the build context did not hold —
     /// something the repository at the pinned commit could have said before the build started.
     /// </remarks>
-    private async Task ReportPreflightAsync(
+    private async Task<IReadOnlyList<PreflightReportLine>> ReportPreflightAsync(
         Data.Entities.Project project,
         DeployTarget deployTarget,
         Deployment deployment,
@@ -2566,14 +2609,18 @@ public sealed class DeploymentJobRunner
                 built.Framework = "docker";
             }
 
-            foreach (var line in DeployDetectionReport.Lines(detection, built))
+            var findings = DeployDetectionReport.Findings(detection, built);
+            foreach (var finding in findings)
             {
-                await LogAsync(target, deployment.Id, line, cancellationToken);
+                await LogAsync(target, deployment.Id, finding.Line, cancellationToken);
             }
+
+            return findings.Where(f => f.Severity == PreflightSeverity.CertainFailure).ToList();
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(ex, "Preflight failed for target {TargetId}; deploying without it.", target.Id);
+            return [];
         }
     }
 

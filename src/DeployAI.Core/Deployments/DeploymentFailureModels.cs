@@ -55,7 +55,9 @@ public enum ReleaseFailureReason
 
     /// <summary>
     /// DeployAt stopped the release before building because a preflight finding made it certain to fail,
-    /// such as duplicate migration ids (owner decision D-I). Nothing produces it yet (plan 4.16 will).
+    /// such as duplicate migration ids (owner decision D-I). Produced from the deploy log's
+    /// <c>ReleaseLogMarkers.PreflightBlockedPrefix</c> line (plan item 4.33); the dashboard offers
+    /// "Deploy anyway" for it and for nothing else.
     /// </summary>
     PreflightBlocked
 }

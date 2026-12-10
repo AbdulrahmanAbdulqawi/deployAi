@@ -25,6 +25,20 @@ public interface IDeploymentOrchestrator
         CancellationToken cancellationToken);
 
     /// <summary>
+    /// As the overload with a scope, and with <paramref name="preflightOverride"/> kept on the deployment:
+    /// the user chose "Deploy anyway", so a preflight finding the deploy is certain to fail on is logged
+    /// and built past instead of stopping it (owner decision D-I).
+    /// </summary>
+    Task<TriggerDeploymentResult> TriggerAsync(
+        Guid projectId,
+        Guid userId,
+        string branch,
+        DeployScope? scope,
+        DeploymentTriggeredBy triggeredBy,
+        bool preflightOverride,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// Records a push that changed nothing any target builds from: a <c>skipped</c> deployment, already
     /// complete, with one <c>skipped</c> row per deployable target carrying its reason. No readiness scan
     /// and no jobs, so the user sees the push was noticed and why nothing was rebuilt.

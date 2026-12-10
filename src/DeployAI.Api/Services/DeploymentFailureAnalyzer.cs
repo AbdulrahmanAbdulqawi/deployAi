@@ -7,12 +7,12 @@ namespace DeployAI.Api.Services;
 /// <summary>Pattern-matches build/deploy log lines against known compiler/build-tool error markers (tsc, Angular, MSBuild, NuGet, etc.) to classify a failure as CodeBuild vs. Infrastructure and extract referenced file paths.</summary>
 /// <remarks>
 /// Every analysis also carries a <see cref="ReleaseFailureReason"/> (plan item 2.1). The first match
-/// wins, in this order: DeployAt's port-mismatch line, DeployAt's migration-failed marker, DeployAt's
-/// crash-loop and early-exit lines, Coolify's never-healthy line, an out-of-memory signature, a
-/// provider/credential failure, a code build error, an image build error, and otherwise
-/// <see cref="ReleaseFailureReason.Inconclusive"/>. The order is cause before symptom: a wrong port
-/// or a failed migration is *why* the container never became healthy, and reporting the health
-/// check would send the user to the wrong place.
+/// wins, in this order: DeployAt's preflight-blocked line (plan item 4.33), DeployAt's port-mismatch
+/// line, DeployAt's migration-failed marker, DeployAt's crash-loop and early-exit lines, Coolify's
+/// never-healthy line, an out-of-memory signature, a provider/credential failure, a code build error,
+/// an image build error, and otherwise <see cref="ReleaseFailureReason.Inconclusive"/>. The order is
+/// cause before symptom: a wrong port or a failed migration is *why* the container never became
+/// healthy, and reporting the health check would send the user to the wrong place.
 /// <see cref="ReleaseFailureReason.EarlyExit"/> and <see cref="ReleaseFailureReason.CrashLoop"/>
 /// come only from DeployAt's own lines, written by <see cref="ContainerFailureCheck"/> from Coolify's
 /// container state (plan item 4.35): Coolify's own deploy log cannot tell them apart.
@@ -176,6 +176,25 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
                 [],
                 false,
                 Reason: ReleaseFailureReason.Inconclusive);
+        }
+
+        // Owner decision D-I (plan item 4.33): DeployAt stopped this before the provider built anything,
+        // so no other line can be the cause; and it is the one failure "Deploy anyway" applies to. Only a
+        // whole line DeployAt wrote counts, as for the port line below.
+        var blockedLines = logLines
+            .Where(line => line.TrimStart().StartsWith(ReleaseLogMarkers.PreflightBlockedPrefix, StringComparison.Ordinal))
+            .ToList();
+        if (blockedLines.Count > 0)
+        {
+            return new DeploymentFailureAnalysis(
+                DeploymentFailureCategory.Unknown,
+                "DeployAt stopped this update before building it, because it is certain to fail. Nothing was "
+                + "built, and whatever was running keeps running. Fix what the log names in your repository, or "
+                + "choose Deploy anyway to build it regardless.",
+                BuildExcerpt(blockedLines, maxExcerptLines, maxExcerptChars),
+                [],
+                false,
+                Reason: ReleaseFailureReason.PreflightBlocked);
         }
 
         var joined = string.Join('\n', logLines);

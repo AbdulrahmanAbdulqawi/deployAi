@@ -366,6 +366,21 @@ public class DeploymentFailureAnalyzerReleaseReasonTests
         Assert.False(result.CanRequestClaudeFix);
     }
 
+    // Plan item 4.33: a deploy DeployAt stopped before building is preflight_blocked, which is what the
+    // dashboard offers "Deploy anyway" for, and never a Claude code fix.
+    [Fact]
+    public void Analyze_PreflightBlockedLine_IsPreflightBlocked_WithTheLineAsItsExcerpt()
+    {
+        var blocked = $"{ReleaseLogMarkers.PreflightBlockedPrefix} this update is certain to fail, so DeployAt did not start it: two migrations share the id 1.";
+        var logs = new[] { "Migration check: two migrations share the id 1.", "error CS0101: duplicate", blocked };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.PreflightBlocked, result.Reason);
+        Assert.Equal(blocked, result.ErrorExcerpt?.Trim());
+        Assert.False(result.CanRequestClaudeFix);
+    }
+
     [Fact]
     public void Analyze_PortMismatchLine_WinsOverAMigrationMarker()
     {

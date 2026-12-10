@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 
 namespace DeployAI.Infrastructure.Detection;
@@ -21,8 +22,13 @@ namespace DeployAI.Infrastructure.Detection;
 /// equally visible.
 /// </para>
 /// <para>
-/// Advisory, like the rest of the preflight: a finding is a deploy-log line, never a refusal. Blocking
-/// a deploy on it is an owner decision that has not been made.
+/// Owner decision D-I (plan item 4.33): two EF Core migrations with one id (EF's migrations assembly
+/// throws on loading them, so every <c>Migrate()</c> fails) or one class name (the project does not
+/// compile) are certain to fail and stop the deploy unless the user chose "Deploy anyway". The rest is
+/// advisory: a migration with no <c>.Designer.cs</c> is skipped silently rather than failing, two model
+/// snapshots may belong to two contexts, Prisma applies two migrations sharing a timestamp in name
+/// order rather than refusing them, and a Prisma folder with no <c>migration.sql</c> fails only where
+/// <c>prisma migrate deploy</c> actually runs, which this check cannot see.
 /// </para>
 /// <para>
 /// Not checked, because the snapshot cannot answer it: ordering against what the target database has
@@ -132,14 +138,16 @@ public static class MigrationChainCheck
         {
             var (a, b) = FirstTwo(group.Select(m => m.Path));
             findings.Add(new(PreflightOutcome.Missing, folder,
-                $"two migrations share the id {group.Key} ({a}, {b}); the chain applies to no database — EF Core refuses to load a migrations assembly with a duplicated id."));
+                $"two migrations share the id {group.Key} ({a}, {b}); the chain applies to no database — EF Core refuses to load a migrations assembly with a duplicated id.",
+                PreflightSeverity.CertainFailure));
         }
 
         foreach (var group in migrations.GroupBy(m => m.Name, StringComparer.Ordinal).Where(g => g.Count() > 1))
         {
             var (a, b) = FirstTwo(group.Select(m => m.Path));
             findings.Add(new(PreflightOutcome.Missing, folder,
-                $"two migrations are both named {group.Key} ({a}, {b}); the project will not compile."));
+                $"two migrations are both named {group.Key} ({a}, {b}); the project will not compile.",
+                PreflightSeverity.CertainFailure));
         }
 
         var present = files.ToHashSet(StringComparer.Ordinal);

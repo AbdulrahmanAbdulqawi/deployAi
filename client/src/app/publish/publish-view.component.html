@@ -273,6 +273,28 @@
           />
         }
       }
+
+      @if (preflightBlockedTargets().length > 0) {
+        <section class="preflight-blocked" aria-labelledby="preflight-blocked-title">
+          <h3 id="preflight-blocked-title" class="preflight-blocked__title">Stopped before building</h3>
+          @for (target of preflightBlockedTargets(); track target.id) {
+            <p class="preflight-blocked__summary">{{ target.failureAnalysis!.summary }}</p>
+            @if (target.failureAnalysis!.errorExcerpt) {
+              <p class="preflight-blocked__reason">{{ target.failureAnalysis!.errorExcerpt }}</p>
+            }
+          }
+          <div class="preflight-blocked__actions">
+            <app-ui-button
+              variant="secondary"
+              tone="danger"
+              icon="refresh"
+              [disabled]="deployingAnyway()"
+              [loading]="deployingAnyway()"
+              (click)="deployAnyway()"
+            >Deploy anyway</app-ui-button>
+          </div>
+        </section>
+      }
     }
 
     @if (!store.isComplete()) {

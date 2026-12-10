@@ -59,7 +59,9 @@ public sealed class DeploymentsController : ControllerBase
     /// the deployment's initial status - the actual deploy runs asynchronously in the background.
     /// </summary>
     /// <param name="projectId">The project to deploy.</param>
-    /// <param name="request">Branch to deploy; defaults to the project's default branch if omitted.</param>
+    /// <param name="request">
+    /// Branch to deploy (the project's default branch if omitted), and whether the user chose "Deploy anyway".
+    /// </param>
     [HttpPost("projects/{projectId:guid}/deployments")]
     public async Task<IActionResult> Trigger(Guid projectId, [FromBody] TriggerDeploymentRequest request, CancellationToken cancellationToken)
     {
@@ -71,7 +73,8 @@ public sealed class DeploymentsController : ControllerBase
         }
 
         var branch = string.IsNullOrWhiteSpace(request.Branch) ? project.DefaultBranch : request.Branch;
-        var result = await _orchestrator.TriggerAsync(projectId, userId, branch, cancellationToken);
+        var result = await _orchestrator.TriggerAsync(
+            projectId, userId, branch, null, DeploymentTriggeredBy.User, request.DeployAnyway, cancellationToken);
 
         return Accepted(new
         {
@@ -638,7 +641,13 @@ public sealed class DeploymentsController : ControllerBase
         };
     }
 
-    public sealed record TriggerDeploymentRequest(string? Branch);
+    /// <param name="Branch">Branch to deploy; the project's default branch when omitted.</param>
+    /// <param name="DeployAnyway">
+    /// The user chose "Deploy anyway" over a deploy DeployAt stopped as certain to fail (owner decision D-I):
+    /// kept on the deployment, which builds past such a finding and says so in its log. Ignored by the
+    /// single-target redeploy.
+    /// </param>
+    public sealed record TriggerDeploymentRequest(string? Branch, bool DeployAnyway = false);
 
     public sealed record PublishRequest(bool ApproveSetupFiles);
 

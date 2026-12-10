@@ -1,3 +1,4 @@
+using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection.Explicit;
@@ -18,7 +19,13 @@ public enum PreflightOutcome
 /// <param name="Outcome">Missing, or could not be checked — never the same answer (the absence rule).</param>
 /// <param name="Path">The repository path the build needs.</param>
 /// <param name="Message">What is wrong, in words a user can read, without the "Preflight" prefix.</param>
-public sealed record PreflightFinding(PreflightOutcome Outcome, string Path, string Message);
+/// <param name="Severity">
+/// Whether the deploy is certain to fail on it (owner decision D-I). Only a <see cref="PreflightOutcome.Missing"/>
+/// finding can be, and only where the check names something the build or start cannot get past; a
+/// could-not-check is never certain of anything.
+/// </param>
+public sealed record PreflightFinding(
+    PreflightOutcome Outcome, string Path, string Message, PreflightSeverity Severity = PreflightSeverity.Warning);
 
 /// <summary>
 /// The cheap preflight of doc 14 §5 Phase 1 item 7 (plan item 1.26): before the provider builds, check
@@ -30,7 +37,16 @@ public sealed record PreflightFinding(PreflightOutcome Outcome, string Path, str
 /// D12: <c>apps/api/Dockerfile</c> with <c>COPY apps/api/package.json ./</c>, built from <c>apps/api</c>,
 /// failed on a path that is not there, and the first the user heard of it was the provider's build log
 /// minutes later. Every one of those failures was visible in the repository before the build started.
-/// Advisory by design: a finding is reported, never a reason to refuse the deploy.
+/// Every finding here is a <see cref="PreflightSeverity.Warning"/> under owner decision D-I (plan item
+/// 4.33), deliberately, even "the Dockerfile does not exist". Each is only as certain as the path it
+/// checks, and the context and Dockerfile are resolved here the way DeployAt believes Coolify resolves
+/// <c>base_directory</c> + <c>dockerfile_location</c> — unverified against a live Coolify. When 4.33
+/// first made these certain, nine existing deploy tests stopped deploying, because their repositories
+/// did not hold the Dockerfile at the resolved path: test fixtures, but exactly what a mis-resolved path
+/// would look like. As a warning that costs a misleading line; as a block it refuses a deploy that works.
+/// Promote them once the resolution is verified live. A COPY source read
+/// without ARG values, globs or a <c>.dockerignore</c>, and a missing entry project the build may not
+/// read, stay warnings regardless.
 /// </remarks>
 public static class StaticPreflight
 {

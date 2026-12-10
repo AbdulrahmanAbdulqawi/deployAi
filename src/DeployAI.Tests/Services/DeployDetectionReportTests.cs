@@ -230,6 +230,58 @@ public class DeployDetectionReportTests
         Assert.Empty(DeployDetectionReport.Lines(detection, NixpacksBuild()));
     }
 
+    // ---- Severity (owner decision D-I, plan item 4.33) ------------------------------------------------
+
+    [Fact]
+    public void DuplicateMigrationIds_AreCertainToFail()
+    {
+        var unit = DotnetUnit(UnitRole.Server);
+        var detection = new TargetDetection(EfRepo(duplicate: true), Result(unit), unit, null, false);
+
+        var finding = Assert.Single(DeployDetectionReport.Findings(detection, NixpacksBuild()));
+
+        Assert.Equal(PreflightSeverity.CertainFailure, finding.Severity);
+        Assert.StartsWith("two migrations share the id", finding.Message);
+    }
+
+    [Fact]
+    public void AMigrationsFolderTheListingCouldNotSee_IsOnlyAWarning()
+    {
+        var unit = DotnetUnit(UnitRole.Server);
+        var detection = new TargetDetection(EfRepo(duplicate: true, truncated: true), Result(unit), unit, null, false);
+
+        Assert.All(DeployDetectionReport.Findings(detection, NixpacksBuild()), f => Assert.Equal(PreflightSeverity.Warning, f.Severity));
+    }
+
+    [Fact]
+    public void AMissingDockerfile_IsAWarning_UntilTheResolutionIsVerifiedLive()
+    {
+        var detection = new TargetDetection(Repo("FROM node:20\n"), Result(Unit()), Unit(), null, false);
+        var config = RootDockerfileBuild();
+        config.DockerfilePath = "/apps/api/Missing.Dockerfile";
+
+        var finding = Assert.Single(DeployDetectionReport.Findings(detection, config));
+
+        Assert.Contains("does not exist at this commit", finding.Line);
+        Assert.Equal(PreflightSeverity.Warning, finding.Severity);
+    }
+
+    [Fact]
+    public void TheBlockedLine_NamesTheFinding_AndTheWayPastIt()
+    {
+        var certain = new[]
+        {
+            new PreflightReportLine("Migration check: a.", "two migrations share the id 1 (a, b)", PreflightSeverity.CertainFailure),
+            new PreflightReportLine("Migration check: b.", "two migrations are both named Seed (a, b); the project will not compile.", PreflightSeverity.CertainFailure),
+        };
+
+        var line = DeployDetectionReport.BlockedLine(certain);
+
+        Assert.StartsWith(DeployAI.Core.Deployments.Generation.ReleaseLogMarkers.PreflightBlockedPrefix, line);
+        Assert.Contains("did not start it: two migrations share the id 1 (a, b). Two migrations are both named Seed", line);
+        Assert.EndsWith("or choose Deploy anyway to build it regardless.", line);
+    }
+
     [Fact]
     public void ACleanMigrationChain_SaysNothing()
     {
