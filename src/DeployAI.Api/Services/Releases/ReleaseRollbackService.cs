@@ -111,6 +111,7 @@ public sealed class ReleaseRollbackService(
     IEncryptionService encryption,
     IBackgroundJobClient backgroundJobs,
     IDeployTargetRunGate runGate,
+    IGitHubReleaseStatusReporter releaseStatus,
     ILogger<ReleaseRollbackService> logger) : IReleaseRollbackService
 {
     /// <summary>How many past releases of a service the list offers (doc 14 DD-8).</summary>
@@ -256,6 +257,8 @@ public sealed class ReleaseRollbackService(
         log.Add(MigrationsLine);
         await db.SaveChangesAsync(cancellationToken);
 
+        await ReportStartedAsync(releaseStatus, row, logger, cancellationToken);
+
         await RestoreEnvironmentAsync(release, row, deployTarget, credentials, log, cancellationToken);
 
         var kind = await TryInstantAsync(rollback, credentials, deployTarget, commitSha, row, log, cancellationToken);
@@ -272,10 +275,14 @@ public sealed class ReleaseRollbackService(
                 log.Add($"Could not start rebuilding {shortSha}. The version that was live stays live.{SettingsNote(row)}");
                 row.Status = DeploymentStatuses.Failed;
                 row.Stage = ServiceReleaseStageValues.Failed;
+                row.FailureReason = ReleaseFailureReasonValues.ProviderError;
                 row.CompletedAt = DateTimeOffset.UtcNow;
                 deployment.Status = DeploymentStatuses.Failed;
                 deployment.CompletedAt = row.CompletedAt;
                 await db.SaveChangesAsync(cancellationToken);
+                // No job runs for a rollback that never started: finished here, or GitHub shows it in
+                // progress forever.
+                await ReportFinishedAsync(releaseStatus, row, logger, cancellationToken);
                 return new ReleaseRollbackOutcome(true, deployment.Id, row.Id, ReleaseRestoreKind.Rebuild,
                     $"Could not start rebuilding {shortSha}.{SettingsNote(row)}", CouldNotStart: true);
             }
@@ -566,6 +573,55 @@ public sealed class ReleaseRollbackService(
     }
 
     internal static string Short(string commitSha) => commitSha.Length > 7 ? commitSha[..7] : commitSha;
+
+    /// <summary>
+    /// Opens the GitHub deployment of the rollback's commit (plan item 4.38), as a deploy run does since
+    /// plan 4.9, and keeps its id in the rollback row's provenance under the same key, so the job that
+    /// watches the rollback can finish it. Advisory: GitHub can never fail a rollback.
+    /// </summary>
+    internal static async Task ReportStartedAsync(
+        IGitHubReleaseStatusReporter releaseStatus,
+        DeploymentTarget row,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (DeploymentJobRunner.ReadGitHubDeploymentId(row.ProvenanceJson) is not null)
+            {
+                return;
+            }
+
+            if (await releaseStatus.ReportStartedAsync(row.DeploymentId, cancellationToken) is { } id)
+            {
+                row.ProvenanceJson = DeploymentJobRunner.WithGitHubDeploymentId(row.ProvenanceJson, id);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Could not tell GitHub that rollback {DeploymentId} started.", row.DeploymentId);
+        }
+    }
+
+    /// <summary>Tells GitHub how the rollback ended, on the deployment <see cref="ReportStartedAsync"/> opened. Advisory.</summary>
+    internal static async Task ReportFinishedAsync(
+        IGitHubReleaseStatusReporter releaseStatus,
+        DeploymentTarget row,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await releaseStatus.ReportFinishedAsync(
+                row.DeploymentId,
+                DeploymentJobRunner.ReadGitHubDeploymentId(row.ProvenanceJson),
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Could not tell GitHub how rollback {DeploymentId} ended.", row.DeploymentId);
+        }
+    }
 }
 
 /// <summary>Appends lines to one rollback release's deploy log, in order.</summary>
@@ -593,6 +649,7 @@ public sealed class ReleaseRollbackJob(
     IProviderFactory providerFactory,
     IProviderCredentialTokenService tokens,
     IReleaseLedger ledger,
+    IGitHubReleaseStatusReporter releaseStatus,
     ILogger<ReleaseRollbackJob> logger)
 {
     /// <summary>How long to wait between status reads.</summary>
@@ -621,7 +678,7 @@ public sealed class ReleaseRollbackJob(
             // Coolify queued it without saying which deployment it is: nothing can be watched, so the
             // release is not claimed live and the pointer stays on the version recorded live.
             log.Add($"DeployAt cannot watch this rollback finish, so the version that was live is still recorded as live; check the site.{ReleaseRollbackService.SettingsNote(row)}");
-            await FinishAsync(row, succeeded: false, deployUrl: null, cancellationToken);
+            await FinishAsync(row, succeeded: false, deployUrl: null, cancellationToken, ReleaseFailureReasonValues.Inconclusive);
             return;
         }
 
@@ -654,14 +711,25 @@ public sealed class ReleaseRollbackJob(
             ? $"DeployAt could not tell whether going back to {shortSha} finished; the version that was live is still recorded as live.{ReleaseRollbackService.SettingsNote(row)}"
             : $"Going back to {shortSha} did not finish{(string.IsNullOrWhiteSpace(status.ErrorMessage) ? "" : $" ({status.ErrorMessage})")}. The version that was live stays live.{ReleaseRollbackService.SettingsNote(row)}");
         log.Add(ReleaseRollbackService.MigrationsLine);
-        await FinishAsync(row, succeeded: false, deployUrl: null, cancellationToken);
+        await FinishAsync(row, succeeded: false, deployUrl: null, cancellationToken,
+            status is null ? ReleaseFailureReasonValues.Inconclusive : null);
     }
 
-    private async Task FinishAsync(DeploymentTarget row, bool succeeded, string? deployUrl, CancellationToken cancellationToken)
+    /// <param name="failureReason">
+    /// <see cref="ReleaseFailureReasonValues.Inconclusive"/> when DeployAt could not watch the rollback end,
+    /// so GitHub is told "error" rather than that the rollback failed (plan item 4.38).
+    /// </param>
+    private async Task FinishAsync(
+        DeploymentTarget row,
+        bool succeeded,
+        string? deployUrl,
+        CancellationToken cancellationToken,
+        string? failureReason = null)
     {
         var now = DateTimeOffset.UtcNow;
         row.Status = succeeded ? DeploymentStatuses.Success : DeploymentStatuses.Failed;
         row.Stage = succeeded ? row.Stage : ServiceReleaseStageValues.Failed;
+        row.FailureReason = succeeded ? null : failureReason ?? row.FailureReason;
         row.CompletedAt = now;
         row.DeployUrl = deployUrl ?? row.DeployUrl;
         row.Deployment.Status = row.Status;
@@ -669,18 +737,19 @@ public sealed class ReleaseRollbackJob(
         var previous = row.DeployTarget.CurrentReleaseId;
         await db.SaveChangesAsync(cancellationToken);
 
-        if (!succeeded)
+        if (succeeded)
         {
-            return;
+            await ledger.PromoteAsync(row.Id, cancellationToken);
+            // Promotion marks the displaced release replaced; it was rolled back, which is a different story
+            // on the release list.
+            if (previous is { } displaced && displaced != row.Id)
+            {
+                await ledger.MarkStageAsync(displaced, ServiceReleaseStage.RolledBack, cancellationToken);
+            }
         }
 
-        await ledger.PromoteAsync(row.Id, cancellationToken);
-        // Promotion marks the displaced release replaced; it was rolled back, which is a different story
-        // on the release list.
-        if (previous is { } displaced && displaced != row.Id)
-        {
-            await ledger.MarkStageAsync(displaced, ServiceReleaseStage.RolledBack, cancellationToken);
-        }
+        // Last, so GitHub hears only an ending the release list already records.
+        await ReleaseRollbackService.ReportFinishedAsync(releaseStatus, row, logger, cancellationToken);
     }
 
     /// <summary>The terminal status, or null when it could not be read before <see cref="MaxWait"/>.</summary>

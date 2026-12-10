@@ -77,14 +77,43 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
                 return null;
             }
 
-            return await _gitHub.CreateDeploymentAsync(
+            var isRollback = IsRollback(release.Deployment);
+            var description = isRollback
+                ? $"Rolling back to {ShortSha(release.Sha)}"
+                : $"DeployAt is releasing {ShortSha(release.Sha)}";
+            var gitHubDeploymentId = await _gitHub.CreateDeploymentAsync(
                 release.Token,
                 release.Owner,
                 release.Repo,
                 release.Sha,
                 EnvironmentName,
-                $"DeployAt is releasing {ShortSha(release.Sha)}",
+                description,
                 cancellationToken);
+
+            // Plan item 4.38: a rollback says it is under way. Kept apart so a refused status never loses
+            // the deployment id the job needs to finish it.
+            if (isRollback && gitHubDeploymentId is { } id)
+            {
+                try
+                {
+                    await _gitHub.CreateDeploymentStatusAsync(
+                        release.Token,
+                        release.Owner,
+                        release.Repo,
+                        id,
+                        "in_progress",
+                        null,
+                        BuildLogUrl(release.Deployment),
+                        description,
+                        cancellationToken);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogWarning(ex, "Could not tell GitHub that rollback {DeploymentId} is in progress.", deploymentId);
+                }
+            }
+
+            return gitHubDeploymentId;
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -227,9 +256,17 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
         }
     }
 
+    private static bool IsRollback(Deployment deployment) =>
+        string.Equals(deployment.TriggeredBy, DeploymentTriggeredByValues.Rollback, StringComparison.OrdinalIgnoreCase);
+
     private static ReleaseOutcome? DescribeOutcome(Deployment deployment, string? previousLiveUrl)
     {
         var liveUrl = FindLiveUrl(deployment) ?? previousLiveUrl;
+        if (IsRollback(deployment))
+        {
+            return DescribeRollbackOutcome(deployment, liveUrl);
+        }
+
         switch (deployment.Status)
         {
             case DeploymentStatuses.Success:
@@ -258,6 +295,46 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
                 return new ReleaseOutcome("error", "error", liveUrl, PartialSentence);
             case DeploymentStatuses.Cancelled:
                 return new ReleaseOutcome("error", "error", liveUrl, "The release was cancelled; the old version is still serving");
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>
+    /// How going back to an earlier release ended (plan items 4.7, 4.38). "Failure" is the provider saying
+    /// the rollback did not work; "error" is DeployAt being unable to start it or to watch it finish
+    /// (<see cref="ReleaseFailureReason.ProviderError"/>, <see cref="ReleaseFailureReason.Inconclusive"/>):
+    /// a GitHub deployment left in_progress would claim a rollback is still running when none is.
+    /// </summary>
+    private static ReleaseOutcome? DescribeRollbackOutcome(Deployment deployment, string? liveUrl)
+    {
+        var shortSha = ShortSha(deployment.GitCommitSha!.Trim());
+        switch (deployment.Status)
+        {
+            case DeploymentStatuses.Success:
+                return new ReleaseOutcome(
+                    "success",
+                    "success",
+                    liveUrl,
+                    liveUrl is null ? $"Back on {shortSha}" : $"Back on {shortSha}, live at {liveUrl}");
+            case DeploymentStatuses.Failed:
+                var reason = OrderedTargets(deployment)
+                    .Select(t => ReleaseFailureReasonValues.Parse(t.FailureReason))
+                    .FirstOrDefault(r => r is not null);
+                return reason switch
+                {
+                    ReleaseFailureReason.ProviderError => new ReleaseOutcome(
+                        "error", "error", null,
+                        $"DeployAt could not start going back to {shortSha}; the version that was live stays live"),
+                    ReleaseFailureReason.Inconclusive => new ReleaseOutcome(
+                        "error", "error", null,
+                        $"DeployAt could not tell whether going back to {shortSha} finished; check the site"),
+                    _ => new ReleaseOutcome(
+                        "failure", "failure", null,
+                        $"Going back to {shortSha} did not finish; the version that was live stays live")
+                };
+            case DeploymentStatuses.Cancelled:
+                return new ReleaseOutcome("error", "error", null, $"Going back to {shortSha} was cancelled; the version that was live stays live");
             default:
                 return null;
         }

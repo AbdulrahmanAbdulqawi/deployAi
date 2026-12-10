@@ -8,6 +8,8 @@ using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.GitHub;
+using DeployAI.Infrastructure.Options;
 using Hangfire;
 using Hangfire.Common;
 using Hangfire.States;
@@ -39,6 +41,7 @@ public sealed class ReleaseRollbackServiceTests : IAsyncLifetime
     private readonly Mock<IBackgroundJobClient> _jobs = new();
     private readonly Mock<IDeployTargetRunGate> _runGate = new();
     private readonly PassthroughEncryption _encryption = new();
+    private readonly Mock<IGitHubService> _gitHub = new();
     private DeployAIDbContext _db = null!;
 
     private Guid _userId;
@@ -68,7 +71,21 @@ public sealed class ReleaseRollbackServiceTests : IAsyncLifetime
         _rollback
             .Setup(r => r.RollbackToCommitAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new ReleaseRollbackResult(ReleaseRollbackStatus.Queued, "dep-rollback", null));
+        _gitHub
+            .Setup(g => g.CreateDeploymentAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(GitHubDeploymentId);
+        _gitHub
+            .Setup(g => g.CreateDeploymentStatusAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
+        _gitHub
+            .Setup(g => g.CreateCommitStatusAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(true);
     }
+
+    private const long GitHubDeploymentId = 4242;
 
     public async Task InitializeAsync()
     {
@@ -422,7 +439,157 @@ public sealed class ReleaseRollbackServiceTests : IAsyncLifetime
         VerifyNoBuild();
     }
 
-    private ReleaseRollbackService Service(IDeploymentProvider? provider = null)
+    // Plan item 4.38: a rollback tells GitHub what it is doing the way every deploy run does since 4.9.
+
+    [Fact]
+    public async Task GoingBack_OpensAGitHubDeploymentOfThatCommit_InProgress_AndKeepsItsIdForTheJob()
+    {
+        var outcome = await Service().RollbackAsync(_oldRelease, _userId, CancellationToken.None);
+
+        _gitHub.Verify(g => g.CreateDeploymentAsync(It.IsAny<string>(), "tester", "demo", OldSha,
+            GitHubReleaseStatusReporter.EnvironmentName, "Rolling back to aaaaaaa", It.IsAny<CancellationToken>()), Times.Once);
+        VerifyDeploymentStatus("in_progress", Times.Once());
+        var row = await NewRowAsync(outcome);
+        Assert.Equal(GitHubDeploymentId, DeploymentJobRunner.ReadGitHubDeploymentId(row.ProvenanceJson));
+    }
+
+    [Fact]
+    public async Task ARollbackThatGoesLive_FinishesItsGitHubDeployment_AsSuccess_WithTheLiveUrl()
+    {
+        var outcome = await Service().RollbackAsync(_oldRelease, _userId, CancellationToken.None);
+        _provider
+            .Setup(p => p.GetStatusAsync(It.IsAny<ProviderCredentials>(), "dep-rollback", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentStatus(DeploymentStatusKind.Success, "https://app.example.com", null));
+
+        await RunJobAsync(outcome.DeploymentTargetId!.Value);
+
+        _gitHub.Verify(g => g.CreateDeploymentStatusAsync(It.IsAny<string>(), "tester", "demo", GitHubDeploymentId, "success",
+            "https://app.example.com", It.IsAny<string?>(), It.Is<string>(d => d.Contains("aaaaaaa", StringComparison.Ordinal)),
+            It.IsAny<CancellationToken>()), Times.Once);
+        VerifyDeploymentStatus("failure", Times.Never());
+        VerifyDeploymentStatus("error", Times.Never());
+    }
+
+    [Fact]
+    public async Task ARollbackThatFails_FinishesItsGitHubDeployment_AsFailure_SayingTheOldVersionStaysLive()
+    {
+        var outcome = await Service().RollbackAsync(_oldRelease, _userId, CancellationToken.None);
+        _provider
+            .Setup(p => p.GetStatusAsync(It.IsAny<ProviderCredentials>(), "dep-rollback", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentStatus(DeploymentStatusKind.Failed, null, "container exited"));
+
+        await RunJobAsync(outcome.DeploymentTargetId!.Value);
+
+        _gitHub.Verify(g => g.CreateDeploymentStatusAsync(It.IsAny<string>(), "tester", "demo", GitHubDeploymentId, "failure",
+            It.IsAny<string?>(), It.IsAny<string?>(),
+            It.Is<string>(d => d.Contains("aaaaaaa", StringComparison.Ordinal) && d.Contains("stays live", StringComparison.Ordinal)),
+            It.IsAny<CancellationToken>()), Times.Once);
+        VerifyDeploymentStatus("success", Times.Never());
+    }
+
+    [Fact]
+    public async Task ARollbackThatCannotStart_FinishesItsGitHubDeployment_AsError_NotLeftInProgress()
+    {
+        Retains(CurrentSha);
+        _provider
+            .Setup(p => p.TriggerDeploymentAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyDictionary<string, string>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("bad gateway"));
+
+        var outcome = await Service().RollbackAsync(_oldRelease, _userId, CancellationToken.None);
+
+        Assert.True(outcome.CouldNotStart);
+        VerifyDeploymentStatus("in_progress", Times.Once());
+        _gitHub.Verify(g => g.CreateDeploymentStatusAsync(It.IsAny<string>(), "tester", "demo", GitHubDeploymentId, "error",
+            It.IsAny<string?>(), It.IsAny<string?>(), It.Is<string>(d => d.Contains("aaaaaaa", StringComparison.Ordinal)),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task ARollbackDeployAtCannotWatch_FinishesItsGitHubDeployment_AsError()
+    {
+        _rollback
+            .Setup(r => r.RollbackToCommitAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ReleaseRollbackResult(ReleaseRollbackStatus.Queued, null, "Coolify did not say which deployment it is."));
+        var outcome = await Service().RollbackAsync(_oldRelease, _userId, CancellationToken.None);
+
+        await RunJobAsync(outcome.DeploymentTargetId!.Value);
+
+        VerifyDeploymentStatus("error", Times.Once());
+        VerifyDeploymentStatus("failure", Times.Never());
+    }
+
+    [Fact]
+    public async Task GitHubFailing_NeverFailsTheRollback()
+    {
+        _gitHub
+            .Setup(g => g.CreateDeploymentAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("github down"));
+        _gitHub
+            .Setup(g => g.CreateCommitStatusAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("github down"));
+        var outcome = await Service().RollbackAsync(_oldRelease, _userId, CancellationToken.None);
+        _provider
+            .Setup(p => p.GetStatusAsync(It.IsAny<ProviderCredentials>(), "dep-rollback", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentStatus(DeploymentStatusKind.Success, "https://app.example.com", null));
+
+        await RunJobAsync(outcome.DeploymentTargetId!.Value);
+
+        Assert.True(outcome.Started);
+        Assert.False(outcome.CouldNotStart);
+        _gitHub.Verify(g => g.CreateDeploymentAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        await using var read = NewContext();
+        Assert.Equal(outcome.DeploymentTargetId, (await read.DeployTargets.SingleAsync(t => t.Id == _targetId)).CurrentReleaseId);
+    }
+
+    [Fact]
+    public async Task AReporterThatThrows_NeverFailsTheRollback()
+    {
+        var reporter = new Mock<IGitHubReleaseStatusReporter>();
+        reporter.Setup(r => r.ReportStartedAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("boom"));
+        reporter.Setup(r => r.ReportFinishedAsync(It.IsAny<Guid>(), It.IsAny<long?>(), It.IsAny<CancellationToken>())).ThrowsAsync(new InvalidOperationException("boom"));
+        var outcome = await Service(reporter: reporter.Object).RollbackAsync(_oldRelease, _userId, CancellationToken.None);
+        _provider
+            .Setup(p => p.GetStatusAsync(It.IsAny<ProviderCredentials>(), "dep-rollback", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentStatus(DeploymentStatusKind.Success, "https://app.example.com", null));
+
+        await RunJobAsync(outcome.DeploymentTargetId!.Value, reporter.Object);
+
+        Assert.True(outcome.Started);
+        reporter.Verify(r => r.ReportStartedAsync(outcome.DeploymentId!.Value, It.IsAny<CancellationToken>()), Times.Once);
+        reporter.Verify(r => r.ReportFinishedAsync(outcome.DeploymentId!.Value, It.IsAny<long?>(), It.IsAny<CancellationToken>()), Times.Once);
+        await using var read = NewContext();
+        Assert.Equal(outcome.DeploymentTargetId, (await read.DeployTargets.SingleAsync(t => t.Id == _targetId)).CurrentReleaseId);
+    }
+
+    [Fact]
+    public async Task AProjectWithNoGitHubAccess_TellsGitHubNothing_AndStillGoesBack()
+    {
+        await using (var write = NewContext())
+        {
+            (await write.Users.SingleAsync(u => u.Id == _userId)).GitHubTokenEncrypted = [];
+            await write.SaveChangesAsync();
+        }
+
+        var outcome = await Service().RollbackAsync(_oldRelease, _userId, CancellationToken.None);
+        _provider
+            .Setup(p => p.GetStatusAsync(It.IsAny<ProviderCredentials>(), "dep-rollback", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentStatus(DeploymentStatusKind.Success, "https://app.example.com", null));
+        await RunJobAsync(outcome.DeploymentTargetId!.Value);
+
+        Assert.True(outcome.Started);
+        _gitHub.VerifyNoOtherCalls();
+        Assert.Null(DeploymentJobRunner.ReadGitHubDeploymentId((await NewRowAsync(outcome)).ProvenanceJson));
+    }
+
+    private void VerifyDeploymentStatus(string state, Times times) =>
+        _gitHub.Verify(g => g.CreateDeploymentStatusAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<long>(),
+            state, It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), times);
+
+    private ReleaseRollbackService Service(IDeploymentProvider? provider = null, IGitHubReleaseStatusReporter? reporter = null)
     {
         var factory = new Mock<IProviderFactory>();
         factory.Setup(f => f.GetProvider("coolify")).Returns(provider ?? _provider.Object);
@@ -430,15 +597,20 @@ public sealed class ReleaseRollbackServiceTests : IAsyncLifetime
         managementFactory.Setup(f => f.GetManagement("coolify")).Returns(_management.Object);
         return new ReleaseRollbackService(
             _db, factory.Object, managementFactory.Object, Tokens(), _encryption, _jobs.Object, _runGate.Object,
-            NullLogger<ReleaseRollbackService>.Instance);
+            reporter ?? Reporter(_db), NullLogger<ReleaseRollbackService>.Instance);
     }
 
-    private async Task RunJobAsync(Guid deploymentTargetId)
+    /// <summary>The real reporter over a faked GitHub, so what decides "no repository access" is the deploy path's own.</summary>
+    private GitHubReleaseStatusReporter Reporter(DeployAIDbContext db) =>
+        new(db, _gitHub.Object, _encryption, Microsoft.Extensions.Options.Options.Create(new AppOptions { FrontendUrl = "https://app.deployat.dev" }),
+            NullLogger<GitHubReleaseStatusReporter>.Instance);
+
+    private async Task RunJobAsync(Guid deploymentTargetId, IGitHubReleaseStatusReporter? reporter = null)
     {
         var factory = new Mock<IProviderFactory>();
         factory.Setup(f => f.GetProvider("coolify")).Returns(_provider.Object);
         await using var db = NewContext();
-        var job = new ReleaseRollbackJob(db, factory.Object, Tokens(), new ReleaseLedger(db), NullLogger<ReleaseRollbackJob>.Instance)
+        var job = new ReleaseRollbackJob(db, factory.Object, Tokens(), new ReleaseLedger(db), reporter ?? Reporter(db), NullLogger<ReleaseRollbackJob>.Instance)
         {
             PollInterval = TimeSpan.Zero,
             MaxWait = TimeSpan.FromSeconds(3)
