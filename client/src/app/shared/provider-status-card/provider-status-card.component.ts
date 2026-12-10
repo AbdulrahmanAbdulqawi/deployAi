@@ -32,6 +32,10 @@ export class ProviderStatusCardComponent implements OnChanges, OnDestroy {
   @Input() redeploying = false;
   @Input() live = false;
   @Input() showOpenLink = true;
+  /** Why a skipped target was not rebuilt (D-B); shown on the card, not only in its log. */
+  @Input() skipReason?: string | null;
+  /** What a target waiting for the user waits on, such as a worker's stage pull request (D-C). */
+  @Input() actionUrl?: string | null;
 
   @Output() expandedChange = new EventEmitter<boolean>();
   @Output() redeploy = new EventEmitter<void>();

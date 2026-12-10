@@ -53,6 +53,8 @@ export class StatusBadgeComponent {
         return 'Cancelled';
       case DeploymentStatus.Skipped:
         return 'Skipped';
+      case DeploymentStatus.WaitingForYou:
+        return 'Waiting for you';
       case 'pending':
         return 'Pending';
       case 'idle':
@@ -90,6 +92,8 @@ export class StatusBadgeComponent {
       case DeploymentStatus.Skipped:
         return 'idle';
       case 'partial':
+      // Something for the user to do (D-C), never the failure colour.
+      case DeploymentStatus.WaitingForYou:
         return 'attention';
       default:
         return 'idle';

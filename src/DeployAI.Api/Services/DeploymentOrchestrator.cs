@@ -1558,12 +1558,24 @@ public sealed class DeploymentJobRunner
                 target.Id, "skipped", ct => _releaseLedger.RecordSkippedAsync(target.Id, skippedWorker.Message, ct), cancellationToken);
             await LogAsync(target, deployment.Id, skippedWorker.Message, cancellationToken);
         }
+        catch (WorkerWaitingForYouException waiting)
+        {
+            // Plan item 4.30 (owner decision D-C): the worker waits on the user's merge. Its own state,
+            // with the pull request as the thing to act on; RollUpStatus leaves it out of success and
+            // failure, so the server that went live beside it is not reported partial. Recorded in the
+            // ledger as not released in this run, with the line as the reason.
+            target.Status = DeploymentStatuses.WaitingForYou;
+            target.ActionUrl = waiting.PullRequestUrl;
+            target.CompletedAt = DateTimeOffset.UtcNow;
+            await RecordInLedgerAsync(
+                target.Id, "waiting", ct => _releaseLedger.RecordSkippedAsync(target.Id, waiting.Message, ct), cancellationToken);
+            await LogAsync(target, deployment.Id, waiting.Message, cancellationToken);
+        }
         catch (WorkerNotDeployedException notDeployed)
         {
             // Plan item 3.35: a worker that cannot build its own stage is not deployed, and that ends
-            // the target as Failed, so the deployment reads as partial. Whether a worker waiting on a
-            // pull request should count as failed, rather than as a state of its own, is a product
-            // question still open; failed is the answer that cannot be mistaken for "it runs".
+            // the target as Failed, so the deployment reads as partial. A worker waiting on its pull
+            // request is not this case any more (4.30, above); what reaches here has nothing to merge.
             target.Status = DeploymentStatuses.Failed;
             target.CompletedAt = DateTimeOffset.UtcNow;
             await LogAsync(target, deployment.Id, notDeployed.Message, cancellationToken);
@@ -2150,6 +2162,14 @@ public sealed class DeploymentJobRunner
     /// wrote. The message is the deploy log's line and the target's skip reason.</summary>
     private sealed class WorkerSkippedException(string message) : Exception(message);
 
+    /// <summary>A worker waiting on the user to merge the pull request that adds its stage (plan item
+    /// 4.30, owner decision D-C). The message is the deploy log's line; <paramref name="pullRequestUrl"/>
+    /// becomes the target's <c>ActionUrl</c>.</summary>
+    private sealed class WorkerWaitingForYouException(string message, string pullRequestUrl) : Exception(message)
+    {
+        public string PullRequestUrl { get; } = pullRequestUrl;
+    }
+
     private static string WorkerStageUserOwnedLine(string stage, string name) =>
         $"Your Dockerfile already has its own stage named '{stage}', so DeployAt left it as it is and did not deploy the worker '{name}': "
         + "building that stage might run something other than the worker's command. Rename or remove that stage to let DeployAt add the worker's own, then redeploy.";
@@ -2322,7 +2342,21 @@ public sealed class DeploymentJobRunner
             build.RepositoryPath,
             workerStages,
             cancellationToken);
-        throw new WorkerNotDeployedException(WorkerWaitsLine(name, stage, deployment.Branch, offered));
+        var line = WorkerWaitsLine(name, stage, deployment.Branch, offered);
+
+        // Plan item 4.30 (owner decision D-C): a pull request to merge is the user's move, not a failure.
+        // Ended as Failed, it made every deploy of the app `partial` until the merge. What leaves nothing
+        // to merge -- the base branch already has the stage, or no pull request could be opened -- stays
+        // a failure below.
+        if (offered.Status is WorkerStagePullRequestStatus.Opened
+                or WorkerStagePullRequestStatus.AlreadyOpen
+                or WorkerStagePullRequestStatus.Updated
+            && !string.IsNullOrWhiteSpace(offered.Url))
+        {
+            throw new WorkerWaitingForYouException(line, offered.Url);
+        }
+
+        throw new WorkerNotDeployedException(line);
     }
 
     /// <summary>What a worker whose stage is missing from the user's Dockerfile is waiting on.</summary>
@@ -2835,7 +2869,8 @@ public sealed class DeploymentJobRunner
                 "StartedAt" = {target.StartedAt},
                 "CompletedAt" = {target.CompletedAt},
                 "ProviderDeploymentId" = {target.ProviderDeploymentId},
-                "DeployUrl" = {target.DeployUrl}
+                "DeployUrl" = {target.DeployUrl},
+                "ActionUrl" = {target.ActionUrl}
             WHERE "Id" = {target.Id}
             """,
             cancellationToken);
@@ -2845,12 +2880,21 @@ public sealed class DeploymentJobRunner
     /// <remarks>
     /// Skipped targets (plan item 3.46) are left out: a push that changed only the website, deployed it, and
     /// left the API alone succeeded — counting the API's skipped row would call every such push partial.
+    /// A target waiting for the user (plan item 4.30, owner decision D-C: a worker whose stage pull request
+    /// is unmerged) is left out the same way; it counted as not-success and made every deploy of such an
+    /// app partial. Only when nothing else ran does the deployment itself wait for the user.
     /// </remarks>
     internal static string? RollUpStatus(IReadOnlyCollection<string> allTargetStatuses)
     {
-        var targetStatuses = allTargetStatuses.Where(s => s != DeploymentStatuses.Skipped).ToList();
+        var ran = allTargetStatuses.Where(s => s != DeploymentStatuses.Skipped).ToList();
+        var targetStatuses = ran.Where(s => s != DeploymentStatuses.WaitingForYou).ToList();
         if (targetStatuses.Count == 0)
         {
+            if (ran.Count > 0)
+            {
+                return DeploymentStatuses.WaitingForYou;
+            }
+
             return allTargetStatuses.Count == 0 ? DeploymentStatuses.Cancelled : DeploymentStatuses.Skipped;
         }
 

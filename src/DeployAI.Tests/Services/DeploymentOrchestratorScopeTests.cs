@@ -136,14 +136,34 @@ public class DeploymentOrchestratorScopeTests
         Assert.Equal(expected, DeploymentJobRunner.RollUpStatus(statuses));
     }
 
-    [Fact]
-    public async Task ASkippedDeployment_SendsNoEmail()
+    /// <summary>
+    /// Plan item 4.30 (owner decision D-C): a target waiting on the user (a worker's stage pull request) is
+    /// neither a success nor a failure, so it never makes a deployment partial. Only when nothing else ran
+    /// does the deployment itself wait for the user.
+    /// </summary>
+    [Theory]
+    [InlineData(new[] { "success", "waiting_for_you" }, "success")]
+    [InlineData(new[] { "success", "waiting_for_you", "skipped" }, "success")]
+    [InlineData(new[] { "failed", "waiting_for_you" }, "failed")]
+    [InlineData(new[] { "success", "failed", "waiting_for_you" }, "partial")]
+    [InlineData(new[] { "waiting_for_you" }, "waiting_for_you")]
+    [InlineData(new[] { "waiting_for_you", "skipped" }, "waiting_for_you")]
+    [InlineData(new[] { "in_progress", "waiting_for_you" }, null)]
+    public void Finalize_ATargetWaitingForYouIsNeitherSuccessNorFailure(string[] statuses, string? expected)
+    {
+        Assert.Equal(expected, DeploymentJobRunner.RollUpStatus(statuses));
+    }
+
+    [Theory]
+    [InlineData(DeploymentStatuses.Skipped)]
+    [InlineData(DeploymentStatuses.WaitingForYou)]
+    public async Task ADeploymentThatIsNotAFailure_NeverSendsTheFailureEmail(string status)
     {
         await using var fixture = await Fixture.CreateAsync();
         var deploymentId = Guid.NewGuid();
         fixture.Db.Deployments.Add(new Deployment
         {
-            Id = deploymentId, ProjectId = fixture.ProjectId, Branch = "main", Status = DeploymentStatuses.Skipped,
+            Id = deploymentId, ProjectId = fixture.ProjectId, Branch = "main", Status = status,
             CreatedAt = DateTimeOffset.UtcNow
         });
         await fixture.Db.SaveChangesAsync();

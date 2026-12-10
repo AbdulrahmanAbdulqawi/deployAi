@@ -28,7 +28,7 @@
     <section class="history__overview" aria-label="Deployment summary">
       <div class="history__stats">
         <div class="history__stat u-glass-panel">
-          <span class="history__stat-value">{{ deployments().length }}</span>
+          <span class="history__stat-value">{{ deployCount() }}</span>
           <span class="history__stat-label u-label-caps">Total deploys</span>
         </div>
         <div class="history__stat u-glass-panel">
@@ -61,6 +61,7 @@
               <button
                 type="button"
                 class="history__row u-glass-panel"
+                [class.history__row--quiet]="isNothingToDeploy(item)"
                 (click)="open(item.id)">
                 <span class="history__row-icon" [class]="'history__row-icon--' + item.status" aria-hidden="true">
                   <app-ui-icon [name]="statusIcon(item.status)" size="sm" [statusClass]="statusIconClass(item.status)" />
@@ -84,10 +85,30 @@
                     @if (item.triggeredBy === 'webhook') {
                       <span class="history__auto u-code-sm">Auto</span>
                     }
-                    @for (target of item.targets; track target.providerName) {
-                      <span class="history__provider u-code-sm">{{ providerLabel(target.providerName) }}</span>
+                    @if (!isNothingToDeploy(item)) {
+                      @for (target of item.targets; track target.providerName) {
+                        <span class="history__provider u-code-sm">{{ providerLabel(target.providerName) }}</span>
+                      }
+                    }
+                    @for (target of waitingTargets(item); track $index) {
+                      <span class="history__waiting u-code-sm">
+                        <app-ui-icon name="clock" size="sm" statusClass="warning" />
+                        {{ targetLabel(target) }}: Waiting for you
+                      </span>
                     }
                   </div>
+                  @if (isNothingToDeploy(item)) {
+                    <ul class="history__skips">
+                      @for (target of item.targets; track $index) {
+                        <li class="history__skip u-text-secondary">
+                          <span class="history__skip-service">{{ targetLabel(target) }}</span>
+                          @if (target.skipReason) {
+                            <span>: {{ target.skipReason }}</span>
+                          }
+                        </li>
+                      }
+                    </ul>
+                  }
                 </div>
                 <div class="history__row-end">
                   @if (canRestore(item)) {

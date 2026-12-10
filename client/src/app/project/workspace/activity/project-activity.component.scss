@@ -276,6 +276,43 @@
   color: var(--text-secondary);
 }
 
+// Plan item 4.30 (D-B): a push with nothing to deploy is history, not an event. Lighter than a deploy.
+.history__row--quiet {
+  padding-block: var(--space-3);
+  border-style: dashed;
+  background: transparent;
+
+  .history__branch {
+    color: var(--text-secondary);
+  }
+}
+
+.history__skips {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.8125rem;
+}
+
+.history__skip-service {
+  font-weight: 500;
+}
+
+// Plan item 4.30 (D-C): a service waiting on the user's merge; something to do, not a failure.
+.history__waiting {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 0.1rem 0.45rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--status-warning-border);
+  background: var(--status-warning-bg);
+  color: var(--status-warning);
+}
+
 @media (max-width: 640px) {
   .history__row {
     grid-template-columns: auto 1fr auto;

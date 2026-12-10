@@ -144,6 +144,28 @@
     </div>
   }
 
+  @if (!live && status === 'waiting_for_you') {
+    <div class="provider-card__waiting">
+      <app-ui-icon name="clock" size="sm" statusClass="warning" />
+      <span class="provider-card__waiting-text">Waiting for you</span>
+      @if (actionUrl) {
+        <a
+          class="provider-card__action-link"
+          [href]="actionUrl"
+          target="_blank"
+          rel="noopener"
+          (click)="$event.stopPropagation()">
+          Open the pull request
+          <app-ui-icon name="external" size="sm" statusClass="accent" />
+        </a>
+      }
+    </div>
+  }
+
+  @if (!live && status === 'skipped' && skipReason) {
+    <p class="provider-card__note u-text-secondary">{{ skipReason }}</p>
+  }
+
   @if (!live && expanded) {
     <div class="provider-card__logs">
       <app-live-log-panel

@@ -313,6 +313,8 @@
             [checkedAt]="target.completedAt"
             [showProviderName]="false"
             [showOpenLink]="false"
+            [skipReason]="target.skipReason"
+            [actionUrl]="target.actionUrl"
             [expanded]="isExpanded(target.id)"
             [lines]="linesForProvider(target.providerName)"
             [connecting]="store.connectingLogs()"

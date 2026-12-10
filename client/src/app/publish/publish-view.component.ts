@@ -5,7 +5,7 @@ import { DeploymentStore } from '../core/stores/deployment.store';
 import { ApiService } from '../core/services/api.service';
 import { roleLabelForProvider } from '../core/utils/target-config';
 import { ActivityLine } from '../shared/live-log-panel/live-log-panel.component';
-import { EnvironmentSyncState } from '../core/models/api.models';
+import { DeploymentStatus, EnvironmentSyncState } from '../core/models/api.models';
 import { StatusBadgeComponent } from '../shared/status-badge/status-badge.component';
 import { ProviderStatusCardComponent } from '../shared/provider-status-card/provider-status-card.component';
 import { IconComponent } from '../shared/ui/icon/icon.component';
@@ -162,6 +162,13 @@ export class PublishViewComponent implements OnInit, OnDestroy {
       }
       if (deployment.status === 'partial') {
         return 'Partially deployed';
+      }
+      // Plan item 4.30: neither is a failure, and "incomplete" said one was.
+      if (deployment.status === DeploymentStatus.Skipped) {
+        return 'Nothing to deploy';
+      }
+      if (deployment.status === DeploymentStatus.WaitingForYou) {
+        return 'Waiting for you';
       }
       return 'Deployment incomplete';
     }

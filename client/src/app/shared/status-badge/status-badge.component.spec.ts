@@ -47,4 +47,13 @@ describe('StatusBadgeComponent', () => {
     expect(fixture.componentInstance.label).toBe('Skipped');
     expect(fixture.componentInstance.statusClass).toBe('idle');
   });
+
+  // Plan item 4.30 (D-C): a worker waiting on its stage pull request waits on the user. It fell through to
+  // 'Draft' here; it must read as something to do, never in the failure colour.
+  it('shows a target waiting on the user as Waiting for you, not as a failure', () => {
+    fixture.componentRef.setInput('status', DeploymentStatus.WaitingForYou);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.label).toBe('Waiting for you');
+    expect(fixture.componentInstance.statusClass).toBe('attention');
+  });
 });

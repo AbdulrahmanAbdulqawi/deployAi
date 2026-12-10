@@ -1,7 +1,7 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { ApiService } from '../services/api.service';
 import { SignalRService } from '../services/signalr.service';
-import { DeploymentDetail } from '../models/api.models';
+import { DeploymentDetail, DeploymentStatus } from '../models/api.models';
 import { ActivityLine } from '../../shared/live-log-panel/live-log-panel.component';
 import { ProjectsStore } from './projects.store';
 import { computeDeploymentProgress } from '../utils/deployment-progress';
@@ -24,9 +24,15 @@ export class DeploymentStore {
     return status === 'failed' || status === 'partial';
   });
 
+  // Plan item 4.30: a push with nothing to deploy (D-B) and a deployment waiting on the user's merge
+  // (D-C) are finished too. Left out, their page sat on "In progress" with a spinner for good.
   readonly isComplete = computed(() => {
     const status = this.deployment()?.status;
-    return status === 'success' || status === 'failed' || status === 'partial';
+    return status === DeploymentStatus.Success
+      || status === DeploymentStatus.Failed
+      || status === DeploymentStatus.Partial
+      || status === DeploymentStatus.Skipped
+      || status === DeploymentStatus.WaitingForYou;
   });
 
   readonly overallStatus = computed(() => this.deployment()?.status ?? 'pending');

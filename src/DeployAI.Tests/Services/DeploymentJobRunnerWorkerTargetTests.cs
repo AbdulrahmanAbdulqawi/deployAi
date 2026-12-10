@@ -216,8 +216,14 @@ public class DeploymentJobRunnerWorkerTargetTests
         Assert.Contains(await harness.LogLinesAsync(), l => l.Contains("v4.6", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Plan item 4.30 (owner decision D-C): a worker waiting on the pull request that adds its stage is
+    /// waiting on the user, not failed. It ended as Failed before, so every deploy of an app with such a
+    /// worker read as <c>partial</c>: a red deployment for a merge the user had only been told about in a
+    /// log line.
+    /// </summary>
     [Fact]
-    public async Task AUserDockerfileWithoutTheStage_GetsAPullRequestAndTheWorkerWaits()
+    public async Task AUserDockerfileWithoutTheStage_GetsAPullRequestAndTheWorkerWaitsForYou()
     {
         var coolify = new FakeCoolify(deploymentStatus: "finished") { InstanceVersion = "4.6.0" };
         await using var harness = await Harness.CreateAsync(coolify, WorkerConfig, withService: true);
@@ -239,18 +245,77 @@ public class DeploymentJobRunnerWorkerTargetTests
             It.IsAny<CancellationToken>()), Times.Once);
         Assert.Equal(-1, coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy")));
         Assert.Empty(coolify.DockerfileTargetPatches);
-        Assert.Equal(DeploymentStatuses.Failed, await StatusAsync(harness));
-        Assert.Contains(
-            $"The worker '{WorkerName}' waits on pull request #42 (https://github.com/tester/demo/pull/42), which adds its build stage to your Dockerfile. Merge it and redeploy.",
-            await harness.LogLinesAsync());
+        const string expected =
+            $"The worker '{WorkerName}' waits on pull request #42 (https://github.com/tester/demo/pull/42), which adds its build stage to your Dockerfile. Merge it and redeploy.";
+        Assert.Contains(expected, await harness.LogLinesAsync());
+
+        harness.Db.ChangeTracker.Clear();
+        var row = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.WaitingForYou, row.Status);
+        Assert.Equal("https://github.com/tester/demo/pull/42", row.ActionUrl);
+        Assert.NotNull(row.CompletedAt);
+        Assert.Null(row.FailureAnalysisJson);
+    }
+
+    /// <summary>
+    /// D-C through the run: the server of the same deployment went live and the worker waits on its pull
+    /// request. Before 4.30 that deployment was <c>partial</c>; it is a success with one thing waiting.
+    /// </summary>
+    [Fact]
+    public async Task AWorkerWaitingOnItsPullRequest_DoesNotMakeTheDeploymentPartial()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished") { InstanceVersion = "4.6.0" };
+        await using var harness = await Harness.CreateAsync(coolify, WorkerConfig, withService: true);
+        await ArrangeServerAsync(harness, ScanChosenDockerfileServer);
+        DockerfileAt(harness, "api/Dockerfile", AppDockerfileBody);
+        harness.WorkerStagePullRequests
+            .Setup(p => p.EnsureAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WorkerStagePullRequestResult(
+                WorkerStagePullRequestStatus.AlreadyOpen, 42, "https://github.com/tester/demo/pull/42", null));
+        var deploymentId = await AddFinishedServerRowAsync(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var deployment = await harness.Db.Deployments.SingleAsync(d => d.Id == deploymentId);
+        Assert.Equal(DeploymentStatuses.Success, deployment.Status);
     }
 
     [Theory]
     [InlineData(WorkerStagePullRequestStatus.AlreadyOpen, "still waits on pull request #42 (https://github.com/tester/demo/pull/42)")]
     [InlineData(WorkerStagePullRequestStatus.Updated, "waits on pull request #42 (https://github.com/tester/demo/pull/42), updated now")]
+    public async Task EveryPullRequestTheWorkerWaitsOn_GetsItsOwnLine_AndWaitsForYouWithTheLink(WorkerStagePullRequestStatus status, string expected)
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished") { InstanceVersion = "4.6.0" };
+        await using var harness = await Harness.CreateAsync(coolify, WorkerConfig, withService: true);
+        await ArrangeServerAsync(harness, ScanChosenDockerfileServer);
+        DockerfileAt(harness, "api/Dockerfile", AppDockerfileBody);
+        harness.WorkerStagePullRequests
+            .Setup(p => p.EnsureAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new WorkerStagePullRequestResult(status, 42, "https://github.com/tester/demo/pull/42", null));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal(-1, coolify.IndexOf(r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy")));
+        Assert.Contains(await harness.LogLinesAsync(), l => l.Contains(expected, StringComparison.Ordinal));
+        harness.Db.ChangeTracker.Clear();
+        var row = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.WaitingForYou, row.Status);
+        Assert.Equal("https://github.com/tester/demo/pull/42", row.ActionUrl);
+    }
+
+    /// <summary>
+    /// What leaves no pull request to merge stays a failure: a base branch that already has the stage the
+    /// built commit lacks, and a pull request DeployAt could not open.
+    /// </summary>
+    [Theory]
     [InlineData(WorkerStagePullRequestStatus.AlreadyHasStages, "Your Dockerfile on main already has the build stage for the worker 'jobs', but the commit this deploy builds does not")]
     [InlineData(WorkerStagePullRequestStatus.CouldNot, "could not offer one as a pull request (the branch is protected)")]
-    public async Task EveryPullRequestOutcome_GetsItsOwnLine_AndTheWorkerIsNotDeployed(WorkerStagePullRequestStatus status, string expected)
+    public async Task APullRequestOutcomeWithNothingToMerge_GetsItsOwnLine_AndTheWorkerIsNotDeployed(WorkerStagePullRequestStatus status, string expected)
     {
         var coolify = new FakeCoolify(deploymentStatus: "finished") { InstanceVersion = "4.6.0" };
         await using var harness = await Harness.CreateAsync(coolify, WorkerConfig, withService: true);
@@ -478,6 +543,27 @@ public class DeploymentJobRunnerWorkerTargetTests
         harness.GitHub
             .Setup(g => g.GetFileContentAsync(It.IsAny<string>(), "tester", "demo", path, "abc123", It.IsAny<CancellationToken>()))
             .ReturnsAsync(content);
+
+    /// <summary>Adds the server's row to the worker's deployment, already live; returns the deployment id.</summary>
+    private static async Task<Guid> AddFinishedServerRowAsync(Harness harness)
+    {
+        harness.Db.ChangeTracker.Clear();
+        var workerRow = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        var serverTarget = await harness.Db.DeployTargets.SingleAsync(t => t.ProviderProjectId == "server-uuid");
+        harness.Db.DeploymentTargets.Add(new DeploymentTarget
+        {
+            Id = Guid.NewGuid(),
+            DeploymentId = workerRow.DeploymentId,
+            DeployTargetId = serverTarget.Id,
+            ProviderName = ProviderNameValues.Coolify,
+            Status = DeploymentStatuses.Success,
+            StartedAt = DateTimeOffset.UtcNow,
+            CompletedAt = DateTimeOffset.UtcNow
+        });
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChangeTracker.Clear();
+        return workerRow.DeploymentId;
+    }
 
     private static async Task<string> StatusAsync(Harness harness)
     {

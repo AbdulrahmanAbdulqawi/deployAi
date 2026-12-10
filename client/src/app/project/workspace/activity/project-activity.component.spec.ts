@@ -4,7 +4,7 @@ import { provideRouter } from '@angular/router';
 import { signal } from '@angular/core';
 import { of } from 'rxjs';
 import { ApiService } from '../../../core/services/api.service';
-import { ProjectDetail } from '../../../core/models/api.models';
+import { DeploymentStatus, DeploymentSummary, ProjectDetail } from '../../../core/models/api.models';
 import { ToastService } from '../../../shared/ui/toast/toast.service';
 import { ProjectWorkspaceContext } from '../project-workspace-context.service';
 import { ProjectActivityComponent } from './project-activity.component';
@@ -59,5 +59,93 @@ describe('ProjectActivityComponent rollback wiring', () => {
     fixture.componentInstance.onRolledBack();
 
     expect(workspace.project()).toBeNull();
+  });
+});
+
+/**
+ * Plan item 4.30 (owner decisions D-B, D-C). A push whose watch paths skip every service is recorded as
+ * a skipped deployment; Activity labelled it "Pending" (the switch's fallthrough), counted it against the
+ * success rate, and never said which service was left alone or why. A deployment whose worker waits on
+ * its pull request fell through the same way.
+ */
+describe('ProjectActivityComponent history entries', () => {
+  const skipped: DeploymentSummary = {
+    id: 'd-skip',
+    branch: 'main',
+    status: DeploymentStatus.Skipped,
+    triggeredBy: 'webhook',
+    completedAt: '2026-12-10T10:00:00Z',
+    targets: [
+      { providerName: 'coolify', role: 'website', status: DeploymentStatus.Skipped, skipReason: 'nothing under web/ changed' },
+      { providerName: 'coolify', role: 'server', status: DeploymentStatus.Skipped, skipReason: 'nothing under api/ changed' }
+    ]
+  };
+  const succeeded: DeploymentSummary = {
+    id: 'd-ok',
+    branch: 'main',
+    status: DeploymentStatus.Success,
+    completedAt: '2026-12-10T09:00:00Z',
+    targets: [
+      { providerName: 'coolify', role: 'server', status: DeploymentStatus.Success },
+      {
+        providerName: 'coolify',
+        role: 'worker',
+        status: DeploymentStatus.WaitingForYou,
+        actionUrl: 'https://github.com/acme/demo/pull/42'
+      }
+    ]
+  };
+
+  function render() {
+    const api = jasmine.createSpyObj('ApiService', ['listDeployments', 'getProject', 'getReleases', 'rollbackRelease']);
+    api.listDeployments.and.returnValue(of({ deployments: [skipped, succeeded] }) as any);
+    api.getReleases.and.returnValue(of({ services: [] }) as any);
+    TestBed.configureTestingModule({
+      imports: [ProjectActivityComponent],
+      providers: [
+        provideRouter([]),
+        { provide: ApiService, useValue: api },
+        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: 'p-1' }) } } }
+      ]
+    });
+    const fixture = TestBed.createComponent(ProjectActivityComponent);
+    fixture.detectChanges();
+    return fixture;
+  }
+
+  function row(fixture: ReturnType<typeof render>, index: number): HTMLElement {
+    return (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.history__row')[index];
+  }
+
+  it('shows a push that deployed nothing as a quiet "Nothing to deploy" entry listing each service and why', () => {
+    const fixture = render();
+    const entry = row(fixture, 0);
+
+    expect(entry.classList).toContain('history__row--quiet');
+    expect(entry.textContent).toContain('Nothing to deploy');
+    expect(entry.textContent).not.toContain('Pending');
+    expect(entry.textContent).not.toContain('Failed');
+    expect(entry.textContent).toContain('Your site');
+    expect(entry.textContent).toContain('nothing under web/ changed');
+    expect(entry.textContent).toContain('Your API');
+    expect(entry.textContent).toContain('nothing under api/ changed');
+    expect(entry.querySelector('app-ui-button')).withContext('no Restore on a push that deployed nothing').toBeNull();
+  });
+
+  it('leaves a push that deployed nothing out of the deploy count and the success rate', () => {
+    const fixture = render();
+
+    expect(fixture.componentInstance.successRate()).toBe(100);
+    expect(fixture.componentInstance.deployCount()).toBe(1);
+  });
+
+  it('says a service waits for you on a deployment that otherwise succeeded', () => {
+    const fixture = render();
+    const entry = row(fixture, 1);
+
+    expect(entry.textContent).toContain('Success');
+    expect(entry.textContent).toContain('Waiting for you');
+    expect(fixture.componentInstance.statusLabel(DeploymentStatus.WaitingForYou)).toBe('Waiting for you');
   });
 });

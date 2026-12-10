@@ -967,6 +967,10 @@ export interface DeploymentDetail {
     startedAt?: string;
     completedAt?: string;
     failureAnalysis?: DeploymentFailureAnalysis | null;
+    /** Why this target was not rebuilt in this run (plan 3.46); null when it was. */
+    skipReason?: string | null;
+    /** A link the user must act on before this target can go further (D-C); null when nothing is asked. */
+    actionUrl?: string | null;
   }[];
 }
 

@@ -28,9 +28,12 @@ describe('PublishViewComponent details visibility', () => {
     targets: []
   };
 
+  let deploymentSignal: ReturnType<typeof signal<typeof deployment>>;
+
   beforeEach(async () => {
+    deploymentSignal = signal(deployment);
     const store = {
-      deployment: signal(deployment),
+      deployment: deploymentSignal,
       activity: signal([]),
       loading: signal(false),
       connectingLogs: signal(false),
@@ -78,5 +81,15 @@ describe('PublishViewComponent details visibility', () => {
 
     component.toggleDetails();
     expect(component.showDetails()).toBeFalse();
+  });
+
+  // Plan item 4.30: a push that deployed nothing (D-B) read "Deployment incomplete", and one waiting on
+  // the user's merge (D-C) would have too, both of which say something went wrong.
+  it('heads a deployment that deployed nothing, or waits on the user, in words that are not a failure', () => {
+    deploymentSignal.set({ ...deployment, status: 'skipped' });
+    expect(component.phaseHeading()).toBe('Nothing to deploy');
+
+    deploymentSignal.set({ ...deployment, status: 'waiting_for_you' });
+    expect(component.phaseHeading()).toBe('Waiting for you');
   });
 });

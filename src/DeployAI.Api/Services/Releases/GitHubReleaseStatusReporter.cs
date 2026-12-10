@@ -45,6 +45,7 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
 
     private const string NeverHealthySentence = "The new version never became healthy; the old one is still serving";
     private const string PartialSentence = "Some services did not go live";
+    private const string WaitingForYouSentence = "Waiting for you: merge the pull request DeployAt opened, then redeploy";
 
     private readonly DeployAIDbContext _db;
     private readonly IGitHubService _gitHub;
@@ -103,8 +104,8 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
             }
 
             // A skipped release deployed nothing, so its own rows carry no URL; the live version is
-            // whatever the last successful release put up.
-            var previousUrl = release.Deployment.Status == DeploymentStatuses.Skipped
+            // whatever the last successful release put up. So does one that only waits on the user (D-C).
+            var previousUrl = release.Deployment.Status is DeploymentStatuses.Skipped or DeploymentStatuses.WaitingForYou
                 ? await FindPreviousLiveUrlAsync(release.Deployment, cancellationToken)
                 : null;
             var outcome = DescribeOutcome(release.Deployment, previousUrl);
@@ -247,6 +248,10 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
                     liveUrl is null
                         ? "Nothing in this change needed a new release; the live version already has it"
                         : $"Nothing new to release; live at {liveUrl}");
+            case DeploymentStatuses.WaitingForYou:
+                // Plan item 4.30 (owner decision D-C): every service that ran waits on the user's merge.
+                // Not a failure, and not done: pending is GitHub's word for that. Told nothing before.
+                return new ReleaseOutcome("pending", "pending", liveUrl, WaitingForYouSentence);
             case DeploymentStatuses.Failed:
                 return new ReleaseOutcome("failure", "failure", liveUrl, DescribeFailure(deployment));
             case DeploymentStatuses.Partial:

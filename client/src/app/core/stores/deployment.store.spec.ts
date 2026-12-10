@@ -2,7 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { ApiService } from '../services/api.service';
 import { DeploymentEventHandlers, SignalRService } from '../services/signalr.service';
-import { DeploymentDetail, ReleaseFailureReason } from '../models/api.models';
+import { DeploymentDetail, DeploymentStatus, ReleaseFailureReason } from '../models/api.models';
 import { DeploymentStore } from './deployment.store';
 import { ProjectsStore } from './projects.store';
 
@@ -74,5 +74,16 @@ describe('DeploymentStore', () => {
 
     const target = store.deployment()!.targets.find(t => t.id === targetId)!;
     expect(target.failureAnalysis?.reason ?? null).toBeNull();
+  });
+
+  // Plan item 4.30: a push that deployed nothing (D-B) and a deployment waiting on the user (D-C) are both
+  // finished. The page kept them "In progress" forever, with a spinner for a run that never starts.
+  it('treats a deployment with nothing to deploy, or waiting on the user, as finished', () => {
+    store.deployment.set({ ...detail, status: DeploymentStatus.Skipped });
+    expect(store.isComplete()).toBeTrue();
+
+    store.deployment.set({ ...detail, status: DeploymentStatus.WaitingForYou });
+    expect(store.isComplete()).toBeTrue();
+    expect(store.canRestore()).toBeFalse();
   });
 });

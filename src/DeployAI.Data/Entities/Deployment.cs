@@ -18,8 +18,8 @@ public static class DeploymentStatuses
     /// <summary>
     /// The target cannot go further until the user acts, such as merging the pull request a worker's
     /// Dockerfile stage waits on (owner decision D-C). Not a failure, and it does not make the deployment
-    /// <see cref="Partial"/>; <c>DeploymentTarget.ActionUrl</c> carries the link. Nothing produces it yet
-    /// (plan 4.13 will).
+    /// <see cref="Partial"/>; <c>DeploymentTarget.ActionUrl</c> carries the link. Produced for a worker whose
+    /// stage pull request is open (plan item 4.30); on a deployment, only when every target that ran waits.
     /// </summary>
     public const string WaitingForYou = "waiting_for_you";
 }

@@ -167,6 +167,23 @@ public sealed class GitHubReleaseStatusReporterTests : IAsyncLifetime
         _gitHub.Verify();
     }
 
+    /// <summary>
+    /// Plan item 4.30 (owner decision D-C): a release whose only service waits on the user's merge is not a
+    /// failure, and was told nothing at all before (the reporter only knew how a release ended). Pending is
+    /// GitHub's word for "not done, not broken".
+    /// </summary>
+    [Fact]
+    public async Task WaitingForYou_ReportsPending_NotAFailure()
+    {
+        await SeedAsync(DeploymentStatuses.WaitingForYou, Sha, "acme/shop",
+            new TargetSeed(DeploymentPartRoles.Server, DeploymentStatuses.WaitingForYou, null));
+        ExpectFinish("pending", "pending", null, "Waiting for you: merge the pull request DeployAt opened, then redeploy");
+
+        await CreateReporter().ReportFinishedAsync(_deploymentId, 77, CancellationToken.None);
+
+        _gitHub.Verify();
+    }
+
     [Fact]
     public async Task Success_ReportsSuccess_WithTheWebsiteUrl_EvenWhenTheServerIsListedFirst()
     {
