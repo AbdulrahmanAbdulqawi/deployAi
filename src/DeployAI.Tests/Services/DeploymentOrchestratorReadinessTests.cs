@@ -271,6 +271,80 @@ public class DeploymentOrchestratorReadinessTests
         Assert.Equal("setup commit", saved.GitCommitMessage);
     }
 
+    // Plan item 4.19: Applyat was saved as two plain targets on one Coolify compose app, and every deploy
+    // ran both against it. The repair has to reach that project on its next deploy, before readiness
+    // reads it, and say so in the log the user reads first.
+    [Fact]
+    public async Task TriggerAsync_FoldsTwoTargetsOnOneCoolifyApp_IntoOneRun_AndSaysSo()
+    {
+        await using var db = InMemoryDb();
+        var (userId, projectId, websiteId, serverId) = await SeedApplyatShapeAsync(db);
+
+        var orchestrator = CreateOrchestrator(db, new DeploymentReadinessResult(true, "deadbeef", false, [], []));
+        await orchestrator.TriggerAsync(projectId, userId, "main", CancellationToken.None);
+
+        var run = await db.Deployments.Include(d => d.Targets).SingleAsync();
+        Assert.Equal(websiteId, Assert.Single(run.Targets).DeployTargetId);
+        var server = await db.DeployTargets.IgnoreQueryFilters().SingleAsync(t => t.Id == serverId);
+        Assert.NotNull(server.RemovedAt);
+        var website = await db.DeployTargets.SingleAsync(t => t.Id == websiteId);
+        Assert.True(DeployTargetConfig.Parse(website.ConfigJson).IsComposeTarget);
+        var firstLine = await db.DeploymentLogs.OrderBy(l => l.Sequence).FirstAsync();
+        Assert.Contains("one app", firstLine.Line);
+    }
+
+    [Fact]
+    public async Task TriggerTargetAsync_OnTheFoldedServer_DeploysTheOneApp()
+    {
+        await using var db = InMemoryDb();
+        var (userId, projectId, websiteId, serverId) = await SeedApplyatShapeAsync(db);
+
+        var orchestrator = CreateOrchestrator(db, new DeploymentReadinessResult(true, "deadbeef", false, [], []));
+        await orchestrator.TriggerTargetAsync(projectId, userId, serverId, "main", CancellationToken.None);
+
+        var run = await db.Deployments.Include(d => d.Targets).SingleAsync();
+        Assert.Equal(websiteId, Assert.Single(run.Targets).DeployTargetId);
+    }
+
+    private static DeployAIDbContext InMemoryDb() =>
+        new(new DbContextOptionsBuilder<DeployAIDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+
+    private static async Task<(Guid UserId, Guid ProjectId, Guid WebsiteId, Guid ServerId)> SeedApplyatShapeAsync(DeployAIDbContext db)
+    {
+        var userId = Guid.NewGuid();
+        var credentialId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var websiteId = Guid.NewGuid();
+        var serverId = Guid.NewGuid();
+        db.Users.Add(new User { Id = userId, GitHubId = 1, GitHubLogin = "tester", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
+        db.ProviderCredentials.Add(new ProviderCredential
+        {
+            Id = credentialId, UserId = userId, ProviderName = "coolify", Label = "Default", TokenEncrypted = [1, 2, 3], CreatedAt = DateTimeOffset.UtcNow
+        });
+        db.Projects.Add(new Project
+        {
+            Id = projectId, UserId = userId, Name = "applyat-e2e", GitHubRepoFullName = "tester/applyat", DefaultBranch = "main",
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow,
+            DeployTargets =
+            [
+                new DeployTarget
+                {
+                    Id = websiteId, ProjectId = projectId, ProviderName = "coolify", CredentialId = credentialId,
+                    ProviderProjectId = "sisi00a3mkpk9rldzcx1iwaq", CreatedAt = DateTimeOffset.UtcNow,
+                    ConfigJson = """{"role":"website","framework":"angular","rootDirectory":"web","dockerfilePath":"/Dockerfile"}"""
+                },
+                new DeployTarget
+                {
+                    Id = serverId, ProjectId = projectId, ProviderName = "coolify", CredentialId = credentialId,
+                    ProviderProjectId = "sisi00a3mkpk9rldzcx1iwaq", CreatedAt = DateTimeOffset.UtcNow,
+                    ConfigJson = """{"role":"server","framework":"dotnet","rootDirectory":"","serviceDirectory":"src/Applyat.Api"}"""
+                }
+            ]
+        });
+        await db.SaveChangesAsync();
+        return (userId, projectId, websiteId, serverId);
+    }
+
     private static DeploymentOrchestrator CreateOrchestrator(
         DeployAIDbContext db,
         DeploymentReadinessResult readiness,

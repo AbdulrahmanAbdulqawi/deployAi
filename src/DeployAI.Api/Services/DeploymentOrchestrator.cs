@@ -85,6 +85,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             throw new DeployAIException("no_targets", "Connect a hosting destination before publishing.");
         }
 
+        var shapeRepairs = await RepairShapeAsync(project, cancellationToken);
         var readiness = await _readinessService.ScanProjectAsync(projectId, branch, cancellationToken);
         if (!readiness.IsReady)
         {
@@ -123,7 +124,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         var targetResults = new List<TriggerDeploymentTargetResult>();
         var enqueuedTargetIds = new List<Guid>();
         var skipped = new List<(Guid DeploymentTargetId, string Reason)>();
-        foreach (var target in project.DeployTargets.Where(t => DeployTargetConfig.Parse(t.ConfigJson).IsDeployableTarget))
+        foreach (var target in project.DeployTargets.Where(t => t.RemovedAt is null && DeployTargetConfig.Parse(t.ConfigJson).IsDeployableTarget))
         {
             // Plan item 3.46: a target the push did not affect still gets its row, marked skipped, so the
             // deployment says what happened to every service rather than silently listing fewer of them.
@@ -177,7 +178,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         var (orderedTargetIds, brokenCycles) = OrderRun(deployment, project, enqueuedTargetIds, services);
         var nextSequence = AddAppModelNotes(
             orderedTargetIds[0],
-            [.. scope?.Notes ?? [], .. appModel.Notes, .. reconcile.LogLines]);
+            [.. shapeRepairs, .. scope?.Notes ?? [], .. appModel.Notes, .. reconcile.LogLines]);
         AddBrokenCycleLines(orderedTargetIds[0], brokenCycles, nextSequence);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
@@ -281,6 +282,16 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             throw new DeployAIException("not_found", "We couldn't find that service.");
         }
 
+        var shapeRepairs = await RepairShapeAsync(project, cancellationToken);
+        if (deployTarget.RemovedAt is not null)
+        {
+            // The repair folded this target into the one app it shares (plan item 4.19): redeploying it means
+            // redeploying that app.
+            deployTarget = project.DeployTargets.FirstOrDefault(t =>
+                               t.RemovedAt is null && t.ProviderProjectId == deployTarget.ProviderProjectId)
+                           ?? throw new DeployAIException("not_found", "We couldn't find that service.");
+        }
+
         var targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
         if (!targetConfig.IsDeployableTarget)
         {
@@ -328,7 +339,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         };
 
         deployment.Targets.Add(deploymentTarget);
-        AddAppModelNotes(deploymentTarget.Id, appModel.Notes);
+        AddAppModelNotes(deploymentTarget.Id, [.. shapeRepairs, .. appModel.Notes]);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
 
@@ -348,6 +359,22 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
     /// deploy is watched rather than only in the server log.
     /// </summary>
     /// <returns>The next free sequence number in that log.</returns>
+    /// <summary>
+    /// Puts a project saved in the wrong shape back in the shape its application has (plan item 4.19), and
+    /// saves it before readiness reads the targets. Runs on every deploy so it reaches projects saved before
+    /// the fix; a project already in shape is untouched and returns no lines.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> RepairShapeAsync(Project project, CancellationToken cancellationToken)
+    {
+        var lines = ProjectShapeRepair.Repair(project.DeployTargets, DateTimeOffset.UtcNow);
+        if (lines.Count > 0)
+        {
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+
+        return lines;
+    }
+
     private int AddAppModelNotes(Guid deploymentTargetId, IReadOnlyList<string> notes)
     {
         var loggedAt = DateTimeOffset.UtcNow;
