@@ -1934,6 +1934,34 @@ public class FrontendEnvironmentWiringServiceTests
     }
 
     /// <summary>
+    /// Plan item 3.47: once references wrote the compose app's settings this deploy, the guessed list must not
+    /// be written on top of them — onto keys the compose file may never pass to a container. The test above
+    /// is the other half: without the flag (the reference write did not go through) the legacy write runs.
+    /// </summary>
+    [Fact]
+    public async Task WireWebsiteTargetBeforeDeployAsync_SkipsTheComposeProxyPathWrite_WhenReferencesWroteTheSettings()
+    {
+        await using var db = CreateDb();
+        var deploymentId = await SeedComposeDeploymentAsync(db, "vite");
+        var target = await db.DeploymentTargets.Include(t => t.DeployTarget).FirstAsync();
+        var (management, factory, tokens) = ComposeProviderMocks();
+
+        var service = CreateService(db, factory, new Mock<IProviderServiceOperationsFactory>(), tokens);
+        await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, target, CancellationToken.None, skipCoolifyEnvWrites: true);
+
+        management.Verify(m => m.UpsertEnvVarsAsync(
+            It.IsAny<ProviderCredentials>(),
+            It.IsAny<string>(),
+            It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        management.Verify(m => m.UpsertEnvVarAsync(
+            It.IsAny<ProviderCredentials>(),
+            It.IsAny<string>(),
+            It.IsAny<UpsertProviderEnvVarRequest>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
     /// The origin normalizer would turn <c>/api</c> into <c>https:///api</c>, which is not a URL
     /// any browser resolves — and the app would have built against it without complaint.
     /// </summary>

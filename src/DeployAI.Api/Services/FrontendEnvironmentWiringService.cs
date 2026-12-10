@@ -26,7 +26,7 @@ public interface IFrontendEnvironmentWiringService
     /// <summary>Called before deploying a website target: applies the API URL env var so the build bakes in the correct backend origin. Returns a commit SHA if a repo file (e.g. vercel.json) had to be updated first.</summary>
     /// <param name="skipCoolifyEnvWrites">
     /// True when the target's settings are written from references (plan item 3.9): the split-origin
-    /// Coolify API-address write is skipped. A single-origin compose app's proxy path is still written.
+    /// Coolify API-address write is skipped, and so is a compose app's proxy-path write (plan item 3.47).
     /// </param>
     Task<string?> WireWebsiteTargetBeforeDeployAsync(
         Guid deploymentId,
@@ -523,6 +523,14 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
         var composeTarget = await LoadComposeWebsiteTargetAsync(deploymentId, websiteTarget, cancellationToken);
         if (composeTarget is not null)
         {
+            if (skipCoolifyEnvWrites)
+            {
+                // References set this compose app's settings (plan item 3.47), only the keys its compose file
+                // passes. The guessed list below wrote names the file never mentioned, which reached no
+                // container; it stays only for the deploy whose reference write did not go through.
+                return null;
+            }
+
             await ApplyComposeApiEnvironmentAsync(
                 composeTarget,
                 DeployTargetConfig.Parse(composeTarget.ConfigJson).Framework,

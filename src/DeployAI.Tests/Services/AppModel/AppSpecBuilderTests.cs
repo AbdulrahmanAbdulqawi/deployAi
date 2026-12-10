@@ -441,4 +441,94 @@ public class AppSpecBuilderTests
         Assert.Equal(ApiUrl, binding.Value);
         Assert.True(binding.BuildTime);
     }
+
+    // Plan item 3.47: a Coolify compose app gets its settings from references too. On Coolify's compose
+    // build pack a variable set on the resource reaches a container only through the compose file, so the
+    // guessed key list the legacy wiring wrote (VITE_API_URL, REACT_APP_API_URL, NEXT_PUBLIC_API_URL, ...)
+    // did nothing for every key the file never mentioned, and said nothing about it.
+
+    private const string ComposeOrigins = "${{app.PUBLIC_ORIGINS}}";
+    private const string ComposeUrl = "${{app.PUBLIC_URL}}";
+    private const string SharedAddressNote = "The website and its API share one address, so the website needs no API address.";
+
+    private static DetectedEnvVar Var(string name, params string[] sources) =>
+        new(name, IsSecret: false, Sources: sources);
+
+    private static AppServiceInput Compose(string framework, AppServiceScan? scan) =>
+        new("app", ServiceKind.Web, AppServiceRole.Compose, framework, null, scan, SingleOriginCompose: true);
+
+    [Fact]
+    public void Build_ComposePassingViteApiUrl_BindsItToTheProxyPath_AtBuildTime()
+    {
+        var result = Build([Compose("vite", Read(["compose", "dotenv"], Var("VITE_API_URL", "compose", "dotenv")))]);
+
+        Assert.Equal(["VITE_API_URL"], Keys(result, "app"));
+        var binding = Binding(result, "app", "VITE_API_URL");
+        Assert.Equal("/api", binding.Value);
+        Assert.Equal(ValueSource.Literal, binding.Source);
+        Assert.True(binding.BuildTime);
+    }
+
+    [Fact]
+    public void Build_AngularCompose_WritesNoApiAddress_AndSaysTheWebsiteAndApiShareOneAddress()
+    {
+        var result = Build([Compose("angular", Read(["compose", "dotenv"], Var("API_BASE_URL", "compose")))]);
+
+        Assert.Empty(Env(result, "app"));
+        Assert.Contains(result.Notes, n => n.Service == "app" && n.Why == SharedAddressNote);
+    }
+
+    [Fact]
+    public void Build_ComposeWhoseCodeReadsAKeyTheComposeFileDoesNotPass_WritesNothing_AndSaysItWouldHaveNoEffect()
+    {
+        var result = Build([Compose("vite", Read(["compose", "dotenv"], Var("VITE_API_URL", "dotenv")))]);
+
+        Assert.Empty(Env(result, "app"));
+        Assert.Contains(result.Notes, n => n.Service == "app" && n.Key == "VITE_API_URL"
+            && n.Why == "VITE_API_URL is read by the code but docker-compose.yml does not pass it to any service, so setting it would have no effect.");
+        Assert.Contains(result.Notes, n => n.Service == "app" && n.Why == SharedAddressNote);
+    }
+
+    [Fact]
+    public void Build_ComposePassingCorsAndFrontendUrlKeys_PointsThemAtItsOwnAddress_AndGuessesNothingElse()
+    {
+        var result = Build(
+        [
+            Compose("vite", Read(
+                ["compose", "appsettings"],
+                Var("CORS_ORIGINS", "compose"),
+                Var("FRONTEND_URL", "compose"),
+                Var("Cors__Origins__0", "compose"),
+                Var("App__BaseUrl", "appsettings")))
+        ]);
+
+        // Exactly the keys the compose file passes: none of CrossProviderUrlWiring's guessed names.
+        Assert.Equal(["CORS_ORIGINS", "Cors__Origins__0", "FRONTEND_URL"], Keys(result, "app"));
+        Assert.Equal(ComposeOrigins, Binding(result, "app", "CORS_ORIGINS").Value);
+        Assert.Equal(ComposeOrigins, Binding(result, "app", "Cors__Origins__0").Value);
+        Assert.Equal(ComposeUrl, Binding(result, "app", "FRONTEND_URL").Value);
+        Assert.All(Env(result, "app"), b => Assert.False(b.BuildTime));
+        Assert.Contains(result.Notes, n => n.Key == "App__BaseUrl" && n.Why.Contains("does not pass it", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Build_ComposePassingDatabaseUrl_BindsIt_AndSetsNoCommonNameTheFileDoesNotPass()
+    {
+        var passes = Build([Compose("vite", Read(["compose"], Var("DATABASE_URL", "compose")))], [Postgres]);
+        Assert.Equal(["DATABASE_URL"], Keys(passes, "app"));
+        Assert.Equal("${{postgres.DATABASE_URL}}", Binding(passes, "app", "DATABASE_URL").Value);
+
+        // Off compose, DATABASE_URL is set when nothing names a database; here it would reach no container.
+        var silent = Build([Compose("vite", Read(["compose"], Var("SOME_FLAG", "compose")))], [Postgres]);
+        Assert.Empty(Env(silent, "app"));
+    }
+
+    [Fact]
+    public void Build_ComposeWhoseFileWasNotRead_WritesNothing_AndSaysItCouldNotLook()
+    {
+        var result = Build([Compose("vite", Read(["dotenv"], Var("VITE_API_URL", "dotenv")))], [Postgres]);
+
+        Assert.Empty(Env(result, "app"));
+        Assert.Contains(result.Notes, n => n.Service == "app" && n.Why.Contains("could not read docker-compose.yml", StringComparison.Ordinal));
+    }
 }

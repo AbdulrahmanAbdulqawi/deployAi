@@ -100,4 +100,36 @@ public class ServiceEnvironmentWriterCoolifyBoundaryTests
             Assert.Equal(JsonValueKind.False, entry.GetProperty("is_preview").ValueKind);
         }
     }
+
+    /// <summary>
+    /// Plan item 3.47: a compose app's one resource gets one bulk PATCH holding exactly the keys its compose
+    /// file passes to a container — the proxy path for the frontend's API base, its own origin for CORS, the
+    /// database Coolify returned — and none of the guessed names the legacy wiring wrote.
+    /// </summary>
+    [Fact]
+    public async Task AComposeAppIsWrittenInOneBulkPatch_CarryingExactlyTheKeysItsComposeFilePasses()
+    {
+        var (handler, bulk) = Coolify();
+        var coolify = new CoolifyProvider(handler.ToHttpClient());
+        await using var fixture = await ServiceEnvironmentWriterTests.Fixture.CreateAsync(
+            provider: coolify,
+            management: coolify,
+            token: CoolifyCredentialStorage.Serialize(InstanceUrl, "coolify-token"),
+            placement: true,
+            compose: true);
+
+        var result = await fixture.WriteAsync(fixture.WebTarget);
+
+        Assert.True(result.Wrote);
+        Assert.Empty(bulk["app-api"]);
+        var entries = Entries(Assert.Single(bulk["app-web"]));
+        Assert.Equal(
+            ["CORS_ORIGINS", "DATABASE_URL", "VITE_API_URL"],
+            entries.Keys.Where(k => !DeployAI.Core.AppSpec.SystemVariables.All.Contains(k)).OrderBy(k => k, StringComparer.Ordinal));
+        Assert.Equal("/api", entries["VITE_API_URL"].GetProperty("value").GetString());
+        Assert.True(entries["VITE_API_URL"].GetProperty("is_buildtime").GetBoolean());
+        Assert.Equal("https://shop.example.com", entries["CORS_ORIGINS"].GetProperty("value").GetString());
+        Assert.Equal("postgres://shop:s3cret@db-pg:5432/shopdb", entries["DATABASE_URL"].GetProperty("value").GetString());
+        Assert.All(entries.Values, e => Assert.Equal(JsonValueKind.False, e.GetProperty("is_preview").ValueKind));
+    }
 }

@@ -77,8 +77,8 @@ public sealed class ServiceEnvironmentWriter(
 
     /// <summary>
     /// Whether this run writes <paramref name="target"/>'s settings from references: a Coolify website,
-    /// server or worker (plan item 3.16) the app model has given a service. Not a compose app: its one target stands for both halves,
-    /// and the proxy path its website reads is not a reference — it keeps the previous wiring.
+    /// server or worker (plan item 3.16) the app model has given a service, or a Coolify compose app (plan item
+    /// 3.47), whose one target stands for both halves and is bound only the keys its compose file passes.
     /// </summary>
     public static bool Applies(DeployTarget target)
     {
@@ -91,7 +91,6 @@ public sealed class ServiceEnvironmentWriter(
 
         var config = DeployTargetConfig.Parse(target.ConfigJson);
         return config.IsDeployableTarget
-            && !config.IsComposeTarget
             && (DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Website)
                 || DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Server)
                 || DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Worker));
@@ -175,6 +174,7 @@ public sealed class ServiceEnvironmentWriter(
 
             var config = primary is null ? null : DeployTargetConfig.Parse(primary.ConfigJson);
             var role = config is null ? AppServiceRole.Declared
+                : config.IsComposeTarget ? AppServiceRole.Compose
                 : DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Website) ? AppServiceRole.Website
                 : DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Server) ? AppServiceRole.Server
                 : AppServiceRole.Declared;
@@ -185,9 +185,31 @@ public sealed class ServiceEnvironmentWriter(
             // its unit, so it is scanned from it like a server: what its code reads decides what it gets.
             var scanned = role != AppServiceRole.Declared
                 || DeploymentPartRoles.Is(config?.Role, DeploymentPartRoles.Worker);
-            var scan = primary is not null && scanned
-                ? await ScanAsync(project, primary, gitRef, githubToken, cancellationToken)
-                : null;
+            string? composeFile = null;
+            AppServiceScan? scan;
+            if (primary is not null && role == AppServiceRole.Compose)
+            {
+                var location = ComposeLocation(config!);
+                composeFile = location.FileName;
+                scan = await ScanComposeAsync(project, primary, location, gitRef, githubToken, cancellationToken);
+                if (scan is null)
+                {
+                    // Without the file DeployAt cannot tell which keys reach a container, so writing any of
+                    // them would be the guess this replaces; the caller keeps the previous wiring instead.
+                    if (service.Id == own.Id)
+                    {
+                        throw new Refused($"could not read {location.FileName}");
+                    }
+
+                    scan = Unread;
+                }
+            }
+            else
+            {
+                scan = primary is not null && scanned
+                    ? await ScanAsync(project, primary, gitRef, githubToken, cancellationToken)
+                    : null;
+            }
 
             inputs.Add(new AppServiceInput(
                 service.Name,
@@ -198,7 +220,8 @@ public sealed class ServiceEnvironmentWriter(
                 scan,
                 SingleOriginCompose: config?.IsComposeTarget == true,
                 CronSchedule: service.CronSchedule,
-                StartCommand: service.StartCommand));
+                StartCommand: service.StartCommand,
+                ComposeFile: composeFile));
         }
 
         var rows = await db.Datastores
@@ -494,6 +517,79 @@ public sealed class ServiceEnvironmentWriter(
             logger.LogWarning(ex, "Could not read the configuration of target {TargetId} at {Ref}", target.Id, gitRef);
             return Unread;
         }
+    }
+
+    /// <summary>
+    /// Where a compose target's file is: Coolify reads <c>docker_compose_location</c> relative to the base
+    /// directory, and DeployAt sends <c>base_directory</c> "/" for every compose app, so the file is read from the
+    /// repository root. <see cref="DeployTargetConfig.RootDirectory"/> is deliberately ignored: on a compose
+    /// target it is the website half's folder ("client"), and joining it read client/docker-compose.yml, found
+    /// nothing, and left every such app on the guessed key list this path replaces (review of plan item 3.47).
+    /// </summary>
+    internal static (string Directory, string FileName) ComposeLocation(DeployTargetConfig config)
+    {
+        var path = (config.ComposeFileLocation ?? string.Empty).Trim().Trim('/');
+        var slash = path.LastIndexOf('/');
+        return slash < 0 ? (string.Empty, path) : (path[..slash], path[(slash + 1)..]);
+    }
+
+    /// <summary>
+    /// A compose app's env scan (plan item 3.47): its compose file, read from where Coolify reads it, plus what
+    /// the code of its bound unit reads, so a key the code reads and the file does not pass can be named.
+    /// Null when the compose file could not be read: then nothing says which keys reach a container. A code
+    /// read that fails costs only those names, never the write.
+    /// </summary>
+    private async Task<AppServiceScan?> ScanComposeAsync(
+        Project project,
+        DeployTarget target,
+        (string Directory, string FileName) location,
+        string gitRef,
+        string? githubToken,
+        CancellationToken cancellationToken)
+    {
+        var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (githubToken is null || parts.Length != 2 || location.FileName.Length == 0)
+        {
+            return null;
+        }
+
+        string? compose;
+        try
+        {
+            var directory = new RepositoryLayout(location.Directory, location.Directory, null, [location.Directory], [location.Directory]);
+            compose = (await reader.FindAsync(githubToken, parts[0], parts[1], gitRef, directory, location.FileName, cancellationToken))?.Content;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Could not read the compose file of target {TargetId} at {Ref}", target.Id, gitRef);
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(compose))
+        {
+            return null;
+        }
+
+        string? dotEnv = null;
+        string? appsettings = null;
+        try
+        {
+            var layout = (await boundLayout.ResolveAsync(project, target, gitRef, githubToken, cancellationToken)).Layout;
+            if (!layout.IsInconclusive)
+            {
+                dotEnv = (await reader.FindAsync(githubToken, parts[0], parts[1], gitRef, layout, ".env.example", cancellationToken))?.Content;
+                appsettings = (await reader.FindAsync(githubToken, parts[0], parts[1], gitRef, layout, "appsettings.json", cancellationToken))?.Content;
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Could not read the code configuration of compose target {TargetId} at {Ref}", target.Id, gitRef);
+        }
+
+        return AppServiceScan.From(detector.Detect(new EnvScanInputs(
+            ComposeContent: compose,
+            DotEnvExampleContent: dotEnv,
+            AppsettingsContent: appsettings)));
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Graph;
+using DeployAI.Core.Deployments.Graph.Transforms;
 using DeployAI.Infrastructure.GitHub;
 
 namespace DeployAI.Api.Services.AppModel;
@@ -10,7 +11,13 @@ public enum AppServiceRole
 {
     Website,
     Server,
-    Declared
+    Declared,
+
+    /// <summary>
+    /// One compose resource standing for the whole app (plan item 3.47). Its settings reach a container only
+    /// through the compose file, so only keys the file passes are bound.
+    /// </summary>
+    Compose
 }
 
 /// <summary>What the env scan of one service read.</summary>
@@ -34,7 +41,8 @@ public sealed record AppServiceInput(
     DatabaseRequirementProfile? Database = null,
     bool SingleOriginCompose = false,
     string? CronSchedule = null,
-    string? StartCommand = null);
+    string? StartCommand = null,
+    string? ComposeFile = null);
 
 /// <summary>Everything <see cref="AppSpecBuilder.Build"/> reads.</summary>
 public sealed record AppSpecInputs(
@@ -107,7 +115,11 @@ public static class AppSpecBuilder
         {
             var env = new BindingSet(service, userSet, notes);
 
-            if (website is not null && server is not null)
+            if (service.Role == AppServiceRole.Compose)
+            {
+                BindCompose(env, service, inputs.Services, inputs.Datastores);
+            }
+            else if (website is not null && server is not null)
             {
                 if (ReferenceEquals(service, website))
                 {
@@ -119,7 +131,7 @@ public static class AppSpecBuilder
                 }
             }
 
-            if (service.Role != AppServiceRole.Website && service.Kind != ServiceKind.Static)
+            if (service.Role is not (AppServiceRole.Website or AppServiceRole.Compose) && service.Kind != ServiceKind.Static)
             {
                 BindDatabases(env, service, inputs.Services, inputs.Datastores);
             }
@@ -137,11 +149,105 @@ public static class AppSpecBuilder
         return new AppSpecBuildResult(spec, notes);
     }
 
+    private const string SharedAddressNote = "The website and its API share one address, so the website needs no API address.";
+
+    /// <summary>The compose file's name when the writer did not say, and the detector's label for it.</summary>
+    private const string DefaultComposeFile = "docker-compose.yml";
+    private const string ComposeSource = "compose";
+
+    /// <summary>
+    /// A compose app's bindings (plan item 3.47): only keys its compose file passes to a container, because on
+    /// Coolify's compose build pack a variable set on the resource reaches a container only through
+    /// <c>${VAR}</c> in that file. The legacy wiring wrote <see cref="CrossProviderUrlWiring.ResolveApiEnvKeys"/>'
+    /// guessed names onto the resource, and every one the file never mentioned did nothing, silently. Neither
+    /// guessed list is consulted here, and there is no framework-convention fallback: a key the code reads and
+    /// the file does not pass is named in a note instead.
+    /// </summary>
+    private static void BindCompose(
+        BindingSet env,
+        AppServiceInput compose,
+        IReadOnlyList<AppServiceInput> all,
+        IReadOnlyList<DatastoreSpec> datastores)
+    {
+        var file = string.IsNullOrWhiteSpace(compose.ComposeFile) ? DefaultComposeFile : compose.ComposeFile.Trim();
+        var scan = compose.Scan;
+        if (scan is not { IsInconclusive: false } || !scan.FilesRead.Contains(ComposeSource, StringComparer.OrdinalIgnoreCase))
+        {
+            // "Could not look", never "passes nothing": the writer keeps the previous wiring on this answer.
+            env.Note(null, $"DeployAt could not read {file}, so it set nothing on this app from references.");
+            return;
+        }
+
+        static bool Passed(DetectedEnvVar variable) =>
+            variable.SeenIn.Contains(ComposeSource, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var variable in scan.Variables.Where(v => !Passed(v) && IsWiredClass(EnvKeyClassifier.Classify(v.Name))))
+        {
+            env.Note(variable.Name,
+                $"{variable.Name} is read by the code but {file} does not pass it to any service, so setting it would have no effect.");
+        }
+
+        if (scan.FilesRead.All(f => string.Equals(f, ComposeSource, StringComparison.OrdinalIgnoreCase)))
+        {
+            // Without it the list of keys the file fails to pass would be empty for want of looking.
+            env.Note(null, $"DeployAt found none of the code's own configuration files (.env.example, appsettings.json), "
+                + $"so it cannot say whether the code reads a setting {file} does not pass.");
+        }
+
+        var passed = scan.Variables.Where(Passed).ToList();
+
+        // 1. The website's API base: the proxy path the one address serves its API under, needed while it builds.
+        var apiKeys = passed.Where(v => EnvKeyClassifier.Classify(v.Name) == EnvKeyClass.WebsiteApiUrl).ToList();
+        if (CrossProviderUrlWiring.UsesRelativeApiPaths(compose.Framework) || apiKeys.Count == 0)
+        {
+            env.Note(null, SharedAddressNote);
+        }
+        else
+        {
+            foreach (var variable in apiKeys)
+            {
+                env.Add(variable.Name, SingleOriginTransform.DefaultPathPrefix, buildTime: true, secret: false,
+                    DetectedWhy(variable, sharedWith: null), ValueSource.Literal);
+            }
+        }
+
+        // 2. Origins and the frontend's URL: the app's own address, since both halves sit behind it.
+        foreach (var variable in passed)
+        {
+            var keyClass = EnvKeyClassifier.Classify(variable.Name);
+            var value = keyClass switch
+            {
+                EnvKeyClass.OriginList or EnvKeyClass.OriginIndexed => Reference(compose.Name, ReferenceFields.PublicOrigins),
+                EnvKeyClass.SingleFrontendUrl => Reference(compose.Name, ReferenceFields.PublicUrl),
+                _ => null
+            };
+            if (value is null)
+            {
+                continue;
+            }
+
+            var key = keyClass == EnvKeyClass.OriginIndexed && EnvKeyClassifier.TryGetIndexedPrefix(variable.Name, out var prefix)
+                ? $"{prefix}__0"
+                : variable.Name;
+            env.Add(key, value, buildTime: false, secret: false, DetectedWhy(variable, sharedWith: null));
+        }
+
+        // 3. Databases, from the passed keys only: a common name the file does not pass would reach no container.
+        BindDatabases(env, compose with { Scan = scan with { Variables = passed } }, all, datastores, commonNameFallback: false);
+    }
+
+    /// <summary>The key classes a compose app has bound for it; a key of another class is the app's own business.</summary>
+    private static bool IsWiredClass(EnvKeyClass keyClass) => keyClass is EnvKeyClass.WebsiteApiUrl
+        or EnvKeyClass.OriginList
+        or EnvKeyClass.OriginIndexed
+        or EnvKeyClass.SingleFrontendUrl
+        || IsDatabaseClass(keyClass);
+
     private static void BindWebsiteApiUrl(BindingSet env, AppServiceInput website, AppServiceInput server)
     {
         if (website.SingleOriginCompose || server.SingleOriginCompose)
         {
-            env.Note(null, "The website and its API share one address, so the website needs no API address.");
+            env.Note(null, SharedAddressNote);
             return;
         }
 
@@ -239,7 +345,8 @@ public static class AppSpecBuilder
         BindingSet env,
         AppServiceInput service,
         IReadOnlyList<AppServiceInput> all,
-        IReadOnlyList<DatastoreSpec> datastores)
+        IReadOnlyList<DatastoreSpec> datastores,
+        bool commonNameFallback = true)
     {
         // A worker or job with no scan of its own runs the server's code when it shares its unit, so it
         // reads the same settings.
@@ -295,7 +402,7 @@ public static class AppSpecBuilder
 
         // Postgres only: whether a MySQL- or Mongo-only app wants a DATABASE_URL it never named is not
         // something the scan can answer, so the common-name fallback stays where it always was.
-        if (conclusive && datastores.Any(d => d.Engine == DatastoreEngine.Postgres)
+        if (commonNameFallback && conclusive && datastores.Any(d => d.Engine == DatastoreEngine.Postgres)
             && !candidates.Any(c => EnvKeyClassifier.Classify(c.Key) is EnvKeyClass.DatabaseUri or EnvKeyClass.DotnetConnectionString))
         {
             candidates.Add(("DATABASE_URL", $"No database setting found in {FilesRead(scan!)}; DeployAt set DATABASE_URL, the common name."));
@@ -480,7 +587,7 @@ public static class AppSpecBuilder
 
         public void Note(string? key, string why) => notes.Add(new BindingNote(service.Name, key, why));
 
-        public void Add(string key, string value, bool buildTime, bool secret, string why)
+        public void Add(string key, string value, bool buildTime, bool secret, string why, ValueSource source = ValueSource.Reference)
         {
             if (!seen.Add(key))
             {
@@ -495,7 +602,7 @@ public static class AppSpecBuilder
 
             // A static site has no runtime: anything it reads, it reads while it is built.
             buildTime |= service.Kind == ServiceKind.Static;
-            bindings.Add(new EnvBinding(key, ValueSource.Reference, value, buildTime, secret, why));
+            bindings.Add(new EnvBinding(key, source, value, buildTime, secret, why));
             Note(key, why);
         }
 

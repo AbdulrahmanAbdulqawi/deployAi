@@ -514,6 +514,102 @@ public class ServiceEnvironmentWriterTests
         Assert.Contains(result.LogLines, l => l.StartsWith("Could not check for settings to remove", StringComparison.Ordinal));
     }
 
+    // Plan item 3.47: a Coolify compose app was left on the guessed API-address list, written onto the
+    // compose resource whether or not its compose file passed any of those names to a container.
+
+    [Fact]
+    public void AppliesToACoolifyComposeTargetWithAService()
+    {
+        var target = new DeployTarget
+        {
+            ProviderName = ProviderNameValues.Coolify, ProviderProjectId = WebApp, ServiceId = Guid.NewGuid(),
+            ConfigJson = new DeployTargetConfig
+            {
+                Role = DeploymentPartRoles.Website, Framework = "vite", ComposeFileLocation = "/docker-compose.yml"
+            }.ToJson()
+        };
+
+        Assert.True(ServiceEnvironmentWriter.Applies(target));
+
+        target.ServiceId = null;
+        Assert.False(ServiceEnvironmentWriter.Applies(target));
+    }
+
+    [Fact]
+    public async Task AComposeAppIsWrittenInOneBatch_HoldingOnlyTheKeysItsComposeFilePasses()
+    {
+        await using var fixture = await Fixture.CreateAsync(compose: true);
+
+        var result = await fixture.WriteAsync(fixture.WebTarget);
+
+        Assert.True(result.Wrote);
+        var batch = Assert.Single(fixture.Management.Batches);
+        Assert.Equal(WebApp, batch.App);
+        var keys = batch.Requests.Select(r => r.Key).Where(k => !SystemVariables.All.Contains(k)).OrderBy(k => k, StringComparer.Ordinal);
+        Assert.Equal(["CORS_ORIGINS", "DATABASE_URL", "VITE_API_URL"], keys);
+        var api = batch.Requests.Single(r => r.Key == "VITE_API_URL");
+        Assert.Equal("/api", api.Value);
+        Assert.Equal(ProviderEnvVarTypes.BuildTime, api.Type);
+        Assert.Equal("https://web.example.com", batch.Requests.Single(r => r.Key == "CORS_ORIGINS").Value);
+        Assert.Equal(InternalUrl, batch.Requests.Single(r => r.Key == "DATABASE_URL").Value);
+        Assert.Contains(result.LogLines, l => l.StartsWith(
+            "REACT_APP_API_URL is read by the code but docker-compose.yml does not pass it", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AComposeFileThatCannotBeRead_WritesNothing_AndSaysThePreviousWiringWasUsed()
+    {
+        await using var fixture = await Fixture.CreateAsync(compose: true);
+        fixture.ComposeFile = null;
+
+        var result = await fixture.WriteAsync(fixture.WebTarget);
+
+        Assert.False(result.Wrote);
+        Assert.Empty(fixture.Management.Batches);
+        Assert.Contains(result.LogLines, l => l == ServiceEnvironmentWriter.CouldNotWriteLine("could not read docker-compose.yml"));
+    }
+
+    // Review of 3.47: the project-creation path stores the website half's root ("client") on a compose target,
+    // but Coolify reads docker_compose_location from the repository root (base_directory "/"). Joining the two
+    // read client/docker-compose.yml, found nothing, and left every such app on the guessed list.
+
+    [Fact]
+    public async Task AComposeTargetWhoseRootIsTheWebsiteHalf_ReadsItsComposeFileFromTheRepositoryRoot()
+    {
+        await using var fixture = await Fixture.CreateAsync(compose: true);
+        SetComposeRoot(fixture, "client");
+
+        var result = await fixture.WriteAsync(fixture.WebTarget);
+
+        Assert.True(result.Wrote);
+        var batch = Assert.Single(fixture.Management.Batches);
+        var keys = batch.Requests.Select(r => r.Key).Where(k => !SystemVariables.All.Contains(k)).OrderBy(k => k, StringComparer.Ordinal);
+        Assert.Equal(["CORS_ORIGINS", "DATABASE_URL", "VITE_API_URL"], keys);
+    }
+
+    [Fact]
+    public async Task AComposeFileOnlyUnderTheWebsiteRoot_IsNotTheOneCoolifyReads()
+    {
+        await using var fixture = await Fixture.CreateAsync(compose: true);
+        SetComposeRoot(fixture, "client");
+        fixture.ClientComposeFile = fixture.ComposeFile;
+        fixture.ComposeFile = null;
+
+        var result = await fixture.WriteAsync(fixture.WebTarget);
+
+        Assert.False(result.Wrote);
+        Assert.Empty(fixture.Management.Batches);
+        Assert.Contains(result.LogLines, l => l == ServiceEnvironmentWriter.CouldNotWriteLine("could not read docker-compose.yml"));
+    }
+
+    private static void SetComposeRoot(Fixture fixture, string root)
+    {
+        var config = DeployTargetConfig.Parse(fixture.WebTarget.ConfigJson);
+        config.RootDirectory = root;
+        fixture.WebTarget.ConfigJson = config.ToJson();
+        fixture.Db.SaveChanges();
+    }
+
     /// <summary>Counts deploy-target rows a save writes.</summary>
     internal sealed class SaveCounter : SaveChangesInterceptor
     {
@@ -613,8 +709,31 @@ public class ServiceEnvironmentWriterTests
         public RemovalConsentService Consent => _consent ??= new RemovalConsentService(Db, TimeProvider.System);
         private RemovalConsentService? _consent;
         public List<LiveStateRequest> Requests { get; } = [];
+
+        /// <summary>With <c>compose: true</c>, a compose file under the website's directory, which Coolify never reads.</summary>
+        public string? ClientComposeFile { get; set; }
         public LiveReadState WebState { get; set; } = LiveReadState.Found;
         public Exception? ReadThrows { get; set; }
+
+        /// <summary>
+        /// With <c>compose: true</c>, the repository's root compose file; null when it cannot be read. Its
+        /// frontend reads <c>VITE_API_URL</c> and <c>REACT_APP_API_URL</c>, and the file passes only the first.
+        /// </summary>
+        public string? ComposeFile { get; set; } = """
+            services:
+              web:
+                build: ./client
+                environment:
+                  VITE_API_URL: ${VITE_API_URL}
+              api:
+                build: ./server
+                environment:
+                  CORS_ORIGINS: ${CORS_ORIGINS}
+                  DATABASE_URL: ${DATABASE_URL}
+            """;
+
+        private const string ComposeDotEnv = "VITE_API_URL=\nREACT_APP_API_URL=\n";
+        private bool _compose;
         private ServiceEnvironmentWriter Writer { get; set; } = null!;
 
         /// <summary>The connection the writer is handed and the token service returns.</summary>
@@ -630,7 +749,8 @@ public class ServiceEnvironmentWriterTests
             IProviderManagement? management = null,
             string? token = null,
             bool placement = false,
-            bool worker = false)
+            bool worker = false,
+            bool compose = false)
         {
             var counter = new SaveCounter();
             var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
@@ -639,6 +759,7 @@ public class ServiceEnvironmentWriterTests
                 .Options);
             var fixture = new Fixture(db, counter);
             fixture.Token = token ?? fixture.Token;
+            fixture._compose = compose;
             await fixture.SeedAsync(userSetKeys, placement, worker);
             fixture.Writer = fixture.BuildWriter(apiReadable, provider, management);
             return fixture;
@@ -688,13 +809,27 @@ public class ServiceEnvironmentWriterTests
                 CreatedAt = now, UpdatedAt = now, EnvironmentVariablesEncrypted = stored
             };
             Db.Projects.Add(Project);
-            Db.Services.AddRange(web, api);
+            if (_compose)
+            {
+                // One compose resource stands for both halves: one service, one target, the website's role.
+                web.Kind = "web";
+                Db.Services.Add(web);
+            }
+            else
+            {
+                Db.Services.AddRange(web, api);
+            }
 
             WebTarget = new DeployTarget
             {
                 Id = Guid.NewGuid(), ProjectId = projectId, ProviderName = ProviderNameValues.Coolify, CredentialId = credentialId,
                 ProviderProjectId = WebApp, ServiceId = web.Id, CreatedAt = now,
-                ConfigJson = new DeployTargetConfig { Role = DeploymentPartRoles.Website, Framework = "nextjs", RootDirectory = "client" }.ToJson()
+                ConfigJson = _compose
+                    ? new DeployTargetConfig
+                    {
+                        Role = DeploymentPartRoles.Website, Framework = "vite", ComposeFileLocation = "/docker-compose.yml"
+                    }.ToJson()
+                    : new DeployTargetConfig { Role = DeploymentPartRoles.Website, Framework = "nextjs", RootDirectory = "client" }.ToJson()
             };
             ApiTarget = new DeployTarget
             {
@@ -718,7 +853,14 @@ public class ServiceEnvironmentWriterTests
             }
 
             DatabaseTarget = database;
-            Db.DeployTargets.AddRange(WebTarget, ApiTarget, database);
+            if (_compose)
+            {
+                Db.DeployTargets.AddRange(WebTarget, database);
+            }
+            else
+            {
+                Db.DeployTargets.AddRange(WebTarget, ApiTarget, database);
+            }
             if (worker)
             {
                 var workerService = new Service
@@ -766,10 +908,15 @@ public class ServiceEnvironmentWriterTests
                     (layout.ProjectDirectory, file) switch
                     {
                         ("server", "appsettings.json") => new RepositoryFile("server/appsettings.json", "api-appsettings"),
-                        ("client", ".env.example") => new RepositoryFile("client/.env.example", "web-dotenv"),
+                        ("client", ".env.example") => new RepositoryFile("client/.env.example", _compose ? ComposeDotEnv : "web-dotenv"),
+                        ("", "docker-compose.yml") when _compose && ComposeFile is not null => new RepositoryFile("docker-compose.yml", ComposeFile),
+                        ("client", "docker-compose.yml") when _compose && ClientComposeFile is not null
+                            => new RepositoryFile("client/docker-compose.yml", ClientComposeFile),
                         _ => null
                     });
 
+            // A compose app is scanned by the real detector: what it reads out of a compose file is the point.
+            IEnvVarDetector? realDetector = _compose ? new EnvVarDetector() : null;
             var detector = new Mock<IEnvVarDetector>();
             detector.Setup(d => d.Detect(It.IsAny<EnvScanInputs>())).Returns((EnvScanInputs inputs) =>
                 inputs.AppsettingsContent == "api-appsettings"
@@ -814,7 +961,7 @@ public class ServiceEnvironmentWriterTests
 
             return new ServiceEnvironmentWriter(
                 Db, providers.Object, managementFactory.Object, tokens.Object, layouts.Object, reader.Object,
-                detector.Object, encryption.Object, Consent, NullLogger<ServiceEnvironmentWriter>.Instance);
+                realDetector ?? detector.Object, encryption.Object, Consent, NullLogger<ServiceEnvironmentWriter>.Instance);
         }
 
         public async ValueTask DisposeAsync() => await Db.DisposeAsync();
