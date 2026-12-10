@@ -648,10 +648,17 @@
 
           <section class="wizard__host-block">
             <h3 class="wizard__host-title">{{ isSingleOriginComposePlan() ? 'Your site and API on Coolify' : 'Your site on Coolify' }}</h3>
-            <div class="wizard__mode-toggle">
-              <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'existing'" (click)="setCoolifyWebsiteHostingMode('existing')">Use existing</button>
-              <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'create'" (click)="setCoolifyWebsiteHostingMode('create')">Create new</button>
-            </div>
+            @if (coolifyChoicesOpen()) {
+              <div class="wizard__mode-toggle">
+                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'existing'" (click)="setCoolifyWebsiteHostingMode('existing')">Use existing</button>
+                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'create'" (click)="setCoolifyWebsiteHostingMode('create')">Create new</button>
+              </div>
+            } @else if (coolifyProjectSummary()) {
+              <p class="wizard__default-choice">
+                <span>{{ coolifyProjectSummary() }}</span>
+                <button type="button" class="wizard__link" (click)="openCoolifyChoices()">Change</button>
+              </p>
+            }
             @if (coolifyWebsiteHostingMode() === 'existing') {
               @if (loadingCoolifyProjects()) {
                 <p class="wizard__muted">Loading…</p>
@@ -672,6 +679,7 @@
               @if (loadingCoolifyInfrastructure()) {
                 <p class="wizard__muted">Loading Coolify servers…</p>
               } @else if (coolifyInfrastructure()) {
+                @if (coolifyChoicesOpen() || !selectedCoolifyProjectUuid) {
                 <label class="wizard__field">
                   <span class="u-label-caps">Coolify project</span>
                   <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
@@ -687,6 +695,7 @@
                     <input type="text" [(ngModel)]="coolifyProjectToCreate" placeholder="my-app" />
                     <span class="wizard__hint">Created in Coolify on publish, with a <code>production</code> environment. Reused if a project with this name already exists.</span>
                   </label>
+                }
                 }
                 @if (coolifyInfrastructure()!.servers.length > 1) {
                   <label class="wizard__field">
@@ -740,10 +749,12 @@
           @if (!isSingleOriginComposePlan()) {
           <section class="wizard__host-block">
             <h3 class="wizard__host-title">Your API on Coolify</h3>
-            <div class="wizard__mode-toggle">
-              <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyServerHostingMode() === 'existing'" (click)="setCoolifyServerHostingMode('existing')">Use existing</button>
-              <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyServerHostingMode() === 'create'" (click)="setCoolifyServerHostingMode('create')">Create new</button>
-            </div>
+            @if (coolifyChoicesOpen()) {
+              <div class="wizard__mode-toggle">
+                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyServerHostingMode() === 'existing'" (click)="setCoolifyServerHostingMode('existing')">Use existing</button>
+                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyServerHostingMode() === 'create'" (click)="setCoolifyServerHostingMode('create')">Create new</button>
+              </div>
+            }
             @if (coolifyServerHostingMode() === 'existing') {
               @if (loadingCoolifyProjects()) {
                 <p class="wizard__muted">Loading…</p>
@@ -764,6 +775,7 @@
               @if (loadingCoolifyInfrastructure()) {
                 <p class="wizard__muted">Loading Coolify servers…</p>
               } @else if (coolifyInfrastructure()) {
+                @if (coolifyChoicesOpen() || !selectedCoolifyProjectUuid) {
                 <label class="wizard__field">
                   <span class="u-label-caps">Coolify project</span>
                   <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
@@ -779,6 +791,7 @@
                     <input type="text" [(ngModel)]="coolifyProjectToCreate" placeholder="my-app" />
                     <span class="wizard__hint">Created in Coolify on publish, with a <code>production</code> environment. Reused if a project with this name already exists.</span>
                   </label>
+                }
                 }
                 @if (coolifyInfrastructure()!.servers.length > 1) {
                   <label class="wizard__field">
@@ -862,10 +875,17 @@
                   }
                 </select>
               </label>
-              <div class="wizard__mode-toggle">
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyHostingMode() === 'existing'" (click)="setCoolifyHostingMode('existing')">Use existing</button>
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyHostingMode() === 'create'" (click)="setCoolifyHostingMode('create')">Create new</button>
-              </div>
+              @if (coolifyChoicesOpen()) {
+                <div class="wizard__mode-toggle">
+                  <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyHostingMode() === 'existing'" (click)="setCoolifyHostingMode('existing')">Use existing</button>
+                  <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyHostingMode() === 'create'" (click)="setCoolifyHostingMode('create')">Create new</button>
+                </div>
+              } @else if (coolifyProjectSummary()) {
+                <p class="wizard__default-choice">
+                  <span>{{ coolifyProjectSummary() }}</span>
+                  <button type="button" class="wizard__link" (click)="openCoolifyChoices()">Change</button>
+                </p>
+              }
               @if (coolifyHostingMode() === 'existing') {
                 @if (loadingCoolifyProjects()) {
                   <p class="wizard__muted">Loading…</p>
@@ -886,16 +906,22 @@
                 @if (loadingCoolifyInfrastructure()) {
                   <p class="wizard__muted">Loading Coolify servers…</p>
                 } @else if (coolifyInfrastructure()) {
-                  @if (coolifyInfrastructure()!.projects.length > 1) {
+                  @if (coolifyChoicesOpen() || !selectedCoolifyProjectUuid) {
                     <label class="wizard__field">
                       <span class="u-label-caps">Coolify project</span>
                       <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
                         <option value="" disabled>Choose a project…</option>
-                        @for (project of coolifyInfrastructure()!.projects; track project.id) {
+                        @for (project of coolifyDestinations(); track project.id) {
                           <option [value]="project.id">{{ project.name }}</option>
                         }
                       </select>
                     </label>
+                    @if (isNewCoolifyProject()) {
+                      <label class="wizard__field">
+                        <span class="u-label-caps">New project name</span>
+                        <input type="text" [(ngModel)]="coolifyProjectToCreate" placeholder="my-app" />
+                      </label>
+                    }
                   }
                   @if (coolifyInfrastructure()!.servers.length > 1) {
                     <label class="wizard__field">

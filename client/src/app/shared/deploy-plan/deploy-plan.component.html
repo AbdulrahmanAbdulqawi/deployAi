@@ -80,14 +80,20 @@
     }
 
     <!--
-      Shown whenever the server hosts more than one project. Without it, accepting the plan
-      failed with "pick which one" and offered nowhere to pick.
+      Where the app lands, always said in words (4.15: nothing implied). The default is a new
+      project named after the app (4.23); the list of existing ones is behind "Change".
     -->
-    @if (destinations.length > 1) {
+    @if (destinations.length > 0) {
       <div class="plan-card__config">
         <div class="plan-card__config-header">
           <span class="u-label-caps">Deploy into</span>
         </div>
+        @if (!showsDestinationChoice()) {
+          <div class="plan-card__default-choice">
+            <span>{{ destinationSummary() }}</span>
+            <button type="button" class="plan-card__link" (click)="changingDestination.set(true)">Change</button>
+          </div>
+        } @else {
         <label class="plan-card__destination">
           <span class="u-visually-hidden">Project on your server</span>
           <select
@@ -109,6 +115,7 @@
               (ngModelChange)="newDestinationNameChange.emit($event)" />
             <span class="plan-card__hint">Created on your server when you deploy, with a <code>production</code> environment. Reused if one with this name already exists.</span>
           </label>
+        }
         }
       </div>
     }

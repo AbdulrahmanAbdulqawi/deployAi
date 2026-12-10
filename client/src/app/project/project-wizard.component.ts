@@ -128,9 +128,16 @@ export class ProjectWizardComponent implements OnInit {
   readonly selectedVercelProjectId = signal<string | null>(null);
   readonly selectedRailwayProjectId = signal<string | null>(null);
   readonly loadingCoolifyProjects = signal(false);
-  readonly coolifyHostingMode = signal<'existing' | 'create'>('existing');
-  readonly coolifyWebsiteHostingMode = signal<'existing' | 'create'>('existing');
-  readonly coolifyServerHostingMode = signal<'existing' | 'create'>('existing');
+  /**
+   * Plan item 4.23: a new app is created, in a new Coolify project of its own. The hosting step used to
+   * open on "Use existing", a list of every live Coolify app -- the one choice that overwrites something
+   * running. Existing apps and projects are behind "Change" (`coolifyChoicesOpen`).
+   */
+  readonly coolifyHostingMode = signal<'existing' | 'create'>('create');
+  readonly coolifyWebsiteHostingMode = signal<'existing' | 'create'>('create');
+  readonly coolifyServerHostingMode = signal<'existing' | 'create'>('create');
+  /** Whether the user asked to pick an existing Coolify project or app instead of the default. */
+  readonly coolifyChoicesOpen = signal(false);
   readonly creatingCoolifyProject = signal(false);
   readonly loadingCoolifyInfrastructure = signal(false);
   readonly coolifyInfrastructure = signal<CoolifyInfrastructure | null>(null);
@@ -1917,7 +1924,8 @@ export class ProjectWizardComponent implements OnInit {
       next: (response) => {
         this.coolifyInfrastructure.set(response);
         if (!this.selectedCoolifyProjectUuid) {
-          this.selectedCoolifyProjectUuid = this.pickCoolifyProject(response.projects);
+          this.selectedCoolifyProjectUuid = ProjectWizardComponent.NewCoolifyProject;
+          this.coolifyProjectToCreate = this.uniqueCoolifyProjectName(response.projects);
         }
         // Only when there is exactly one — the same rule the GitHub App below already follows.
         // Taking servers[0] put the app on whichever machine Coolify listed first, silently: asked
@@ -1940,18 +1948,37 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   /**
-   * Taking projects[0] drops the app into whichever project Coolify listed first — for a repo
-   * called `yemeni-breeze` on an instance that also hosts `tickethub-coolify`, that is the wrong
-   * one and nothing says so. Prefer a project named after the repo, and pick nothing at all when
-   * there are several and none match, so the choice stays visible instead of being guessed.
+   * The new project's name: the app's, with `-2`, `-3`… when Coolify already has one called that.
+   *
+   * Taking projects[0] once dropped an app into whichever project Coolify listed first, and taking
+   * the one named after the repository put it beside whatever already lived there. A new app gets a
+   * project of its own (plan item 4.23). The provider reuses a project by name -- that is how a
+   * full-stack plan's two apps share one -- so a taken name would be the same guess again.
    */
-  private pickCoolifyProject(projects: { id: string; name: string }[]): string {
-    if (projects.length === 0) return '';
-    if (projects.length === 1) return projects[0].id;
+  private uniqueCoolifyProjectName(projects: { name: string }[]): string {
+    const base = this.sanitizeName(this.projectName || this.repoName() || 'app');
+    const taken = new Set(projects.map(project => project.name.trim().toLowerCase()));
+    let candidate = base;
+    for (let suffix = 2; taken.has(candidate.toLowerCase()); suffix++) {
+      candidate = `${base}-${suffix}`;
+    }
+    return candidate;
+  }
 
-    const repoName = (this.selectedRepo()?.fullName ?? '').split('/').pop()?.toLowerCase() ?? '';
-    const byName = projects.find(p => p.name.toLowerCase() === repoName);
-    return byName?.id ?? '';
+  openCoolifyChoices(): void {
+    this.coolifyChoicesOpen.set(true);
+  }
+
+  /** Where the app lands, in words, while the choice is closed; null until there is one to name. */
+  coolifyProjectSummary(): string | null {
+    if (this.isNewCoolifyProject()) {
+      return `New Coolify project: ${this.coolifyProjectToCreate.trim()}`;
+    }
+    if (!this.selectedCoolifyProjectUuid) {
+      return null;
+    }
+    const chosen = this.coolifyInfrastructure()?.projects.find(project => project.id === this.selectedCoolifyProjectUuid);
+    return `Coolify project: ${chosen?.name ?? this.selectedCoolifyProjectUuid}`;
   }
 
   /**

@@ -22,6 +22,68 @@ describe('DeployPlanComponent', () => {
     fixture.detectChanges();
   });
 
+  /** Opens the project choice, which plan item 4.23 keeps behind "Change". */
+  function changeDestination(): void {
+    const change = [...fixture.nativeElement.querySelectorAll('button')]
+      .find((button: HTMLButtonElement) => button.textContent?.trim() === 'Change') as HTMLButtonElement | undefined;
+    if (!change) {
+      throw new Error('No "Change" control for the Coolify project.');
+    }
+    change.click();
+    fixture.detectChanges();
+  }
+
+  /**
+   * Plan item 4.23. The card's default is a new Coolify project named after the app, stated rather than
+   * implied (4.15). The list of existing projects -- every live app's project among them, the one
+   * choice that can put a new app next to something running -- is there only after "Change".
+   */
+  describe('when the default is a new Coolify project', () => {
+    beforeEach(() => {
+      fixture.componentRef.setInput('destinations', [
+        { id: 'proj-live', name: 'live-shop' },
+        { id: 'proj-app', name: 'applyat' },
+        { id: '__new__', name: 'New Coolify project…' }
+      ]);
+      fixture.componentRef.setInput('newDestinationId', '__new__');
+      fixture.componentRef.setInput('selectedDestinationId', '__new__');
+      fixture.componentRef.setInput('newDestinationName', 'applyat-2');
+      fixture.detectChanges();
+    });
+
+    it('says which new project the app goes into', () => {
+      expect(fixture.nativeElement.textContent).toContain('New Coolify project: applyat-2');
+    });
+
+    it('does not list existing projects until the user asks to change it', () => {
+      expect(fixture.nativeElement.querySelector('.plan-card__destination select')).toBeNull();
+      expect(fixture.nativeElement.textContent).not.toContain('live-shop');
+
+      changeDestination();
+
+      const options = [...fixture.nativeElement.querySelectorAll('.plan-card__destination select option')]
+        .map((option: HTMLOptionElement) => option.textContent?.trim());
+      expect(options).toContain('live-shop');
+    });
+
+    it('can still deploy without opening the choice', () => {
+      expect(fixture.componentInstance.canAccept()).toBeTrue();
+    });
+  });
+
+  it('names an existing project when one is chosen, still behind "Change"', () => {
+    fixture.componentRef.setInput('destinations', [
+      { id: 'proj-live', name: 'live-shop' },
+      { id: '__new__', name: 'New Coolify project…' }
+    ]);
+    fixture.componentRef.setInput('newDestinationId', '__new__');
+    fixture.componentRef.setInput('selectedDestinationId', 'proj-live');
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('Coolify project: live-shop');
+    expect(fixture.nativeElement.querySelector('.plan-card__destination select')).toBeNull();
+  });
+
   it('shows the plain-language summary', () => {
     expect(fixture.nativeElement.textContent).toContain(plan.plainSummary);
   });
@@ -81,6 +143,7 @@ describe('DeployPlanComponent', () => {
     fixture.componentRef.setInput('newDestinationId', '__new__');
     fixture.componentRef.setInput('selectedDestinationId', 'proj-a');
     fixture.detectChanges();
+    changeDestination();
 
     expect(fixture.nativeElement.textContent).not.toContain('New project name');
 
@@ -234,6 +297,7 @@ describe('DeployPlanComponent', () => {
     fixture.componentRef.setInput('newDestinationId', '__new__');
     fixture.componentRef.setInput('selectedDestinationId', '__new__');
     fixture.detectChanges();
+    changeDestination();
 
     const emitted: string[] = [];
     fixture.componentInstance.newDestinationNameChange.subscribe(name => emitted.push(name));

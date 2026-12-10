@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { Component, EventEmitter, Input, Output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   DeploymentPlan,
@@ -128,6 +128,26 @@ export class DeployPlanComponent {
 
   isCreatingDestination(): boolean {
     return !!this.newDestinationId && this.selectedDestinationId === this.newDestinationId;
+  }
+
+  /**
+   * Plan item 4.23: the project list holds every live app's project, the one choice that can put a
+   * new app next to something running, so it stays closed until the user asks for it. An unchosen
+   * project is still asked outright (4.15) -- the summary would have nothing to name.
+   */
+  readonly changingDestination = signal(false);
+
+  showsDestinationChoice(): boolean {
+    return this.changingDestination() || !this.selectedDestinationId;
+  }
+
+  /** The chosen project in words, e.g. "New Coolify project: applyat". */
+  destinationSummary(): string {
+    if (this.isCreatingDestination()) {
+      return `New Coolify project: ${this.newDestinationName.trim()}`;
+    }
+    const chosen = this.destinations.find(destination => destination.id === this.selectedDestinationId);
+    return `Coolify project: ${chosen?.name ?? this.selectedDestinationId}`;
   }
   @Output() githubAppChange = new EventEmitter<string>();
   @Output() accept = new EventEmitter<void>();
