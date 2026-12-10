@@ -173,6 +173,28 @@ public class GitHubServiceTests
         Assert.Equal("github_rate_limited", exception.ErrorCode);
     }
 
+    // Applyat live run, 2026-12-10: Publish opened setup PR #4 and merged it in the same second, and GitHub
+    // answered 405 while it was still working out whether the PR could merge. The PR merged by hand moments
+    // later with no change, so a 405 straight after opening is a wait, not a refusal.
+    [Fact]
+    public async Task MergePullRequestAsync_RetriesA405_UntilGitHubCanMerge()
+    {
+        var handler = new MockHttpMessageHandler();
+        var calls = 0;
+        handler.When(HttpMethod.Put, "https://api.github.com/repos/owner/repo/pulls/4/merge")
+            .Respond(_ => ++calls == 1
+                ? new HttpResponseMessage(System.Net.HttpStatusCode.MethodNotAllowed) { Content = new StringContent("{\"message\":\"Pull Request is not mergeable\"}") }
+                : new HttpResponseMessage(System.Net.HttpStatusCode.OK) { Content = new StringContent("{\"merged\":true}") });
+
+        var service = CreateService(handler);
+        service.MergeRetryDelay = TimeSpan.Zero;
+
+        var merged = await service.MergePullRequestAsync("token", "owner", "repo", 4, "merge", CancellationToken.None);
+
+        Assert.True(merged);
+        Assert.Equal(2, calls);
+    }
+
     // Plan item 2.15: a Dockerfile that moves is written at its new path and deleted at its old one in
     // a single commit, so no commit in the user's history holds two generated Dockerfiles and the
     // deploy can be pinned to the one commit that did both.

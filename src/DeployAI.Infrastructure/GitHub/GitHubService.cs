@@ -737,12 +737,35 @@ public sealed class GitHubService : IGitHubService
         CancellationToken cancellationToken)
     {
         var url = $"https://api.github.com/repos/{owner}/{repo}/pulls/{pullRequestNumber}/merge";
-        using var request = CreateAuthorizedRequest(HttpMethod.Put, url, accessToken);
-        request.Content = JsonContent.Create(new GitHubMergeRequest(commitMessage));
-        var response = await _httpClient.SendAsync(request, cancellationToken);
-        EnsureGitHubAuthorized(response);
-        return response.IsSuccessStatusCode;
+        // Applyat live run, 2026-12-10: Publish opens its setup PR and merges it in the same second, and
+        // GitHub answered 405 while it was still computing whether the PR could merge; the same PR merged by
+        // hand moments later with nothing changed. A 405 is retried a few times before it counts as a refusal.
+        const int attempts = 5;
+        for (var attempt = 1; ; attempt++)
+        {
+            using var request = CreateAuthorizedRequest(HttpMethod.Put, url, accessToken);
+            request.Content = JsonContent.Create(new GitHubMergeRequest(commitMessage));
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            EnsureGitHubAuthorized(response);
+            if (response.StatusCode != HttpStatusCode.MethodNotAllowed || attempt == attempts)
+            {
+                if (!response.IsSuccessStatusCode)
+                {
+                    _logger.LogWarning(
+                        "GitHub refused to merge {Owner}/{Repo}#{Number}: {Status} {Body}",
+                        owner, repo, pullRequestNumber, (int)response.StatusCode,
+                        await response.Content.ReadAsStringAsync(cancellationToken));
+                }
+
+                return response.IsSuccessStatusCode;
+            }
+
+            await Task.Delay(MergeRetryDelay * attempt, cancellationToken);
+        }
     }
+
+    /// <summary>How long to wait before retrying a merge GitHub is not ready for; tests set it to zero.</summary>
+    internal TimeSpan MergeRetryDelay { get; set; } = TimeSpan.FromSeconds(2);
 
     public async Task<GitHubCommitInfo?> GetCommitAsync(
         string accessToken,
