@@ -1,0 +1,55 @@
+@if (isCoolify() || automatic().length > 0) {
+  <div class="datastores">
+    <p class="u-label-caps">Databases</p>
+
+    @if (automatic().length > 0) {
+      <ul class="datastores__list">
+        @for (datastore of automatic(); track datastore.sourcePath + ':' + datastore.name) {
+          <li class="datastores__automatic">
+            {{ label(datastore) }} — set up automatically
+          </li>
+        }
+      </ul>
+    }
+
+    @if (isCoolify()) {
+      @if (selectable().length > 0) {
+        <ul class="datastores__list">
+          @for (datastore of selectable(); track datastore.sourcePath + ':' + datastore.name) {
+            <li>
+              <label class="datastores__row">
+                <input
+                  type="checkbox"
+                  [checked]="isTicked(datastore)"
+                  (change)="toggle(datastore, $any($event.target).checked)" />
+                <span>{{ label(datastore) }}</span>
+              </label>
+            </li>
+          }
+        </ul>
+      }
+
+      @if (added().length > 0) {
+        <ul class="datastores__list">
+          @for (engine of added(); track $index) {
+            <li class="datastores__row datastores__row--added">
+              <span>{{ engineLabel(engine) }} — Coolify's default version</span>
+              <button type="button" class="datastores__remove" (click)="remove($index)">Remove</button>
+            </li>
+          }
+        </ul>
+      }
+
+      <label class="datastores__add">
+        <span>Add a database</span>
+        <select #engineSelect (change)="add(engineSelect.value, engineSelect)">
+          <option value="">Choose…</option>
+          @for (engine of addableEngines; track engine) {
+            <option [value]="engine">{{ engineLabel(engine) }}</option>
+          }
+        </select>
+      </label>
+      <p class="datastores__hint">An added database uses Coolify's default version.</p>
+    }
+  </div>
+}

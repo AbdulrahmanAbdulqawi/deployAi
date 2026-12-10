@@ -3,6 +3,7 @@ import { ProjectConfigPanelComponent } from './project-config-panel.component';
 import { ProjectServicesPanelComponent } from './project-services-panel.component';
 import { ProjectAppServicesPanelComponent } from './project-app-services-panel/project-app-services-panel.component';
 import { ProjectRemovalsPanelComponent } from './project-removals-panel/project-removals-panel.component';
+import { ProjectDatastoresPanelComponent } from './project-datastores-panel/project-datastores-panel.component';
 
 @Component({
   selector: 'app-project-settings',
@@ -11,6 +12,7 @@ import { ProjectRemovalsPanelComponent } from './project-removals-panel/project-
     ProjectConfigPanelComponent,
     ProjectAppServicesPanelComponent,
     ProjectRemovalsPanelComponent,
+    ProjectDatastoresPanelComponent,
     ProjectServicesPanelComponent
   ],
   templateUrl: './project-settings.component.html',

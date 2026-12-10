@@ -5,6 +5,11 @@ import {
   AccountSecret,
   AppService,
   ConfirmedProcess,
+  DatastoreEngine,
+  ProjectDatastore,
+  ProjectDatastoresResponse,
+  RequestProjectDatastoreResponse,
+  RequestedDatastore,
   CronRunsResult,
   RemovalProposal,
   ServiceKind,
@@ -402,8 +407,30 @@ export class ApiService {
     }[];
     /** Declared workers and cron jobs the user confirmed; omitted when none were chosen. */
     confirmedProcesses?: ConfirmedProcess[];
+    /** MySQL, MariaDB and MongoDB the user chose for a Coolify server; omitted when none were. */
+    requestedDatastores?: RequestedDatastore[];
   }) {
     return this.http.post<ProjectDetail>('/api/projects/from-plan', payload);
+  }
+
+  getProjectDatastores(projectId: string) {
+    return this.http.get<ProjectDatastoresResponse>(`/api/projects/${projectId}/datastores`);
+  }
+
+  /** Adds a datastore the repository does not declare; with no version, Coolify's default is used. */
+  addProjectDatastore(
+    projectId: string,
+    payload: { engine: DatastoreEngine; version?: string | null; name?: string | null }
+  ) {
+    return this.http.post<ProjectDatastore>(`/api/projects/${projectId}/datastores`, payload);
+  }
+
+  /** Asks for a listed datastore to be created; the returned lines say what DeployAt did. */
+  requestProjectDatastore(projectId: string, datastoreId: string) {
+    return this.http.post<RequestProjectDatastoreResponse>(
+      `/api/projects/${projectId}/datastores/${datastoreId}/request`,
+      {}
+    );
   }
 
   updateProject(

@@ -336,6 +336,16 @@
               <p>You can confirm these later in Settings, Services.</p>
             </div>
           }
+          <!--
+            Plan item 3.39: a declared MySQL, MariaDB or MongoDB starts ticked; Postgres and Redis
+            stay with the database-profile flow so the project never gets a second Postgres.
+          -->
+          @if (deploymentPlan()) {
+            <app-wizard-datastores
+              [declared]="declaredDatastores()"
+              [coolify]="processesRunnable()"
+              (selectionChange)="onDatastoresChange($event)" />
+          }
         </div>
         @if (canSetUpFilesFromPlan() && repoOwner() && repoName() && selectedBranch()) {
           <app-deployment-setup-panel

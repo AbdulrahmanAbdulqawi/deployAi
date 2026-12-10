@@ -252,6 +252,70 @@ export interface ConfirmedProcess {
   kind: DeclaredProcessKind;
 }
 
+/** A datastore engine DeployAt can provision. Matches the API's `DatastoreEngine` values (plan 3.27). */
+export enum DatastoreEngine {
+  Postgres = 'postgres',
+  Redis = 'redis',
+  MySql = 'mysql',
+  MariaDb = 'mariadb',
+  MongoDb = 'mongodb',
+}
+
+/** A database the repository declares (a compose image, a render.yaml `databases` entry; plan 3.30). */
+export interface DeploymentPlanDeclaredDatastore {
+  name: string;
+  engine: DatastoreEngine;
+  version?: string | null;
+  /** The file that declares it, relative to the repository root. */
+  sourcePath: string;
+}
+
+/**
+ * One datastore the user asked for in the wizard, sent with create-from-plan. `declaredIn` is set
+ * when it comes from a declaration; an added one carries no version, so Coolify's default is used.
+ */
+export interface RequestedDatastore {
+  engine: DatastoreEngine;
+  name?: string | null;
+  version?: string | null;
+  declaredIn?: string | null;
+}
+
+/** Where a project's datastore came from: the repository declared it, or the user added it. */
+export enum ProjectDatastoreOrigin {
+  Declared = 'declared',
+  Target = 'target',
+  User = 'user',
+}
+
+/** One datastore of a project, as Settings lists it (plan 3.37). */
+export interface ProjectDatastore {
+  id: string;
+  name: string;
+  engine: DatastoreEngine;
+  version?: string | null;
+  origin: ProjectDatastoreOrigin;
+  declaredIn?: string | null;
+  /** The user asked for it; it is created on the next deploy. */
+  requested: boolean;
+  /** It exists on the provider. */
+  provisioned: boolean;
+  deployTargetId?: string | null;
+}
+
+/** `canProvision` is false, with the reason, where the project has nowhere to put a datastore. */
+export interface ProjectDatastoresResponse {
+  canProvision: boolean;
+  reason?: string | null;
+  datastores: ProjectDatastore[];
+}
+
+/** What asking for a datastore returned: the row as it now stands, and what DeployAt did, in words. */
+export interface RequestProjectDatastoreResponse {
+  datastore: ProjectDatastore;
+  lines: string[];
+}
+
 /** What detection said about the repository the plan was made from. */
 export interface DeploymentPlanDetection {
   source: DeploymentPlanSource;
@@ -294,6 +358,8 @@ export interface DeploymentPlan {
   planKind?: DeploymentPlanKind;
   clarifyingQuestion?: ClarifyingQuestion;
   detection?: DeploymentPlanDetection;
+  /** Databases the repository declares; absent on a plan made before plan 3.37. */
+  declaredDatastores?: DeploymentPlanDeclaredDatastore[];
 }
 
 /** Where a domain came from, which decides who is responsible for its DNS. */

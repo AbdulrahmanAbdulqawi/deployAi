@@ -23,8 +23,10 @@ import {
   CoolifyBuildPack,
   CoolifyCreationDetection,
   ConfirmedProcess,
+  RequestedDatastore,
   DeclaredProcessKind,
   DeploymentPlanAmbiguity,
+  DeploymentPlanDeclaredDatastore,
   DeploymentPlanDeclaredProcess,
   DeploymentPlanSource,
   DetectionAnswer,
@@ -43,6 +45,7 @@ import { ButtonComponent } from '../shared/ui/button/button.component';
 import { IconComponent } from '../shared/ui/icon/icon.component';
 import { AppLogoPickerComponent } from '../shared/app-logo-picker/app-logo-picker.component';
 import { ProjectsStore } from '../core/stores/projects.store';
+import { WizardDatastoresComponent } from './wizard-datastores/wizard-datastores.component';
 
 interface EnvRow {
   key: string;
@@ -104,7 +107,7 @@ function isAppPart(part: DeploymentPlanPart): boolean {
 @Component({
   selector: 'app-project-wizard',
   standalone: true,
-  imports: [FormsModule, RepoFolderPickerComponent, DeployPlanComponent, DeploymentSetupPanelComponent, ReadinessScorecardComponent, ButtonComponent, IconComponent, AppLogoPickerComponent, DetectionEvidenceComponent, DetectionQuestionComponent],
+  imports: [FormsModule, RepoFolderPickerComponent, DeployPlanComponent, DeploymentSetupPanelComponent, ReadinessScorecardComponent, ButtonComponent, IconComponent, AppLogoPickerComponent, DetectionEvidenceComponent, DetectionQuestionComponent, WizardDatastoresComponent],
   templateUrl: './project-wizard.component.html',
   styleUrl: './project-wizard.component.scss'
 })
@@ -279,6 +282,26 @@ export class ProjectWizardComponent implements OnInit {
       .filter(process => process.schedulable && selected.has(processKey(process)))
       .map(process => ({ unitPath: process.unitPath, name: process.name, kind: process.kind }));
   });
+
+  /** Databases the repository declares, from the plan as it is now. */
+  readonly declaredDatastores = computed<DeploymentPlanDeclaredDatastore[]>(
+    () => this.deploymentPlan()?.declaredDatastores ?? []
+  );
+
+  /** What the datastores picker last emitted; replaced, never merged, so a stale tick cannot linger. */
+  private readonly selectedDatastores = signal<RequestedDatastore[]>([]);
+
+  /**
+   * MySQL, MariaDB and MongoDB are provisioned only on Coolify (plan 3.27), so the request carries
+   * them only while a server part is on Coolify — the same rule as workers and cron jobs.
+   */
+  readonly requestedDatastores = computed<RequestedDatastore[]>(() =>
+    this.processesRunnable() ? this.selectedDatastores() : []
+  );
+
+  onDatastoresChange(selection: RequestedDatastore[]): void {
+    this.selectedDatastores.set(selection);
+  }
 
   isProcessSelected(process: DeploymentPlanDeclaredProcess): boolean {
     return this.canSelectProcess(process) && this.selectedProcessKeys().has(processKey(process));
@@ -877,6 +900,7 @@ export class ProjectWizardComponent implements OnInit {
     this.activePlanParts.set([]);
     this.deploymentPlan.set(null);
     this.selectedProcessKeys.set(new Set());
+    this.selectedDatastores.set([]);
     this.loadDeploymentPlan();
   }
 
@@ -1207,6 +1231,7 @@ export class ProjectWizardComponent implements OnInit {
 
     const dbProfile = this.databaseRequirements();
     const confirmedProcesses = this.confirmedProcesses();
+    const requestedDatastores = this.requestedDatastores();
     return this.api.createProjectFromPlan({
       name: this.projectName,
       githubRepoFullName: repo.fullName,
@@ -1215,7 +1240,8 @@ export class ProjectWizardComponent implements OnInit {
       includePostgres: dbProfile?.requiresPostgres,
       includeRedis: dbProfile?.requiresRedis,
       parts,
-      ...(confirmedProcesses.length > 0 ? { confirmedProcesses } : {})
+      ...(confirmedProcesses.length > 0 ? { confirmedProcesses } : {}),
+      ...(requestedDatastores.length > 0 ? { requestedDatastores } : {})
     });
   }
 

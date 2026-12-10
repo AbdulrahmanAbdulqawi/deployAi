@@ -5,7 +5,9 @@ import { of, throwError } from 'rxjs';
 import { provideHttpClient } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import {
+  DatastoreEngine,
   DeploymentPlan,
+  DeploymentPlanDeclaredDatastore,
   DeploymentPlanDetection,
   DeploymentPlanKind,
   DeploymentPlanSource,
@@ -523,5 +525,114 @@ describe('ProjectWizardComponent detection questions', () => {
 
     expect(component.detectedDatabaseSummary())
       .toBe('DeployAt could not check whether this app needs a database: No server unit at api.');
+  });
+});
+
+/**
+ * Plan item 3.39: MySQL, MariaDB and MongoDB the user chose in the wizard travel with the
+ * create-from-plan request, and only when there is something to send — the same rule as
+ * `confirmedProcesses`, so a project with none is created exactly as it was before.
+ */
+describe('ProjectWizardComponent requested datastores', () => {
+  let fixture: ComponentFixture<ProjectWizardComponent>;
+  let component: ProjectWizardComponent;
+  let api: {
+    listRepos: jasmine.Spy;
+    getCredentials: jasmine.Spy;
+    getEnvSchema: jasmine.Spy;
+    createProjectFromPlan: jasmine.Spy;
+    triggerDeployment: jasmine.Spy;
+  };
+
+  const mysql: DeploymentPlanDeclaredDatastore = {
+    name: 'db',
+    engine: DatastoreEngine.MySql,
+    version: '8.0',
+    sourcePath: 'docker-compose.yml'
+  };
+
+  const plan = (declaredDatastores: DeploymentPlanDeclaredDatastore[] | undefined, serverProvider: ProviderName) => {
+    const server = { role: 'server', providerName: serverProvider, rootDirectory: 'backend', framework: 'node' };
+    component.deploymentPlan.set({
+      parts: [server],
+      confidence: 'high',
+      plainSummary: '',
+      planKind: serverProvider === ProviderName.Coolify ? DeploymentPlanKind.CoolifySingle : DeploymentPlanKind.Default,
+      detection: { source: DeploymentPlanSource.Detection, inconclusive: false, reasons: [], ambiguities: [], unsupported: [] },
+      ...(declaredDatastores === undefined ? {} : { declaredDatastores })
+    } as never);
+    component.activePlanParts.set([server] as never);
+    if (serverProvider === ProviderName.Coolify) {
+      component.selectedCoolifyCredentialId = 'cred-coolify';
+      component.selectedCoolifyServerProjectId.set('server-app');
+    } else {
+      component.selectedRailwayCredentialId = 'cred-railway';
+      component.selectedRailwayProjectId.set('railway-project');
+    }
+    fixture.detectChanges();
+  };
+
+  const sentPayload = (): Record<string, unknown> => {
+    expect(api.createProjectFromPlan).toHaveBeenCalledTimes(1);
+    return api.createProjectFromPlan.calls.mostRecent().args[0] as Record<string, unknown>;
+  };
+
+  beforeEach(async () => {
+    api = {
+      listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
+      getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
+      createProjectFromPlan: jasmine.createSpy('createProjectFromPlan').and.returnValue(of({ id: 'project-1' })),
+      triggerDeployment: jasmine.createSpy('triggerDeployment').and.returnValue(of({ deploymentId: 'dep-1' }))
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [ProjectWizardComponent],
+      providers: [
+        { provide: ApiService, useValue: api },
+        { provide: Router, useValue: jasmine.createSpyObj('Router', { navigate: Promise.resolve(true) }) },
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } },
+        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh') } }
+      ]
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(ProjectWizardComponent);
+    component = fixture.componentInstance;
+    fixture.detectChanges();
+
+    component.credentials.set([
+      { id: 'cred-coolify', providerName: ProviderName.Coolify, label: 'Default', isValid: true },
+      { id: 'cred-railway', providerName: ProviderName.Railway, label: 'Default', isValid: true }
+    ]);
+    component.selectedRepo.set({ fullName: 'tester/shop', private: false } as never);
+    component.selectedBranch.set('main');
+    component.step.set(3);
+  });
+
+  it('sends no requestedDatastores when the plan declares none and none were added', () => {
+    plan(undefined, ProviderName.Coolify);
+
+    component.deployFromPlan();
+
+    expect('requestedDatastores' in sentPayload()).toBeFalse();
+  });
+
+  it('sends a declared MySQL, ticked by default, for a server on Coolify', () => {
+    plan([mysql], ProviderName.Coolify);
+
+    expect(fixture.nativeElement.querySelector('app-wizard-datastores')).not.toBeNull();
+    component.deployFromPlan();
+
+    expect(sentPayload()['requestedDatastores']).toEqual([
+      { engine: DatastoreEngine.MySql, name: 'db', version: '8.0', declaredIn: 'docker-compose.yml' }
+    ]);
+  });
+
+  it('sends no requestedDatastores when the server is not on Coolify', () => {
+    plan([mysql], ProviderName.Railway);
+
+    component.deployFromPlan();
+
+    expect('requestedDatastores' in sentPayload()).toBeFalse();
   });
 });
