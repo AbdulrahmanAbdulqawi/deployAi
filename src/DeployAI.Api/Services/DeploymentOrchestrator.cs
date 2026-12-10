@@ -1371,22 +1371,33 @@ public sealed class DeploymentJobRunner
             {
                 // Inside the try: a run cancelled while the pin PATCH is in flight may still have
                 // pinned the app, and only the finally below takes that pin off again.
-                string? pinnedCommitSha = null;
-                if (commitPinning is not null && !string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId))
-                {
-                    var commitSha = await ResolveDeploymentCommitAsync(project, deployment, target, cancellationToken);
-                    pinAttempted = true;
-                    await PinCommitAsync(
-                        commitPinning, credentials, deployTarget.ProviderProjectId, deployment, target, commitSha, cancellationToken);
-                    pinnedCommitSha = commitSha;
-                }
+                var pinsCommit = commitPinning is not null && !string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId);
+                var commitSha = pinsCommit
+                    ? await ResolveDeploymentCommitAsync(project, deployment, target, cancellationToken)
+                    : null;
 
-                // Read last, just before the deploy is queued, so the snapshot is the environment this
-                // release starts with -- after every writer above (PORT, references, storage).
+                // Read last, after every writer above (PORT, references, storage), so the snapshot is the
+                // environment this release starts with. Before the pin rather than after it (plan 4.36):
+                // the pin changes only which commit Coolify builds, and the comparison below has to stop
+                // an unchanged release before Coolify's application is touched at all.
+                ReleaseHashes? hashes = null;
                 if (releaseSettings is not null)
                 {
-                    await RecordReleaseFingerprintAsync(
-                        target, deployTarget, deployment, credentials, releaseSettings, pinnedCommitSha, cancellationToken);
+                    hashes = await RecordReleaseFingerprintAsync(
+                        target, deployTarget, deployment, credentials, releaseSettings, commitSha, cancellationToken);
+                }
+
+                if (pinsCommit &&
+                    await UnchangedSinceLiveReleaseAsync(deployTarget, deployment, target, commitSha, hashes, cancellationToken) is { } unchanged)
+                {
+                    throw new ReleaseUnchangedException(unchanged);
+                }
+
+                if (pinsCommit)
+                {
+                    pinAttempted = true;
+                    await PinCommitAsync(
+                        commitPinning!, credentials, deployTarget.ProviderProjectId, deployment, target, commitSha, cancellationToken);
                 }
 
                 var response = await provider.TriggerDeploymentAsync(
@@ -1601,6 +1612,17 @@ public sealed class DeploymentJobRunner
                 target.Id, "skipped", ct => _releaseLedger.RecordSkippedAsync(target.Id, skippedWorker.Message, ct), cancellationToken);
             await LogAsync(target, deployment.Id, skippedWorker.Message, cancellationToken);
         }
+        catch (ReleaseUnchangedException unchanged)
+        {
+            // Plan item 4.36: nothing was built, so nothing went live and nothing failed. Skipped rolls up
+            // like "Nothing to deploy" (RollUpStatus leaves it out), and the deploy target keeps pointing
+            // at the release that is serving -- the same commit, settings and environment as this run.
+            target.Status = DeploymentStatuses.Skipped;
+            target.CompletedAt = DateTimeOffset.UtcNow;
+            await RecordInLedgerAsync(
+                target.Id, "skipped", ct => _releaseLedger.RecordSkippedAsync(target.Id, unchanged.Message, ct), cancellationToken);
+            await LogAsync(target, deployment.Id, unchanged.Message, cancellationToken);
+        }
         catch (WorkerWaitingForYouException waiting)
         {
             // Plan item 4.30 (owner decision D-C): the worker waits on the user's merge. Its own state,
@@ -1711,7 +1733,7 @@ public sealed class DeploymentJobRunner
     /// </summary>
     /// <remarks>Detection provenance per setting (<c>ProvenanceJson</c>) is a follow-up and is not written
     /// here; the run's first target keeps only its GitHub deployment id there (plan 4.9).</remarks>
-    private async Task RecordReleaseFingerprintAsync(
+    private async Task<ReleaseHashes> RecordReleaseFingerprintAsync(
         DeploymentTarget target,
         DeployTarget deployTarget,
         Deployment deployment,
@@ -1771,6 +1793,97 @@ public sealed class DeploymentJobRunner
             "fingerprint",
             ct => _releaseLedger.RecordFingerprintAsync(target.Id, settingsHash, envHash, snapshot, imageTag, ct),
             cancellationToken);
+        return new ReleaseHashes(settingsHash, envHash);
+    }
+
+    /// <summary>What a release's fingerprint came to; a null is "could not tell", never "none".</summary>
+    private sealed record ReleaseHashes(string? SettingsHash, string? EnvHash);
+
+    /// <summary>
+    /// The way past a skipped unchanged release: the service Restart in Settings POSTs Coolify's /deploy
+    /// directly, outside this runner, so it rebuilds without being compared.
+    /// </summary>
+    internal const string UnchangedReleaseHint = " To rebuild it anyway, use Restart on this service in Settings.";
+
+    internal static string UnchangedReleaseLine(string commitSha) =>
+        $"Nothing changed since the live release {Releases.ReleaseRollbackService.Short(commitSha)}: "
+        + "same commit, settings and environment, so DeployAt did not rebuild." + UnchangedReleaseHint;
+
+    /// <summary>
+    /// Plan item 4.36 (doc 14 DD-14, second half): the line that skips this run when its commit, settings
+    /// and environment are exactly the live release's, or null when it must deploy. Rebuilding an
+    /// identical release put the app through a build and a rolling restart for nothing, and recorded a
+    /// "new" release indistinguishable from the one it replaced.
+    /// </summary>
+    /// <remarks>
+    /// Only equality proven on all three counts skips. An unknown on either side -- a commit that could
+    /// not be resolved, an environment that could not be read, a live release recorded before
+    /// fingerprints existed -- is "could not compare", and deploys. A current release that is not a
+    /// successful live one is not what is serving, so there is nothing to be unchanged from. A rollback
+    /// and a "Deploy anyway" run are the user asking for this build, and are never skipped.
+    /// </remarks>
+    private async Task<string?> UnchangedSinceLiveReleaseAsync(
+        DeployTarget deployTarget,
+        Deployment deployment,
+        DeploymentTarget target,
+        string? commitSha,
+        ReleaseHashes? hashes,
+        CancellationToken cancellationToken)
+    {
+        if (deployment.PreflightOverride ||
+            string.Equals(deployment.TriggeredBy, DeploymentTriggeredByValues.Rollback, StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        if (string.IsNullOrWhiteSpace(commitSha) ||
+            hashes is null ||
+            string.IsNullOrWhiteSpace(hashes.SettingsHash) ||
+            string.IsNullOrWhiteSpace(hashes.EnvHash))
+        {
+            return null;
+        }
+
+        try
+        {
+            var currentId = await _db.DeployTargets
+                .AsNoTracking()
+                .Where(t => t.Id == deployTarget.Id)
+                .Select(t => t.CurrentReleaseId)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (currentId is not { } releaseId || releaseId == target.Id)
+            {
+                return null;
+            }
+
+            var live = await _db.DeploymentTargets
+                .AsNoTracking()
+                .Where(r => r.Id == releaseId)
+                .Select(r => new { r.Status, r.Stage, r.SettingsHash, r.EnvHash, r.Deployment.GitCommitSha })
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (live is null ||
+                live.Status != DeploymentStatuses.Success ||
+                live.Stage != ServiceReleaseStageValues.Live ||
+                string.IsNullOrWhiteSpace(live.GitCommitSha) ||
+                string.IsNullOrWhiteSpace(live.SettingsHash) ||
+                string.IsNullOrWhiteSpace(live.EnvHash))
+            {
+                return null;
+            }
+
+            return string.Equals(live.GitCommitSha, commitSha, StringComparison.OrdinalIgnoreCase) &&
+                   string.Equals(live.SettingsHash, hashes.SettingsHash, StringComparison.Ordinal) &&
+                   string.Equals(live.EnvHash, hashes.EnvHash, StringComparison.Ordinal)
+                ? UnchangedReleaseLine(commitSha)
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Could not compare, so it deploys: a rebuild nobody needed costs less than a skip nobody asked for.
+            _logger.LogWarning(ex, "Could not compare release {DeploymentTargetId} with the live release.", target.Id);
+            return null;
+        }
     }
 
     /// <summary>
@@ -2212,6 +2325,10 @@ public sealed class DeploymentJobRunner
     /// <summary>A worker this run skips on purpose (plan item 4.11): its stage name is a stage the user
     /// wrote. The message is the deploy log's line and the target's skip reason.</summary>
     private sealed class WorkerSkippedException(string message) : Exception(message);
+
+    /// <summary>A run whose commit, settings and environment are the live release's (plan item 4.36).
+    /// The message is the deploy log's line and the ledger's skip reason.</summary>
+    private sealed class ReleaseUnchangedException(string message) : Exception(message);
 
     /// <summary>A worker waiting on the user to merge the pull request that adds its stage (plan item
     /// 4.30, owner decision D-C). The message is the deploy log's line; <paramref name="pullRequestUrl"/>
