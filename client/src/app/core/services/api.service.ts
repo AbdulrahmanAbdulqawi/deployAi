@@ -40,6 +40,8 @@ import {
   EnvironmentSyncResult,
   EnvironmentSyncState,
   ProjectDetail,
+  RollbackResponse,
+  ServiceReleases,
   ProjectDomain,
   DomainOptions,
   DnsConnectionSummary,
@@ -694,6 +696,21 @@ export class ApiService {
       status: string;
       targets: { providerName: string; status: string; message?: string | null }[];
     }>(`/api/deployments/${id}/restore`, {});
+  }
+
+  /** Each service's recent releases (plan 4.7). */
+  getReleases(projectId: string) {
+    return this.http.get<{ services: ServiceReleases[] }>(`/api/projects/${projectId}/releases`);
+  }
+
+  /** Goes back to one service's earlier release; the API holds auto-deploy until resumed. */
+  rollbackRelease(deploymentTargetId: string) {
+    return this.http.post<RollbackResponse>(`/api/releases/${deploymentTargetId}/rollback`, {});
+  }
+
+  /** Ends the hold a rollback put on automatic deploys. */
+  resumeAutoDeploy(projectId: string) {
+    return this.http.post<void>(`/api/projects/${projectId}/auto-deploy/resume`, {});
   }
 
   generateDeploymentFix(deploymentId: string, targetId: string): Observable<DeploymentFixStreamEvent> {

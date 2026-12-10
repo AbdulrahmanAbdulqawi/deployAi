@@ -20,6 +20,10 @@
     }
   </header>
 
+  @if (projectId) {
+    <app-release-history [projectId]="projectId" (rolledBack)="onRolledBack()" />
+  }
+
   @if (!loading() && deployments().length > 0) {
     <section class="history__overview" aria-label="Deployment summary">
       <div class="history__stats">

@@ -620,6 +620,10 @@ export interface ProjectSummary {
 export interface ProjectDetail extends Omit<ProjectSummary, 'latestDeployment' | 'targets'> {
   targets: ProjectTarget[];
   autoDeployEnabled?: boolean;
+  /** Set when the user went back to an earlier release (plan 4.7): pushes are held until they resume. */
+  autoDeployPausedByRollback?: boolean;
+  /** When the hold began; null when not held. */
+  autoDeployPausedAt?: string | null;
   health?: ProjectHealthState | null;
   environmentSync?: EnvironmentSyncState | null;
 }
@@ -796,7 +800,69 @@ export interface DeploymentSummary {
     role?: string | null;
     status: string;
     deployUrl?: string;
+    /** The release's stage (plan 4.4); absent on targets recorded before the release ledger. */
+    stage?: ServiceReleaseStage | null;
+    /** Why the release did not end up serving; null when it did. */
+    failureReason?: ReleaseFailureReason | null;
+    /** Whether this target's release is the one its service is serving now. */
+    isCurrent?: boolean;
   }[];
+}
+
+/** A service release's stage. Values match the API's `ServiceReleaseStageValues` (plan 4.1). */
+export enum ServiceReleaseStage {
+  Queued = 'queued',
+  Skipped = 'skipped',
+  Superseded = 'superseded',
+  Preparing = 'preparing',
+  Building = 'building',
+  HealthChecking = 'health_checking',
+  Live = 'live',
+  Failed = 'failed',
+  Replaced = 'replaced',
+  RolledBack = 'rolled_back'
+}
+
+/**
+ * How going back to a release would happen. `Instant`: the provider still holds its image.
+ * `Rebuild`: it is rebuilt from its commit. `Unknown`: DeployAt could not check which (kept apart
+ * from `Rebuild` so "could not look" is never shown as an answer). `Unavailable`: it cannot be restored.
+ */
+export enum ReleaseRestoreKind {
+  Instant = 'instant',
+  Rebuild = 'rebuild',
+  Unknown = 'unknown',
+  Unavailable = 'unavailable'
+}
+
+/** One release of one service, as `GET /api/projects/{id}/releases` lists it (plan 4.7). */
+export interface ReleaseSummary {
+  /** The `DeploymentTarget` id; what a rollback is requested for. */
+  deploymentTargetId: string;
+  deploymentId: string;
+  commitSha?: string | null;
+  commitMessage?: string | null;
+  createdAt: string;
+  completedAt?: string | null;
+  stage?: ServiceReleaseStage | null;
+  failureReason?: ReleaseFailureReason | null;
+  isCurrent: boolean;
+  restoreKind: ReleaseRestoreKind;
+}
+
+/** One service's recent releases, newest first. */
+export interface ServiceReleases {
+  deployTargetId: string;
+  role?: DeploymentPartRole | null;
+  releases: ReleaseSummary[];
+}
+
+export interface RollbackResponse {
+  deploymentId: string;
+  /** Null when the API could not tell how the return happens. */
+  restoreKind?: ReleaseRestoreKind | null;
+  status?: string;
+  message?: string | null;
 }
 
 /**

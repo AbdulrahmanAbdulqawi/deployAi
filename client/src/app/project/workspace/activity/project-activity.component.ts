@@ -1,4 +1,4 @@
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, OnInit, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { ApiService } from '../../../core/services/api.service';
 import { DeploymentSummary } from '../../../core/models/api.models';
@@ -9,11 +9,13 @@ import { IconComponent, IconName, IconStatusClass } from '../../../shared/ui/ico
 import { ToastService } from '../../../shared/ui/toast/toast.service';
 import { roleLabelForProvider } from '../../../core/utils/target-config';
 import { formatDurationSeconds } from '../../../core/utils/duration';
+import { ProjectWorkspaceContext } from '../project-workspace-context.service';
+import { ReleaseHistoryComponent } from './release-history/release-history.component';
 
 @Component({
   selector: 'app-project-activity',
   standalone: true,
-  imports: [EmptyStateComponent, StatusBadgeComponent, ButtonComponent, IconComponent],
+  imports: [EmptyStateComponent, StatusBadgeComponent, ButtonComponent, IconComponent, ReleaseHistoryComponent],
   templateUrl: './project-activity.component.html',
   styleUrl: './project-activity.component.scss'
 })
@@ -23,7 +25,10 @@ export class ProjectActivityComponent implements OnInit {
   readonly loading = signal(true);
   readonly restoringDeploymentId = signal<string | null>(null);
 
-  private projectId = '';
+  projectId = '';
+
+  /** Present inside the workspace; refreshed after a rollback so its auto-deploy-held banner appears. */
+  private readonly workspace = inject(ProjectWorkspaceContext, { optional: true });
 
   constructor(
     private readonly route: ActivatedRoute,
@@ -34,7 +39,27 @@ export class ProjectActivityComponent implements OnInit {
 
   ngOnInit(): void {
     this.projectId = this.route.snapshot.paramMap.get('id') ?? '';
+    this.loadDeployments();
+  }
 
+  /** A rollback starts a deploy and holds automatic ones: show both. */
+  onRolledBack(): void {
+    this.loadDeployments();
+    const workspace = this.workspace;
+    if (workspace && this.projectId) {
+      this.api.getProject(this.projectId).subscribe({
+        next: (project) => {
+          // The user may have moved to another app while this was in flight.
+          if (workspace.projectId() === project.id) {
+            workspace.project.set(project);
+          }
+        },
+        error: () => undefined
+      });
+    }
+  }
+
+  private loadDeployments(): void {
     this.api.listDeployments(this.projectId).subscribe({
       next: (response) => {
         this.deployments.set(response.deployments);
