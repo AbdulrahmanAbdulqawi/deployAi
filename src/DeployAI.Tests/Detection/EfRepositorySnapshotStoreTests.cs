@@ -49,6 +49,10 @@ public class EfRepositorySnapshotStoreTests : IAsyncLifetime
             .UseSqlite(_connection)
             .ReplaceService<IModelCustomizer, SqliteDateTimeOffsetCustomizer>()
             .AddInterceptors(interceptors)
+            // Each ReplaceService/interceptor combination builds its own EF service provider; once the
+            // whole suite has built twenty, EF throws this warning and every test here fails, though
+            // each passes alone. The count grows with every sqlite-backed test added elsewhere.
+            .ConfigureWarnings(w => w.Ignore(CoreEventId.ManyServiceProvidersCreatedWarning))
             .Options;
 
     /// <summary>

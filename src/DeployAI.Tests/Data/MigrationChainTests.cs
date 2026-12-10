@@ -37,6 +37,7 @@ public class MigrationChainTests : IDisposable
     {
         _db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseNpgsql("Host=unused")
+            .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning))
             .Options);
     }
 
