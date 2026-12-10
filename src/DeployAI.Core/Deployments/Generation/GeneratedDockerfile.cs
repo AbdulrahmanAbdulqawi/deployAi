@@ -54,6 +54,12 @@ public enum DockerfileHealthcheck
 /// </remarks>
 public static class GeneratedDockerfile
 {
+    /// <summary>One <c>FROM</c> instruction: its base <c>image</c> (an earlier stage's name or a
+    /// registry image) and its <c>name</c> when it declares <c>AS</c>. The one copy every reader of a
+    /// Dockerfile's stages shares, so a change to what counts as a stage is made once.</summary>
+    internal const string FromInstructionPattern =
+        @"^FROM\s+(?:--\S+\s+)*(?<image>\S+)(?:\s+AS\s+(?<name>\S+))?";
+
     /// <summary>
     /// The first line of every Dockerfile DeployAt generates. Its presence is what entitles DeployAt
     /// to rewrite the file; deleting it is how a person takes the file over.
@@ -156,7 +162,7 @@ public static class GeneratedDockerfile
             var line = raw.Trim();
             var from = Regex.Match(
                 line,
-                @"^FROM\s+(?:--\S+\s+)*(?<image>\S+)(?:\s+AS\s+(?<name>\S+))?",
+                FromInstructionPattern,
                 RegexOptions.IgnoreCase);
             if (from.Success)
             {
@@ -211,7 +217,7 @@ public static class GeneratedDockerfile
         {
             var from = Regex.Match(
                 instruction,
-                @"^FROM\s+(?:--\S+\s+)*(?<image>\S+)(?:\s+AS\s+(?<name>\S+))?",
+                FromInstructionPattern,
                 RegexOptions.IgnoreCase);
             if (from.Success)
             {
@@ -252,7 +258,7 @@ public static class GeneratedDockerfile
     /// The file's instructions, one per entry: comment lines dropped (Docker drops them even inside
     /// a continuation) and backslash-continued lines joined.
     /// </summary>
-    private static IEnumerable<string> Instructions(string dockerfile)
+    internal static IEnumerable<string> Instructions(string dockerfile)
     {
         var pending = new System.Text.StringBuilder();
         foreach (var raw in dockerfile.TrimStart('﻿').Replace("\r\n", "\n").Split('\n'))
