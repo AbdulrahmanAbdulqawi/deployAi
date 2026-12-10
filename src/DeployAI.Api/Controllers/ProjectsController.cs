@@ -30,6 +30,7 @@ public sealed class ProjectsController : ControllerBase
     private readonly IProjectBranchDeployService _branchDeployService;
     private readonly IGitHubWebhookRegistrationService _webhookRegistration;
     private readonly IAppModelService _appModel;
+    private readonly IDatastoreProvisioningService _datastores;
 
     public ProjectsController(
         DeployAIDbContext db,
@@ -38,7 +39,8 @@ public sealed class ProjectsController : ControllerBase
         IProjectTeardownService projectTeardown,
         IProjectBranchDeployService branchDeployService,
         IGitHubWebhookRegistrationService webhookRegistration,
-        IAppModelService appModel)
+        IAppModelService appModel,
+        IDatastoreProvisioningService datastores)
     {
         _db = db;
         _currentUser = currentUser;
@@ -47,6 +49,7 @@ public sealed class ProjectsController : ControllerBase
         _branchDeployService = branchDeployService;
         _webhookRegistration = webhookRegistration;
         _appModel = appModel;
+        _datastores = datastores;
     }
 
     /// <summary>Lists the current user's projects with each one's latest deployment status.</summary>
@@ -337,13 +340,24 @@ public sealed class ProjectsController : ControllerBase
     {
         // Validated before anything is created, so a refused request leaves no half-made project.
         var confirmed = ParseConfirmedProcesses(request.ConfirmedProcesses);
+        var requestedDatastores = ParseRequestedDatastores(request.RequestedDatastores);
+        var hasCoolifyPart = request.Parts.Any(part =>
+            !string.Equals(part.Role, DeploymentPartRoles.Database, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(part.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase));
         // Workers and cron jobs run only through the Coolify reconcile; on a plan with no Coolify part
         // nothing would ever start them, so nothing is recorded as agreed to run.
-        if (!request.Parts.Any(part =>
-                !string.Equals(part.Role, DeploymentPartRoles.Database, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(part.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase)))
+        if (!hasCoolifyPart)
         {
             confirmed = [];
+        }
+
+        // Unlike a process, a requested database is refused rather than dropped: the user asked for a
+        // database the app may need to start, and a project created without it would look as if it had one.
+        if (requestedDatastores.Count > 0 && !hasCoolifyPart)
+        {
+            throw new DeployAIException(
+                "datastores_need_coolify",
+                "Databases other than Postgres and Redis are created on Coolify; this app has no Coolify server.");
         }
 
         var targets = request.Parts
@@ -365,8 +379,129 @@ public sealed class ProjectsController : ControllerBase
             request.LogoKey);
 
         var project = await CreateProjectAsync(createRequest, confirmed, cancellationToken);
+        if (requestedDatastores.Count > 0)
+        {
+            await RecordRequestedDatastoresAsync(project, requestedDatastores, cancellationToken);
+        }
+
         return Created($"/api/projects/{project.Id}", await MapProjectAsync(project.Id, cancellationToken));
     }
+
+    /// <summary>The longest datastore name accepted; a declaring file never needs more.</summary>
+    private const int MaxDatastoreNameLength = 100;
+
+    /// <summary>
+    /// The requested datastores, validated, with one sent twice (same file, name and engine) kept once.
+    /// Throws for an engine DeployAt cannot run, an overlong name, or a declaring file outside the repository.
+    /// </summary>
+    private static IReadOnlyList<RequestedDatastore> ParseRequestedDatastores(List<RequestedDatastoreRequest>? requested)
+    {
+        if (requested is null || requested.Count == 0)
+        {
+            return [];
+        }
+
+        var parsed = new List<RequestedDatastore>();
+        foreach (var datastore in requested)
+        {
+            if (datastore is null || !DatastoreEngineValues.TryParse(datastore.Engine, out var engine))
+            {
+                throw new DeployAIException(
+                    "invalid_datastore",
+                    "A database to run beside the app must be PostgreSQL, Redis, MySQL, MariaDB or MongoDB.");
+            }
+
+            var name = string.IsNullOrWhiteSpace(datastore.Name) ? null : datastore.Name.Trim();
+            if (name is { Length: > MaxDatastoreNameLength })
+            {
+                throw new DeployAIException("invalid_datastore", "A database's name must be at most 100 characters.");
+            }
+
+            string? declaredIn = null;
+            if (!string.IsNullOrWhiteSpace(datastore.DeclaredIn))
+            {
+                declaredIn = NormalizeDetectionUnitPath(datastore.DeclaredIn);
+                if (string.IsNullOrEmpty(declaredIn))
+                {
+                    throw new DeployAIException(
+                        "invalid_datastore",
+                        "A declared database must name the file inside the repository that declares it.");
+                }
+            }
+
+            var version = string.IsNullOrWhiteSpace(datastore.Version) ? null : datastore.Version.Trim();
+            if (!parsed.Any(d => d.DeclaredIn == declaredIn && d.Engine == engine &&
+                                 string.Equals(d.Name, name, StringComparison.OrdinalIgnoreCase)))
+            {
+                parsed.Add(new RequestedDatastore(engine, name, version, declaredIn));
+            }
+        }
+
+        return parsed;
+    }
+
+    /// <summary>
+    /// Records each datastore the user asked for in the wizard as requested (plan item 3.37). Nothing is
+    /// provisioned here: the first deploy creates every requested datastore (3.36).
+    /// </summary>
+    /// <remarks>
+    /// A declared one is recorded as the row the app model sync keeps for that declaration (origin
+    /// declared, the declaring file, the declaration's name), because the sync finds its row by exactly
+    /// those (<see cref="AppModelService.IsRowOf"/>). A row of any other shape would sit beside the one the
+    /// next sync inserts: the database requested under one row and offered again, unrequested, under the
+    /// other. When the creation's own sync already recorded the declaration, that row is requested instead.
+    /// </remarks>
+    private async Task RecordRequestedDatastoresAsync(
+        Project project,
+        IReadOnlyList<RequestedDatastore> requested,
+        CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var rows = await _db.Datastores.Where(d => d.ProjectId == project.Id).ToListAsync(cancellationToken);
+        var serviceNames = await _db.Services.Where(s => s.ProjectId == project.Id).Select(s => s.Name).ToListAsync(cancellationToken);
+        var taken = new HashSet<string>(rows.Select(d => d.Name).Concat(serviceNames), StringComparer.OrdinalIgnoreCase);
+        var undeclared = new List<RequestedDatastore>();
+        var matched = new HashSet<Datastore>();
+
+        foreach (var datastore in requested)
+        {
+            if (datastore.DeclaredIn is null)
+            {
+                undeclared.Add(datastore);
+                continue;
+            }
+
+            var engine = DatastoreEngineValues.ToValue(datastore.Engine);
+            var slug = ServiceNaming.Slug(datastore.Name);
+            var candidates = rows.Where(d => d.Origin == DatastoreOriginValues.Declared && !matched.Contains(d)).ToList();
+            var row = candidates.FirstOrDefault(d => AppModelService.IsRowOf(d, datastore.DeclaredIn, engine, slug, exact: true))
+                ?? candidates.FirstOrDefault(d => AppModelService.IsRowOf(d, datastore.DeclaredIn, engine, slug, exact: false));
+            if (row is null)
+            {
+                row = AppModelService.NewDeclaredRow(project.Id, engine, slug, datastore.Version, datastore.DeclaredIn, taken, now);
+                _db.Datastores.Add(row);
+                rows.Add(row);
+                taken.Add(row.Name);
+            }
+
+            matched.Add(row);
+            if (row.RequestedAt is null)
+            {
+                row.RequestedAt = now;
+                row.UpdatedAt = now;
+            }
+        }
+
+        await _db.SaveChangesAsync(cancellationToken);
+
+        foreach (var datastore in undeclared)
+        {
+            await _datastores.AddAsync(project, datastore.Engine, datastore.Version, datastore.Name, cancellationToken);
+        }
+    }
+
+    /// <summary>A validated <see cref="RequestedDatastoreRequest"/>; a null <c>DeclaredIn</c> is one no file declares.</summary>
+    private sealed record RequestedDatastore(DatastoreEngine Engine, string? Name, string? Version, string? DeclaredIn);
 
     /// <summary>The longest process name accepted; a declaring file never needs more.</summary>
     private const int MaxProcessNameLength = 100;
@@ -912,7 +1047,15 @@ public sealed class ProjectsController : ControllerBase
         bool? IncludePostgres = null,
         bool? IncludeRedis = null,
         string? LogoKey = null,
-        List<ConfirmedProcessRequest>? ConfirmedProcesses = null);
+        List<ConfirmedProcessRequest>? ConfirmedProcesses = null,
+        List<RequestedDatastoreRequest>? RequestedDatastores = null);
+
+    /// <summary>A database the user asked, in the wizard, to run beside the app (plan item 3.37).</summary>
+    /// <param name="Engine">A <c>DatastoreEngineValues</c> value (<c>mysql</c>).</param>
+    /// <param name="Name">The plan's <c>declaredDatastores[].name</c>, or a name the user chose; at most 100 characters.</param>
+    /// <param name="Version">An image tag (<c>8.4</c>); <c>null</c> leaves Coolify's default.</param>
+    /// <param name="DeclaredIn">The plan's <c>declaredDatastores[].sourcePath</c>; <c>null</c> for one no file declares.</param>
+    public sealed record RequestedDatastoreRequest(string Engine, string? Name, string? Version, string? DeclaredIn);
 
     /// <summary>A declared worker or cron job the user agreed, in the wizard, to run (plan item 3.26).</summary>
     /// <param name="UnitPath">The plan's <c>declaredProcesses[].unitPath</c>.</param>

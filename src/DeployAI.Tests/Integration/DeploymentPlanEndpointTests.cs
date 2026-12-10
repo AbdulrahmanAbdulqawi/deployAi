@@ -375,6 +375,27 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
             "docker-compose.yml", It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    /// <summary>
+    /// Plan item 3.37: a database a compose file declares is listed in the plan, so the wizard can offer to
+    /// run it before the project exists.
+    /// </summary>
+    [Fact]
+    public async Task AComposeMySql_IsADeclaredDatastore_WithItsEngineAndVersion()
+    {
+        var client = await SignedInClientAsync();
+
+        var response = await client.GetAsync("/api/github/repos/acme/composedb/deployment-plan");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var declared = body.RootElement.GetProperty("detection").GetProperty("declaredDatastores").EnumerateArray().ToList();
+        var db = declared[0];
+        Assert.Equal("db", db.GetProperty("name").GetString());
+        Assert.Equal("mysql", db.GetProperty("engine").GetString());
+        Assert.Equal("8.4", db.GetProperty("version").GetString());
+        Assert.Equal("docker-compose.yml", db.GetProperty("sourcePath").GetString());
+    }
+
     [Fact]
     public async Task AnInconclusiveDetectionWithNothingToDeploy_IsUnread()
     {
@@ -533,6 +554,14 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
                         .Build();
                     var monorepoResult = Pipeline.Detect(monorepo, []);
                     return Task.FromResult(new ProjectDetection(monorepo, monorepoResult, null, monorepoResult));
+                case "composedb":
+                    var composeDb = SnapshotFixture.Repo($"{owner}/{repo}")
+                        .File("package.json", """{"name":"app","scripts":{"start":"node index.js"},"dependencies":{"express":"^4.19.0"}}""")
+                        .Path("package-lock.json")
+                        .File("docker-compose.yml", "services:\n  db:\n    image: mysql:8.4\n")
+                        .Build();
+                    var composeDbResult = Pipeline.Detect(composeDb, []);
+                    return Task.FromResult(new ProjectDetection(composeDb, composeDbResult, null, composeDbResult));
                 case "blind":
                     var blind = SnapshotFixture.Repo($"{owner}/{repo}").Truncated().Build();
                     var blindResult = Pipeline.Detect(blind, []);

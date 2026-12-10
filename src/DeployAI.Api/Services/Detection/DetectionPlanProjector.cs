@@ -66,6 +66,11 @@ public sealed record UnsupportedDeployable(string UnitPath, string Role);
 /// The workers and cron jobs the repository declares (plan item 3.26), for the wizard to offer before the
 /// project exists; empty when none is declared, and when the repository was not read.
 /// </param>
+/// <param name="DeclaredDatastores">
+/// The databases the repository declares (a compose <c>db: image: mysql:8.4</c>; plan item 3.37), for the
+/// wizard to offer to run before the project exists; empty when none is declared, and when the repository
+/// was not read.
+/// </param>
 public sealed record PlanDetectionSummary(
     PlanDetectionSource Source,
     string? CommitSha,
@@ -73,11 +78,22 @@ public sealed record PlanDetectionSummary(
     IReadOnlyList<string> Reasons,
     IReadOnlyList<Ambiguity> Ambiguities,
     IReadOnlyList<UnsupportedDeployable> Unsupported,
-    IReadOnlyList<PlanDeclaredProcess>? DeclaredProcesses = null)
+    IReadOnlyList<PlanDeclaredProcess>? DeclaredProcesses = null,
+    IReadOnlyList<PlanDeclaredDatastore>? DeclaredDatastores = null)
 {
     /// <inheritdoc cref="PlanDetectionSummary" path="/param[@name='DeclaredProcesses']"/>
     public IReadOnlyList<PlanDeclaredProcess> DeclaredProcesses { get; init; } = DeclaredProcesses ?? [];
+
+    /// <inheritdoc cref="PlanDetectionSummary" path="/param[@name='DeclaredDatastores']"/>
+    public IReadOnlyList<PlanDeclaredDatastore> DeclaredDatastores { get; init; } = DeclaredDatastores ?? [];
 }
+
+/// <summary>A database the repository declares, as the deployment plan lists it (plan item 3.37).</summary>
+/// <param name="Name">Its name in the declaring file (the compose service <c>db</c>).</param>
+/// <param name="Engine">A <c>DeclaredDatastoreEngines</c> value (<c>mysql</c>).</param>
+/// <param name="Version">The image tag (<c>8.4</c>); <c>null</c> when the file names none DeployAt can read.</param>
+/// <param name="SourcePath">The file that declares it; sent back as <c>declaredIn</c> to request it.</param>
+public sealed record PlanDeclaredDatastore(string Name, string Engine, string? Version, string SourcePath);
 
 /// <summary>A worker or cron job the repository declares, as the deployment plan lists it (plan item 3.26).</summary>
 /// <param name="UnitPath">The app root of the unit it runs beside; <c>""</c> is the repository root.</param>
@@ -303,7 +319,8 @@ public static class DetectionPlanProjector
             reasons,
             ambiguities,
             unsupported,
-            DeclaredProcesses(result));
+            DeclaredProcesses(result),
+            DeclaredDatastores(result));
 
         DeploymentPlanPart ToPart(DeployableUnit unit, UnitRole role)
         {
@@ -376,6 +393,19 @@ public static class DetectionPlanProjector
                 PlanKind: PlanKind(result, finalParts, hasWebsite, hasServer, preferCoolify)),
             details,
             summary);
+    }
+
+    /// <summary>
+    /// The datastores the repository declares, as detection read them (plan item 3.37). A result with no
+    /// datastore list came from a pipeline that never looked; it lists none, and the first deploy's sync
+    /// says it was not checked.
+    /// </summary>
+    public static IReadOnlyList<PlanDeclaredDatastore> DeclaredDatastores(DetectionResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        return result.Datastores is null
+            ? []
+            : result.Datastores.Select(d => new PlanDeclaredDatastore(d.Name, d.Engine, d.Version, d.SourcePath)).ToList();
     }
 
     /// <summary>

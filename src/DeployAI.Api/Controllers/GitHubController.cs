@@ -326,6 +326,13 @@ public sealed class GitHubController : ControllerBase
                     declaredIn = p.DeclaredIn,
                     schedulable = p.Schedulable,
                 }),
+                declaredDatastores = detection.DeclaredDatastores.Select(d => new
+                {
+                    name = d.Name,
+                    engine = d.Engine,
+                    version = d.Version,
+                    sourcePath = d.SourcePath,
+                }),
             },
         };
     }

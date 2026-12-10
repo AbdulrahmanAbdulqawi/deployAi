@@ -241,7 +241,126 @@ public sealed class CreateFromPlanDeclaredProcessesTests : IClassFixture<DeployA
         Assert.Empty(await DeclaredServicesAsync(userId));
     }
 
-    private static object Plan(Guid credentialId, string provider, object[] confirmed) => new
+    /// <summary>
+    /// Plan item 3.37: a database the repository declares, asked for in the wizard, is recorded as that
+    /// declaration's row, already requested, so the first deploy creates it. The repository is not read at
+    /// creation here, so the row comes from the request alone; the later sync must find that same row by
+    /// its file, engine and name, not insert a second one beside it.
+    /// </summary>
+    [Fact]
+    public async Task ARequestedDeclaredMySql_IsADeclaredRequestedRow_ThatTheNextSyncMatches()
+    {
+        var (client, userId, credentialId) = await SignedInClientAsync();
+
+        var response = await client.PostAsJsonAsync("/api/projects/from-plan", Plan(credentialId, ProviderNameValues.Coolify, [],
+        [
+            new { engine = "mysql", name = "DB", version = "8.4", declaredIn = "docker-compose.yml" },
+            // The same declaration twice is one row.
+            new { engine = "mysql", name = "DB", version = "8.4", declaredIn = "docker-compose.yml" },
+        ]));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var row = Assert.Single(await DatastoresAsync(userId));
+        Assert.Equal("db", row.Name);
+        Assert.Equal(DatastoreEngineValues.MySql, row.Engine);
+        Assert.Equal("8.4", row.Version);
+        Assert.Equal(DatastoreOriginValues.Declared, row.Origin);
+        Assert.Equal("docker-compose.yml", row.DeclaredIn);
+        Assert.NotNull(row.RequestedAt);
+        Assert.Null(row.DeployTargetId);
+
+        // The first deploy reads the repository: the same declaration is the same row.
+        _detection.Datastores = [ComposeMySql()];
+        using (var scope = _app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+            var project = await db.Projects.Include(p => p.DeployTargets).SingleAsync(p => p.UserId == userId);
+            await scope.ServiceProvider.GetRequiredService<IAppModelService>().EnsureAsync(project, "main", CancellationToken.None);
+        }
+
+        var after = Assert.Single(await DatastoresAsync(userId));
+        Assert.Equal(row.Id, after.Id);
+        Assert.NotNull(after.RequestedAt);
+    }
+
+    /// <summary>When the creation's own sync already recorded the declaration, the request marks that row.</summary>
+    [Fact]
+    public async Task ARequestedDeclaration_TheCreationSyncAlreadyRecorded_IsRequested_NotDuplicated()
+    {
+        _detection.Datastores = [ComposeMySql()];
+        var (client, userId, credentialId) = await SignedInClientAsync();
+
+        var response = await client.PostAsJsonAsync("/api/projects/from-plan", Plan(credentialId, ProviderNameValues.Coolify, [],
+            [new { engine = "mysql", name = "db", version = "8.4", declaredIn = "docker-compose.yml" }]));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var row = Assert.Single(await DatastoresAsync(userId));
+        Assert.Equal(DatastoreOriginValues.Declared, row.Origin);
+        Assert.NotNull(row.RequestedAt);
+    }
+
+    [Fact]
+    public async Task ARequestedDatastore_WithNoDeclaration_IsARequestedUserRow()
+    {
+        var (client, userId, credentialId) = await SignedInClientAsync();
+
+        var response = await client.PostAsJsonAsync("/api/projects/from-plan", Plan(credentialId, ProviderNameValues.Coolify, [],
+            [new { engine = "mongodb", name = (string?)null, version = (string?)null, declaredIn = (string?)null }]));
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var row = Assert.Single(await DatastoresAsync(userId));
+        Assert.Equal(DatastoreOriginValues.User, row.Origin);
+        Assert.Equal(DatastoreEngineValues.MongoDb, row.Engine);
+        Assert.NotNull(row.RequestedAt);
+    }
+
+    [Fact]
+    public async Task RequestedDatastores_OnAPlanWithNoCoolifyPart_Are400_AndCreateNoProject()
+    {
+        var (client, userId, credentialId) = await SignedInClientAsync(ProviderNameValues.Railway);
+
+        var response = await client.PostAsJsonAsync("/api/projects/from-plan", Plan(credentialId, ProviderNameValues.Railway, [],
+            [new { engine = "mysql", name = "db", version = "8.4", declaredIn = "docker-compose.yml" }]));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.Contains("datastores_need_coolify", text);
+        Assert.Contains("Databases other than Postgres and Redis are created on Coolify; this app has no Coolify server.", text);
+        Assert.False(await ProjectExistsAsync(userId));
+    }
+
+    [Fact]
+    public async Task AnUnknownDatastoreEngine_Is400_AndCreatesNoProject()
+    {
+        var (client, userId, credentialId) = await SignedInClientAsync();
+
+        var response = await client.PostAsJsonAsync("/api/projects/from-plan", Plan(credentialId, ProviderNameValues.Coolify, [],
+            [new { engine = "oracle", name = "db", version = (string?)null, declaredIn = (string?)null }]));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("invalid_datastore", await response.Content.ReadAsStringAsync());
+        Assert.False(await ProjectExistsAsync(userId));
+    }
+
+    private static DeclaredDatastore ComposeMySql() =>
+        new("db", DeclaredDatastoreEngines.MySql, "8.4", "docker-compose.yml",
+            [new Evidence("docker-compose.yml", "service 'db' runs image mysql:8.4", "compose", EvidenceTiers.ExplicitConfig)]);
+
+    private async Task<List<Datastore>> DatastoresAsync(Guid userId)
+    {
+        using var scope = _app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+        return await db.Datastores.AsNoTracking().Where(d => d.Project.UserId == userId).ToListAsync();
+    }
+
+    private async Task<bool> ProjectExistsAsync(Guid userId)
+    {
+        using var scope = _app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+        return await db.Projects.AnyAsync(p => p.UserId == userId);
+    }
+
+    private static object Plan(Guid credentialId, string provider, object[] confirmed, object[]? datastores = null) => new
     {
         name = "Worker app",
         githubRepoFullName = $"tester/workers-{Guid.NewGuid():N}",
@@ -260,6 +379,7 @@ public sealed class CreateFromPlanDeclaredProcessesTests : IClassFixture<DeployA
             },
         },
         confirmedProcesses = confirmed,
+        requestedDatastores = datastores,
     };
 
     private async Task<List<Service>> DeclaredServicesAsync(Guid userId)
@@ -322,6 +442,8 @@ public sealed class CreateFromPlanDeclaredProcessesTests : IClassFixture<DeployA
 
         public IReadOnlyList<DeclaredProcess>? Processes { get; set; }
 
+        public IReadOnlyList<DeclaredDatastore>? Datastores { get; set; }
+
         public Task<ProjectDetection> DetectRepositoryAsync(string githubToken, string owner, string repo, string gitRef, CancellationToken ct)
         {
             var snapshot = SnapshotFixture.Repo($"{owner}/{repo}")
@@ -335,9 +457,9 @@ public sealed class CreateFromPlanDeclaredProcessesTests : IClassFixture<DeployA
 
         public Task<ProjectDetection> DetectAsync(Project project, string gitRef, CancellationToken ct)
         {
-            if (Processes is null)
+            if (Processes is null && Datastores is null)
                 return Task.FromResult(new ProjectDetection(null, null, "not read in this test"));
-            var result = new DetectionResult(gitRef, 14, [], [], [], [], [], false, [], Processes: Processes);
+            var result = new DetectionResult(gitRef, 14, [], [], [], [], [], false, [], Processes: Processes ?? [], Datastores: Datastores);
             return Task.FromResult(new ProjectDetection(null, result, null, result));
         }
 

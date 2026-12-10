@@ -465,18 +465,7 @@ public sealed class AppModelService(
                 ?? unmatched.FirstOrDefault(d => IsRowOf(d, declaration.SourcePath, engine, slug, exact: false));
             if (row is null)
             {
-                row = new Datastore
-                {
-                    Id = Guid.NewGuid(),
-                    ProjectId = project.Id,
-                    Name = ServiceNaming.Suggest(slug.Length > 0 ? slug : engine, null, names),
-                    Engine = engine,
-                    Version = Truncate(declaration.Version, 64),
-                    Origin = DatastoreOriginValues.Declared,
-                    DeclaredIn = Truncate(declaration.SourcePath, 512),
-                    CreatedAt = now,
-                    UpdatedAt = now
-                };
+                row = NewDeclaredRow(project.Id, engine, slug, declaration.Version, declaration.SourcePath, names, now);
                 db.Datastores.Add(row);
                 datastores.Add(row);
                 declared.Add(row);
@@ -503,11 +492,37 @@ public sealed class AppModelService(
     }
 
     /// <summary>
+    /// The row recorded for a declaration no row yet matches. The one place a declared row is built, so the
+    /// sync and a create-from-plan request (plan item 3.37) cannot drift apart and leave
+    /// <see cref="IsRowOf"/> unable to find the row either wrote.
+    /// </summary>
+    internal static Datastore NewDeclaredRow(
+        Guid projectId,
+        string engine,
+        string slug,
+        string? version,
+        string sourcePath,
+        IReadOnlySet<string> takenNames,
+        DateTimeOffset now) => new()
+    {
+        Id = Guid.NewGuid(),
+        ProjectId = projectId,
+        Name = ServiceNaming.Suggest(slug.Length > 0 ? slug : engine, null, takenNames),
+        Engine = engine,
+        Version = Truncate(version, 64),
+        Origin = DatastoreOriginValues.Declared,
+        DeclaredIn = Truncate(sourcePath, 512),
+        CreatedAt = now,
+        UpdatedAt = now
+    };
+
+    /// <summary>
     /// Whether a declared row is the one recorded for a declaration: same file, same engine, and the name
     /// the declaration was given, or that name made unique (<c>postgres-2</c> beside a provisioned
     /// <c>postgres</c>) when it was taken at insert.
     /// </summary>
-    private static bool IsRowOf(Datastore row, string sourcePath, string engine, string slug, bool exact)
+    /// <remarks>Also how <c>ProjectsController</c> finds the row a create-from-plan request names (plan item 3.37).</remarks>
+    internal static bool IsRowOf(Datastore row, string sourcePath, string engine, string slug, bool exact)
     {
         if (!string.Equals(row.DeclaredIn, Truncate(sourcePath, 512), StringComparison.Ordinal) ||
             !string.Equals(row.Engine, engine, StringComparison.Ordinal))

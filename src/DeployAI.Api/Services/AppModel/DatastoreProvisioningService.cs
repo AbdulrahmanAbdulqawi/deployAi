@@ -252,7 +252,7 @@ public sealed class DatastoreProvisioningService(
     /// with an application id — <c>ProjectsController.ResolveDatabaseHostServerTarget</c>'s rule, on
     /// Coolify only, because only Coolify implements this ensure.
     /// </summary>
-    private static DeployTarget? HostServer(IEnumerable<DeployTarget> targets) =>
+    internal static DeployTarget? HostServer(IEnumerable<DeployTarget> targets) =>
         targets.FirstOrDefault(t =>
         {
             if (!string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) ||
