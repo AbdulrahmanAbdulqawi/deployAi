@@ -31,6 +31,18 @@ public static class ReleaseLogMarkers
     public const string PortMismatchPrefix = "Port mismatch:";
 
     /// <summary>
+    /// The start of the deploy-log line DeployAt writes when the provider reports that the new
+    /// version keeps crashing and being restarted (plan item 4.35).
+    /// </summary>
+    public const string CrashLoopPrefix = "Crash loop:";
+
+    /// <summary>
+    /// The start of the deploy-log line DeployAt writes when the new version stopped on its own
+    /// right after the provider called the deploy finished (plan item 4.35).
+    /// </summary>
+    public const string EarlyExitPrefix = "Stopped after starting:";
+
+    /// <summary>
     /// What Coolify writes when a rolling update's new container fails its health check
     /// (docs/research/coolify-api.md section 4). Coolify's text, not ours: it cannot be reworded here.
     /// </summary>

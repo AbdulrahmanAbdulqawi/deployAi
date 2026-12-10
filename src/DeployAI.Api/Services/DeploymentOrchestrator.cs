@@ -565,6 +565,13 @@ public sealed class DeploymentJobRunner
     }
 
     /// <summary>
+    /// How long to wait before reading the container state a second time, to confirm a bad first
+    /// reading (plan item 4.35). Long enough for one of Coolify's own status refreshes, which it runs
+    /// on a schedule of its own; unverified against a live instance. Tests set it to zero.
+    /// </summary>
+    internal TimeSpan ContainerSettleDelay { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>
     /// A queued run whose app was removed before it started (owner decision D-G). The query filter hides
     /// its target, so the run would stay pending and hold its deployment in progress for good; when the
     /// removal deleted the target the cascade took the run too. It is skipped, saying why, and the
@@ -1332,6 +1339,8 @@ public sealed class DeploymentJobRunner
             var pinAttempted = false;
             DeploymentStatus status;
             var sequence = 0;
+            // Before anything is queued: restarts dated earlier belong to the container this release replaces.
+            var deployStartedAt = _time.GetUtcNow();
             try
             {
                 // Inside the try: a run cancelled while the pin PATCH is in flight may still have
@@ -1400,6 +1409,14 @@ public sealed class DeploymentJobRunner
             target.Status = MapStatus(status.Status);
             target.DeployUrl ??= status.DeployUrl;
             target.CompletedAt = DateTimeOffset.UtcNow;
+
+            // Before anything below treats the release as live: a crash-looping or exited container is
+            // a failed release, and the failure analysis reads the line this writes (plan 4.35).
+            if (target.Status == DeploymentStatuses.Success && provider is IProviderContainerHealth containerHealth)
+            {
+                sequence = await ReportContainerFailureAsync(
+                    containerHealth, credentials, deployTarget, target, deployment, deployStartedAt, sequence, cancellationToken);
+            }
 
             if (target.Status == DeploymentStatuses.Failed && !string.IsNullOrWhiteSpace(status.ErrorMessage))
             {
@@ -3424,6 +3441,78 @@ public sealed class DeploymentJobRunner
         {
             _logger.LogWarning(ex, "Could not set PORT for target {TargetId}; deploying without it.", target.Id);
         }
+    }
+
+    /// <summary>
+    /// Reads the container state after a deploy the provider called finished, writes what it shows
+    /// to the deploy log, and fails the release when the new version is crash-looping or exited
+    /// (plan item 4.35, <see cref="ContainerFailureCheck"/>).
+    /// </summary>
+    /// <remarks>
+    /// Only after a success. After a failure the state is not this release's: Coolify's health gate
+    /// has removed the new container and the status describes the old one, or the build failed and
+    /// no new container ever ran.
+    /// <para>
+    /// A bad first reading is read again after <see cref="ContainerSettleDelay"/>, and the release
+    /// fails only if the second agrees. Coolify refreshes status and restart counts on its own
+    /// schedule, so the first read can still describe the moment before the new container started;
+    /// failing a good release on that is worse than reporting a bad one a reading late. Advisory
+    /// like every post-deploy read: a read that throws logs and keeps the success.
+    /// </para>
+    /// </remarks>
+    /// <returns>The log sequence after any line written.</returns>
+    private async Task<int> ReportContainerFailureAsync(
+        IProviderContainerHealth containerHealth,
+        ProviderCredentials credentials,
+        DeployTarget deployTarget,
+        DeploymentTarget target,
+        Deployment deployment,
+        DateTimeOffset deployStartedAt,
+        int sequence,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId))
+        {
+            return sequence;
+        }
+
+        ContainerFailureVerdict verdict;
+        try
+        {
+            verdict = ContainerFailureCheck.Judge(
+                await containerHealth.ReadContainerHealthAsync(credentials, deployTarget.ProviderProjectId, cancellationToken),
+                deployStartedAt);
+            if (verdict.Reason is not null)
+            {
+                if (ContainerSettleDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(ContainerSettleDelay, _time, cancellationToken);
+                }
+
+                verdict = ContainerFailureCheck.Judge(
+                    await containerHealth.ReadContainerHealthAsync(credentials, deployTarget.ProviderProjectId, cancellationToken),
+                    deployStartedAt);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not read the container state for target {TargetId}; keeping the deploy's result.", target.Id);
+            verdict = ContainerFailureCheck.Judge(
+                ContainerHealthReading.Unreadable("the request failed"), deployStartedAt);
+        }
+
+        if (verdict.Line is not null)
+        {
+            sequence++;
+            await PersistAndBroadcastLogAsync(target, deployment.Id, sequence, verdict.Line, cancellationToken);
+        }
+
+        if (verdict.Reason is not null)
+        {
+            target.Status = DeploymentStatuses.Failed;
+        }
+
+        return sequence;
     }
 
     /// <summary>Reads the port the app announced from this target's persisted deploy log.</summary>

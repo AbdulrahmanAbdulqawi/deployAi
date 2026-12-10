@@ -1517,6 +1517,110 @@ public class DeploymentOrchestratorTests
         Assert.DoesNotContain(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal));
     }
 
+    // Plan item 4.35. With its health check off, Coolify answers "finished" once the new container is
+    // started, whatever it does next; a crash-looping release was recorded as live and promoted.
+    [Fact]
+    public async Task RunAsync_AFinishedDeployWhoseAppCrashLoops_FailsAsCrashLoop_AndSaysSoInPlainWords()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished")
+        {
+            ApplicationExtraJson =
+                $$"""
+                "status":"restarting:unknown","restart_count":7,"last_restart_type":"crash",
+                "last_restart_at":"{{DateTimeOffset.UtcNow.AddMinutes(5):O}}","max_restart_count":10,"restart_limit_reached":true
+                """
+        };
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(await harness.LogLinesAsync(), l => l.StartsWith(
+            $"{ReleaseLogMarkers.CrashLoopPrefix} the app crashed and restarted 7 times; Coolify stopped it after its restart limit of 10.",
+            StringComparison.Ordinal));
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Failed, target.Status);
+        Assert.Equal(ReleaseFailureReason.CrashLoop, DeploymentFailureAnalysisJson.Parse(target.FailureAnalysisJson)!.Reason);
+    }
+
+    [Fact]
+    public async Task RunAsync_AFinishedDeployWhoseAppExited_FailsAsEarlyExit()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished")
+        {
+            ApplicationExtraJson = """ "status":"exited","restart_count":0,"max_restart_count":0,"restart_limit_reached":false """
+        };
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.EarlyExitPrefix, StringComparison.Ordinal));
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Failed, target.Status);
+        Assert.Equal(ReleaseFailureReason.EarlyExit, DeploymentFailureAnalysisJson.Parse(target.FailureAnalysisJson)!.Reason);
+    }
+
+    [Fact]
+    public async Task RunAsync_AFinishedDeployWhoseAppRuns_StaysSuccessful_AndSaysNothingAboutCrashes()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished")
+        {
+            ApplicationExtraJson = """ "status":"running:healthy","restart_count":0,"max_restart_count":10,"restart_limit_reached":false """
+        };
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var lines = await harness.LogLinesAsync();
+        Assert.DoesNotContain(lines, l => l.StartsWith(ReleaseLogMarkers.CrashLoopPrefix, StringComparison.Ordinal)
+                                          || l.StartsWith(ReleaseLogMarkers.EarlyExitPrefix, StringComparison.Ordinal)
+                                          || l.Contains("container restarts", StringComparison.Ordinal));
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Success, target.Status);
+    }
+
+    // Coolify refreshes status on its own schedule: a first read can still say "exited" from before
+    // the new container started. One bad reading must not fail a good release.
+    [Fact]
+    public async Task RunAsync_ABadFirstReadingThatTheSecondDoesNotConfirm_KeepsTheDeploySuccessful()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        coolify.ApplicationExtraJsonAfterDeploy.Add(""" "status":"exited","restart_count":0,"restart_limit_reached":false """);
+        coolify.ApplicationExtraJsonAfterDeploy.Add(""" "status":"running:healthy","restart_count":0,"restart_limit_reached":false """);
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.DoesNotContain(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.EarlyExitPrefix, StringComparison.Ordinal));
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Success, target.Status);
+    }
+
+    // An older Coolify: the deploy stands, and the log says the check could not be made.
+    [Fact]
+    public async Task RunAsync_ACoolifyThatReportsNoRestarts_StaysSuccessful_AndSaysItCouldNotCheck()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished") { ApplicationExtraJson = """ "status":"running" """ };
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(
+            "This Coolify version does not report container restarts, so DeployAt could not check whether the app is crash-looping.",
+            await harness.LogLinesAsync());
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Success, target.Status);
+    }
+
     // Plan item 3.36: a database the user asked for is ensured on every Coolify server deploy, before
     // the reference write, so ${{mysql.*}} resolves against a datastore that exists by then.
     [Fact]

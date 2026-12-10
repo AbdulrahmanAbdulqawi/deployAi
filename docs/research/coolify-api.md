@@ -403,6 +403,39 @@ only logged **[src L3795, L7140, L781]**. Neither one is a "run migrations on th
 step. The reliable pattern is an entrypoint migration in the image, gated by the health check, which matches what
 DeployAt already generates for .NET.
 
+### 4.1 Container failure signals
+
+**[src v4.7.10, commit `f55221789d`: `GetContainersStatus`, `ComplexStatus`, the `Application` model and
+`ApplicationDeploymentJob`]**
+
+What `GET /api/v1/applications/{uuid}` says about the app's containers after a deploy, and what it does not.
+DeployAt reads these once a deploy Coolify called finished, to produce the `crash_loop` and `early_exit`
+release failure reasons (plan item 4.35, `ContainerFailureCheck`).
+
+| Field | Shape | Since | Notes |
+|---|---|---|---|
+| `status` | `state:health`, or a bare `exited` | v4 | States seen: `running`, `starting`, `restarting`, `degraded`, `paused`, `exited`. Health: `healthy`, `unhealthy`, `starting`, `unknown`. Mixed running and exited containers, or any dead one, aggregate to `degraded:unhealthy`; a compose app in a restart gets `restarting:unknown`. The **state before the colon** decides. |
+| `restart_count` | int | v4.0.0-beta.443 | The highest Docker `RestartCount` across the app's containers. |
+| `last_restart_at` | ISO 8601 or null | v4.0.0-beta.443 | |
+| `last_restart_type` | `"crash"` or null | v4.0.0-beta.443 | |
+| `max_restart_count` | int, 0 = no limit | v4.2.0 | |
+| `restart_limit_reached` | bool | v4.4.0 | Coolify stops the app once the limit is hit. |
+
+- When the app goes fully `exited`, Coolify resets `restart_count`, `last_restart_at` and `last_restart_type` to
+  0 / null. Evidence read after the container is gone is lost; only `restart_limit_reached` survives.
+- Status and restart fields are refreshed by Coolify's own status job, on its own schedule, so a read right after a
+  deploy can still describe the moment before the new container started. DeployAt confirms a bad reading with a
+  second one after a short wait (`DeploymentJobRunner.ContainerSettleDelay`, 30 s, unverified against a live
+  instance).
+- **Exit code and OOMKilled are not exposed** by any API endpoint or deploy log line, on any version. DeployAt does
+  not infer them and says so in the deploy log.
+- Deploy log lines (`GET /api/v1/deployments/{uuid}`, `logs`) from the health gate: `New container is unhealthy.`,
+  `New container is not healthy, rolling back to the old container.`, and a `Container logs:` block with the new
+  container's last 100 lines. After that rollback the application `status` describes the **old** container, so
+  it says nothing about why the new one failed; DeployAt keeps calling that case `never_healthy`.
+- DeployAt used to match `status` as whole strings, so `restarting:unknown` and `degraded:unhealthy` fell to a
+  default that read as running whenever the app had a domain: a crash-looping app reported as up.
+
 ---
 
 ## 5. Multi-tenancy and isolation

@@ -391,6 +391,7 @@ public class DeploymentJobRunnerCommitPinTests
 
                 if (request.Method == HttpMethod.Get && path.EndsWith($"/deployments/{CoolifyDeploymentId}"))
                 {
+                    deploymentStatusRead = true;
                     return deploymentStatus is null
                         ? new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("""{"message":"boom"}""") }
                         : Json($$"""{"deployment_uuid":"{{CoolifyDeploymentId}}","status":"{{deploymentStatus}}","logs":"[{\"output\":\"building\"}]"}""");
@@ -420,7 +421,15 @@ public class DeploymentJobRunnerCommitPinTests
                     var start = ApplicationStartCommand is null
                         ? string.Empty
                         : $",\"start_command\":{System.Text.Json.JsonSerializer.Serialize(ApplicationStartCommand)}";
-                    return Json($$"""{"uuid":"{{AppUuid}}","fqdn":"https://api.example.com"{{start}}}""");
+                    var json = ApplicationExtraJson;
+                    if (deploymentStatusRead && ApplicationExtraJsonAfterDeploy is { Count: > 0 } afterDeploy)
+                    {
+                        json = afterDeploy[Math.Min(readsAfterDeploy, afterDeploy.Count - 1)];
+                        readsAfterDeploy++;
+                    }
+
+                    var extra = json is null ? string.Empty : $",{json}";
+                    return Json($$"""{"uuid":"{{AppUuid}}","fqdn":"https://api.example.com"{{start}}{{extra}}}""");
                 }
 
                 return Json("{}");
@@ -437,6 +446,18 @@ public class DeploymentJobRunnerCommitPinTests
 
         /// <summary>The <c>start_command</c> <c>GET /applications/{uuid}</c> reports; null leaves the key out.</summary>
         public string? ApplicationStartCommand { get; set; }
+
+        /// <summary>Extra JSON members for <c>GET /applications/{uuid}</c>, such as <c>"status":"exited"</c>; null adds none.</summary>
+        public string? ApplicationExtraJson { get; set; }
+
+        /// <summary>
+        /// Once the deployment's status was read, the extra members for each application read in turn (the last
+        /// one repeats), so a test can make the state change between two reads. Empty leaves <see cref="ApplicationExtraJson"/>.
+        /// </summary>
+        public List<string> ApplicationExtraJsonAfterDeploy { get; } = [];
+
+        private bool deploymentStatusRead;
+        private int readsAfterDeploy;
 
         /// <summary>Makes <c>GET /applications/{uuid}</c> answer 500.</summary>
         public bool ApplicationReadFails { get; set; }

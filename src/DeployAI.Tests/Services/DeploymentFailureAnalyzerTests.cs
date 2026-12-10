@@ -542,4 +542,58 @@ public class DeploymentFailureAnalyzerReleaseReasonTests
         Assert.NotNull(analyzer.Analyze("coolify", [line]).Reason);
         Assert.NotNull(analyzer.AnalyzeForFix("coolify", [line]).Reason);
     }
+
+    // Plan item 4.35: DeployAt writes these lines when Coolify says the deploy finished but the
+    // container state says the new version is not up. EarlyExit and CrashLoop were defined for
+    // months with nothing producing them.
+    [Fact]
+    public void Analyze_CrashLoopLine_IsCrashLoop_AndSaysExitCodesAreNotReported()
+    {
+        var logs = new[]
+        {
+            "#12 exporting to image",
+            $"{ReleaseLogMarkers.CrashLoopPrefix} the app crashed and restarted 7 times; Coolify stopped it after its restart limit of 10."
+        };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.CrashLoop, result.Reason);
+        Assert.False(result.CanRequestClaudeFix);
+        Assert.Contains("exit codes", result.Summary, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Analyze_EarlyExitLine_IsEarlyExit()
+    {
+        var logs = new[] { $"{ReleaseLogMarkers.EarlyExitPrefix} the app stopped on its own right after Coolify finished the deploy." };
+
+        var result = new DeploymentFailureAnalyzer().Analyze("coolify", logs);
+
+        Assert.Equal(ReleaseFailureReason.EarlyExit, result.Reason);
+    }
+
+    // The cause outranks the symptom: a container on the wrong port restarts too, but the port is why.
+    [Fact]
+    public void Analyze_PortMismatch_WinsOverACrashLoopLine()
+    {
+        var logs = new[]
+        {
+            $"{ReleaseLogMarkers.CrashLoopPrefix} the app crashed and restarted 4 times since this deploy started.",
+            $"{ReleaseLogMarkers.PortMismatchPrefix} the app listens on port 8000 but DeployAt routes to 3000."
+        };
+
+        Assert.Equal(ReleaseFailureReason.PortMismatch, new DeploymentFailureAnalyzer().Analyze("coolify", logs).Reason);
+    }
+
+    [Fact]
+    public void Analyze_CrashLoopPrefixMidLine_IsNotACrashLoop()
+    {
+        var logs = new[]
+        {
+            $"#12 3.20 PASS test/supervisor.test.ts > logs {ReleaseLogMarkers.CrashLoopPrefix} on repeated failure",
+            "src/app.ts:4:1 - error TS2304: Cannot find name 'bar'."
+        };
+
+        Assert.Equal(ReleaseFailureReason.CodeBuild, new DeploymentFailureAnalyzer().Analyze("coolify", logs).Reason);
+    }
 }

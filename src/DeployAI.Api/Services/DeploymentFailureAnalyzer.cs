@@ -7,14 +7,15 @@ namespace DeployAI.Api.Services;
 /// <summary>Pattern-matches build/deploy log lines against known compiler/build-tool error markers (tsc, Angular, MSBuild, NuGet, etc.) to classify a failure as CodeBuild vs. Infrastructure and extract referenced file paths.</summary>
 /// <remarks>
 /// Every analysis also carries a <see cref="ReleaseFailureReason"/> (plan item 2.1). The first match
-/// wins, in this order: DeployAt's port-mismatch line, DeployAt's migration-failed marker, Coolify's
-/// never-healthy line, an out-of-memory signature, a provider/credential failure, a code build
-/// error, an image build error, and otherwise <see cref="ReleaseFailureReason.Inconclusive"/>. The
-/// order is cause before symptom: a wrong port or a failed migration is *why* the container never
-/// became healthy, and reporting the health check would send the user to the wrong place.
+/// wins, in this order: DeployAt's port-mismatch line, DeployAt's migration-failed marker, DeployAt's
+/// crash-loop and early-exit lines, Coolify's never-healthy line, an out-of-memory signature, a
+/// provider/credential failure, a code build error, an image build error, and otherwise
+/// <see cref="ReleaseFailureReason.Inconclusive"/>. The order is cause before symptom: a wrong port
+/// or a failed migration is *why* the container never became healthy, and reporting the health
+/// check would send the user to the wrong place.
 /// <see cref="ReleaseFailureReason.EarlyExit"/> and <see cref="ReleaseFailureReason.CrashLoop"/>
-/// are never produced here: a deploy log cannot tell them apart, and Phase 4 reads them from
-/// <c>docker inspect</c> (exit code and restart count) instead.
+/// come only from DeployAt's own lines, written by <see cref="ContainerFailureCheck"/> from Coolify's
+/// container state (plan item 4.35): Coolify's own deploy log cannot tell them apart.
 /// </remarks>
 public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
 {
@@ -226,6 +227,35 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
                 Reason: ReleaseFailureReason.MigrationFailed);
         }
 
+        // DeployAt's reading of the container after Coolify called the deploy finished (plan 4.35).
+        // After port and migration, which are why a container dies; before the build markers,
+        // because a container that ran at all was built, and its build log's noise is not why.
+        var crashLines = LinesStartingWith(logLines, ReleaseLogMarkers.CrashLoopPrefix);
+        if (crashLines.Count > 0)
+        {
+            return new DeploymentFailureAnalysis(
+                DeploymentFailureCategory.Unknown,
+                "The new version did not stay up: it crashed every time it started and was restarted over and over. "
+                + "Coolify does not report exit codes or out-of-memory kills, so the app's runtime log is where it says why.",
+                BuildExcerpt(crashLines, maxExcerptLines, maxExcerptChars),
+                [],
+                false,
+                Reason: ReleaseFailureReason.CrashLoop);
+        }
+
+        var exitLines = LinesStartingWith(logLines, ReleaseLogMarkers.EarlyExitPrefix);
+        if (exitLines.Count > 0)
+        {
+            return new DeploymentFailureAnalysis(
+                DeploymentFailureCategory.Unknown,
+                "The new version stopped on its own right after it started, so nothing is serving. "
+                + "Coolify does not report exit codes or out-of-memory kills, so the app's runtime log is where it says why.",
+                BuildExcerpt(exitLines, maxExcerptLines, maxExcerptChars),
+                [],
+                false,
+                Reason: ReleaseFailureReason.EarlyExit);
+        }
+
         // Before every build marker: Coolify reaches its health check only after the image built, so whatever
         // the build log said on the way is not why this failed. Doc 14 DD-9 -- with the check on,
         // a new container that never answers is removed and the old one keeps serving, and read as
@@ -369,6 +399,10 @@ public sealed class DeploymentFailureAnalyzer : IDeploymentFailureAnalyzer
             errorCount,
             ReleaseFailureReason.Inconclusive);
     }
+
+    // A whole-line prefix only, as for the port line: an app's own output that echoes the phrase is not DeployAt's verdict.
+    private static List<string> LinesStartingWith(IReadOnlyList<string> logLines, string prefix) =>
+        logLines.Where(line => line.TrimStart().StartsWith(prefix, StringComparison.Ordinal)).ToList();
 
     private static bool IsOutOfMemoryLine(string line) =>
         !string.IsNullOrWhiteSpace(line) &&

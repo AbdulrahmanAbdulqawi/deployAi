@@ -17,9 +17,9 @@ public enum DeploymentFailureCategory
 /// </summary>
 /// <remarks>
 /// Persisted and sent over the wire as the snake_case strings in <see cref="ReleaseFailureReasonValues"/>.
-/// <see cref="EarlyExit"/> and <see cref="CrashLoop"/> are defined ahead of the code that produces
-/// them: telling them apart needs the container's exit code and restart count, which only a
-/// <c>docker inspect</c> reading gives (plan Phase 4). Nothing in a deploy log distinguishes them.
+/// <see cref="EarlyExit"/> and <see cref="CrashLoop"/> come from the provider's container state read
+/// after a deploy it called finished (plan item 4.35): Coolify's status and restart count. Nothing in
+/// a deploy log distinguishes them, and no exit code is available (Coolify reports none).
 /// </remarks>
 public enum ReleaseFailureReason
 {
@@ -41,10 +41,10 @@ public enum ReleaseFailureReason
     /// <summary>The container or the build ran out of memory and was killed.</summary>
     OomKilled,
 
-    /// <summary>The process exited on its own shortly after starting. Not produced yet (Phase 4).</summary>
+    /// <summary>The process exited on its own shortly after starting: Coolify reports the app exited right after a finished deploy.</summary>
     EarlyExit,
 
-    /// <summary>The container keeps restarting. Not produced yet (Phase 4).</summary>
+    /// <summary>The container keeps crashing and restarting: Coolify's restart limit was reached, or it crashed repeatedly since the deploy.</summary>
     CrashLoop,
 
     /// <summary>The provider or a connection to it failed: credentials, rate limits, its own builder.</summary>
