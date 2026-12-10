@@ -248,25 +248,24 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
 
         var providerCredentials = new ProviderCredentials(_encryption.Decrypt(credential.TokenEncrypted));
         var assignments = ObjectStorageEnvironmentWiring.BuildAssignments(serverConfig.Framework, connection);
-        var applied = new List<string>();
-
-        foreach (var assignment in assignments)
-        {
-            await management.UpsertEnvVarAsync(
-                providerCredentials,
-                serverTarget.ProviderProjectId!,
-                new UpsertProviderEnvVarRequest(
+        // One write for the whole set (plan item 3.48). The per-key loop was a round trip per key on
+        // every provisioning, and a failure partway through left the app holding half its storage
+        // settings. Coolify sends it as one bulk PATCH; Railway and Vercel keep the interface's
+        // per-key default.
+        await management.UpsertEnvVarsAsync(
+            providerCredentials,
+            serverTarget.ProviderProjectId!,
+            assignments
+                .Select(assignment => new UpsertProviderEnvVarRequest(
                     assignment.Key,
                     assignment.Value,
                     // Access keys must not be readable back out of the platform's UI.
                     assignment.IsSecret ? ProviderEnvVarTypes.Secret : ProviderEnvVarTypes.Plain,
-                    []),
-                cancellationToken);
+                    []))
+                .ToList(),
+            cancellationToken);
 
-            applied.Add(assignment.Key);
-        }
-
-        return applied;
+        return assignments.Select(assignment => assignment.Key).ToList();
     }
 
     private async Task<ProviderCredential> ResolveStorageCredentialAsync(

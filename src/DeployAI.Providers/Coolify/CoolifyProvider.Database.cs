@@ -390,12 +390,22 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
              string.IsNullOrWhiteSpace(application.EnvironmentName)) &&
             application.EnvironmentId is int environmentId)
         {
-            var resolved = await ResolveProjectEnvironmentByEnvironmentIdAsync(session, environmentId, cancellationToken);
+            var (resolved, unreadProjects) = await WalkProjectsForEnvironmentAsync(session, environmentId, cancellationToken);
             if (resolved is not null)
             {
                 application.ProjectUuid = resolved.Value.ProjectUuid;
                 application.EnvironmentName = resolved.Value.EnvironmentName;
                 application.EnvironmentUuid = resolved.Value.EnvironmentUuid;
+            }
+            else if (unreadProjects > 0)
+            {
+                // Plan item 3.48: a miss behind projects whose environments could not be listed is
+                // "could not look", not "the app is nowhere". Returning null for it read downstream
+                // as "nothing to provision", so the deploy said nothing while the database the app
+                // needed was never created.
+                throw new DeployAIException(
+                    DatabaseProvisioningErrorCodes.PlacementUnreadable,
+                    $"DeployAt could not read {unreadProjects} of your Coolify projects, so it could not find where this app lives to add its database next to it.");
             }
         }
 

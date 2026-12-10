@@ -143,16 +143,28 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
             return null;
         }
 
-        await ProvisionAsync(
-            project,
-            serverTarget,
-            new DatabaseProvisioningRequest(
-                profile.RequiresPostgres,
-                profile.RequiresRedis,
-                profile.PostgresDatabaseName,
-                profile.ConnectionStringKeys),
-            cancellationToken,
-            linkVariables);
+        try
+        {
+            await ProvisionAsync(
+                project,
+                serverTarget,
+                new DatabaseProvisioningRequest(
+                    profile.RequiresPostgres,
+                    profile.RequiresRedis,
+                    profile.PostgresDatabaseName,
+                    profile.ConnectionStringKeys),
+                cancellationToken,
+                linkVariables);
+        }
+        catch (DeployAI.Core.Exceptions.DeployAIException ex) when (ex.ErrorCode == DatabaseProvisioningErrorCodes.PlacementUnreadable)
+        {
+            // Plan item 3.48: the provider could not read where the app lives, so it could not
+            // look for an existing database or create one. This used to come back as null and was
+            // read as "nothing provisioned": the deploy said nothing while the database was never
+            // created. Only this answer becomes a note; any other failure stays an error.
+            _logger.LogWarning(ex, "DB-PROVISION: could not place a database beside target {TargetId}.", serverTarget.Id);
+            return $"Could not look for or create the database: {ex.Message} Nothing was created; the next deploy tries again.";
+        }
 
         return null;
     }

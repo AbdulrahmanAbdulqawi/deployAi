@@ -75,33 +75,41 @@ public sealed class ProjectEnvironmentController : ControllerBase
         var project = await LoadOwnedProjectWithTargetsAsync(projectId, userId, cancellationToken);
         var (target, management, providerCredentials) = await ResolveEnvironmentTargetAsync(project, userId, targetId, cancellationToken);
 
-        var applied = new List<string>();
-        foreach (var variable in request.Variables)
-        {
-            if (string.IsNullOrWhiteSpace(variable.Key) || string.IsNullOrEmpty(variable.Value))
-            {
-                continue;
-            }
+        var valid = request.Variables
+            .Where(v => !string.IsNullOrWhiteSpace(v.Key) && !string.IsNullOrEmpty(v.Value))
+            .ToList();
+        // A key sent twice keeps its last value, as the old per-key loop did by overwriting:
+        // Coolify's bulk write refuses a key repeated in one batch.
+        var requests = valid
+            .GroupBy(v => v.Key.Trim(), StringComparer.Ordinal)
+            .Select(group => group.Last())
+            .Select(v => new UpsertProviderEnvVarRequest(
+                v.Key.Trim(),
+                v.Value,
+                v.IsSecret ? ProviderEnvVarTypes.Secret : ProviderEnvVarTypes.Plain,
+                []))
+            .ToList();
 
-            await management.UpsertEnvVarAsync(
+        // One write for the whole set (plan item 3.48). The per-key loop meant a failure on the
+        // fourth of six keys left three written on the provider and none recorded here: the stored
+        // copy below is only reached on success. One batch is all-or-nothing on Coolify (Railway and
+        // Vercel keep the interface's per-key default), and if it throws nothing is recorded.
+        if (requests.Count > 0)
+        {
+            await management.UpsertEnvVarsAsync(
                 providerCredentials,
                 target.ProviderProjectId!,
-                new UpsertProviderEnvVarRequest(
-                    variable.Key.Trim(),
-                    variable.Value,
-                    variable.IsSecret ? ProviderEnvVarTypes.Secret : ProviderEnvVarTypes.Plain,
-                    []),
+                requests,
                 cancellationToken);
-
-            applied.Add(variable.Key.Trim());
         }
+
+        var applied = valid.Select(v => v.Key.Trim()).ToList();
 
         // Persisted after the push succeeds, so the stored copy never claims more than the
         // provider actually has. Merged over what's already stored — pushing one corrected
         // var must not erase the record of the others.
         var stored = LoadStoredEnvVars(project);
-        foreach (var variable in request.Variables
-                     .Where(v => !string.IsNullOrWhiteSpace(v.Key) && !string.IsNullOrEmpty(v.Value)))
+        foreach (var variable in valid)
         {
             // Against the app it was actually written to. Keyed by name alone, a website and a
             // server that both carry API_URL shared one record and the second save erased the first.

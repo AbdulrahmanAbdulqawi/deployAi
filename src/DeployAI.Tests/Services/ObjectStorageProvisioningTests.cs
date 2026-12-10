@@ -50,11 +50,18 @@ public class ObjectStorageProvisioningTests
 
         // Onto the server, never the website: the website has no use for them and the access key
         // has no business in a frontend container.
-        h.Management.Verify(m => m.UpsertEnvVarAsync(
+        // In one write (plan item 3.48): five round trips per provisioning was five chances for a
+        // failure partway through to leave the app holding half its storage settings.
+        h.Management.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(), "api-uuid",
-            It.IsAny<UpsertProviderEnvVarRequest>(), It.IsAny<CancellationToken>()), Times.Exactly(5));
-        h.Management.Verify(m => m.UpsertEnvVarAsync(
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(r => r.Select(x => x.Key).SequenceEqual(
+                new[] { "Storage__Endpoint", "Storage__Region", "Storage__Bucket", "Storage__AccessKey", "Storage__SecretKey" })),
+            It.IsAny<CancellationToken>()), Times.Once);
+        h.Management.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(), "web-uuid",
+            It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(), It.IsAny<CancellationToken>()), Times.Never);
+        h.Management.Verify(m => m.UpsertEnvVarAsync(
+            It.IsAny<ProviderCredentials>(), It.IsAny<string>(),
             It.IsAny<UpsertProviderEnvVarRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -63,11 +70,11 @@ public class ObjectStorageProvisioningTests
     {
         var h = Harness.Create();
         var written = new List<UpsertProviderEnvVarRequest>();
-        h.Management.Setup(m => m.UpsertEnvVarAsync(
+        h.Management.Setup(m => m.UpsertEnvVarsAsync(
                 It.IsAny<ProviderCredentials>(), It.IsAny<string>(),
-                It.IsAny<UpsertProviderEnvVarRequest>(), It.IsAny<CancellationToken>()))
-            .Callback((ProviderCredentials _, string _, UpsertProviderEnvVarRequest r, CancellationToken _) => written.Add(r))
-            .ReturnsAsync(new ProviderEnvVar("id", "k", "v", ProviderEnvVarTypes.Plain, [], false));
+                It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(), It.IsAny<CancellationToken>()))
+            .Callback((ProviderCredentials _, string _, IReadOnlyList<UpsertProviderEnvVarRequest> r, CancellationToken _) => written.AddRange(r))
+            .ReturnsAsync([]);
 
         await h.Service.ProvisionAsync(UserId, h.ProjectId, CancellationToken.None);
 
@@ -248,6 +255,10 @@ public class ObjectStorageProvisioningTests
                     It.IsAny<ProviderCredentials>(), It.IsAny<string>(),
                     It.IsAny<UpsertProviderEnvVarRequest>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new ProviderEnvVar("id", "k", "v", ProviderEnvVarTypes.Plain, [], false));
+            management.Setup(m => m.UpsertEnvVarsAsync(
+                    It.IsAny<ProviderCredentials>(), It.IsAny<string>(),
+                    It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync([]);
 
             var managementFactory = new Mock<IProviderManagementFactory>();
             managementFactory.Setup(f => f.GetManagement(It.IsAny<string>())).Returns(management.Object);

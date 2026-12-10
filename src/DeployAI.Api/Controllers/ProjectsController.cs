@@ -31,6 +31,7 @@ public sealed class ProjectsController : ControllerBase
     private readonly IGitHubWebhookRegistrationService _webhookRegistration;
     private readonly IAppModelService _appModel;
     private readonly IDatastoreProvisioningService _datastores;
+    private readonly ILogger<ProjectsController> _logger;
 
     public ProjectsController(
         DeployAIDbContext db,
@@ -40,7 +41,8 @@ public sealed class ProjectsController : ControllerBase
         IProjectBranchDeployService branchDeployService,
         IGitHubWebhookRegistrationService webhookRegistration,
         IAppModelService appModel,
-        IDatastoreProvisioningService datastores)
+        IDatastoreProvisioningService datastores,
+        ILogger<ProjectsController> logger)
     {
         _db = db;
         _currentUser = currentUser;
@@ -50,6 +52,7 @@ public sealed class ProjectsController : ControllerBase
         _webhookRegistration = webhookRegistration;
         _appModel = appModel;
         _datastores = datastores;
+        _logger = logger;
     }
 
     /// <summary>Lists the current user's projects with each one's latest deployment status.</summary>
@@ -244,11 +247,17 @@ public sealed class ProjectsController : ControllerBase
         });
         if (serverTarget is not null)
         {
-            await _railwayDatabaseProvisioning.EnsureFromRepoAsync(
+            // The note is the could-not-look answer (plan 3.48): there is no deploy log yet, so it
+            // goes to the server log, and the first deploy asks again and writes it where the user reads.
+            var databaseNote = await _railwayDatabaseProvisioning.EnsureFromRepoAsync(
                 project,
                 serverTarget,
                 project.DefaultBranch,
                 cancellationToken);
+            if (databaseNote is not null)
+            {
+                _logger.LogWarning("Database provisioning on project creation for {ProjectId}: {Note}", project.Id, databaseNote);
+            }
         }
 
         await _db.SaveChangesAsync(cancellationToken);
@@ -731,11 +740,15 @@ public sealed class ProjectsController : ControllerBase
             throw new DeployAIException("no_server_target", "Connect a server (Railway or Coolify) before adding databases.");
         }
 
-        await _railwayDatabaseProvisioning.EnsureFromRepoAsync(
+        var databaseNote = await _railwayDatabaseProvisioning.EnsureFromRepoAsync(
             project,
             serverTarget,
             project.DefaultBranch,
             cancellationToken);
+        if (databaseNote is not null)
+        {
+            _logger.LogWarning("Auto database provisioning for project {ProjectId}: {Note}", project.Id, databaseNote);
+        }
 
         project.UpdatedAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(cancellationToken);

@@ -132,6 +132,13 @@ public sealed class DatastoreProvisioningService(
             }
             // An HttpClient timeout is a TaskCanceledException too; only the deploy's own cancellation
             // stops the loop, a slow Coolify is one more could-not line.
+            // Plan item 3.48: Coolify could not read where the server lives, so nothing was looked for,
+            // let alone created. Not "creating failed" — the line says which absence it is.
+            catch (DeployAIException ex) when (ex.ErrorCode == DatabaseProvisioningErrorCodes.PlacementUnreadable)
+            {
+                logger.LogWarning(ex, "Could not place datastore {DatastoreId} ({Engine}) of project {ProjectId}.", row.Id, row.Engine, project.Id);
+                lines.Add($"Could not look for or create the {Display(row.Engine)} database '{row.Name}': {ex.Message} Nothing was created; the next deploy tries again.");
+            }
             catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
             {
                 logger.LogWarning(ex, "Could not ensure datastore {DatastoreId} ({Engine}) of project {ProjectId}.", row.Id, row.Engine, project.Id);

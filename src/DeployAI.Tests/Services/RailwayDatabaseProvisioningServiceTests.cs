@@ -257,6 +257,76 @@ public class RailwayDatabaseProvisioningServiceTests
     }
 
     [Fact]
+    public async Task EnsureFromRepo_SaysItCouldNotLook_WhenThePlacementCouldNotBeRead()
+    {
+        // Plan item 3.48 (b): Coolify could not list one of the user's projects, so it could not
+        // tell where the app lives. The ensure used to return null for that, which this service
+        // read as "nothing provisioned" and the deploy said nothing while the database the app
+        // needs was never created. It must reach the deploy log as could-not-look.
+        var github = Monorepo("""{ "ConnectionStrings": { "Postgres": "Host=localhost;Database=yemenhub" } }""");
+        var provisioning = new Mock<IProviderDatabaseProvisioning>();
+        provisioning.Setup(p => p.EnsurePostgresAsync(
+                It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DeployAI.Core.Exceptions.DeployAIException(
+                "coolify_placement_unreadable",
+                "DeployAt could not read 1 of your Coolify projects, so it could not find where this app lives to add its database next to it."));
+        var (service, project, target) = Build(github, layout: YemenHubApi, provisioning: provisioning.Object);
+
+        var note = await service.EnsureFromRepoAsync(project, target, Branch, CancellationToken.None);
+
+        Assert.NotNull(note);
+        Assert.StartsWith("Could not look for or create the database: DeployAt could not read 1 of your Coolify projects", note);
+        Assert.EndsWith("Nothing was created; the next deploy tries again.", note);
+        provisioning.Verify(p => p.LinkDatabaseVariablesAsync(
+            It.IsAny<ProviderCredentials>(), It.IsAny<string>(),
+            It.IsAny<IReadOnlyList<DatabaseVariableLink>>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Provision_SaysItCouldNotLook_ToAUserWhoAskedForTheDatabase()
+    {
+        // The manual add-database request used to be a silent no-op when Coolify could not read a
+        // project; the user asked for a database, so the could-not-look answer must reach them as
+        // an error rather than as a success with nothing created.
+        var github = Monorepo("""{ "ConnectionStrings": { "Postgres": "Host=localhost;Database=yemenhub" } }""");
+        var provisioning = new Mock<IProviderDatabaseProvisioning>();
+        provisioning.Setup(p => p.EnsurePostgresAsync(
+                It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DeployAI.Core.Exceptions.DeployAIException(
+                "coolify_placement_unreadable",
+                "DeployAt could not read 1 of your Coolify projects, so it could not find where this app lives to add its database next to it."));
+        var (service, project, target) = Build(github, layout: YemenHubApi, provisioning: provisioning.Object);
+
+        var ex = await Assert.ThrowsAsync<DeployAI.Core.Exceptions.DeployAIException>(() =>
+            service.ProvisionAsync(
+                project,
+                target,
+                new DatabaseProvisioningRequest(IncludePostgres: true, IncludeRedis: false),
+                CancellationToken.None));
+
+        Assert.Equal("coolify_placement_unreadable", ex.ErrorCode);
+        provisioning.Verify(p => p.LinkDatabaseVariablesAsync(
+            It.IsAny<ProviderCredentials>(), It.IsAny<string>(),
+            It.IsAny<IReadOnlyList<DatabaseVariableLink>>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task EnsureFromRepo_LetsAnyOtherProviderFailureThrough()
+    {
+        // Only the could-not-look answer becomes a note; any other provider error stays an error
+        // for the orchestrator's own handling.
+        var github = Monorepo("""{ "ConnectionStrings": { "Postgres": "Host=localhost;Database=yemenhub" } }""");
+        var provisioning = new Mock<IProviderDatabaseProvisioning>();
+        provisioning.Setup(p => p.EnsurePostgresAsync(
+                It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DeployAI.Core.Exceptions.DeployAIException("coolify_api_error", "boom"));
+        var (service, project, target) = Build(github, layout: YemenHubApi, provisioning: provisioning.Object);
+
+        await Assert.ThrowsAsync<DeployAI.Core.Exceptions.DeployAIException>(() =>
+            service.EnsureFromRepoAsync(project, target, Branch, CancellationToken.None));
+    }
+
+    [Fact]
     public void BuildVariableLinks_UsesRailwayReferenceSyntax()
     {
         var links = RailwayDatabaseProvisioningService.BuildVariableLinks("Postgres", "Redis");
@@ -511,7 +581,8 @@ public class RailwayDatabaseProvisioningServiceTests
         Mock<IGitHubService> github,
         string serviceDirectory = "backend/src",
         Func<DeployTarget, BoundUnitLayout?>? bind = null,
-        RepositoryLayout? layout = null)
+        RepositoryLayout? layout = null,
+        IProviderDatabaseProvisioning? provisioning = null)
     {
         var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -556,7 +627,7 @@ public class RailwayDatabaseProvisioningServiceTests
         var provisioningFactory = new Mock<IProviderDatabaseProvisioningFactory>();
         provisioningFactory
             .Setup(f => f.GetProvisioning(It.IsAny<string>()))
-            .Returns(Mock.Of<IProviderDatabaseProvisioning>());
+            .Returns(provisioning ?? Mock.Of<IProviderDatabaseProvisioning>());
 
         var reader = new RepositoryFileReader(github.Object);
 

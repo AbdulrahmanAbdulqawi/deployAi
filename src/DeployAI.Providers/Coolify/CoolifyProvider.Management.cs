@@ -1537,18 +1537,11 @@ public sealed partial class CoolifyProvider
     // as flat fields — only a numeric environment_id and a destination. Resolving the app's
     // project + environment therefore means matching that environment_id against the environments
     // listed under each project.
-    internal async Task<(string ProjectUuid, string EnvironmentName, string EnvironmentUuid)?>
-        ResolveProjectEnvironmentByEnvironmentIdAsync(
-            CoolifyApiSupport.CoolifySession session,
-            int environmentId,
-            CancellationToken cancellationToken) =>
-        (await WalkProjectsForEnvironmentAsync(session, environmentId, cancellationToken)).Match;
-
     /// <summary>
-    /// The walk behind <see cref="ResolveProjectEnvironmentByEnvironmentIdAsync"/>, also counting
-    /// the projects whose environments could not be listed — so a miss can say whether it was
-    /// "no project lists it" or "some projects could not be looked at" (the reconciler reported
-    /// the second as the first).
+    /// Finds the project and environment an environment id belongs to, also counting the projects
+    /// whose environments could not be listed — so a miss can say whether it was "no project lists
+    /// it" or "some projects could not be looked at" (the reconciler, and database placement until
+    /// plan item 3.48, reported the second as the first).
     /// </summary>
     internal async Task<((string ProjectUuid, string EnvironmentName, string EnvironmentUuid)? Match, int UnreadProjects)>
         WalkProjectsForEnvironmentAsync(

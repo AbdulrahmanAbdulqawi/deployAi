@@ -282,6 +282,24 @@ public class DatastoreProvisioningServiceTests
     }
 
     [Fact]
+    public async Task AnUnreadablePlacement_SaysItCouldNotLook_NotThatCreatingFailed()
+    {
+        // Plan item 3.48: Coolify could not list one of the user's projects, so it never looked
+        // for the database, let alone tried to create one. The line says which absence it is.
+        await using var f = await Fixture.CreateAsync();
+        await f.AddRowAsync("mysql", DatastoreEngineValues.MySql, requested: true);
+        f.Throws("mysql", new DeployAIException(
+            DatabaseProvisioningErrorCodes.PlacementUnreadable,
+            "DeployAt could not read 1 of your Coolify projects, so it could not find where this app lives to add its database next to it."));
+
+        var lines = await f.EnsureAsync();
+
+        Assert.Equal(
+            ["Could not look for or create the MySQL database 'mysql': DeployAt could not read 1 of your Coolify projects, so it could not find where this app lives to add its database next to it. Nothing was created; the next deploy tries again."],
+            lines);
+    }
+
+    [Fact]
     public async Task Add_InsertsARequestedUserRow_NamedInTheSharedNamespace_WithItsVersionTruncated()
     {
         await using var f = await Fixture.CreateAsync();
