@@ -72,4 +72,10 @@ public sealed record LiveDatabase(
     DatastoreEngine? Engine,
     LiveReadState State,
     string? Reason,
-    string? InternalUrl);
+    string? InternalUrl)
+{
+    /// <summary>Keeps the connection URL (and its password) out of logs and exception text.</summary>
+    public override string ToString() =>
+        $"LiveDatabase {{ Id = {Id}, Engine = {Engine}, State = {State}, Reason = {Reason}, "
+        + $"InternalUrl = {(InternalUrl is null ? "null" : "***")} }}";
+}

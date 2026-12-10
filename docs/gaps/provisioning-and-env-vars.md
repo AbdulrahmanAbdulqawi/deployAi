@@ -201,3 +201,13 @@ secrets, which Coolify will not return, and stored encrypted in DeployAI's own d
 that database is lost or reset — which happened once already — the values are unrecoverable,
 every issued token and ticket signature breaks, and there is no export path. Generating secrets
 on a user's behalf implies keeping them recoverable.
+
+## The Railway live-state reader omits custom domains
+
+`RailwayProvider.ReadLiveStateAsync` (plan 3.19) builds an app's `Domains` from
+`RAILWAY_PUBLIC_DOMAIN` and the `ServiceInstanceDomains` operation, which selects only
+`serviceDomains`. A custom domain a user attached on Railway is therefore absent from the live
+state while the app still reads as Found. Closing it means adding `customDomains` to the committed
+operation (and rebuilding `DeployAI.Providers.Railway.GraphQL` against `schema.graphql`). Separately,
+Railway's "service not found" error shape is assumed, not observed: a mismatch degrades to
+`CouldNotRead`, never to a false `NotFound`; confirm against a live Railway project.
