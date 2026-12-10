@@ -295,6 +295,47 @@
               }
             </div>
           }
+          <!--
+            Declared is not confirmed (plan item 3.28): every row starts unticked, and only the rows
+            ticked here are sent with the project, so nothing runs that the user did not choose.
+          -->
+          @if (declaredProcesses().length > 0) {
+            <div class="wizard__processes">
+              <p class="u-label-caps">Background workers and scheduled jobs found in your repository</p>
+              @if (!processesRunnable()) {
+                <p>Workers and cron jobs run only on Coolify for now.</p>
+              }
+              <ul class="wizard__processes-list">
+                @for (process of declaredProcesses(); track process.unitPath + ':' + process.name) {
+                  <li>
+                    <label
+                      class="wizard__process"
+                      [class.wizard__process--disabled]="!canSelectProcess(process)">
+                      <input
+                        type="checkbox"
+                        [checked]="isProcessSelected(process)"
+                        [disabled]="!canSelectProcess(process)"
+                        (change)="toggleProcess(process, $any($event.target).checked)" />
+                      <span class="wizard__process-body">
+                        <strong>{{ process.name }}</strong>
+                        <span class="wizard__process-meta">
+                          {{ processKindLabel(process) }} · {{ process.declaredIn }}
+                        </span>
+                        <code>{{ process.command }}</code>
+                        @if (process.schedule) {
+                          <span class="wizard__process-meta">Runs on <code>{{ process.schedule }}</code></span>
+                        }
+                        @if (!process.schedulable) {
+                          <span class="wizard__process-meta">Add a schedule in {{ process.declaredIn }} to run it as a cron job.</span>
+                        }
+                      </span>
+                    </label>
+                  </li>
+                }
+              </ul>
+              <p>You can confirm these later in Settings, Services.</p>
+            </div>
+          }
         </div>
         @if (canSetUpFilesFromPlan() && repoOwner() && repoName() && selectedBranch()) {
           <app-deployment-setup-panel

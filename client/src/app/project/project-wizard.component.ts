@@ -22,7 +22,10 @@ import {
   CoolifyInfrastructureResource,
   CoolifyBuildPack,
   CoolifyCreationDetection,
+  ConfirmedProcess,
+  DeclaredProcessKind,
   DeploymentPlanAmbiguity,
+  DeploymentPlanDeclaredProcess,
   DeploymentPlanSource,
   DetectionAnswer,
   SetSpecOverrideRequest,
@@ -70,6 +73,11 @@ function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T
 
 function answerKey(ambiguity: { field: string; unitPath: string }): string {
   return `${ambiguity.field}:${ambiguity.unitPath}`;
+}
+
+/** A declared process is named uniquely within its unit, which is how the API dedupes confirmations. */
+function processKey(process: { unitPath: string; name: string }): string {
+  return `${process.unitPath}\u0000${process.name}`;
 }
 
 function samePath(a: string | null | undefined, b: string | null | undefined): boolean {
@@ -234,6 +242,70 @@ export class ProjectWizardComponent implements OnInit {
     const answers = this.detectionAnswers();
     return this.detectionQuestions().filter(question => !answers[answerKey(question)]);
   });
+
+  /**
+   * Workers and cron jobs the repository declares (plan item 3.26). Listed for the user to confirm,
+   * never run on the declaration alone: a Procfile line left behind, or a nightly job written for
+   * another environment, would otherwise start against production the moment the project exists.
+   */
+  readonly declaredProcesses = computed<DeploymentPlanDeclaredProcess[]>(() =>
+    this.planDetection()?.declaredProcesses ?? []
+  );
+
+  /** Keys of the declared processes the user ticked; every row starts unticked. */
+  private readonly selectedProcessKeys = signal<ReadonlySet<string>>(new Set());
+
+  /**
+   * Whether a chosen server part deploys on Coolify, the only provider that runs workers and cron
+   * jobs so far. Reads the parts the user accepted, or the plan's own before acceptance.
+   */
+  readonly processesRunnable = computed(() => {
+    const active = this.activePlanParts();
+    const parts = active.length > 0 ? active : this.deploymentPlan()?.parts ?? [];
+    return parts.some(part => part.role === 'server' && part.providerName === ProviderName.Coolify);
+  });
+
+  /**
+   * What the create request carries: the ticked rows of the plan as it is now, so a tick left over
+   * from another plan cannot confirm a process this one never listed, and a tick made while the
+   * server was on Coolify does not survive moving it elsewhere.
+   */
+  readonly confirmedProcesses = computed<ConfirmedProcess[]>(() => {
+    if (!this.processesRunnable()) {
+      return [];
+    }
+    const selected = this.selectedProcessKeys();
+    return this.declaredProcesses()
+      .filter(process => process.schedulable && selected.has(processKey(process)))
+      .map(process => ({ unitPath: process.unitPath, name: process.name, kind: process.kind }));
+  });
+
+  isProcessSelected(process: DeploymentPlanDeclaredProcess): boolean {
+    return this.canSelectProcess(process) && this.selectedProcessKeys().has(processKey(process));
+  }
+
+  processKindLabel(process: DeploymentPlanDeclaredProcess): string {
+    return process.kind === DeclaredProcessKind.Cron ? 'Scheduled job' : 'Background worker';
+  }
+
+  canSelectProcess(process: DeploymentPlanDeclaredProcess): boolean {
+    return process.schedulable && this.processesRunnable();
+  }
+
+  toggleProcess(process: DeploymentPlanDeclaredProcess, selected: boolean): void {
+    if (selected && !this.canSelectProcess(process)) {
+      return;
+    }
+    this.selectedProcessKeys.update(keys => {
+      const next = new Set(keys);
+      if (selected) {
+        next.add(processKey(process));
+      } else {
+        next.delete(processKey(process));
+      }
+      return next;
+    });
+  }
 
   /** The ref detection read: the picker browses it and overrides are fingerprinted against it. */
   readonly scannedRef = computed(() => this.planDetection()?.commitSha || this.selectedBranch() || '');
@@ -804,6 +876,7 @@ export class ProjectWizardComponent implements OnInit {
     this.showManualOverride.set(false);
     this.activePlanParts.set([]);
     this.deploymentPlan.set(null);
+    this.selectedProcessKeys.set(new Set());
     this.loadDeploymentPlan();
   }
 
@@ -1133,6 +1206,7 @@ export class ProjectWizardComponent implements OnInit {
     }
 
     const dbProfile = this.databaseRequirements();
+    const confirmedProcesses = this.confirmedProcesses();
     return this.api.createProjectFromPlan({
       name: this.projectName,
       githubRepoFullName: repo.fullName,
@@ -1140,7 +1214,8 @@ export class ProjectWizardComponent implements OnInit {
       logoKey: this.selectedLogoKey(),
       includePostgres: dbProfile?.requiresPostgres,
       includeRedis: dbProfile?.requiresRedis,
-      parts
+      parts,
+      ...(confirmedProcesses.length > 0 ? { confirmedProcesses } : {})
     });
   }
 

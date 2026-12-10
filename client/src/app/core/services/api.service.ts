@@ -4,6 +4,7 @@ import { timeout, Observable } from 'rxjs';
 import {
   AccountSecret,
   AppService,
+  ConfirmedProcess,
   CronRunsResult,
   RemovalProposal,
   ServiceKind,
@@ -399,6 +400,8 @@ export class ApiService {
        */
       detectionUnitPath?: string | null;
     }[];
+    /** Declared workers and cron jobs the user confirmed; omitted when none were chosen. */
+    confirmedProcesses?: ConfirmedProcess[];
   }) {
     return this.http.post<ProjectDetail>('/api/projects/from-plan', payload);
   }

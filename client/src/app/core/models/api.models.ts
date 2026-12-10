@@ -223,6 +223,35 @@ export interface DeploymentPlanUnsupported {
   role: string;
 }
 
+/** What a process declared beside an app is: a long-running worker or a scheduled job. Matches `ServiceKindValues`. */
+export enum DeclaredProcessKind {
+  Worker = 'worker',
+  Cron = 'cron',
+}
+
+/**
+ * A worker or cron job the repository declares (a Procfile line, a compose service, a cron file).
+ * Listed so the user can confirm it; a declaration alone is not consent to run it (plan item 3.26).
+ */
+export interface DeploymentPlanDeclaredProcess {
+  unitPath: string;
+  name: string;
+  kind: DeclaredProcessKind;
+  command: string;
+  schedule?: string | null;
+  /** The file that declares it, relative to the repository root. */
+  declaredIn: string;
+  /** False for a job declared with no schedule: it cannot run as a cron job until one is added. */
+  schedulable: boolean;
+}
+
+/** One declared process the user chose to run, as sent with the create-from-plan request. */
+export interface ConfirmedProcess {
+  unitPath: string;
+  name: string;
+  kind: DeclaredProcessKind;
+}
+
 /** What detection said about the repository the plan was made from. */
 export interface DeploymentPlanDetection {
   source: DeploymentPlanSource;
@@ -231,6 +260,8 @@ export interface DeploymentPlanDetection {
   reasons: string[];
   ambiguities: DeploymentPlanAmbiguity[];
   unsupported: DeploymentPlanUnsupported[];
+  /** Absent from APIs older than plan item 3.26. */
+  declaredProcesses?: DeploymentPlanDeclaredProcess[];
 }
 
 /**

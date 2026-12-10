@@ -419,3 +419,57 @@
   font-size: var(--font-size-sm);
   color: var(--text-secondary);
 }
+
+// Declared workers and cron jobs, confirmed per row before the first deploy (plan item 3.28).
+.wizard__processes {
+  display: grid;
+  gap: var(--space-3);
+
+  p {
+    margin: 0;
+    font-size: var(--font-size-sm);
+    color: var(--text-secondary);
+  }
+}
+
+.wizard__processes-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wizard__process {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  font-size: var(--font-size-sm);
+  color: var(--text-primary);
+
+  input {
+    margin-top: var(--space-1);
+  }
+
+  &--disabled {
+    color: var(--text-muted);
+  }
+}
+
+.wizard__process-body {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+
+  code {
+    font-family: var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+}
+
+.wizard__process-meta {
+  color: var(--text-secondary);
+}
