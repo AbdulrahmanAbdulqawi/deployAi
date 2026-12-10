@@ -726,6 +726,7 @@ public class DeploymentJobRunnerCommitPinTests
                     Microsoft.Extensions.Options.Options.Create(options),
                     NullLogger<DeployTargetRunGate>.Instance),
                 Microsoft.Extensions.Options.Options.Create(options),
+                new DeployAI.Api.Services.Releases.ReleaseLedger(runnerDb),
                 time,
                 NullLogger<DeploymentJobRunner>.Instance);
             harness.Runner = harness._build(db, null, TimeProvider.System, new DeployRunGateOptions());

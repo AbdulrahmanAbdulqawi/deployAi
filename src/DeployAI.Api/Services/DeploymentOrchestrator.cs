@@ -1,6 +1,7 @@
 using DeployAI.Api.Hubs;
 using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Detection;
+using DeployAI.Api.Services.Releases;
 using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
@@ -134,7 +135,11 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
                 DeployTargetId = target.Id,
                 ProviderName = target.ProviderName,
                 Status = skip ? DeploymentStatuses.Skipped : DeploymentStatuses.Pending,
-                CompletedAt = skip ? deployment.CreatedAt : null
+                CompletedAt = skip ? deployment.CreatedAt : null,
+                // Plan item 4.4: a service release from the moment its row exists, written with the row
+                // rather than through the ledger because nothing else can hold this row yet.
+                Stage = skip ? ServiceReleaseStageValues.Skipped : ServiceReleaseStageValues.Queued,
+                SkipReason = skip ? scope!.SkipReasons[target.Id] : null
             };
 
             deployment.Targets.Add(deploymentTarget);
@@ -222,6 +227,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
 
         foreach (var target in targets.Where(t => DeployTargetConfig.Parse(t.ConfigJson).IsDeployableTarget).OrderBy(t => t.Id))
         {
+            var reason = reasons.TryGetValue(target.Id, out var given) ? given : "nothing it builds from changed";
             var row = new DeploymentTarget
             {
                 Id = Guid.NewGuid(),
@@ -229,13 +235,12 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
                 DeployTargetId = target.Id,
                 ProviderName = target.ProviderName,
                 Status = DeploymentStatuses.Skipped,
-                CompletedAt = now
+                CompletedAt = now,
+                Stage = ServiceReleaseStageValues.Skipped,
+                SkipReason = reason
             };
             deployment.Targets.Add(row);
-            AddSkipLine(
-                row.Id,
-                reasons.TryGetValue(target.Id, out var reason) ? reason : "nothing it builds from changed",
-                now);
+            AddSkipLine(row.Id, reason, now);
         }
 
         _db.Deployments.Add(deployment);
@@ -318,7 +323,8 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             DeploymentId = deployment.Id,
             DeployTargetId = deployTarget.Id,
             ProviderName = deployTarget.ProviderName,
-            Status = DeploymentStatuses.Pending
+            Status = DeploymentStatuses.Pending,
+            Stage = ServiceReleaseStageValues.Queued
         };
 
         deployment.Targets.Add(deploymentTarget);
@@ -462,6 +468,7 @@ public sealed class DeploymentJobRunner
     private readonly IDeploymentNotificationService _deploymentNotifications;
     private readonly IDeployTargetRunGate _runGate;
     private readonly DeployRunGateOptions _runGateOptions;
+    private readonly IReleaseLedger _releaseLedger;
     private readonly TimeProvider _time;
     private readonly ILogger<DeploymentJobRunner> _logger;
 
@@ -492,6 +499,7 @@ public sealed class DeploymentJobRunner
         IDeploymentNotificationService deploymentNotifications,
         IDeployTargetRunGate runGate,
         Microsoft.Extensions.Options.IOptions<DeployRunGateOptions> runGateOptions,
+        IReleaseLedger releaseLedger,
         TimeProvider time,
         ILogger<DeploymentJobRunner> logger)
     {
@@ -521,6 +529,7 @@ public sealed class DeploymentJobRunner
         _deploymentNotifications = deploymentNotifications;
         _runGate = runGate;
         _runGateOptions = runGateOptions.Value;
+        _releaseLedger = releaseLedger;
         _time = time;
         _logger = logger;
     }
@@ -562,6 +571,7 @@ public sealed class DeploymentJobRunner
             target.Status = DeploymentStatuses.Success;
             target.CompletedAt = DateTimeOffset.UtcNow;
             await _db.SaveChangesAsync(cancellationToken);
+            await RecordInLedgerAsync(target.Id, "promote", ct => _releaseLedger.PromoteAsync(target.Id, ct), cancellationToken);
             await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
             await FinalizeDeploymentAsync(deployment.Id, cancellationToken);
             return;
@@ -571,6 +581,9 @@ public sealed class DeploymentJobRunner
         {
             return;
         }
+
+        await RecordInLedgerAsync(
+            target.Id, "stage preparing", ct => _releaseLedger.MarkStageAsync(target.Id, ServiceReleaseStage.Preparing, ct), cancellationToken);
 
         target.Status = DeploymentStatuses.InProgress;
         target.StartedAt ??= _time.GetUtcNow();
@@ -996,6 +1009,7 @@ public sealed class DeploymentJobRunner
             // anything DeployAt does not route by port (compose, static, other providers) or when no
             // port is known. Read again after the deploy to name a port the app took instead (2.6).
             int? routedPort = null;
+            UpdateProviderApplicationConfigRequest? releaseSettings = null;
 
             if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                 _applicationConfigSyncFactory.GetConfigSync(target.ProviderName) is { } configSync)
@@ -1175,6 +1189,14 @@ public sealed class DeploymentJobRunner
                     syncRequest,
                     cancellationToken);
 
+                // Plan item 4.4: what this release pushed, kept with it so "what changed since the last
+                // release" and "what would going back restore" compare strings. A compose app's settings
+                // are its compose file, which this request does not describe, so it gets no fingerprint.
+                if (!targetConfig.IsComposeTarget)
+                {
+                    releaseSettings = syncRequest;
+                }
+
                 if (isWorker && workerStage is not null)
                 {
                     await ApplyWorkerStageTargetAsync(
@@ -1247,12 +1269,22 @@ public sealed class DeploymentJobRunner
             {
                 // Inside the try: a run cancelled while the pin PATCH is in flight may still have
                 // pinned the app, and only the finally below takes that pin off again.
+                string? pinnedCommitSha = null;
                 if (commitPinning is not null && !string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId))
                 {
                     var commitSha = await ResolveDeploymentCommitAsync(project, deployment, target, cancellationToken);
                     pinAttempted = true;
                     await PinCommitAsync(
                         commitPinning, credentials, deployTarget.ProviderProjectId, deployment, target, commitSha, cancellationToken);
+                    pinnedCommitSha = commitSha;
+                }
+
+                // Read last, just before the deploy is queued, so the snapshot is the environment this
+                // release starts with -- after every writer above (PORT, references, storage).
+                if (releaseSettings is not null)
+                {
+                    await RecordReleaseFingerprintAsync(
+                        target, deployTarget, deployment, credentials, releaseSettings, pinnedCommitSha, cancellationToken);
                 }
 
                 var response = await provider.TriggerDeploymentAsync(
@@ -1261,6 +1293,9 @@ public sealed class DeploymentJobRunner
                     deployment.Branch,
                     environment,
                     cancellationToken);
+
+                await RecordInLedgerAsync(
+                    target.Id, "stage building", ct => _releaseLedger.MarkStageAsync(target.Id, ServiceReleaseStage.Building, ct), cancellationToken);
 
                 target.ProviderDeploymentId = response.DeploymentId;
                 target.DeployUrl = response.DeployUrl;
@@ -1273,6 +1308,11 @@ public sealed class DeploymentJobRunner
                     """,
                     cancellationToken);
 
+                // The provider's lines continue after DeployAt's own pre-deploy lines. Numbered from 1,
+                // they shared sequence numbers with those lines, so a line written just before the
+                // trigger (the release snapshot's could-not-read, plan 4.4) sorted into the middle of
+                // the build output and pushed the cron lines out of order.
+                sequence = await NextSequenceAsync(target.Id, cancellationToken) - 1;
                 await foreach (var line in provider.StreamLogsAsync(credentials, response.DeploymentId, cancellationToken))
                 {
                     sequence++;
@@ -1480,8 +1520,113 @@ public sealed class DeploymentJobRunner
 
         DetachDeployTargetChanges();
         await PersistDeploymentTargetStateAsync(target, cancellationToken);
+
+        // Plan item 4.4 (DD-8): the deploy target's pointer moves only to a release that went live; a
+        // failed one leaves production pointing at whatever was serving before it.
+        if (target.Status == DeploymentStatuses.Success)
+        {
+            await RecordInLedgerAsync(target.Id, "promote", ct => _releaseLedger.PromoteAsync(target.Id, ct), cancellationToken);
+        }
+        else if (target.Status == DeploymentStatuses.Failed)
+        {
+            await RecordInLedgerAsync(
+                target.Id, "stage failed", ct => _releaseLedger.MarkStageAsync(target.Id, ServiceReleaseStage.Failed, ct), cancellationToken);
+        }
+
         await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
         await FinalizeDeploymentAsync(deployment.Id, cancellationToken);
+    }
+
+    /// <summary>
+    /// Plan item 4.4: one release-ledger write, advisory like every other pre- and post-provider step --
+    /// a ledger that could not be written logs a warning and never fails a deploy that otherwise worked.
+    /// </summary>
+    private async Task RecordInLedgerAsync(
+        Guid deploymentTargetId,
+        string what,
+        Func<CancellationToken, Task> write,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await write(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not record {What} for release {DeploymentTargetId}.", what, deploymentTargetId);
+        }
+    }
+
+    internal const string EnvSnapshotUnreadLine =
+        "Could not read this app's settings to keep with this release, so going back to it will reuse the settings it has then.";
+
+    /// <summary>
+    /// Records what this release pushed (plan item 4.4): the settings sent, the production environment
+    /// the app holds now (preview twins are already excluded by the read), encrypted, and the image tag
+    /// the provider builds for the pinned commit. An environment that could not be read is said in the
+    /// deploy log and recorded as null -- "could not look", never an empty environment.
+    /// </summary>
+    /// <remarks>Detection provenance per setting (<c>ProvenanceJson</c>) is a follow-up and stays null here.</remarks>
+    private async Task RecordReleaseFingerprintAsync(
+        DeploymentTarget target,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        ProviderCredentials credentials,
+        UpdateProviderApplicationConfigRequest settings,
+        string? pinnedCommitSha,
+        CancellationToken cancellationToken)
+    {
+        string? settingsHash = null;
+        try
+        {
+            settingsHash = ReleaseFingerprint.SettingsHash(settings);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not fingerprint the settings of release {DeploymentTargetId}.", target.Id);
+        }
+
+        string? envHash = null;
+        byte[]? snapshot = null;
+        try
+        {
+            var management = _providerManagementFactory.GetManagement(target.ProviderName);
+            var env = management is null
+                ? null
+                : await management.ListEnvVarsAsync(credentials, deployTarget.ProviderProjectId, cancellationToken);
+
+            // A value the provider withholds cannot be put back by going back to this release, so a
+            // snapshot missing one is not this release's environment: treated as unread, never as blank.
+            if (env is not null && !env.Any(v => v.ValueHidden))
+            {
+                var values = new SortedDictionary<string, string>(StringComparer.Ordinal);
+                foreach (var variable in env)
+                {
+                    values[variable.Key] = variable.Value ?? string.Empty;
+                }
+
+                envHash = ReleaseFingerprint.EnvHash(values);
+                snapshot = _encryption.Encrypt(System.Text.Json.JsonSerializer.Serialize(values));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not read the environment of release {DeploymentTargetId}.", target.Id);
+            envHash = null;
+            snapshot = null;
+        }
+
+        if (snapshot is null)
+        {
+            await LogAsync(target, deployment.Id, EnvSnapshotUnreadLine, cancellationToken);
+        }
+
+        var imageTag = ReleaseFingerprint.ImageTag(deployTarget.ProviderProjectId, pinnedCommitSha);
+        await RecordInLedgerAsync(
+            target.Id,
+            "fingerprint",
+            ct => _releaseLedger.RecordFingerprintAsync(target.Id, settingsHash, envHash, snapshot, imageTag, ct),
+            cancellationToken);
     }
 
     /// <summary>
@@ -1734,6 +1879,8 @@ public sealed class DeploymentJobRunner
                     "so this one did not start. Deploy again once it finishes.",
                     cancellationToken);
                 await PersistDeploymentTargetStateAsync(target, cancellationToken);
+                await RecordInLedgerAsync(
+                    target.Id, "stage failed", ct => _releaseLedger.MarkStageAsync(target.Id, ServiceReleaseStage.Failed, ct), cancellationToken);
                 await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
                 await FinalizeDeploymentAsync(deployment.Id, cancellationToken);
                 return false;
@@ -2660,6 +2807,15 @@ public sealed class DeploymentJobRunner
                 WHERE "Id" = {failedTarget.Id}
                 """,
                 cancellationToken);
+
+            if (analysis.Reason is { } reason)
+            {
+                await RecordInLedgerAsync(
+                    failedTarget.Id,
+                    "failure reason",
+                    ct => _releaseLedger.RecordFailureReasonAsync(failedTarget.Id, reason, ct),
+                    cancellationToken);
+            }
 
             if (_anthropicOptions.MemoryEnabled)
             {

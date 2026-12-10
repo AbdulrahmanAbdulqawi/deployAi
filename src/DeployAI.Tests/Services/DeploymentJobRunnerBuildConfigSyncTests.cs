@@ -41,7 +41,7 @@ namespace DeployAI.Tests.Services;
 public class DeploymentJobRunnerBuildConfigSyncTests
 {
     private const string InstanceUrl = "https://coolify.example.com";
-    private const string AppUuid = "app-uuid-1";
+    internal const string AppUuid = "app-uuid-1";
 
     [Fact]
     public async Task ANextJsAppBelowItsConfiguredRootIsBuiltFromTheDirectoryTheProvisionerChose()
@@ -1457,7 +1457,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             string targetConfigJson,
             Func<CoolifyProvider, IDeploymentProvider>? deployment = null,
             bool withService = false,
-            bool realCronSync = false)
+            bool realCronSync = false,
+            Func<DeployAIDbContext, DeployAI.Api.Services.Releases.IReleaseLedger>? releaseLedger = null)
         {
             var connection = new SqliteConnection("DataSource=:memory:");
             connection.Open();
@@ -1561,6 +1562,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
 
             var encryption = new Mock<IEncryptionService>();
             encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("gh-token");
+            // Passthrough, so a test can read back what was stored encrypted (the release env snapshot, plan 4.4).
+            encryption.Setup(e => e.Encrypt(It.IsAny<string>())).Returns((string plain) => System.Text.Encoding.UTF8.GetBytes(plain));
 
             var tokens = new Mock<IProviderCredentialTokenService>();
             tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>()))
@@ -1627,6 +1630,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 new Mock<IDeploymentNotificationService>().Object,
                 PassThroughRunGate.Instance,
                 Microsoft.Extensions.Options.Options.Create(new DeployRunGateOptions()),
+                releaseLedger?.Invoke(db) ?? new DeployAI.Api.Services.Releases.ReleaseLedger(db),
                 TimeProvider.System,
                 NullLogger<DeploymentJobRunner>.Instance);
 

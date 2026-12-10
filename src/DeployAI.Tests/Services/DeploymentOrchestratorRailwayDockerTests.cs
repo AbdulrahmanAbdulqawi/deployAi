@@ -333,6 +333,7 @@ public class DeploymentOrchestratorRailwayDockerTests
                 new Mock<IDeploymentNotificationService>().Object,
                 PassThroughRunGate.Instance,
                 Microsoft.Extensions.Options.Options.Create(new DeployRunGateOptions()),
+                new DeployAI.Api.Services.Releases.ReleaseLedger(db),
                 TimeProvider.System,
                 NullLogger<DeploymentJobRunner>.Instance);
 

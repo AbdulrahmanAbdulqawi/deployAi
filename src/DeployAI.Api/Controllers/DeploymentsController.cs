@@ -441,10 +441,21 @@ public sealed class DeploymentsController : ControllerBase
                 // full-stack app on one server has both halves under the same provider name.
                 role = ResolveTargetRole(t),
                 status = t.Status,
-                deployUrl = t.DeployUrl
+                deployUrl = t.DeployUrl,
+                stage = t.Stage,
+                failureReason = t.FailureReason,
+                isCurrent = IsCurrentRelease(t),
+                imageTag = t.ImageTag
             })
         };
     }
+
+    /// <summary>
+    /// Whether this service release is the one its deploy target runs now (plan item 4.4, DD-8). The
+    /// release's environment snapshot is deliberately never mapped: it holds the app's secrets.
+    /// </summary>
+    private static bool IsCurrentRelease(Data.Entities.DeploymentTarget target) =>
+        target.DeployTarget?.CurrentReleaseId == target.Id;
 
     /// <summary>
     /// The role lives in the linked DeployTarget's config rather than on the deployment target
@@ -487,6 +498,10 @@ public sealed class DeploymentsController : ControllerBase
                     deployUrl = t.DeployUrl,
                     startedAt = t.StartedAt,
                     completedAt = t.CompletedAt,
+                    stage = t.Stage,
+                    failureReason = t.FailureReason,
+                    isCurrent = IsCurrentRelease(t),
+                    imageTag = t.ImageTag,
                     failureAnalysis = analysis is null
                         ? null
                         : new

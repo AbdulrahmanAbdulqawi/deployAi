@@ -1557,4 +1557,172 @@ public class DeploymentOrchestratorTests
             .ReturnsAsync(new AppModelSyncResult([], 0, []));
         return appModel.Object;
     }
+
+    // Plan item 4.4: every deploy is an immutable service release (DD-8). The run records where the
+    // release got to, what it pushed (settings, environment, image), and moves the deploy target's
+    // pointer only when the release went live.
+
+    private static async Task<Guid> SeedLiveReleaseAsync(DeploymentJobRunnerBuildConfigSyncTests.Harness harness)
+    {
+        harness.Db.ChangeTracker.Clear();
+        var deployTarget = await harness.Db.DeployTargets.SingleAsync();
+        var deployment = new Deployment
+        {
+            Id = Guid.NewGuid(),
+            ProjectId = deployTarget.ProjectId,
+            Branch = "main",
+            Status = DeploymentStatuses.Success,
+            CreatedAt = DateTimeOffset.UtcNow.AddHours(-1)
+        };
+        var previous = new DeploymentTarget
+        {
+            Id = Guid.NewGuid(),
+            DeploymentId = deployment.Id,
+            DeployTargetId = deployTarget.Id,
+            ProviderName = ProviderNameValues.Coolify,
+            Status = DeploymentStatuses.Success,
+            Stage = ServiceReleaseStageValues.Live
+        };
+        harness.Db.AddRange(deployment, previous);
+        await harness.Db.SaveChangesAsync();
+        deployTarget.CurrentReleaseId = previous.Id;
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChangeTracker.Clear();
+        return previous.Id;
+    }
+
+    [Fact]
+    public async Task RunAsync_ASuccessfulCoolifyRelease_GoesLive_MovesThePointer_AndKeepsItsFingerprint()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        var env = new EnvStore();
+        env.Has("DATABASE_URL", "postgres://db/app");
+        env.Has("FEATURE_X", "on");
+        env.AttachTo(harness);
+        var previous = await SeedLiveReleaseAsync(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var release = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Success, release.Status);
+        Assert.Equal(ServiceReleaseStageValues.Live, release.Stage);
+        Assert.Equal(release.Id, (await harness.Db.DeployTargets.SingleAsync()).CurrentReleaseId);
+        Assert.Equal(ServiceReleaseStageValues.Replaced,
+            (await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == previous)).Stage);
+        Assert.StartsWith("sha256:", release.SettingsHash);
+        Assert.Equal(ReleaseFingerprint.EnvHash(new Dictionary<string, string>
+        {
+            ["DATABASE_URL"] = "postgres://db/app",
+            ["FEATURE_X"] = "on"
+        }), release.EnvHash);
+        Assert.Equal($"{DeploymentJobRunnerBuildConfigSyncTests.AppUuid}:abc123", release.ImageTag);
+        Assert.NotNull(release.EnvSnapshotEncrypted);
+        var snapshot = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, string>>(
+            System.Text.Encoding.UTF8.GetString(release.EnvSnapshotEncrypted!));
+        Assert.Equal(new Dictionary<string, string>
+        {
+            ["DATABASE_URL"] = "postgres://db/app",
+            ["FEATURE_X"] = "on"
+        }, snapshot);
+        Assert.Null(release.FailureReason);
+    }
+
+    [Fact]
+    public async Task RunAsync_ANeverHealthyRelease_LeavesTheOldPointer_AndRecordsWhy()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Failed,
+                "Rolling update started.",
+                "Waiting for healthcheck to pass on the new container.",
+                "New container is not healthy, rolling back to the old container."));
+        var env = new EnvStore();
+        env.AttachTo(harness);
+        var previous = await SeedLiveReleaseAsync(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var release = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Failed, release.Status);
+        Assert.Equal(ServiceReleaseStageValues.Failed, release.Stage);
+        Assert.Equal(ReleaseFailureReasonValues.NeverHealthy, release.FailureReason);
+        Assert.Equal(previous, (await harness.Db.DeployTargets.SingleAsync()).CurrentReleaseId);
+        Assert.Equal(ServiceReleaseStageValues.Live,
+            (await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == previous)).Stage);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenTheEnvironmentCannotBeRead_StillDeploys_AndSaysSo()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        var env = new EnvStore { ListThrows = true };
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var release = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Success, release.Status);
+        Assert.Equal(ServiceReleaseStageValues.Live, release.Stage);
+        Assert.Null(release.EnvHash);
+        Assert.Null(release.EnvSnapshotEncrypted);
+        Assert.StartsWith("sha256:", release.SettingsHash);
+        Assert.Contains(await harness.LogLinesAsync(), l => l ==
+            "Could not read this app's settings to keep with this release, so going back to it will reuse the settings it has then.");
+    }
+
+    [Fact]
+    public async Task RunAsync_AnEnvironmentWithAHiddenValue_IsTreatedAsUnread_NotAsASnapshotMissingThatKey()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        var env = new EnvStore();
+        env.Has("FEATURE_X", "on");
+        env.Existing.Add(new ProviderEnvVar(Guid.NewGuid().ToString(), "API_SECRET", null, ProviderEnvVarTypes.Plain, [], true));
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var release = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Success, release.Status);
+        Assert.Null(release.EnvHash);
+        Assert.Null(release.EnvSnapshotEncrypted);
+        Assert.Contains(await harness.LogLinesAsync(), l => l ==
+            "Could not read this app's settings to keep with this release, so going back to it will reuse the settings it has then.");
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenTheLedgerCannotBeWritten_TheDeployStillSucceeds()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify, NodeServerOn3000, releaseLedger: _ => new ThrowingLedger());
+        var env = new EnvStore();
+        env.AttachTo(harness);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var release = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Success, release.Status);
+    }
+
+    /// <summary>A ledger whose every write fails, as a database that rejects the update would.</summary>
+    private sealed class ThrowingLedger : DeployAI.Api.Services.Releases.IReleaseLedger
+    {
+        private static Task Fail() => Task.FromException(new InvalidOperationException("ledger write failed"));
+
+        public Task MarkStageAsync(Guid deploymentTargetId, ServiceReleaseStage stage, CancellationToken cancellationToken) => Fail();
+        public Task RecordFingerprintAsync(Guid deploymentTargetId, string? settingsHash, string? envHash, byte[]? envSnapshotEncrypted, string? imageTag, CancellationToken cancellationToken) => Fail();
+        public Task RecordFailureReasonAsync(Guid deploymentTargetId, ReleaseFailureReason reason, CancellationToken cancellationToken) => Fail();
+        public Task RecordSkippedAsync(Guid deploymentTargetId, string reason, CancellationToken cancellationToken) => Fail();
+        public Task PromoteAsync(Guid deploymentTargetId, CancellationToken cancellationToken) => Fail();
+    }
 }

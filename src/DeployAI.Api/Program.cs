@@ -164,6 +164,7 @@ builder.Services.AddSingleton<IProviderHealthService, ProviderHealthService>();
 builder.Services.AddHttpClient();
 builder.Services.AddScoped<IDeploymentOrchestrator, DeploymentOrchestrator>();
 builder.Services.AddScoped<DeploymentJobRunner>();
+builder.Services.AddScoped<DeployAI.Api.Services.Releases.IReleaseLedger, DeployAI.Api.Services.Releases.ReleaseLedger>();
 // One running deploy per app: two overlapping deploys of one Coolify app raced on its single pinned
 // commit. TimeProvider.System is registered below.
 builder.Services.Configure<DeployRunGateOptions>(builder.Configuration.GetSection(DeployRunGateOptions.SectionName));

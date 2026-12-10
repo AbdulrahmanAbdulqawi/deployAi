@@ -88,6 +88,43 @@ public class DeploymentOrchestratorScopeTests
         fixture.Readiness.Verify(r => r.ScanProjectAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // Plan item 4.4: every row is a service release from the moment it is made. A row that will run
+    // starts queued; a skipped one says so as its stage and keeps the same reason its log line gives.
+    [Fact]
+    public async Task AScopedTrigger_StartsRunningRowsQueued_AndSkippedRowsSkippedWithTheirReason()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scope = new DeployScope(
+            [fixture.WebsiteTargetId],
+            new Dictionary<Guid, string> { [fixture.ServerTargetId] = "nothing under api/ changed" },
+            []);
+
+        var result = await fixture.Orchestrator.TriggerAsync(
+            fixture.ProjectId, fixture.UserId, "main", scope, DeploymentTriggeredBy.Webhook, CancellationToken.None);
+
+        var rows = await fixture.Db.DeploymentTargets.Where(t => t.DeploymentId == result.DeploymentId).ToListAsync();
+        var website = rows.Single(r => r.DeployTargetId == fixture.WebsiteTargetId);
+        var server = rows.Single(r => r.DeployTargetId == fixture.ServerTargetId);
+        Assert.Equal(ServiceReleaseStageValues.Queued, website.Stage);
+        Assert.Null(website.SkipReason);
+        Assert.Equal(ServiceReleaseStageValues.Skipped, server.Stage);
+        Assert.Equal("nothing under api/ changed", server.SkipReason);
+    }
+
+    [Fact]
+    public async Task RecordSkipped_GivesEveryRowTheSkippedStage_AndItsReason()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var reasons = new Dictionary<Guid, string> { [fixture.ServerTargetId] = "nothing under api/ changed" };
+
+        var deploymentId = await fixture.Orchestrator.RecordSkippedAsync(fixture.ProjectId, "main", "after-sha", reasons, CancellationToken.None);
+
+        var rows = await fixture.Db.DeploymentTargets.Where(t => t.DeploymentId == deploymentId).ToListAsync();
+        Assert.All(rows, r => Assert.Equal(ServiceReleaseStageValues.Skipped, r.Stage));
+        Assert.Equal("nothing under api/ changed", rows.Single(r => r.DeployTargetId == fixture.ServerTargetId).SkipReason);
+        Assert.Equal("nothing it builds from changed", rows.Single(r => r.DeployTargetId == fixture.WebsiteTargetId).SkipReason);
+    }
+
     [Theory]
     [InlineData(new[] { "success", "skipped" }, "success")]
     [InlineData(new[] { "failed", "skipped" }, "failed")]
