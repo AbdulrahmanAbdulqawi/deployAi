@@ -89,6 +89,9 @@ describe('ProjectTroubleshootTabComponent setup panel', () => {
 
     expect(fixture.componentInstance.planParts().map(part => [part.role, part.rootDirectory, part.serviceDirectory]))
       .toEqual([['website', 'web', undefined], ['server', '', 'src/Applyat.Api']]);
+    // Both halves carry the compose file: it is how the server knows the shape (4.18), not the frameworks.
+    expect(fixture.componentInstance.planParts().map(part => part.composeFileLocation))
+      .toEqual(['/docker-compose.coolify.yml', '/docker-compose.coolify.yml']);
   });
 
   it('offers setup for a split-origin app with AI off, where the templates write it', async () => {

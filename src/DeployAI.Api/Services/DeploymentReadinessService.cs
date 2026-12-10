@@ -191,8 +191,7 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
         // path: a repo can declare a Vercel+Railway pair alongside a Coolify compose pair, and each
         // pair needs the readiness files for its own shape. Scanning for split-origin scaffolding
         // in a compose stack reports files missing that the shape never needed.
-        var usesCompose = SplitOriginDetection.IsSingleOriginComposeStack(
-            website.Framework, server.Framework, website.ProviderName, server.ProviderName);
+        var usesCompose = SplitOriginDetection.IsComposePair(website, server);
 
         var paths = usesCompose
             ? SingleOriginComposeReadinessEvaluator.BuildAllScanPaths(website, server).ToList()

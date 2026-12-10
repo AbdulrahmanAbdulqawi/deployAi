@@ -12,7 +12,8 @@ internal static class SplitOriginDetection
         string? websiteFramework,
         string? serverFramework,
         string? websiteProvider,
-        string? serverProvider)
+        string? serverProvider,
+        bool usesCompose = false)
     {
         if (!IsSupportedSplitOriginProviderPair(websiteProvider, serverProvider))
         {
@@ -22,33 +23,33 @@ internal static class SplitOriginDetection
         return CrossProviderUrlWiring.ResolveWiringMode(
                    websiteFramework,
                    serverFramework,
-                   IsSingleOriginComposeStack(websiteFramework, serverFramework, websiteProvider, serverProvider)) ==
+                   usesCompose) ==
                CrossProviderWiringMode.SplitOrigin;
     }
 
     /// <summary>
-    /// One Coolify server hosting both halves: they belong in one compose file behind one
-    /// origin, so none of the split-origin scaffolding, CORS wiring, or readiness checks apply.
+    /// Whether this pair is served by one compose resource: one origin, so none of the split-origin
+    /// scaffolding, CORS wiring, or readiness checks apply. Read from the shape the plan or the stored
+    /// target carries, never from frameworks.
     /// </summary>
-    internal static bool IsSingleOriginComposeStack(
-        string? websiteFramework,
-        string? serverFramework,
-        string? websiteProvider,
-        string? serverProvider) =>
-        SingleOriginComposeShape.Supports(websiteFramework, serverFramework, websiteProvider, serverProvider);
+    /// <remarks>
+    /// This used to be inferred from the frameworks and providers (Angular and .NET on Coolify meant
+    /// compose), separately from the wizard, which read the scan's plan kind. Applyat (2026-12-10) was
+    /// saved as two plain targets while readiness called it compose; readiness then refused the website
+    /// Dockerfile DeployAt's own deploy had written, and the project could never deploy again.
+    /// </remarks>
+    internal static bool IsComposePair(DeploymentPlanPart website, DeploymentPlanPart server) =>
+        HasComposeFile(website) || HasComposeFile(server);
 
-    internal static bool PlanUsesSingleOriginCompose(IReadOnlyList<DeploymentPlanPart> parts)
-    {
-        var website = FindWebsitePart(parts);
-        var server = FindServerPart(parts);
-        if (website is null || server is null)
-        {
-            return false;
-        }
+    /// <summary>Whether the plan's shape is one compose resource: some deployable part carries its compose file.</summary>
+    internal static bool PlanUsesSingleOriginCompose(IReadOnlyList<DeploymentPlanPart> parts) =>
+        parts.Any(part =>
+            !string.Equals(part.Role, DeploymentPartRoles.Database, StringComparison.OrdinalIgnoreCase) &&
+            HasComposeFile(part));
 
-        return IsSingleOriginComposeStack(
-            website.Framework, server.Framework, website.ProviderName, server.ProviderName);
-    }
+    private static bool HasComposeFile(DeploymentPlanPart part) =>
+        !string.IsNullOrWhiteSpace(part.ComposeFileLocation);
+
 
     internal static bool IsCoolifyFullStack(string? websiteProvider, string? serverProvider) =>
         string.Equals(websiteProvider, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
@@ -110,7 +111,8 @@ internal static class SplitOriginDetection
             return false;
         }
 
-        return IsSplitOriginStack(website.Framework, server.Framework, website.ProviderName, server.ProviderName);
+        return IsSplitOriginStack(
+            website.Framework, server.Framework, website.ProviderName, server.ProviderName, IsComposePair(website, server));
     }
 
     /// <summary>
@@ -118,8 +120,7 @@ internal static class SplitOriginDetection
     /// this plan need" and must not assume split-origin.
     /// </summary>
     internal static IReadOnlyList<string> BuildReadinessFilePaths(DeploymentPlanPart websitePart, DeploymentPlanPart serverPart) =>
-        IsSingleOriginComposeStack(
-            websitePart.Framework, serverPart.Framework, websitePart.ProviderName, serverPart.ProviderName)
+        IsComposePair(websitePart, serverPart)
             ? SingleOriginComposeReadinessEvaluator.BuildReadinessFilePaths(websitePart, serverPart)
             : BuildSplitOriginReadinessFilePaths(websitePart, serverPart);
 
@@ -159,8 +160,7 @@ internal static class SplitOriginDetection
         IReadOnlyDictionary<string, string?> fileContentsByPath,
         RepositoryGraphScan? composeStructure = null)
     {
-        if (IsSingleOriginComposeStack(
-                websitePart.Framework, serverPart.Framework, websitePart.ProviderName, serverPart.ProviderName))
+        if (IsComposePair(websitePart, serverPart))
         {
             return SingleOriginComposeReadinessEvaluator.Evaluate(
                 websitePart, serverPart, fileContentsByPath, composeStructure);

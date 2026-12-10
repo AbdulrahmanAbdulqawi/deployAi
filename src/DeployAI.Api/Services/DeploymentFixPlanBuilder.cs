@@ -116,6 +116,15 @@ internal static class DeploymentFixPlanBuilder
             targetConfig.DockerfilePath,
             null);
 
+        // The pair stands in for one stored target, so it takes that target's shape: compose only when the
+        // target is a compose target. Inferring it from Angular-and-.NET-on-Coolify is what let readiness
+        // and the stored project disagree on Applyat (2026-12-10).
+        if (targetConfig.IsComposeTarget)
+        {
+            website = website with { ComposeFileLocation = targetConfig.ComposeFileLocation };
+            server = server with { ComposeFileLocation = targetConfig.ComposeFileLocation };
+        }
+
         return [website, server];
     }
 

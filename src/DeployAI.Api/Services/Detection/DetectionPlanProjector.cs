@@ -1,6 +1,7 @@
 using DeployAI.Api.Services.AppModel;
 using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 using DeployAI.Infrastructure.Detection;
@@ -416,12 +417,24 @@ public static class DetectionPlanProjector
             preferCoolify);
         var confident = !result.IsInconclusive && result.Ambiguities.Count == 0 && undetectable.Count == 0;
 
+        // The shape is decided here, once, and travels on the parts: every later reader (readiness,
+        // setup, templates) asks the parts, not the frameworks, so it cannot decide differently.
+        var planKind = PlanKind(result, finalParts, hasWebsite, hasServer, preferCoolify);
+        if (planKind == DeploymentPlanKind.CoolifyCompose)
+        {
+            finalParts = finalParts
+                .Select(part => part.Role is DeploymentPartRoles.Website or DeploymentPartRoles.Server
+                    ? part with { ComposeFileLocation = ComposeGenerator.ComposeFileName }
+                    : part)
+                .ToList();
+        }
+
         return new DeploymentPlanProjection(
             new DeploymentPlan(
                 finalParts,
                 confident ? "high" : "low",
                 plainSummary,
-                PlanKind: PlanKind(result, finalParts, hasWebsite, hasServer, preferCoolify)),
+                PlanKind: planKind),
             details,
             summary);
     }

@@ -225,7 +225,7 @@ public class SplitOriginDetectionTests
 
     private static List<DeploymentPlanPart> CoolifyFullStackParts() =>
     [
-        new("website", "coolify", "client", null, null, null, null, null, "angular", null, null),
+        new("website", "coolify", "client", null, null, null, null, null, "angular", null, null, ComposeFileLocation: "docker-compose.coolify.yml"),
         new("server", "coolify", "src/api", "src/api", null, null, null, null, "dotnet", null, null)
     ];
 }

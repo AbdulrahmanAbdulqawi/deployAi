@@ -33,7 +33,7 @@ public class DeploymentReadinessComposeDetectionTests
 
     private static readonly DeploymentPlanPart[] Parts =
     [
-        new("website", "coolify", RootDirectory: "client", Framework: "angular"),
+        new("website", "coolify", RootDirectory: "client", Framework: "angular", ComposeFileLocation: "docker-compose.coolify.yml"),
         new("server", "coolify", RootDirectory: "server", Framework: "dotnet")
     ];
 

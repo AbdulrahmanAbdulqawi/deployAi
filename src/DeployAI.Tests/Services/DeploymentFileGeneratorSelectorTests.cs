@@ -21,7 +21,7 @@ public class DeploymentFileGeneratorSelectorTests
     /// <summary>Both halves on one Coolify server — one compose resource, one origin.</summary>
     private static readonly DeploymentPlanPart[] ComposeParts =
     [
-        new("website", "coolify", RootDirectory: "client", Framework: "angular"),
+        new("website", "coolify", RootDirectory: "client", Framework: "angular", ComposeFileLocation: "docker-compose.coolify.yml"),
         new("server", "coolify", RootDirectory: "server", Framework: "dotnet")
     ];
 

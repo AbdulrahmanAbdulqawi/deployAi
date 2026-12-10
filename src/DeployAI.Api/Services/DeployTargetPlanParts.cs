@@ -36,7 +36,8 @@ internal static class DeployTargetPlanParts
                 config.StartCommand,
                 config.OutputDirectory,
                 config.Framework,
-                config.DockerfilePath));
+                config.DockerfilePath,
+                ComposeFileLocation: config.IsComposeTarget ? config.ComposeFileLocation : null));
 
             if (config.IsComposeTarget)
             {
@@ -68,6 +69,7 @@ internal static class DeployTargetPlanParts
             providerName,
             buildRoot,
             config.ComposeServerDirectory,
-            Framework: config.ComposeServerFramework);
+            Framework: config.ComposeServerFramework,
+            ComposeFileLocation: config.ComposeFileLocation);
     }
 }

@@ -203,7 +203,7 @@ public class ClaudeDeploymentPromptsTests
     {
         var parts = new List<DeploymentPlanPart>
         {
-            new("website", "coolify", RootDirectory: "client", Framework: "Angular"),
+            new("website", "coolify", RootDirectory: "client", Framework: "Angular", ComposeFileLocation: "docker-compose.coolify.yml"),
             new("server", "coolify", ServiceDirectory: "src/Api", Framework: "AspNetCore")
         };
         var missing = new List<MissingDeploymentFile>
@@ -244,7 +244,7 @@ public class ClaudeDeploymentPromptsTests
         var parts = DeploymentFixPlanBuilder.BuildSyntheticSplitOriginParts(
             ProviderNameValues.Coolify,
             "angular",
-            new DeployTargetConfig { Role = "website", RootDirectory = "client", Framework = "angular" });
+            new DeployTargetConfig { Role = "website", RootDirectory = "client", Framework = "angular", ComposeFileLocation = "docker-compose.coolify.yml" });
         var catalog = new DeploymentTemplateCatalog();
         var resolver = new DeploymentTemplateResolver(catalog);
         var references = resolver.ResolveForSplitOriginFix(parts, analysis.ReferencedFiles);

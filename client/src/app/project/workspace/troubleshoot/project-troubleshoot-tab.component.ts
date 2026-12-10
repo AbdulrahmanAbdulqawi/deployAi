@@ -177,7 +177,8 @@ export class ProjectTroubleshootTabComponent implements OnInit {
         startCommand: config.startCommand,
         outputDirectory: config.outputDirectory,
         framework: config.framework,
-        dockerfilePath: config.dockerfilePath
+        dockerfilePath: config.dockerfilePath,
+        composeFileLocation: config.composeFileLocation || undefined
       };
       if (!config.composeFileLocation) {
         return [part];
@@ -189,7 +190,8 @@ export class ProjectTroubleshootTabComponent implements OnInit {
         providerName: target.providerName,
         rootDirectory: config.composeServerRootDirectory ?? config.composeServerDirectory,
         serviceDirectory: config.composeServerDirectory,
-        framework: config.composeServerFramework
+        framework: config.composeServerFramework,
+        composeFileLocation: config.composeFileLocation
       } as DeploymentPlanPart];
     });
   }

@@ -104,6 +104,8 @@ export interface DeploymentPlanPart {
   framework?: string;
   dockerfilePath?: string;
   databaseEngine?: string;
+  /** Set when the app is one compose resource: the shape the server reads, never inferred from frameworks. */
+  composeFileLocation?: string;
   /**
    * The detected unit this part deploys (its app root) — the key a target stores as
    * `detectionUnitPath`. Null for a database part.

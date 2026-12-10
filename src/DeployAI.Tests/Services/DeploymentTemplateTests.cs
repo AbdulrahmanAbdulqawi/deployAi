@@ -209,7 +209,7 @@ public class DeploymentTemplateResolverTests
 
     private static readonly List<DeploymentPlanPart> ComposeParts =
     [
-        new("website", "coolify", RootDirectory: "client", Framework: "Angular", OutputDirectory: "dist/app/browser"),
+        new("website", "coolify", RootDirectory: "client", Framework: "Angular", OutputDirectory: "dist/app/browser", ComposeFileLocation: "docker-compose.coolify.yml"),
         new("server", "coolify", ServiceDirectory: "src/Api", Framework: "AspNetCore", DockerfilePath: "src/Api/Dockerfile")
     ];
 }
@@ -253,7 +253,7 @@ public class DeploymentFileScaffolderIntegrationTests
         var scaffolder = new DeploymentFileScaffolder(resolver);
         var parts = new List<DeploymentPlanPart>
         {
-            new("website", "coolify", RootDirectory: "client", Framework: "Angular", OutputDirectory: "dist/app/browser"),
+            new("website", "coolify", RootDirectory: "client", Framework: "Angular", OutputDirectory: "dist/app/browser", ComposeFileLocation: "docker-compose.coolify.yml"),
             new("server", "coolify", ServiceDirectory: "src/Api", Framework: "AspNetCore", DockerfilePath: "src/Api/Dockerfile")
         };
         var missing = new List<MissingDeploymentFile>

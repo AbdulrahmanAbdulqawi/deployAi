@@ -20,7 +20,7 @@ public class DeploymentFileScaffolderTests
         var parts = new[]
         {
             new DeployAI.Core.Deployments.DeploymentPlanPart(
-                "website", "coolify", "client", null, null, null, null, null, "angular"),
+                "website", "coolify", "client", null, null, null, null, null, "angular", ComposeFileLocation: "docker-compose.coolify.yml"),
             new DeployAI.Core.Deployments.DeploymentPlanPart(
                 "server", "coolify", "src/api", "src/api", null, null, null, null, "dotnet")
         };
