@@ -189,6 +189,18 @@ describe('ProjectAppServicesPanelComponent', () => {
     expect(row('svc-api').textContent).toContain('Private server');
   });
 
+  // Owner decision D-F: when a role change to website clears the private kind the user chose, Settings
+  // says so on that service, instead of the switch silently reading "public" again.
+  it('shows why DeployAt changed a kind the user chose, on that service only', () => {
+    const notice = 'api was private. You made it a website, and a website is always public, so DeployAt cleared that choice.';
+    create([{ ...site, kindNotice: notice }, api_]);
+
+    const shown = row('svc-site').querySelector('.service__notice');
+    expect(shown).not.toBeNull();
+    expect(shown?.textContent).toContain(notice);
+    expect(row('svc-api').querySelector('.service__notice')).toBeNull();
+  });
+
   it('shows no control on kinds that cannot change', () => {
     create([site, { ...worker, confirmed: true }]);
 

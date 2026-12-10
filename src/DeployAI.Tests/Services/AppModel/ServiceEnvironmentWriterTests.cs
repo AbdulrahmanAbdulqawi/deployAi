@@ -324,6 +324,41 @@ public class ServiceEnvironmentWriterTests
         Assert.Contains(result.LogLines, l => l.Contains("could not read the server's configuration", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Owner decision D-E, through the writer: an unread server keeps the usual database names, and the
+    /// deploy log says DeployAt could not look rather than presenting them as what the app reads.
+    /// </summary>
+    [Fact]
+    public async Task ARepositoryThatCannotBeRead_KeepsTheDatabaseNames_AndTheLogSaysItCouldNotLook()
+    {
+        await using var fixture = await Fixture.CreateAsync(apiReadable: false);
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        Assert.Contains(fixture.Management.Batches.Single().Requests, r => r.Key == "DATABASE_URL");
+        Assert.Contains(result.LogLines, l => l.Contains("could not look", StringComparison.OrdinalIgnoreCase)
+            && l.Contains("DATABASE_URL", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Owner decision D-E, through the writer: a server whose scan reads only Redis is not handed
+    /// DATABASE_URL for the project's Postgres, and the deploy log says why it was left out.
+    /// </summary>
+    [Fact]
+    public async Task AServerThatReadsOnlyRedis_IsNotGivenDatabaseUrl_AndTheLogSaysWhy()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.ApiReadsOnlyRedis = true;
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        var batch = Assert.Single(fixture.Management.Batches);
+        Assert.DoesNotContain(batch.Requests, r => r.Key == "DATABASE_URL");
+        Assert.Contains(result.LogLines, l => l.Contains("reads only Redis", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task TheLogCarriesTheFirstTwelveCharactersOfTheSettingsHash()
     {
@@ -702,6 +737,9 @@ public class ServiceEnvironmentWriterTests
         /// <summary>Makes the API's scan also find <c>REDIS_URL</c>, a key only a Redis datastore can bind.</summary>
         public bool ApiReadsRedis { get; set; }
 
+        /// <summary>Makes the API's scan find only <c>Cors__Origins__0</c> and <c>REDIS_URL</c>: an app that reads no SQL database.</summary>
+        public bool ApiReadsOnlyRedis { get; set; }
+
         /// <summary>Makes the API's scan also find <c>MONGODB_URI</c>, a key only a MongoDB datastore can bind.</summary>
         public bool ApiReadsMongo { get; set; }
         public Deployment Deployment { get; private set; } = null!;
@@ -919,7 +957,12 @@ public class ServiceEnvironmentWriterTests
             IEnvVarDetector? realDetector = _compose ? new EnvVarDetector() : null;
             var detector = new Mock<IEnvVarDetector>();
             detector.Setup(d => d.Detect(It.IsAny<EnvScanInputs>())).Returns((EnvScanInputs inputs) =>
-                inputs.AppsettingsContent == "api-appsettings"
+                inputs.AppsettingsContent == "api-appsettings" && ApiReadsOnlyRedis
+                    ? new EnvScanResult(
+                        [new DetectedEnvVar("Cors__Origins__0", false, Sources: ["appsettings"]),
+                         new DetectedEnvVar("REDIS_URL", true, Sources: ["appsettings"])],
+                        ["appsettings"], [])
+                : inputs.AppsettingsContent == "api-appsettings"
                     ? new EnvScanResult(
                         [new DetectedEnvVar("Cors__Origins__0", false, Sources: ["appsettings"]),
                          new DetectedEnvVar("ConnectionStrings__Default", true, Sources: ["appsettings"]),

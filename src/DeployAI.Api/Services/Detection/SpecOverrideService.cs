@@ -1,3 +1,4 @@
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
 using DeployAI.Data;
@@ -24,6 +25,10 @@ namespace DeployAI.Api.Services.Detection;
 /// </param>
 /// <param name="NotAppliedReason">Why the choice did not take effect, in words a user can read.</param>
 /// <param name="DetectionUnavailableReason">Why the repository could not be read, when it could not.</param>
+/// <param name="Notice">
+/// What else this choice changed, in words for Settings; set only by a save. A role changed to website
+/// clears a private kind the user set (owner decision D-F), and this says so.
+/// </param>
 public sealed record SpecOverrideItem(
     string UnitPath,
     string Field,
@@ -35,7 +40,8 @@ public sealed record SpecOverrideItem(
     IReadOnlyList<Evidence> Evidence,
     bool? StillApplies,
     string? NotAppliedReason,
-    string? DetectionUnavailableReason);
+    string? DetectionUnavailableReason,
+    string? Notice = null);
 
 /// <summary>
 /// Reads and writes a project's choices, one field of one unit at a time (doc 14 DD-5, plan item 1.24).
@@ -183,6 +189,15 @@ public sealed class SpecOverrideService : ISpecOverrideService
         }
 
         Write(row, value, fingerprint, setBy);
+
+        // Saved with the choice, so a kind cleared by it cannot outlive a choice that failed to save.
+        string? notice = null;
+        if (field == SpecOverrideFields.Role)
+        {
+            var services = await _db.Services.Where(s => s.ProjectId == project.Id).ToListAsync(ct);
+            notice = RoleChangeKindRule.Apply(services, unit, value, _time.GetUtcNow());
+        }
+
         try
         {
             await _db.SaveChangesAsync(ct);
@@ -209,7 +224,7 @@ public sealed class SpecOverrideService : ISpecOverrideService
         return new SpecOverrideItem(
             row.UnitPath, row.Field, row.Value, row.SetBy, row.SetAt,
             RepositoryChangedSinceChosen: false, Status: null, evidence.ToArray(),
-            StillApplies: null, NotAppliedReason: null, DetectionUnavailableReason: null);
+            StillApplies: null, NotAppliedReason: null, DetectionUnavailableReason: null, Notice: notice);
     }
 
     public async Task DeleteAsync(Project project, string? unitPath, string? field, CancellationToken ct)

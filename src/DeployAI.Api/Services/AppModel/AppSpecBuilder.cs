@@ -376,7 +376,7 @@ public static class AppSpecBuilder
         }
         else
         {
-            var reason = UnreadWhy(source);
+            var reason = UnreadDatabaseWhy(source);
             candidates.AddRange(UnreadDatabaseKeys.Select(key => (key, reason)));
         }
 
@@ -405,7 +405,23 @@ public static class AppSpecBuilder
         if (commonNameFallback && conclusive && datastores.Any(d => d.Engine == DatastoreEngine.Postgres)
             && !candidates.Any(c => EnvKeyClassifier.Classify(c.Key) is EnvKeyClass.DatabaseUri or EnvKeyClass.DotnetConnectionString))
         {
-            candidates.Add(("DATABASE_URL", $"No database setting found in {FilesRead(scan!)}; DeployAt set DATABASE_URL, the common name."));
+            // Owner decision D-E: an app whose scan names only Redis was handed DATABASE_URL for whatever
+            // Postgres the project had (the wizard provisions one by default), a secret nothing in it reads,
+            // presented in the deploy log as if it were a reason. Redis-only means the scan read keys, every
+            // one is Redis, and detection found no Postgres requirement either; anything less keeps the
+            // fallback, because "read no key" is not "reads only Redis".
+            var redisOnly = candidates.Count > 0
+                && candidates.All(c => EnvKeyClassifier.Classify(c.Key) is EnvKeyClass.RedisConnectionString or EnvKeyClass.RedisUri)
+                && profiles.All(p => p.Profile is not { RequiresPostgres: true });
+            if (redisOnly)
+            {
+                env.Note(null, $"The app reads only Redis ({JoinWords(candidates.Select(c => c.Key).Distinct(StringComparer.OrdinalIgnoreCase))}) "
+                    + $"in {FilesRead(scan!)}, so DeployAt did not add DATABASE_URL: nothing in it reads that setting.");
+            }
+            else
+            {
+                candidates.Add(("DATABASE_URL", $"No database setting found in {FilesRead(scan!)}; DeployAt set DATABASE_URL, the common name."));
+            }
         }
 
         // The unread fallback names DATABASE_URL, ConnectionStrings__Default and POSTGRES_URL at once; aimed
@@ -528,16 +544,25 @@ public static class AppSpecBuilder
 
     private static string Reference(string name, string field) => "${{" + name + "." + field + "}}";
 
-    private static string UnreadWhy(AppServiceInput service)
+    private static string UnreadWhy(AppServiceInput service) =>
+        $"DeployAt could not read {Whose(service)} configuration, so DeployAt used the usual names.";
+
+    /// <summary>
+    /// Why an unread service got <see cref="UnreadDatabaseKeys"/> (owner decision D-E). "Could not look" in
+    /// so many words: the same keys on a Redis-only app that was read would be a wrong answer, here they
+    /// are the only answer available, and the deploy log has to say which of the two it is.
+    /// </summary>
+    private static string UnreadDatabaseWhy(AppServiceInput service) =>
+        $"DeployAt could not read {Whose(service)} configuration, so it could not look at which databases the app uses; "
+        + $"DeployAt set the usual database names ({JoinWords(UnreadDatabaseKeys)}) for the databases this app has, "
+        + "even though the app may read only Redis.";
+
+    private static string Whose(AppServiceInput service) => service.Role switch
     {
-        var whose = service.Role switch
-        {
-            AppServiceRole.Website => "the website's",
-            AppServiceRole.Server => "the server's",
-            _ => $"{service.Name}'s"
-        };
-        return $"DeployAt could not read {whose} configuration, so DeployAt used the usual names.";
-    }
+        AppServiceRole.Website => "the website's",
+        AppServiceRole.Server => "the server's",
+        _ => $"{service.Name}'s"
+    };
 
     private static string DetectedWhy(DetectedEnvVar variable, string? sharedWith)
     {

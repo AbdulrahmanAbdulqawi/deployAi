@@ -235,6 +235,71 @@ public sealed class SpecOverrideEndpointsTests : IClassFixture<DeployAIWebApplic
         Assert.Empty(after.RootElement.GetProperty("overrides").EnumerateArray());
     }
 
+    /// <summary>
+    /// Owner decision D-F over HTTP: changing a unit to a website clears the private kind the user set
+    /// on its server, the PUT answers with why, and Settings' services list carries the same words.
+    /// </summary>
+    [Fact]
+    public async Task PuttingTheRoleWebsite_ClearsAPrivateKind_AndSettingsSaysSo()
+    {
+        var (client, projectId, _) = await SeedAsync();
+        var serviceId = await AddPrivateServiceAsync(projectId);
+
+        var put = await client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
+            new { unitPath = "api", field = "role", value = "website" });
+
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        string notice;
+        using (var body = JsonDocument.Parse(await put.Content.ReadAsStringAsync()))
+            notice = body.RootElement.GetProperty("notice").GetString()!;
+        Assert.Contains("private", notice);
+
+        using var services = JsonDocument.Parse(await (await client.GetAsync($"/api/projects/{projectId}/app-services")).Content.ReadAsStringAsync());
+        var api = services.RootElement.GetProperty("services").EnumerateArray().Single(s => s.GetProperty("id").GetString() == serviceId.ToString());
+        Assert.Equal(notice, api.GetProperty("kindNotice").GetString());
+        Assert.Equal("detected", api.GetProperty("kindSetBy").GetString());
+    }
+
+    [Fact]
+    public async Task PuttingTheRoleServer_KeepsAPrivateKind_AndSaysNothing()
+    {
+        var (client, projectId, _) = await SeedAsync();
+        var serviceId = await AddPrivateServiceAsync(projectId);
+
+        var put = await client.PutAsJsonAsync($"/api/projects/{projectId}/spec-overrides",
+            new { unitPath = "api", field = "role", value = "server" });
+
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        using (var body = JsonDocument.Parse(await put.Content.ReadAsStringAsync()))
+            Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("notice").ValueKind);
+        using var scope = _app.Services.CreateScope();
+        var stored = await scope.ServiceProvider.GetRequiredService<DeployAIDbContext>().Services.AsNoTracking().SingleAsync(s => s.Id == serviceId);
+        Assert.Equal("private", stored.UserKind);
+        Assert.Null(stored.KindNotice);
+    }
+
+    private async Task<Guid> AddPrivateServiceAsync(Guid projectId)
+    {
+        var id = Guid.NewGuid();
+        using var scope = _app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+        db.Services.Add(new Service
+        {
+            Id = id,
+            ProjectId = projectId,
+            Name = "api",
+            Kind = "private",
+            UserKind = "private",
+            UnitPath = "api",
+            Origin = Service.Origins.Target,
+            ConfirmedAt = DateTimeOffset.UtcNow,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+        return id;
+    }
+
     private Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync() => SeedAsync(_app);
 
     private static async Task<(HttpClient Client, Guid ProjectId, Guid UserId)> SeedAsync(

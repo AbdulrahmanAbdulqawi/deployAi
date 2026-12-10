@@ -208,6 +208,71 @@ public class AppSpecBuilderTests
             && n.Why.Contains("no database setting found", StringComparison.OrdinalIgnoreCase));
     }
 
+    // Owner decision D-E: the common-name fallback handed DATABASE_URL, pointing at whatever Postgres the
+    // project had, to an app whose scan showed it reads only Redis. Nothing reads that key; it only adds a
+    // secret the app never asked for and a binding the deploy log presents as a reason.
+    [Fact]
+    public void Build_RedisOnlyScan_BindsOnlyTheRedisKey_AndNoDatabaseUrl()
+    {
+        var result = Build([Server("node", Read(["dotenv"], Var("REDIS_URL", "dotenv"), Var("JWT_SECRET", "dotenv")))], [Postgres, Redis]);
+
+        Assert.Equal(["REDIS_URL"], Keys(result, "api"));
+        Assert.Equal("${{redis.REDIS_URL}}", Binding(result, "api", "REDIS_URL").Value);
+        Assert.DoesNotContain(result.Notes, n => n.Key == "DATABASE_URL");
+        Assert.Contains(result.Notes, n => n.Service == "api" && n.Key is null
+            && n.Why.Contains("reads only Redis", StringComparison.Ordinal)
+            && n.Why.Contains("DATABASE_URL", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Build_DotnetReadingOnlyARedisConnectionString_GetsNoDatabaseUrl()
+    {
+        var result = Build(
+            [Server("dotnet", Read(["appsettings"]), database: new DatabaseRequirementProfile(false, true, ["Redis"]))],
+            [Postgres, Redis]);
+
+        Assert.Equal(["ConnectionStrings__Redis"], Keys(result, "api"));
+        Assert.Equal("${{redis.CONNECTION_STRING}}", Binding(result, "api", "ConnectionStrings__Redis").Value);
+    }
+
+    [Fact]
+    public void Build_RedisKeysButTheProfileNeedsPostgres_KeepsTheCommonName()
+    {
+        // The scan's keys name only Redis, but detection found a Postgres requirement (a Prisma schema,
+        // a compose service): the app is not Redis-only, so the fallback stays where it was.
+        var result = Build(
+            [Server("node", Read(["dotenv"], Var("REDIS_URL", "dotenv")), database: new DatabaseRequirementProfile(true, true, []))],
+            [Postgres, Redis]);
+
+        Assert.Equal(["DATABASE_URL", "REDIS_URL"], Keys(result, "api"));
+    }
+
+    [Fact]
+    public void Build_ScanWithSqlAndRedisKeys_BindsBothExactlyAsBefore()
+    {
+        var result = Build(
+            [Server("node", Read(["dotenv"], Var("DATABASE_URL", "dotenv"), Var("REDIS_URL", "dotenv")))],
+            [Postgres, Redis]);
+
+        Assert.Equal(["DATABASE_URL", "REDIS_URL"], Keys(result, "api"));
+        Assert.Equal("${{postgres.DATABASE_URL}}", Binding(result, "api", "DATABASE_URL").Value);
+        Assert.Equal("${{redis.REDIS_URL}}", Binding(result, "api", "REDIS_URL").Value);
+        Assert.DoesNotContain(result.Notes, n => n.Why.Contains("reads only Redis", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Build_InconclusiveScan_KeepsTheLegacyDatabaseKeys_AndSaysItCouldNotLook()
+    {
+        var result = Build([Server("node", Unread)], [Postgres, Redis]);
+
+        Assert.Equal(
+            ["ConnectionStrings__Default", "ConnectionStrings__DefaultConnection", "ConnectionStrings__Redis", "DATABASE_URL", "POSTGRES_URL", "REDIS_URL"],
+            Keys(result, "api"));
+        Assert.Contains(result.Notes, n => n.Service == "api" && n.Key == "DATABASE_URL"
+            && n.Why.Contains("could not look", StringComparison.OrdinalIgnoreCase)
+            && n.Why.Contains("only Redis", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void Build_DatabaseKeyWithNoSuchDatastore_BindsNothing()
     {

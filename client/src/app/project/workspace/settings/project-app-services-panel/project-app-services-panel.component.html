@@ -24,6 +24,10 @@
             <p class="service__origin">The app you deploy, from <code>{{ service.unitPath }}</code></p>
           }
 
+          @if (service.kindNotice) {
+            <p class="service__notice" role="status">{{ service.kindNotice }}</p>
+          }
+
           @if (service.kind === ServiceKind.Cron && service.cronSchedule) {
             <p class="service__schedule">Runs on the schedule <code>{{ service.cronSchedule }}</code></p>
           }

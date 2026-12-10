@@ -205,6 +205,8 @@ export interface SpecOverrideItem {
   stillApplies: boolean | null;
   notAppliedReason: string | null;
   detectionUnavailableReason: string | null;
+  /** What else a save changed (a role made website clears a private kind, D-F); only a PUT sets it. */
+  notice?: string | null;
 }
 
 /** The body of `GET /api/projects/{id}/spec-overrides`. */

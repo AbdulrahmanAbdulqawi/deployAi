@@ -130,6 +130,77 @@ public sealed class SpecOverrideServiceTests : IDisposable
     private static string PortFingerprint(string listen = "listen(3000)") =>
         EvidenceFingerprint.Compute([Ev("api/server.js", listen)]);
 
+    // ---- role change and a user-set private kind (owner decision D-F) -------------------------
+
+    private DeployAI.Data.Entities.Service AddService(string name, string unitPath, string kind, string? userKind)
+    {
+        var service = new DeployAI.Data.Entities.Service
+        {
+            Id = Guid.NewGuid(),
+            ProjectId = _project.Id,
+            Name = name,
+            Kind = kind,
+            UserKind = userKind,
+            UnitPath = unitPath,
+            Origin = DeployAI.Data.Entities.Service.Origins.Target,
+            ConfirmedAt = Now,
+            CreatedAt = Now,
+            UpdatedAt = Now
+        };
+        _db.Services.Add(service);
+        _db.SaveChanges();
+        return service;
+    }
+
+    /// <summary>
+    /// A website is always public, so a private choice made while the unit was a server cannot carry
+    /// over: kept, it would hide the site the user just said faces the browser, and nothing would say why.
+    /// </summary>
+    [Fact]
+    public async Task SettingTheRoleToWebsite_ClearsAUserSetPrivateKind_AndSaysSo()
+    {
+        var service = AddService("api", "api", "private", userKind: "private");
+
+        await Service().SetAsync(_project, "api", SpecOverrideFields.Role, "website", "user-1", null, CancellationToken.None);
+
+        var stored = await _db.Services.AsNoTracking().SingleAsync(s => s.Id == service.Id);
+        Assert.Null(stored.UserKind);
+        Assert.Equal("web", stored.Kind);
+        Assert.NotNull(stored.KindNotice);
+        Assert.Contains("api", stored.KindNotice);
+        Assert.Contains("private", stored.KindNotice);
+        Assert.Contains("website", stored.KindNotice);
+    }
+
+    [Theory]
+    [InlineData("server")]
+    [InlineData("worker")]
+    public async Task SettingAnyOtherRole_KeepsAUserSetPrivateKind(string role)
+    {
+        var service = AddService("api", "api", "private", userKind: "private");
+
+        await Service().SetAsync(_project, "api", SpecOverrideFields.Role, role, "user-1", null, CancellationToken.None);
+
+        var stored = await _db.Services.AsNoTracking().SingleAsync(s => s.Id == service.Id);
+        Assert.Equal("private", stored.UserKind);
+        Assert.Equal("private", stored.Kind);
+        Assert.Null(stored.KindNotice);
+    }
+
+    [Fact]
+    public async Task SettingTheRoleToWebsite_LeavesAServiceOfAnotherUnit_AndADetectedKind_Alone()
+    {
+        var other = AddService("tools", "tools", "private", userKind: "private");
+        var detected = AddService("api", "api", "web", userKind: null);
+
+        await Service().SetAsync(_project, "api", SpecOverrideFields.Role, "website", "user-1", null, CancellationToken.None);
+
+        Assert.Equal("private", (await _db.Services.AsNoTracking().SingleAsync(s => s.Id == other.Id)).UserKind);
+        var stored = await _db.Services.AsNoTracking().SingleAsync(s => s.Id == detected.Id);
+        Assert.Null(stored.UserKind);
+        Assert.Null(stored.KindNotice);
+    }
+
     // ---- set --------------------------------------------------------------------------------
 
     [Fact]

@@ -117,6 +117,31 @@ public sealed class ProjectAppServicesEndpointTests : IClassFixture<DeployAIWebA
         Assert.Null(stored.UserKind);
     }
 
+    /// <summary>
+    /// A notice that DeployAt changed the user's kind (D-F) answers a choice the user has now made again;
+    /// left in place it would go on explaining a change the user has already responded to.
+    /// </summary>
+    [Fact]
+    public async Task PutKind_ClearsTheNoticeThatDeployAtChangedTheUsersKind()
+    {
+        var seed = await SeedAsync();
+        using (var scope = _app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+            var api = await db.Services.SingleAsync(s => s.Id == seed.ApiId);
+            api.KindNotice = "api was private; DeployAt cleared it.";
+            await db.SaveChangesAsync();
+        }
+
+        var put = await seed.Client.PutAsJsonAsync(
+            $"/api/projects/{seed.ProjectId}/app-services/{seed.ApiId}/kind", new { kind = "private" });
+
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        using (var body = JsonDocument.Parse(await put.Content.ReadAsStringAsync()))
+            Assert.Equal(JsonValueKind.Null, body.RootElement.GetProperty("kindNotice").ValueKind);
+        Assert.Null((await ReadServiceAsync(seed.ApiId)).KindNotice);
+    }
+
     [Theory]
     [InlineData("worker", "web", "declaration")]
     [InlineData("api", "worker", "public or private")]

@@ -131,10 +131,13 @@ public sealed class ProjectAppServicesController(
         var detected = ServiceKindValues.ToValue(AppModelService.KindOf(config));
         var chosen = ServiceKindValues.ToValue(requested);
         var userKind = chosen == detected ? null : chosen;
-        if (service.Kind != chosen || service.UserKind != userKind)
+        // A notice that DeployAt changed the user's kind (D-F) explains a choice the user has now made
+        // again; kept, it would go on explaining a change already answered.
+        if (service.Kind != chosen || service.UserKind != userKind || service.KindNotice is not null)
         {
             service.Kind = chosen;
             service.UserKind = userKind;
+            service.KindNotice = null;
             service.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
         }
