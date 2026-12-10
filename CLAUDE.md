@@ -18,7 +18,7 @@ before proposing one.
 | `src/DeployAI.Providers` | Provider implementations: Coolify, Railway, Vercel, and Hetzner object storage |
 | `src/DeployAI.Providers.Railway.GraphQL` | Strawberry Shake typed Railway client, generated at build time from committed `Operations/**/*.graphql` + `schema.graphql` |
 | `src/DeployAI.Data` | EF Core entities, `DeployAIDbContext`, migrations |
-| `src/DeployAI.Tests` | xUnit — about 200 test files, 4442 executed tests (2026-12-10) |
+| `src/DeployAI.Tests` | xUnit — about 200 test files, 4606 executed tests (2026-12-10) |
 | `client/` | Angular 18 SPA |
 | `docs/` | Planning docs (`00-README.md` is the index), `gaps/` narratives, the Coolify smoke test, the split-origin playbook |
 | `.claude/skills/` | `diagnose-coolify-deploy`, `verify-deploy`, `curate-project-knowledge` — invoke these rather than re-deriving what they encode |
@@ -124,7 +124,7 @@ migration with:
 dotnet ef migrations add <Name> --project src/DeployAI.Data --startup-project src/DeployAI.Api
 ```
 
-Migrations are few and long-lived (19 as of writing). `MigrationChainTests` fails CI on a
+Migrations are few and long-lived (22 as of writing). `MigrationChainTests` fails CI on a
 duplicated table, an out-of-order id, or a model change no migration captures. Before adding one,
 check the standing rule on validating the chain — a migration that duplicates a table or lands out of order applies to
 no database at all.
@@ -519,6 +519,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   `DetachAllDeployTargetChanges` no longer restores job-start values (plan item 1.6), and keys
   `DeployTargetConfig` does not model (`coolifyGitBranch`, `coolifyBuildPack`) now survive every
   round-trip writer.
+- Releases and rollback (plan 4.1-4.9, unverified live): every Coolify deploy records a release (stage, settings and env hashes, env snapshot, image tag, failure reason) and moves the target's current-release pointer only on success; a service can go back to a retained release from Activity (rollback depth is about the last 2 images Coolify keeps), and a push arriving during a running deploy now replaces the older pending one instead of being dropped. Open: an identical-release deploy is not yet a no-op, manual UI deploys are not coalesced, container early-exit/crash-loop/OOM reasons are not produced, and the old Restore button does not use the ledger.
 - Coolify health checks are now set every deploy for non-compose apps on a Dockerfile DeployAt
   generated (.NET with the generated `/api/v1/health`, SSR/static sites on `/`), on a Nixpacks app
   whose repository declares a health path or whose user set one (curl added to `NIXPACKS_APT_PKGS`

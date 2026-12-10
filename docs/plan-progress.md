@@ -177,7 +177,7 @@ Review findings carried forward from 2.1–2.9 are the "Open:" clauses in each r
 | 2.27 Multi-module Maven/Gradle: JVM workspace mapper, Spring Boot module built from the root (pipeline 13) | blocked-live | `15b7450` | Module built with `-pl … -am` / `:x:bootJar` from the root; a module outside the aggregator's directory stays undecided with a reason; web starter followed through sibling modules; Boot from the root build without a web starter is undecided. Review flagged one major, fixed before merge. Open: that module's fallback wording is inaccurate |
 
 ## Phase 3 — AppSpec, service kinds, references
-in-progress — items 3.40–3.48 landed 2026-12-10 (3.40–3.48 all blocked-live except 3.41, 3.43 done), items 3.31–3.39 landed 2026-12-10 (3.31, 3.37, 3.38 done; the rest blocked-live), items 3.22–3.30 landed 2026-12-10 (3.29 done; the rest blocked-live); items 3.1–3.9 landed 2026-12-10 (3.1, 3.3, 3.6, 3.7 done; 3.2, 3.4, 3.5, 3.8, 3.9 blocked-live), items 3.10–3.18 landed 2026-12-10 (3.10–3.12 done; 3.13–3.18 blocked-live on Coolify checks). The done-when (doc 13 matrix rows 10–18 on a staging Coolify) needs the reference corpus; blocked-live here.
+implementable work done; tail deferred; done-when blocked-live. The tail: the per-key port-routing env loop near `DeploymentOrchestrator` line 2902, the ConfigJson split (h), volume backups, and the compare-API fallback for pushes over 20 commits. Items 3.40–3.48 landed 2026-12-10 (3.40–3.48 all blocked-live except 3.41, 3.43 done), items 3.31–3.39 landed 2026-12-10 (3.31, 3.37, 3.38 done; the rest blocked-live), items 3.22–3.30 landed 2026-12-10 (3.29 done; the rest blocked-live); items 3.1–3.9 landed 2026-12-10 (3.1, 3.3, 3.6, 3.7 done; 3.2, 3.4, 3.5, 3.8, 3.9 blocked-live), items 3.10–3.18 landed 2026-12-10 (3.10–3.12 done; 3.13–3.18 blocked-live on Coolify checks). The done-when (doc 13 matrix rows 10–18 on a staging Coolify) needs the reference corpus; blocked-live here.
 
 **Scope decision (owner, 2026-12-10): from here the loop builds only for Coolify and Hetzner.** The
 goal was to learn how Vercel, Railway and Render host apps and apply that on our own Coolify plus
@@ -278,7 +278,37 @@ Items 3.40–3.48 (this run; unverified live):
 | 3.48 Batch env writes in object-storage provisioning and compose env endpoint; unreadable Coolify project says could-not-look | blocked-live | `0c30483` | The note goes to the server log at project creation; the next deploy writes it where the user reads; one per-key loop remains in `DeploymentOrchestrator` |
 
 ## Phase 4 — Releases and rollback
-todo
+implementable work done (2026-12-10); done-when blocked-live: on a staging Coolify, a broken release leaves the old one serving with a plain reason, and one click returns to any of the last N.
+
+| Item | Status | Commit | Notes |
+|---|---|---|---|
+| 4.1 Core release vocabulary: `ServiceReleaseStage`, Rollback trigger, release fingerprints | done | `9641b75` | Pure Core code; settings/env hashes canonical, golden-vector test pins the form. `DeploymentTriggeredBy.FromApiValue` still maps unknown strings to User |
+| 4.2 Release fields, `CurrentReleaseId` pointer, rollback pause (migration 22) | blocked-live | `d24eb58` | `DeployAIDbContext.SaveChanges` nulls pointers before a delete to break the EF delete cycle. Live check: apply the 22-migration chain to PostgreSQL 16 and delete a project whose target has `CurrentReleaseId` set |
+| 4.3 Coolify rollback capability: `rollback-images` and POST `rollback`, gated on v4.3 | blocked-live | `c5c3451` | Response shape unverified; could-not-look kept distinct from none |
+| 4.4 Release ledger: stage, hashes, env snapshot, image tag, failure reason, pointer | blocked-live | `d108c7c` | Advisory writes; unread env stored as null. A cancelled run keeps its last stage; `RecordSkippedAsync` has no production caller yet. Railway/Vercel get stage and pointer only |
+| 4.5 Coalesce pushes (DD-14 first half) | blocked-live | `23c5c2c` | Newest push replaces the older pending deployment instead of being dropped. Two simultaneous pushes can miss each other; no SignalR broadcast on supersede; manual UI deploys not coalesced |
+| 4.6 GitHub Deployments and commit statuses client plus reporter | done | `e7b1047` | `ReportStartedAsync` returns the id, `ReportFinishedAsync` takes it; reporter persists nothing. Not exercised against real GitHub |
+| 4.7 Roll back a service to a retained release | blocked-live | `93ba2f3` | Env snapshot written back, instant rollback or pinned rebuild, auto-deploy paused; 502 `rollback_not_started`. Keys added after the release are not removed; Coolify queued-with-no-id marks the release Failed |
+| 4.8 Activity: releases list, "Go back to this version", migration warning, resume banner | done | `08f0962` | Same-role services get identical headings (product call) |
+| 4.9 GitHub deployment statuses wired into every deploy run | blocked-live | `08b926d` | Started once per run after the gate; finish after roll-up. A teardown cancel leaves the GitHub deployment pending; finalize race can send finish twice |
+
+Remaining for a later run: Phase 4 items left for a later run (Coolify/Hetzner only):
+(a) DD-14's second half: a deploy whose (sha, settings hash, env hash) matches the live release is a no-op, reported as such. Hashes are computed in RunAsync (4.4), so this belongs in DeploymentOrchestrator after 4.4/4.9.
+(b) `cancel_previous=queued` on POST /deploy for Coolify v4.7+ (CoolifyVersion constant plus a version read in CoolifyProvider.TriggerDeploymentAsync). Also `is_auto_cancel_queued_deployments_enabled` if wanted.
+(c) Structured EarlyExit/CrashLoop/OOM from container state. ReleaseFailureReason already has EarlyExit and CrashLoop, but nothing produces them. The Coolify API exposes no `docker inspect`; it is unconfirmed whether the application payload carries `restart_count`/`last_restart_type` or a status like `exited`/`restarting`. Needs a research note, then a provider partial plus analyzer rules (Render's exit-code catalogue: 0 = job not server, 137 = memory, 139 = segfault).
+(d) Capture the first minutes of runtime logs per release into DeploymentLog, so a crash that removed the container stays readable. Also make RuntimeExceptionCheck consult the deploy log (CLAUDE.md runtime-diagnostics gap).
+(e) Release provenance per setting (ProvenanceJson filled from detection evidence and overrides); 4.9 only stores the GitHub deployment id there.
+(f) The rollback job (4.7) reporting GitHub statuses. Manual UI deploys are not yet coalesced: 4.5 covers webhook pushes only.
+(g) Routing the old failed/partial 'Restore' button for Coolify targets through ReleaseRollbackService. Restore currently stays as-is.
+(h) Docs at batch end: docs/14 §3.7 mapping notes, CLAUDE.md Known gaps (rollback depth ~2 images, rollback/coalescing lines), docs/gaps updates.
+
+Railway and Vercel halves of rollback, release recording and statuses: skipped (scope, owner decision 2026-12-10). 4.4 gives them stage and pointer only, because the code path is shared.
+
+New product questions, not implemented: how many releases back N must be offered (the plan lists 10; Coolify keeps about 2 images); whether rollback is per service (as planned, DD-8 and §3.3) or for the whole deployment; whether restoring an env snapshot should overwrite settings the user changed after that release (planned: yes).
+
+Still open from before: the DATABASE_URL fallback on Redis-only scans; whether a role change clears a user-set private kind; 3.23's orphan deploy-history cascade; whether a worker waiting on its stage PR counts as failed; 3.31's stage-name slug and duplicates; whether a declared volume needs confirmation or is created automatically; whether a push that skips every target shows in deployment history. (D-A..D-G above answer several of these; the items are not yet built.)
+
+Found in code: `GitHubWebhookHandler` used to drop any push arriving while a deployment was pending or in progress, so the newest commit was never deployed until someone pushed again. 4.5 closes this for webhook pushes.
 
 ## Phase 5 — Environments and previews
 todo
@@ -388,6 +418,12 @@ Items whose code is in but which need a real Coolify / Hetzner run (or, from Pha
 | 3.46 | A push touching only the website deploys only it, with the skipped server's reason in history; the real GitHub push payload lists files per commit; after a website-only push, restore a later failed server deploy and confirm the hourly sweep still runs the server checks |
 | 3.47 | A fullstack compose app whose website root is `client/` and whose compose file sits at the repo root: the deploy log shows a reference write, not "could not read", and the Vite build bakes in `/api`; compose env interpolation on Coolify |
 | 3.48 | Object-storage and compose env writes land in one bulk call per service on Coolify |
+| 4.2 | Apply migration 22 to a real PostgreSQL 16; delete a project whose DeployTarget has `CurrentReleaseId` set (the SaveChanges hook's `ExecuteUpdate` plus cascades on Npgsql) |
+| 4.3 | `GET applications/{uuid}/rollback-images` and `POST applications/{uuid}/rollback` response shapes and field names on Coolify v4.3+; 422 meaning |
+| 4.4 | A deploy on a real Coolify records stage, hashes, env snapshot and image tag, and a broken release leaves the pointer on the old release |
+| 4.5 | Two pushes in quick succession on a real repo: the older pending deployment is cancelled with "Replaced by..." and only the newest builds |
+| 4.6 / 4.9 | GitHub Deployments and commit statuses appear on a real commit for start, success, failure and skipped; the 140-character description is accepted |
+| 4.7 / 4.8 | On a staging Coolify, one click returns a service to any of the last N retained releases (instant when the image exists, pinned rebuild otherwise); auto-deploy stays paused until the resume banner is used; env snapshot is written back in one call |
 
 ## Log
 - 2026-12-08 (`f5e5ff6`): Phase 0 complete — 0.2 and 0.8 done; 0.1, 0.3–0.7 blocked-live with boundary tests in. Final run on the integrated branch: backend 1488/1488 (baseline 1366), Railway GraphQL build 0 errors, frontend 147/147 (baseline 140). Docs: D10 and doc 13 §3.3 #1 marked fixed; CLAUDE.md test count corrected; two newly open gaps recorded (user Dockerfile `EXPOSE` port not pushed on deploy; Railway's detach still restores job-start values).
@@ -407,3 +443,4 @@ Items whose code is in but which need a real Coolify / Hetzner run (or, from Pha
 - 2026-12-10 (`cca081a`): Phase 3 items 3.31–3.39 landed — 3.31, 3.37, 3.38 done; 3.32–3.36, 3.39 blocked-live (Coolify 4.6+ / PostgreSQL / GitHub / browser checks). Per-process Dockerfile stages, version gate and `dockerfile_target_build`, worker stages in the generated Dockerfile and a PR for user Dockerfiles, deploying a worker from its stage, user-requested datastores ensured every deploy (migration 20, chain now 20), datastores API and wizard/Settings UI, MySQL/MariaDB/MongoDB reference binding. Final verification: backend 4244/4244, Railway GraphQL build green, frontend 246/246. Volumes, watch paths, compose CORS and carried points remain.
 - 2026-12-10 (`0c30483`): Phase 3 items 3.40–3.48 landed — 3.41, 3.43 done; 3.40, 3.42, 3.44–3.48 blocked-live (Coolify storages / PostgreSQL migration 21 / GitHub webhook / browser checks). Persistent volumes on Coolify (contract, detection, table, API, deploy-time sync, Settings panel), watch-path scoped webhook deploys, compose references, and batched env writes. Final run on the integrated branch: backend 4442/4442 (3.39 end 4244), Railway GraphQL build 0 errors, frontend 262/262.
 - 2026-12-10: owner decisions D-A..D-J recorded (volumes auto-created, skipped pushes shown, stage-PR wait is its own state, stage naming, no Redis-only DATABASE_URL, website clears private, history kept on removal, 2.19 kept, preflight blocks only on certain failure with override, EF migration advisory lock).
+- 2026-12-10 (`08b926d`): Phase 4 items 4.1-4.9 landed — 4.1, 4.6, 4.8 done; 4.2-4.5, 4.7, 4.9 blocked-live (Coolify / PostgreSQL / GitHub checks). Release vocabulary, release ledger with env snapshot and pointer (migration 22, chain now 22), Coolify rollback images and rollback, push coalescing, GitHub Deployments reporter wired into every run, and the Activity releases list with "Go back to this version". Final run: backend 4606/4606 (Phase 3 end 4442), Railway GraphQL build 0 errors, frontend 275/275 (262 before). Phase 3 heading marked implementable work done. Items (a)-(h) remain for a later run.
