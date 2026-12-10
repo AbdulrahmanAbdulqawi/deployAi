@@ -49,10 +49,10 @@ public sealed partial class VercelProvider : IWebsiteApiProxySupport
             projectId,
             project,
             cancellationToken);
-        var alias = VercelApiSupport.ExtractPrimaryProductionAlias(aliases, project.Name);
-        if (!string.IsNullOrWhiteSpace(alias))
+        var primary = PrimaryProductionOrigin(aliases, project.Name);
+        if (primary is not null)
         {
-            return VercelApiSupport.NormalizeExternalOrigin(alias);
+            return primary;
         }
 
         if (!string.IsNullOrWhiteSpace(deploymentUrl) &&
@@ -77,13 +77,24 @@ public sealed partial class VercelProvider : IWebsiteApiProxySupport
             project,
             cancellationToken);
 
-        return aliases
-            .Where(alias => !string.IsNullOrWhiteSpace(alias) && !VercelApiSupport.IsPreviewAlias(alias))
+        return ProductionOrigins(aliases);
+    }
+
+    /// <summary>The production origins among <paramref name="aliases"/>: previews dropped, normalised, distinct, sorted.</summary>
+    private static IReadOnlyList<string> ProductionOrigins(IEnumerable<string?> aliases) =>
+        aliases
+            .Where(alias => !string.IsNullOrWhiteSpace(alias) && !VercelApiSupport.IsPreviewAlias(alias!))
             .Select(alias => VercelApiSupport.NormalizeExternalOrigin(alias!))
             .Where(origin => !string.IsNullOrWhiteSpace(origin))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(origin => origin, StringComparer.OrdinalIgnoreCase)
             .ToList();
+
+    /// <summary>The origin DeployAI treats as the site's address, or null when there is none to pick.</summary>
+    private static string? PrimaryProductionOrigin(IReadOnlyList<string> aliases, string? projectName)
+    {
+        var alias = VercelApiSupport.ExtractPrimaryProductionAlias(aliases, projectName);
+        return string.IsNullOrWhiteSpace(alias) ? null : VercelApiSupport.NormalizeExternalOrigin(alias);
     }
 
     private async Task<IReadOnlyList<string>> CollectProductionWebsiteAliasesAsync(
