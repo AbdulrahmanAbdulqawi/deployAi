@@ -116,6 +116,27 @@ public class AppModelPersistenceTests : IAsyncLifetime
         Assert.Equal("dest-uuid", readTarget.CoolifyDestinationUuid);
     }
 
+    /// <summary>Plan item 3.12: the confirmation and the user's kind choice are stored, not derived.</summary>
+    [Fact]
+    public async Task ServiceConfirmationAndUserKind_RoundTrip()
+    {
+        var confirmedAt = new DateTimeOffset(2026, 12, 10, 8, 30, 0, TimeSpan.Zero);
+        var confirmed = Service("api");
+        confirmed.ConfirmedAt = confirmedAt;
+        confirmed.UserKind = "private";
+        _db.Services.Add(confirmed);
+        _db.Services.Add(Service("worker"));
+        await _db.SaveChangesAsync();
+
+        await using var read = NewContext();
+        var api = await read.Services.SingleAsync(s => s.Name == "api");
+        Assert.Equal(confirmedAt, api.ConfirmedAt);
+        Assert.Equal("private", api.UserKind);
+        var worker = await read.Services.SingleAsync(s => s.Name == "worker");
+        Assert.Null(worker.ConfirmedAt);
+        Assert.Null(worker.UserKind);
+    }
+
     [Fact]
     public async Task ServiceWithoutBindings_StoresAnEmptyList()
     {

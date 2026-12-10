@@ -161,6 +161,7 @@ public sealed class AppModelService(
                     Kind = ServiceKindValues.ToValue(KindOf(config)),
                     UnitPath = config.DetectionUnitPath,
                     Origin = Service.Origins.Target,
+                    ConfirmedAt = now,
                     CreatedAt = now,
                     UpdatedAt = now
                 };
@@ -175,6 +176,9 @@ public sealed class AppModelService(
             if (changed)
                 attached++;
         }
+
+        foreach (var service in services.Where(s => s.Origin == Service.Origins.Target))
+            ApplyTargetServiceRules(service, now);
 
         if (db.ChangeTracker.HasChanges())
             await db.SaveChangesAsync(ct);
@@ -262,9 +266,12 @@ public sealed class AppModelService(
             var existing = services.FirstOrDefault(s =>
                 string.Equals(s.UnitPath ?? string.Empty, process.UnitPath ?? string.Empty, StringComparison.Ordinal) &&
                 string.Equals(s.ProcessName, process.Name, StringComparison.Ordinal));
-            if (existing is null)
+            var service = existing;
+            if (service is null)
             {
-                var service = new Service
+                // Recorded unconfirmed: a declaration in the repository is not the user's consent to
+                // start a process on their server (plan item 3.12).
+                service = new Service
                 {
                     Id = Guid.NewGuid(),
                     ProjectId = project.Id,
@@ -283,22 +290,30 @@ public sealed class AppModelService(
                 taken.Add(service.Name);
                 created.Add(service.Name);
             }
-            else if (existing.Origin == Service.Origins.Declared &&
-                     (existing.Kind != kind || existing.StartCommand != process.Command || existing.CronSchedule != schedule))
+            else if (existing.Origin == Service.Origins.Declared)
             {
                 // The declaration is the source of a declared service's command and schedule; a
-                // changed Procfile line changes what is recorded. The name never changes.
-                existing.Kind = kind;
-                existing.StartCommand = process.Command;
-                existing.CronSchedule = schedule;
-                existing.UpdatedAt = now;
+                // changed Procfile line changes what is recorded. The name never changes, a kind the
+                // user chose is never overwritten, and the confirmation stays: the user agreed to run
+                // this process, and a new flag on its command is not a new process.
+                var effectiveKind = existing.UserKind ?? kind;
+                if (existing.Kind != effectiveKind || existing.StartCommand != process.Command || existing.CronSchedule != schedule)
+                {
+                    existing.Kind = effectiveKind;
+                    existing.StartCommand = process.Command;
+                    existing.CronSchedule = schedule;
+                    existing.UpdatedAt = now;
+                }
             }
 
+            var confirmed = service.ConfirmedAt is not null;
             notes.Add(schedule is null
-                ? $"Your {declaration} declares a worker '{process.Name}' ({process.Command}). DeployAt has recorded it; " +
-                  "running workers is not available yet."
-                : $"Your {declaration} declares a cron job '{process.Name}' ({process.Command}) on the schedule '{schedule}'. " +
-                  "DeployAt has recorded it; running cron jobs is not available yet.");
+                ? $"Your {declaration} declares a worker '{process.Name}' ({process.Command})" + (confirmed
+                    ? $", which will run as worker '{service.Name}'."
+                    : ". DeployAt has recorded it. Confirm it in Settings → Services to run it.")
+                : $"Your {declaration} declares a cron job '{process.Name}' ({process.Command}) on the schedule '{schedule}'" + (confirmed
+                    ? $", which is scheduled as '{service.Name}'."
+                    : ". DeployAt has recorded it. Confirm it in Settings → Services to schedule it."));
         }
 
         if (partial)
@@ -354,6 +369,31 @@ public sealed class AppModelService(
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// A service made from a deploy target is the app the user already chose to deploy, so it is
+    /// confirmed; and a kind the user chose is what it is. Applied to every such service on every sync
+    /// rather than at creation: migration 17 adds the confirmation with no backfill, so a service stored
+    /// before it is confirmed here, on its project's next deploy.
+    /// </summary>
+    private static void ApplyTargetServiceRules(Service service, DateTimeOffset now)
+    {
+        var changed = false;
+        if (service.ConfirmedAt is null)
+        {
+            service.ConfirmedAt = now;
+            changed = true;
+        }
+
+        if (service.UserKind is { } userKind && service.Kind != userKind)
+        {
+            service.Kind = userKind;
+            changed = true;
+        }
+
+        if (changed)
+            service.UpdatedAt = now;
     }
 
     private static string BaseName(DeployTargetConfig config)

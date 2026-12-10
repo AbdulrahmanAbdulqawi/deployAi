@@ -156,7 +156,117 @@ public class AppModelServiceTests
         Assert.Contains("worker", result.CreatedServices);
         Assert.Contains(result.Notes, n =>
             n.Contains("api/Procfile declares a worker 'worker' (node worker.js)") &&
-            n.Contains("running workers is not available yet"));
+            n.Contains("DeployAt has recorded it. Confirm it in Settings → Services to run it."));
+    }
+
+    /// <summary>
+    /// Plan item 3.12: a Procfile line is not consent to start a process on someone's server, so a
+    /// declared worker or cron job is recorded unconfirmed and the note says where to confirm it.
+    /// </summary>
+    [Fact]
+    public async Task ADeclaredWorkerAndCron_AreRecordedUnconfirmed_AndTheNotesSayWhereToConfirmThem()
+    {
+        await SeedAsync(Server);
+        _detection.Processes =
+        [
+            Worker("api", "worker", "node worker.js", "api/Procfile"),
+            Job("api", "nightly", "node jobs/nightly.js", "render.yaml", "0 3 * * *")
+        ];
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var declared = await db.Services.Where(s => s.Origin == Service.Origins.Declared).ToListAsync();
+        Assert.Equal(2, declared.Count);
+        Assert.All(declared, s => Assert.Null(s.ConfirmedAt));
+        Assert.Contains(result.Notes, n => n.Contains("'worker'") && n.EndsWith("Confirm it in Settings → Services to run it."));
+        Assert.Contains(result.Notes, n => n.Contains("'nightly'") && n.EndsWith("Confirm it in Settings → Services to schedule it."));
+    }
+
+    [Fact]
+    public async Task AConfirmedDeclaredService_StaysConfirmed_WhenItsCommandAndScheduleChange()
+    {
+        await SeedAsync(Server);
+        _detection.Processes =
+        [
+            Worker("api", "worker", "node worker.js", "api/Procfile"),
+            Job("api", "nightly", "node jobs/nightly.js", "render.yaml", "0 3 * * *")
+        ];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        var confirmedAt = new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero);
+        await using (var confirm = NewDb())
+        {
+            foreach (var service in await confirm.Services.Where(s => s.Origin == Service.Origins.Declared).ToListAsync())
+                service.ConfirmedAt = confirmedAt;
+            await confirm.SaveChangesAsync();
+        }
+
+        _detection.Processes =
+        [
+            Worker("api", "worker", "node worker.js --queue=high", "api/Procfile"),
+            Job("api", "nightly", "node jobs/nightly.js", "render.yaml", "0 4 * * *")
+        ];
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "def456", CancellationToken.None);
+
+        var declared = await db.Services.Where(s => s.Origin == Service.Origins.Declared).ToListAsync();
+        Assert.All(declared, s => Assert.Equal(confirmedAt, s.ConfirmedAt));
+        Assert.Equal("node worker.js --queue=high", declared.Single(s => s.ProcessName == "worker").StartCommand);
+        Assert.Equal("0 4 * * *", declared.Single(s => s.ProcessName == "nightly").CronSchedule);
+        Assert.Contains(result.Notes, n => n.Contains("will run as worker 'worker'"));
+        Assert.Contains(result.Notes, n => n.Contains("is scheduled as 'nightly'"));
+        Assert.DoesNotContain(result.Notes, n => n.Contains("Confirm it in Settings"));
+    }
+
+    /// <summary>
+    /// A service made from a deploy target is the app the user already chose to deploy, so it is
+    /// confirmed — including one stored before confirmation existed, on its project's next sync, since
+    /// the migration carries no backfill (the fix has to reach the resources that already exist).
+    /// </summary>
+    [Fact]
+    public async Task TargetServices_AreConfirmed_IncludingOnesStoredBeforeConfirmationExisted()
+    {
+        await SeedAsync(StaticWebsite, Server);
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        await using (var check = NewDb())
+            Assert.All(await check.Services.ToListAsync(), s => Assert.NotNull(s.ConfirmedAt));
+
+        await using (var legacy = NewDb())
+        {
+            foreach (var service in await legacy.Services.ToListAsync())
+                service.ConfirmedAt = null;
+            await legacy.SaveChangesAsync();
+        }
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.All(await db.Services.ToListAsync(), s => Assert.NotNull(s.ConfirmedAt));
+    }
+
+    [Fact]
+    public async Task AUserSetKind_WinsOverDetection_AndSurvivesAResync()
+    {
+        await SeedAsync(Server);
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        await using (var choose = NewDb())
+        {
+            var api = await choose.Services.SingleAsync();
+            api.UserKind = ServiceKindValues.Private;
+            await choose.SaveChangesAsync();
+        }
+
+        await using (var second = NewDb())
+            await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var service = await db.Services.SingleAsync();
+        Assert.Equal(ServiceKindValues.Private, service.UserKind);
+        Assert.Equal(ServiceKindValues.Private, service.Kind);
     }
 
     [Fact]

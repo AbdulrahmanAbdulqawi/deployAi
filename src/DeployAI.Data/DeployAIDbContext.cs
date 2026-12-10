@@ -115,6 +115,7 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.Origin).IsRequired().HasMaxLength(32);
             entity.Property(e => e.ProcessName).HasMaxLength(128);
             entity.Property(e => e.CronSchedule).HasMaxLength(128);
+            entity.Property(e => e.UserKind).HasMaxLength(32);
             entity.Property(e => e.EnvBindingsJson).IsRequired().HasDefaultValue("[]");
             entity.HasOne(e => e.Project).WithMany(p => p.Services).HasForeignKey(e => e.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);

@@ -48,6 +48,19 @@ public class Service
     /// <summary>The service's env bindings as JSON; <c>[]</c> when it has none.</summary>
     public string EnvBindingsJson { get; set; } = "[]";
 
+    /// <summary>
+    /// When the user (or, for a service made from a deploy target, DeployAt) agreed this service runs.
+    /// Null for a declared worker or cron job nobody has confirmed: DeployAt records it but does not run
+    /// it, because a Procfile line is not consent to start a process on someone's server (plan 3.12).
+    /// </summary>
+    public DateTimeOffset? ConfirmedAt { get; set; }
+
+    /// <summary>
+    /// A <c>ServiceKind</c> value the user chose; when set it wins over what detection says, and no sync
+    /// overwrites it. Null when <see cref="Kind"/> is detection's answer.
+    /// </summary>
+    public string? UserKind { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset UpdatedAt { get; set; }
 
