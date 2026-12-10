@@ -144,8 +144,8 @@ tagged spec containing the endpoint; v4.0.0 means it already existed at the firs
 | `POST /applications/{uuid}/stop`, `/restart` | | **DeployAt** |
 | `GET /applications/{uuid}/logs` | `lines` (≤10000 or `all`), `show_timestamps` (v4.2), `service_name` (v4.4, compose service) | **DeployAt** (`lines` only) |
 | `GET /applications/{uuid}/previews/{pr}/logs` | same | unused (v4.4) |
-| `GET /applications/{uuid}/rollback-images` | returns `{current, images:[{tag, created_at, is_current, source: local|registry}]}` | unused (v4.3) |
-| `POST /applications/{uuid}/rollback` | body `{commit}` only | unused (v4.3) |
+| `GET /applications/{uuid}/rollback-images` | returns `{current, images:[{tag, created_at, is_current, source: local|registry}]}` | `CoolifyProvider.ListRetainedImagesAsync` (v4.3, plan 4.3; unverified live) |
+| `POST /applications/{uuid}/rollback` | body `{commit}` only | `CoolifyProvider.RollbackToCommitAsync` (v4.3, plan 4.3; 422 = Rejected; whether the answer carries a `deployment_uuid` is unverified live) |
 | `POST /applications/{uuid}/move` | `environment_uuid` | unused (v4.2) |
 | `POST /applications/{uuid}/migrate` | `destination_uuid, migrate_volumes` (cross-server) | unused (v4.3) |
 | `POST /applications/{uuid}/clone` | `destination_uuid, name, clone_volumes` | unused (v4.3) |

@@ -16,6 +16,9 @@ internal static class CoolifyVersion
     /// <summary><c>dockerfile_target_build</c> (Docker's <c>--target</c>) arrived in v4.6.</summary>
     public static readonly Version DockerfileTargetBuild = new(4, 6, 0);
 
+    /// <summary><c>GET applications/{uuid}/rollback-images</c> and <c>POST applications/{uuid}/rollback</c> arrived in v4.3.</summary>
+    public static readonly Version Rollback = new(4, 3, 0);
+
     /// <summary>
     /// Accepts a plain-text body or a JSON string, an optional leading <c>v</c>, and a pre-release
     /// suffix (<c>4.0.0-beta.420</c> reads as 4.0.0).
