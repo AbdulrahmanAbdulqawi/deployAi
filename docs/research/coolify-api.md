@@ -242,7 +242,8 @@ one-off container, so a task fails while the app is down. They are tracked with 
 |---|---|---|
 | `POST /databases/postgresql` | `server_uuid, project_uuid, environment_*, destination_uuid, postgres_user/password/db, postgres_initdb_args, postgres_host_auth_method, postgres_conf, image, is_public, public_port, public_port_timeout, limits_*, instant_deploy, tags` | **DeployAt** |
 | `POST /databases/redis` | `redis_password, redis_conf, …` (Redis or Valkey image) | **DeployAt** |
-| `POST /databases/{mysql,mariadb,mongodb,keydb,dragonfly,clickhouse,sqlite}` | engine-specific credential and conf fields | unused (sqlite is new on main) |
+| `POST /databases/{mysql,mariadb,mongodb}` | placement as postgresql + `name, image, instant_deploy`; mysql: `mysql_database, mysql_user, mysql_password, mysql_root_password, mysql_conf`; mariadb: `mariadb_database, mariadb_user, mariadb_password, mariadb_root_password, mariadb_conf`; mongodb: `mongo_initdb_database, mongo_initdb_root_username, mongo_initdb_root_password, mongo_conf` (no app-user field) | **DeployAt** (plan 3.27: sends database/user names, leaves passwords to Coolify; field names from the spec, unverified live) |
+| `POST /databases/{keydb,dragonfly,clickhouse,sqlite}` | engine-specific credential and conf fields | unused (sqlite is new on main) |
 | `GET /databases`, `GET /databases/{uuid}` | | **DeployAt** |
 | `PATCH /databases/{uuid}` | all engine fields + `is_public, public_port, public_port_timeout, health_check_*` (databases gained health checks in 2026-05), `limits_*` | unused |
 | `DELETE /databases/{uuid}` | same cleanup flags as applications | **DeployAt** |

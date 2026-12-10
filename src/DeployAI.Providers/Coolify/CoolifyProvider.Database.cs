@@ -503,6 +503,10 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         [JsonPropertyName("type")]
         public string? Type { get; set; }
 
+        /// <summary>The numeric environment the database lives in, as <c>GET databases</c> reports it.</summary>
+        [JsonPropertyName("environment_id")]
+        public int? EnvironmentId { get; set; }
+
         /// <summary>True when this is the given engine, whichever field and prefix Coolify used.</summary>
         public bool IsEngine(string engine)
         {

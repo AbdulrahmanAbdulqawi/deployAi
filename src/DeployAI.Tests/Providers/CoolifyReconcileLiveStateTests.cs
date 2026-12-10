@@ -378,6 +378,34 @@ public class CoolifyReconcileLiveStateTests
     }
 
     [Fact]
+    public async Task MySqlDatabase_ReadsAsMySql_WithItsInternalUrl_MaskedInToString()
+    {
+        // Plan item 3.27 creates MySQL on Coolify; a reference to it resolves only if the reader
+        // maps the engine and reads the URL Coolify reports for it.
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{Api}/databases/db-mysql")
+            .Respond("application/json", """
+                {
+                  "uuid": "db-mysql",
+                  "name": "app-mysql",
+                  "database_type": "standalone-mysql",
+                  "mysql_user": "app",
+                  "mysql_password": "msecret",
+                  "mysql_database": "app",
+                  "internal_db_url": "mysql://app:msecret@db-mysql:3306/app",
+                  "status": "running:healthy"
+                }
+                """);
+
+        var db = (await ReadAsync(handler, new LiveStateRequest([], ["db-mysql"]))).Databases[0];
+
+        Assert.Equal(LiveReadState.Found, db.State);
+        Assert.Equal(DatastoreEngine.MySql, db.Engine);
+        Assert.Equal("mysql://app:msecret@db-mysql:3306/app", db.InternalUrl);
+        Assert.DoesNotContain("msecret", db.ToString());
+    }
+
+    [Fact]
     public async Task DatabaseWithoutInternalUrl_IsCouldNotRead_WithReason()
     {
         var handler = new MockHttpMessageHandler();
