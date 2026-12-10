@@ -70,6 +70,36 @@ internal static class GeneratedDeploymentFilePathRules
             DeployAI.Core.Deployments.Generation.DockerfileOwnership.DeployAtLegacy;
     }
 
+    /// <summary>The branch prefix DeployAt opens worker-stage pull requests from (plan item 3.34).</summary>
+    internal const string WorkerStagesBranchPrefix = "deployat/worker-stages-";
+
+    /// <summary>
+    /// Whether DeployAt may commit a change to the Dockerfile at <paramref name="path"/> on
+    /// <paramref name="branch"/> for a pull request into <paramref name="baseBranch"/>: only a
+    /// Dockerfile, only on DeployAt's worker-stages branch, and never on the branch it merges into.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 3.34. A Dockerfile without the marker is the user's, and DeployAt never commits it to
+    /// their branch; its worker stages are offered as a pull request instead. Named per-app files such
+    /// as <c>api.Dockerfile</c> are accepted here although <see cref="IsAllowedPath"/> does not know
+    /// them: the user chose that name, DeployAt is only appending to the file they already build from.
+    /// </remarks>
+    internal static bool IsAllowedPullRequestDockerfileWrite(string path, string branch, string baseBranch)
+    {
+        var normalized = Normalize(path);
+        if (string.IsNullOrEmpty(normalized) ||
+            string.IsNullOrWhiteSpace(branch) ||
+            string.Equals(branch, baseBranch, StringComparison.Ordinal) ||
+            !branch.StartsWith(WorkerStagesBranchPrefix, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var fileName = Path.GetFileName(normalized);
+        return IsDockerfileName(fileName) ||
+               fileName.EndsWith(".Dockerfile", StringComparison.OrdinalIgnoreCase);
+    }
+
     private static string? Normalize(string path)
     {
         var normalized = path.Replace('\\', '/').TrimStart('/');

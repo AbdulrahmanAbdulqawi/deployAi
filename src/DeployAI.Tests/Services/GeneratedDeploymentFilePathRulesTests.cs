@@ -67,6 +67,28 @@ public class GeneratedDeploymentFilePathRulesTests
         Assert.Equal(allowed, GeneratedDeploymentFilePathRules.IsAllowedDeletion(path, content));
     }
 
+    /// <summary>
+    /// Plan item 3.34: a user's own Dockerfile gains worker stages only through a pull request, so
+    /// the write is allowed on DeployAt's worker-stages branch and never on the branch it would
+    /// merge into -- a direct commit to the user's default branch is exactly what the PR replaces.
+    /// </summary>
+    [Theory]
+    [InlineData("api/Dockerfile", "deployat/worker-stages-0a1b2c3d", "main", true)]
+    [InlineData("Dockerfile", "deployat/worker-stages-0a1b2c3d", "main", true)]
+    [InlineData("docker/Dockerfile.prod", "deployat/worker-stages-0a1b2c3d", "main", true)]
+    [InlineData("docker/api.Dockerfile", "deployat/worker-stages-0a1b2c3d", "main", true)]
+    [InlineData("api/Dockerfile", "main", "main", false)]
+    [InlineData("api/Dockerfile", "deployat/worker-stages-0a1b2c3d", "deployat/worker-stages-0a1b2c3d", false)]
+    [InlineData("api/Dockerfile", "feature/x", "main", false)]
+    [InlineData("api/package.json", "deployat/worker-stages-0a1b2c3d", "main", false)]
+    [InlineData("../api/Dockerfile", "deployat/worker-stages-0a1b2c3d", "main", false)]
+    [InlineData("railway.toml", "deployat/worker-stages-0a1b2c3d", "main", false)]
+    public void IsAllowedPullRequestDockerfileWrite_OnlyADockerfileOnTheWorkerStagesBranch(
+        string path, string branch, string baseBranch, bool allowed)
+    {
+        Assert.Equal(allowed, GeneratedDeploymentFilePathRules.IsAllowedPullRequestDockerfileWrite(path, branch, baseBranch));
+    }
+
     [Fact]
     public void IsAllowedDeletion_AcceptsTheLegacyGeneratorsUnmarkedOutput_AndRefusesAnAbsentFile()
     {

@@ -84,6 +84,9 @@ builder.Services.AddScoped<IDatastoreProvisioningService, DatastoreProvisioningS
 // What each plan proposes to remove and the user's consent to it (DD-7, plan item 3.21). Records only;
 // nothing calls it to delete anything yet.
 builder.Services.AddScoped<IRemovalConsentService, RemovalConsentService>();
+// Worker build stages for a user's own Dockerfile, offered as one pull request (plan item 3.34).
+// Not yet called by the deploy; plan item 3.35 wires it.
+builder.Services.AddScoped<IWorkerStagePullRequestService, WorkerStagePullRequestService>();
 // The layout the server-side deploy-time file readers read through: the detected unit at the
 // pinned ref, the one-level resolver only when detection has no unit (plan item 1.19).
 builder.Services.AddScoped<IBoundUnitLayoutSource, BoundUnitLayoutSource>();
