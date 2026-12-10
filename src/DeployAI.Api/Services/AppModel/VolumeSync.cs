@@ -7,7 +7,7 @@ using Microsoft.EntityFrameworkCore;
 namespace DeployAI.Api.Services.AppModel;
 
 /// <summary>
-/// Puts a service's confirmed volumes on its Coolify app on every deploy (doc 14 §5, plan item 3.44).
+/// Puts a service's volumes on its Coolify app on every deploy (doc 14 §5, plan items 3.44 and 4.12).
 /// </summary>
 public interface IVolumeSync
 {
@@ -21,7 +21,7 @@ public interface IVolumeSync
 /// <inheritdoc />
 /// <remarks>
 /// <para>
-/// Run on every deploy, not when a volume is confirmed: an operation that runs once at creation never
+/// Run on every deploy, not when a volume is added or declared: an operation that runs once at creation never
 /// reaches the app that already exists, which is how a bucket's CORS rule and the server Dockerfile were
 /// both lost (CLAUDE.md, "A fix has to reach the resources that already exist"). Ensuring is idempotent,
 /// so a deploy with nothing to do writes nothing.
@@ -71,12 +71,6 @@ public sealed class VolumeSync(
             if (rows.Count == 0)
                 return lines;
 
-            foreach (var row in rows.Where(v => v.RemovedAt is null && v.ConfirmedAt is null))
-            {
-                lines.Add($"{row.DeclaredIn ?? "The repository"} declares a volume at {row.MountPath} for {serviceName}; " +
-                          "confirm it in Settings, Volumes to keep its files across deploys.");
-            }
-
             // Never created, so there are no files to protect: the row goes with no provider call.
             var uncreated = rows.Where(v => v.RemovedAt is not null && v.ProviderStorageId is null).ToList();
             if (uncreated.Count > 0)
@@ -85,7 +79,9 @@ public sealed class VolumeSync(
                 await db.SaveChangesAsync(ct);
             }
 
-            var desired = rows.Where(v => v.RemovedAt is null && v.ConfirmedAt is not null).ToList();
+            // Every row not removed, confirmed or not: a declared volume needs no confirmation (owner decision
+            // D-A, plan item 4.12), and a row an older build left waiting for one would otherwise never be made.
+            var desired = rows.Where(v => v.RemovedAt is null).ToList();
             var removed = rows.Where(v => v.RemovedAt is not null && v.ProviderStorageId is not null).ToList();
             if (desired.Count == 0 && removed.Count == 0)
                 return lines;
@@ -121,6 +117,9 @@ public sealed class VolumeSync(
                             row.DeployTargetId = target.Id;
                             row.UpdatedAt = now;
                         }
+
+                        if (row.ConfirmedAt is null)
+                            row.ConfirmedAt = row.UpdatedAt = now;
 
                         if (result.Outcome == VolumeEnsureOutcome.Created)
                         {

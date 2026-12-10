@@ -59,18 +59,21 @@ public class VolumeSyncTests
     }
 
     [Fact]
-    public async Task AnUnconfirmedDeclaredVolume_IsOnlyAHint_AndNothingIsCreated()
+    public async Task AnUnconfirmedDeclaredVolume_IsCreated_Stamped_AndCarriesTheWarning()
     {
+        // D-A: a declared row an older build left waiting for a confirmation is created all the same.
         await using var f = await Fixture.CreateAsync();
-        f.AddVolume("data", "/data", confirmed: false, declaredIn: "docker-compose.yml");
+        var row = f.AddVolume("data", "/data", confirmed: false, declaredIn: "docker-compose.yml");
 
         var lines = await f.SyncAsync();
 
-        Assert.Empty(f.Ensured);
-        Assert.Contains(
-            "docker-compose.yml declares a volume at /data for api; confirm it in Settings, Volumes to keep its files across deploys.",
-            lines);
-        Assert.DoesNotContain(VolumeWarnings.ZeroDowntime, lines);
+        var ensured = Assert.Single(f.Ensured);
+        Assert.Equal(new VolumeSpec(VolumeNames.For(AppUuid, "data"), "/data"), ensured);
+        var stored = await f.ReloadAsync(row.Id);
+        Assert.Equal("st-1", stored!.ProviderStorageId);
+        Assert.NotNull(stored.ConfirmedAt);
+        Assert.Contains(VolumeWarnings.ZeroDowntime, lines);
+        Assert.DoesNotContain(lines, l => l.Contains("confirm it", StringComparison.Ordinal));
     }
 
     [Fact]

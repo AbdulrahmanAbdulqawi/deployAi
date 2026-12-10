@@ -17,8 +17,9 @@ export interface VolumeGroup {
 }
 
 /**
- * A project's persistent volumes (plan 3.45 over 3.42's API). A row says only what is true: a declared
- * volume waits for the user's OK, an agreed one is created on the next deploy, and a removed one keeps
+ * A project's persistent volumes (plan 3.45 over 3.42's API). A row says only what is true: a volume not
+ * yet made is created on the next deploy, a declared one included with no OK asked for (owner decision
+ * D-A, plan 4.12), and a removed one keeps
  * its files until the removal is approved in Removals (doc 14 DD-7). There is deliberately no host-path
  * field: DeployAt only makes provider-managed volumes, and a host path is how one app reads another's disk.
  */
@@ -133,30 +134,13 @@ export class ProjectVolumesPanelComponent implements OnInit {
     if (volume.created) {
       return 'created';
     }
-    return volume.confirmed ? 'created on next deploy' : 'waiting for your OK';
-  }
-
-  canConfirm(volume: ProjectVolume): boolean {
-    return !volume.confirmed && !volume.removed;
+    // Owner decision D-A: a declared volume is created on the next deploy with no OK asked for, so a
+    // volume not yet made reads the same whether the user added it or the repository declared it.
+    return 'Created on the next deploy';
   }
 
   isActing(volume: ProjectVolume): boolean {
     return !!this.acting()[volume.id];
-  }
-
-  confirm(volume: ProjectVolume): void {
-    if (this.isActing(volume)) {
-      return;
-    }
-    this.clearMessages();
-    this.setActing(volume.id, true);
-    this.api.confirmProjectVolume(this.projectId, volume.id).subscribe({
-      next: updated => {
-        this.setActing(volume.id, false);
-        this.replace(updated);
-      },
-      error: err => this.failed(volume, err, "Couldn't confirm this volume. Try again.")
-    });
   }
 
   async remove(volume: ProjectVolume): Promise<void> {

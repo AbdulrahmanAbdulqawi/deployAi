@@ -249,12 +249,12 @@ public sealed class AppModelSyncWiringTests : IClassFixture<DeployAIWebApplicati
 
     /// <summary>
     /// Plan item 3.43 through the real container and DbContext: the volume the repository declares for the
-    /// server is stored as an unconfirmed row bound to the server's service, and a second sync adds no other.
+    /// server is stored as a confirmed row bound to the server's service (D-A), and a second sync adds no other.
     /// </summary>
     [Fact]
     public async Task SyncingTheAppModel_PersistsADeclaredVolume_BoundToTheServer()
     {
-        var (_, userId) = await SeedUserAsync();
+        var (client, userId) = await SeedUserAsync();
         var projectId = Guid.NewGuid();
         using (var scope = _app.Services.CreateScope())
         {
@@ -282,7 +282,13 @@ public sealed class AppModelSyncWiringTests : IClassFixture<DeployAIWebApplicati
         var volume = Assert.Single(await store.Volumes.AsNoTracking().Where(v => v.ProjectId == projectId).ToListAsync());
         Assert.Equal(((Guid?)api.Id, "uploads", "/app/uploads", VolumeOriginValues.Declared, "docker-compose.yml"),
             (volume.ServiceId, volume.Name, volume.MountPath, volume.Origin, volume.DeclaredIn));
-        Assert.Null(volume.ConfirmedAt);
+        Assert.NotNull(volume.ConfirmedAt);
+
+        // D-A: what Settings lists after the sync is a volume the next deploy creates, with no confirmation.
+        using var listed = System.Text.Json.JsonDocument.Parse(await client.GetStringAsync($"/api/projects/{projectId}/volumes"));
+        var row = Assert.Single(listed.RootElement.GetProperty("volumes").EnumerateArray());
+        Assert.True(row.GetProperty("confirmed").GetBoolean());
+        Assert.Equal(VolumeWarnings.ZeroDowntime, listed.RootElement.GetProperty("warning").GetString());
     }
 
     private static DeployTarget Target(Guid projectId, string config) => new()

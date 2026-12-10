@@ -11,8 +11,8 @@ namespace DeployAI.Api.Controllers;
 
 /// <summary>
 /// The persistent volumes a project's services have (plan item 3.42): listing them, adding one to a
-/// server, agreeing to a declared one, and removing one. This API only records what the user wants;
-/// every deploy ensures the confirmed, not-removed rows on the provider.
+/// server, and removing one. This API only records what the user wants; every deploy ensures the
+/// not-removed rows on the provider, a declared one included without a confirmation (D-A, plan item 4.12).
 /// </summary>
 /// <remarks>
 /// Removing a volume never deletes data here. A row the provider never created is just a record and goes
@@ -128,7 +128,11 @@ public sealed class ProjectVolumesController(
         return Created($"/api/projects/{project.Id}/volumes/{row.Id}", Map(row));
     }
 
-    /// <summary>Agrees to a declared volume, so the next deploy creates it.</summary>
+    /// <summary>
+    /// Kept for clients built before owner decision D-A (plan item 4.12): a declared volume is now created on
+    /// the next deploy without a confirmation, so this only answers with the volume. It still stamps a row
+    /// that is not yet confirmed, which the next sync would do anyway, and refuses a removed one.
+    /// </summary>
     [HttpPost("{volumeId:guid}/confirm")]
     public async Task<IActionResult> Confirm(Guid projectId, Guid volumeId, CancellationToken ct)
     {
@@ -162,6 +166,9 @@ public sealed class ProjectVolumesController(
         var row = await RequireVolumeAsync(project.Id, volumeId, ct);
 
         // Nothing exists on the provider without a stored storage id, so there is no data to protect.
+        // A declared row goes the same way and is recorded again, confirmed, by the next sync while the
+        // repository still declares it (D-A, plan 4.12): the declaration is the go-ahead, and the sync's
+        // note names the file to edit. A tombstone would need VolumeSync to stop deleting uncreated removed rows.
         if (row.ProviderStorageId is null)
         {
             db.Volumes.Remove(row);

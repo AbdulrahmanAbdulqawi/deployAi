@@ -502,12 +502,14 @@ public sealed class AppModelService(
     }
 
     /// <summary>
-    /// Records each persistent volume the repository declares for a server or worker (plan item 3.43) as an
-    /// unconfirmed row on that part's service: a compose line is not consent to put state on someone's
-    /// server, so nothing is created until the user confirms it. The declaration is the source of a declared
-    /// row's name and file; a user's row at the same path is never touched, and a confirmation is never
-    /// given or taken here. A declared row whose declaration is gone is marked removed, so the deploy-time
-    /// volume sync can offer its data for deletion behind consent rather than delete it.
+    /// Records each persistent volume the repository declares for a server or worker (plan item 3.43) as a
+    /// confirmed row on that part's service, so the deploy-time volume sync creates it (owner decision D-A,
+    /// plan item 4.12): creating a volume destroys nothing, and holding it for a confirmation left the app
+    /// running without the storage its own repository asks for. A declared row an older build left
+    /// unconfirmed is confirmed here too, so the change reaches rows recorded before it. The declaration is
+    /// the source of a declared row's name and file; a user's row at the same path is never touched. A
+    /// declared row whose declaration is gone is marked removed, so the deploy-time volume sync can offer
+    /// its data for deletion behind consent rather than delete it: removal stays consent-gated.
     /// </summary>
     /// <remarks>
     /// Only after a full read: a declaration missing from a partial or older reading may only be unseen, and
@@ -541,6 +543,7 @@ public sealed class AppModelService(
             .ToHashSet();
 
         var matched = new HashSet<Volume>();
+        var confirmedAny = false;
         foreach (var declaration in detected.Volumes)
         {
             // A null unit path means the build context did not resolve inside the repository, not that the
@@ -601,15 +604,22 @@ public sealed class AppModelService(
             }
 
             // A row marked removed stays removed when its declaration comes back: the user may have removed
-            // it themselves, and only they can say they want that data again.
+            // it themselves, and only they can say they want that data again. Otherwise a declaration is the
+            // go-ahead (D-A), and that holds for a row recorded unconfirmed before D-A as much as a new one.
             matched.Add(row);
             if (row.ConfirmedAt is null && row.RemovedAt is null)
             {
+                row.ConfirmedAt = now;
+                row.UpdatedAt = now;
+                confirmedAny = true;
                 notes.Add(
                     $"Your {declaration.SourcePath} declares a volume '{row.Name}' at {row.MountPath} for {owner.Name}. " +
-                    "DeployAt has recorded it; it is created once you confirm it.");
+                    "DeployAt creates it on this deploy.");
             }
         }
+
+        if (confirmedAny)
+            notes.Add(VolumeWarnings.ZeroDowntime);
 
         foreach (var orphan in volumes.Where(v =>
                      v.Origin == VolumeOriginValues.Declared && v.RemovedAt is null && !matched.Contains(v)))

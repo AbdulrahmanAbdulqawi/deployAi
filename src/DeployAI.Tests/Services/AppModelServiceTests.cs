@@ -702,23 +702,107 @@ public class AppModelServiceTests
     }
 
     [Fact]
-    public async Task ADeclaredVolume_BecomesAnUnconfirmedRow_BoundToTheServerService()
+    public async Task ADeclaredVolume_BecomesAConfirmedRow_BoundToTheServerService_AndTheNoteCarriesTheWarning()
     {
         await SeedAsync(StaticWebsite, Server);
         _detection.Processes = [Worker("api", "worker", "node worker.js", "api/Procfile")];
         _detection.Volumes = [Vol("api", "api", "data", "/app/data", "docker-compose.yml")];
 
         await using var db = NewDb();
-        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
 
         var api = await db.Services.SingleAsync(s => s.Name == "api");
         var row = await db.Volumes.SingleAsync(v => v.ProjectId == _projectId);
         Assert.Equal(
             ((Guid?)api.Id, "data", "/app/data", VolumeOriginValues.Declared, "docker-compose.yml"),
             (row.ServiceId, row.Name, row.MountPath, row.Origin, row.DeclaredIn));
-        Assert.Null(row.ConfirmedAt);
+        // D-A: a declared volume is created, not held for confirmation.
+        Assert.NotNull(row.ConfirmedAt);
         Assert.Null(row.RemovedAt);
         Assert.Null(row.ProviderStorageId);
+        Assert.Contains(
+            "Your docker-compose.yml declares a volume 'data' at /app/data for api. DeployAt creates it on this deploy.",
+            result.Notes);
+        Assert.Single(result.Notes, n => n == VolumeWarnings.ZeroDowntime);
+        Assert.DoesNotContain(result.Notes, n => n.Contains("once you confirm it", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ADeclaredRowLeftUnconfirmedByAnOlderBuild_IsConfirmedOnTheNextSync()
+    {
+        await SeedAsync(Server);
+        _detection.Volumes = [Vol("api", "api", "data", "/app/data", "docker-compose.yml")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        await using (var older = NewDb())
+        {
+            // What a sync before D-A left behind: the row recorded and waiting for a confirmation.
+            (await older.Volumes.SingleAsync()).ConfirmedAt = null;
+            await older.SaveChangesAsync();
+        }
+
+        AppModelSyncResult result;
+        await using (var second = NewDb())
+            result = await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+
+        await using var db = NewDb();
+        var row = await db.Volumes.SingleAsync();
+        Assert.NotNull(row.ConfirmedAt);
+        Assert.Null(row.RemovedAt);
+        Assert.Contains(result.Notes, n => n == VolumeWarnings.ZeroDowntime);
+    }
+
+    [Fact]
+    public async Task ADeclaredRowTheUserDeletedBeforeItWasCreated_IsRecordedAgain_WhileTheRepositoryStillDeclaresIt()
+    {
+        // Deliberate (D-A, plan 4.12): the repository's declaration is the go-ahead, and a row never created
+        // has no data to protect, so Settings deletes it outright and keeps no tombstone. The way to stop it is
+        // to remove the declaration from the repository; the sync's note names the file that declares it.
+        await SeedAsync(Server);
+        _detection.Volumes = [Vol("api", "api", "data", "/app/data", "docker-compose.yml")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        await using (var remove = NewDb())
+        {
+            remove.Volumes.Remove(await remove.Volumes.SingleAsync());
+            await remove.SaveChangesAsync();
+        }
+
+        AppModelSyncResult result;
+        await using (var second = NewDb())
+            result = await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+
+        await using var db = NewDb();
+        var row = await db.Volumes.SingleAsync();
+        Assert.NotNull(row.ConfirmedAt);
+        Assert.Contains(result.Notes, n => n.Contains("docker-compose.yml", StringComparison.Ordinal) && n.Contains("creates it on this deploy", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ARemovedDeclaredRow_IsNotRevived_WhenItsDeclarationReturns()
+    {
+        await SeedAsync(Server);
+        _detection.Volumes = [Vol("api", "api", "data", "/app/data", "docker-compose.yml")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        var removedAt = DateTimeOffset.UtcNow.AddDays(-1);
+        await using (var remove = NewDb())
+        {
+            var seeded = await remove.Volumes.SingleAsync();
+            seeded.ConfirmedAt = null;
+            seeded.RemovedAt = removedAt;
+            await remove.SaveChangesAsync();
+        }
+
+        AppModelSyncResult result;
+        await using (var second = NewDb())
+            result = await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+
+        await using var db = NewDb();
+        var row = await db.Volumes.SingleAsync();
+        Assert.Null(row.ConfirmedAt);
+        Assert.Equal(removedAt, row.RemovedAt);
+        Assert.DoesNotContain(result.Notes, n => n == VolumeWarnings.ZeroDowntime);
     }
 
     [Fact]

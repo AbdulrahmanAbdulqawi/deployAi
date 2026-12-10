@@ -15,8 +15,8 @@ import { ProjectVolumesPanelComponent } from './project-volumes-panel.component'
 
 /**
  * A project's persistent volumes (plan 3.45 over 3.42's API). A row never claims more than is true:
- * a declared volume waits for the user's OK, an agreed one is created on the next deploy, and a removed
- * one keeps its files until the removal is approved in Removals. There is no host path, anywhere.
+ * a volume not yet made is created on the next deploy, a declared one included with no OK asked for
+ * (owner decision D-A), and a removed one keeps its files until the removal is approved in Removals. There is no host path, anywhere.
  */
 describe('ProjectVolumesPanelComponent', () => {
   let fixture: ComponentFixture<ProjectVolumesPanelComponent>;
@@ -155,34 +155,23 @@ describe('ProjectVolumesPanelComponent', () => {
     expect(row('v-wait')!.textContent).toContain('uploads');
     expect(row('v-wait')!.textContent).toContain('/app/uploads');
     expect(row('v-wait')!.textContent).toContain('from docker-compose.yml');
-    expect(row('v-wait')!.textContent).toContain('waiting for your OK');
+    expect(row('v-wait')!.textContent).toContain('Created on the next deploy');
     expect(row('v-next')!.textContent).toContain('added by you');
-    expect(row('v-next')!.textContent).toContain('created on next deploy');
+    expect(row('v-next')!.textContent).toContain('Created on the next deploy');
     expect(row('v-made')!.textContent).toContain('created');
     expect(row('v-made')!.textContent).not.toContain('next deploy');
     expect(row('v-gone')!.textContent).toContain('removal pending your approval in Removals');
   });
 
-  it('offers Confirm only on a declared volume still waiting for the OK', () => {
+  it('shows a declared volume not yet created as created on the next deploy, with no Confirm button (D-A)', () => {
     create([waiting, nextDeploy, created, removing]);
 
-    expect(button(row('v-wait'), 'Confirm')).toBeDefined();
-    expect(button(row('v-next'), 'Confirm')).toBeUndefined();
-    expect(button(row('v-made'), 'Confirm')).toBeUndefined();
-    expect(button(row('v-gone'), 'Confirm')).toBeUndefined();
+    expect(row('v-wait')!.textContent).toContain('Created on the next deploy');
+    expect(row('v-wait')!.textContent).not.toContain('waiting for your OK');
+    for (const id of ['v-wait', 'v-next', 'v-made', 'v-gone']) {
+      expect(button(row(id), 'Confirm')).toBeUndefined();
+    }
     expect(button(row('v-gone'), 'Remove')).toBeUndefined();
-  });
-
-  it('confirms through the API and shows the volume as created on the next deploy', () => {
-    create([waiting]);
-    api.confirmProjectVolume.and.returnValue(of({ ...waiting, confirmed: true }) as any);
-
-    button(row('v-wait'), 'Confirm')!.click();
-    fixture.detectChanges();
-
-    expect(api.confirmProjectVolume).toHaveBeenCalledWith('proj-1', 'v-wait');
-    expect(row('v-wait')!.textContent).toContain('created on next deploy');
-    expect(button(row('v-wait'), 'Confirm')).toBeUndefined();
   });
 
   it('offers only servers and workers to add a volume to', () => {
@@ -211,7 +200,7 @@ describe('ProjectVolumesPanelComponent', () => {
       name: 'data',
       mountPath: '/app/data'
     });
-    expect(row('v-new')!.textContent).toContain('created on next deploy');
+    expect(row('v-new')!.textContent).toContain('Created on the next deploy');
   });
 
   it("shows the API's 409 message verbatim when the path is taken", () => {

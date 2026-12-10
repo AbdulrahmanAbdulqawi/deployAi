@@ -39,14 +39,6 @@
                   <span class="volume__status" [class.volume__status--created]="volume.created && !volume.removed">{{
                     state(volume)
                   }}</span>
-                  @if (canConfirm(volume)) {
-                    <app-ui-button
-                      variant="secondary"
-                      [loading]="isActing(volume)"
-                      [disabled]="isActing(volume)"
-                      (click)="confirm(volume)"
-                    >Confirm</app-ui-button>
-                  }
                   @if (!volume.removed) {
                     <app-ui-button
                       variant="quiet"
