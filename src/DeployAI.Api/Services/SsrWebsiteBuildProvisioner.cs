@@ -93,7 +93,7 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         // database named in the compose file are never built, and the plan the user accepted is
         // silently reduced to its frontend. The role says "website" because that is the half facing
         // the browser, which is exactly why matching on the role alone was not enough.
-        if (config.IsComposeTarget)
+        if (!GeneratedFileOwnership.DeployTimeWriterRuns(GeneratedFileOwner.WebsiteDockerfile, config.Role, config.IsComposeTarget))
         {
             _logger.LogInformation(
                 "Website target {TargetId} deploys {ComposeFile}; leaving its build to the compose file.",

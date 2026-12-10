@@ -742,7 +742,8 @@ public sealed class DeploymentJobRunner
                 }
             }
             else if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
-                     DeploymentPartRoles.Is(coolifyConfig.Role, DeploymentPartRoles.Server))
+                     GeneratedFileOwnership.DeployTimeWriterRuns(
+                         GeneratedFileOwner.ServerDockerfile, coolifyConfig.Role, coolifyConfig.IsComposeTarget))
             {
                 // The server's Dockerfile used to be generated once, when the application was
                 // created, and never again -- so every later improvement to it reached new apps
