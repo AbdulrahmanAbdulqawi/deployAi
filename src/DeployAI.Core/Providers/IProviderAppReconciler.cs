@@ -7,9 +7,11 @@ namespace DeployAI.Core.Providers;
 /// deploy, rather than against what DeployAI remembers writing (doc 14 §2.5).
 /// </summary>
 /// <remarks>
-/// Only the read side exists so far (plan item 3.8). <c>Plan</c> and <c>Apply</c> — creating
-/// missing resources, changing a resource's kind, and deleting with the user's consent — come in a
-/// later run. Resolved by cast (<c>provider as IProviderAppReconciler</c>), like
+/// This interface is the read side (plan item 3.8). Planning is pure and provider-independent
+/// (<see cref="DeployAI.Core.AppSpec.ReconcilePlanner"/>), and carrying a plan out — creating
+/// missing resources, changing a resource's kind, deleting with the user's consent — is the
+/// separate <see cref="IProviderReconcileApply"/> capability (plan item 3.11), so a provider can
+/// read without being able to write. Resolved by cast (<c>provider as IProviderAppReconciler</c>), like
 /// <see cref="IProviderCommitPinning"/>; a provider that does not implement it has nothing to read.
 /// <para>
 /// Every resource carries its own <see cref="LiveReadState"/>: one resource that could not be read
