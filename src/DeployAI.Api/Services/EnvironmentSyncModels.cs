@@ -4,6 +4,10 @@ using System.Text.Json.Serialization;
 namespace DeployAI.Api.Services;
 
 /// <summary>Flags controlling what a cross-provider environment sync run actually does (drift-only vs. apply, whether to redeploy, whether to run live verification).</summary>
+/// <param name="SkipCoolifyServerEnvWritesForTargetId">
+/// A Coolify server whose settings were written from references this deploy (plan item 3.9): its guessed
+/// CORS and URL keys are not written over them. Every other pair is synced as before.
+/// </param>
 public sealed record EnvironmentSyncOptions(
     bool RedeployRailwayAfterUpdate = false,
     bool RedeployVercelAfterUpdate = false,
@@ -12,7 +16,8 @@ public sealed record EnvironmentSyncOptions(
     bool ApplyRailwayEnv = true,
     bool DetectDriftOnly = false,
     bool RunVerification = true,
-    string Source = "manual");
+    string Source = "manual",
+    Guid? SkipCoolifyServerEnvWritesForTargetId = null);
 
 /// <summary>The outcome of a cross-provider environment sync run - resolved URLs, which env var keys were applied, drift found, and verification results.</summary>
 public sealed record EnvironmentSyncResult(

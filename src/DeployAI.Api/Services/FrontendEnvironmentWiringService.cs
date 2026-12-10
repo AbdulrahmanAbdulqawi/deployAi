@@ -24,16 +24,26 @@ public interface IFrontendEnvironmentWiringService
         CancellationToken cancellationToken);
 
     /// <summary>Called before deploying a website target: applies the API URL env var so the build bakes in the correct backend origin. Returns a commit SHA if a repo file (e.g. vercel.json) had to be updated first.</summary>
+    /// <param name="skipCoolifyEnvWrites">
+    /// True when the target's settings are written from references (plan item 3.9): the split-origin
+    /// Coolify API-address write is skipped. A single-origin compose app's proxy path is still written.
+    /// </param>
     Task<string?> WireWebsiteTargetBeforeDeployAsync(
         Guid deploymentId,
         DeploymentTarget websiteTarget,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool skipCoolifyEnvWrites = false);
 
     /// <summary>Called before deploying a Railway server target: applies CORS/frontend-URL env vars so the server accepts requests from the website once it comes up.</summary>
+    /// <param name="skipCoolifyEnvWrites">
+    /// True when this Coolify server's settings are written from references (plan item 3.9): its guessed
+    /// CORS and URL keys are not written. Other pairs in the project are synced as before.
+    /// </param>
     Task WireServerTargetBeforeRailwayDeployAsync(
         Guid deploymentId,
         DeploymentTarget railwayTarget,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool skipCoolifyEnvWrites = false);
 
     /// <summary>Called after a website target deploys successfully: re-wires the server side now that the website's final URL is known, and verifies the pair.</summary>
     Task WireServerTargetAfterWebsiteDeployAsync(
@@ -363,7 +373,12 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
 
         if (options.ApplyRailwayEnv)
         {
-            if (string.Equals(serverDeployTarget.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
+            if (options.SkipCoolifyServerEnvWritesForTargetId is { } skipped && skipped == serverDeployTarget.Id)
+            {
+                // References set these settings (plan item 3.9): the guessed list would write App__BaseUrl,
+                // App__FrontendUrl and two CORS names over an app that reads none of them.
+            }
+            else if (string.Equals(serverDeployTarget.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
             {
                 railwayKeysApplied.AddRange(await ApplyCoolifyServerEnvironmentAsync(
                     serverDeployTarget,
@@ -492,7 +507,8 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
     public async Task<string?> WireWebsiteTargetBeforeDeployAsync(
         Guid deploymentId,
         DeploymentTarget websiteTarget,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool skipCoolifyEnvWrites = false)
     {
         if (!IsWebsiteProvider(websiteTarget.ProviderName))
         {
@@ -526,6 +542,13 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
 
         if (string.Equals(websiteTarget.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
         {
+            if (skipCoolifyEnvWrites)
+            {
+                // References set these settings (plan item 3.9), as a build-time value read from the API's
+                // live address this deploy.
+                return null;
+            }
+
             await ApplyCoolifyApiEnvironmentAsync(
                 context.WebsiteDeployTarget,
                 websiteConfig.Framework,
@@ -552,7 +575,8 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
     public async Task WireServerTargetBeforeRailwayDeployAsync(
         Guid deploymentId,
         DeploymentTarget railwayTarget,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool skipCoolifyEnvWrites = false)
     {
         if (!IsServerProvider(railwayTarget.ProviderName))
         {
@@ -575,7 +599,8 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                 ApplyVercelEnv: false,
                 ApplyRailwayEnv: true,
                 RunVerification: false,
-                Source: "deploy"),
+                Source: "deploy",
+                SkipCoolifyServerEnvWritesForTargetId: skipCoolifyEnvWrites ? railwayTarget.DeployTargetId : null),
             cancellationToken);
     }
 
@@ -607,8 +632,41 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                 ApplyVercelEnv: true,
                 ApplyRailwayEnv: true,
                 RunVerification: true,
-                Source: "deploy"),
+                Source: "deploy",
+                SkipCoolifyServerEnvWritesForTargetId: await ServerSetFromReferencesAsync(
+                    deployment.ProjectId,
+                    websiteTarget.DeployTargetId,
+                    cancellationToken)),
             cancellationToken);
+    }
+
+    /// <summary>
+    /// The website's paired server, when references write its settings (plan item 3.9). Every Coolify
+    /// website deploy re-ran this sync with the guessed list, so App__BaseUrl, App__FrontendUrl and two
+    /// CORS names landed on a server the reference writer owns. Mirrors the writer's own refusal: an app
+    /// with any part off Coolify keeps the previous wiring, so its server is not skipped.
+    /// </summary>
+    private async Task<Guid?> ServerSetFromReferencesAsync(
+        Guid projectId,
+        Guid websiteDeployTargetId,
+        CancellationToken cancellationToken)
+    {
+        var targets = await _db.DeployTargets
+            .AsNoTracking()
+            .Where(t => t.ProjectId == projectId)
+            .ToListAsync(cancellationToken);
+        if (targets.Any(t => t.ServiceId is not null
+                && DeployTargetConfig.Parse(t.ConfigJson).IsDeployableTarget
+                && !string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        var server = DeploymentTargetResolution.ResolveProviderPairs(targets)
+            .Where(pair => pair.Website.Id == websiteDeployTargetId && pair.Website.Id != pair.Server.Id)
+            .Select(pair => pair.Server)
+            .FirstOrDefault();
+        return server is not null && AppModel.ServiceEnvironmentWriter.Applies(server) ? server.Id : null;
     }
 
     public Task SyncRailwayServerRuntimeEnvAsync(

@@ -29,19 +29,26 @@ public interface IRailwayDatabaseProvisioningService
         CancellationToken cancellationToken);
 
     /// <summary>Provisions exactly the requested database engines and links their connection strings to the server target.</summary>
+    /// <param name="linkVariables">
+    /// False when the server's connection settings are written from references instead (plan item 3.9):
+    /// the databases are still ensured and recorded, but the fixed list of connection keys is not written.
+    /// </param>
     Task ProvisionAsync(
         Project project,
         DeployTarget serverTarget,
         DatabaseProvisioningRequest request,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool linkVariables = true);
 
     /// <summary>Detects requirements from the repo and provisions exactly those databases automatically.</summary>
     /// <returns>What the deploy log should say, or null when there is nothing worth saying.</returns>
+    /// <param name="linkVariables">Passed to <see cref="ProvisionAsync"/>.</param>
     Task<string?> EnsureFromRepoAsync(
         Project project,
         DeployTarget serverTarget,
         string gitRef,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool linkVariables = true);
 
     /// <summary>Tears down a database on its provider and removes its DeployAI record.</summary>
     Task RemoveDatabaseServiceAsync(
@@ -104,7 +111,8 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
         Project project,
         DeployTarget serverTarget,
         string gitRef,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool linkVariables = true)
     {
         if (_provisioningFactory.GetProvisioning(serverTarget.ProviderName) is null)
         {
@@ -143,7 +151,8 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
                 profile.RequiresRedis,
                 profile.PostgresDatabaseName,
                 profile.ConnectionStringKeys),
-            cancellationToken);
+            cancellationToken,
+            linkVariables);
 
         return null;
     }
@@ -234,7 +243,8 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
         Project project,
         DeployTarget serverTarget,
         DatabaseProvisioningRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool linkVariables = true)
     {
         if (!request.IncludePostgres && !request.IncludeRedis)
         {
@@ -281,11 +291,15 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
             serverTarget.ProviderName, serverTarget.ProviderProjectId,
             postgres is null ? "<null>" : postgres.ServiceId, redis is null ? "<null>" : redis.ServiceId);
 
-        var links = string.Equals(serverTarget.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase)
-            ? BuildCoolifyVariableLinks(postgres, redis, request.ConnectionStringKeys)
-            : BuildVariableLinks(postgres?.ServiceName, redis?.ServiceName);
-        _logger.LogInformation("DB-PROVISION: built {Count} variable links: [{Keys}]",
-            links.Count, string.Join(",", links.Select(l => l.Key)));
+        // A server whose settings are written from references (plan item 3.9) is not also handed the fixed
+        // list: six keys in URL form whatever the app reads, including ConnectionStrings__*, which Npgsql
+        // refuses in URL form. The databases above are still ensured, and recorded below.
+        IReadOnlyList<DatabaseVariableLink> links = !linkVariables ? []
+            : string.Equals(serverTarget.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase)
+                ? BuildCoolifyVariableLinks(postgres, redis, request.ConnectionStringKeys)
+                : BuildVariableLinks(postgres?.ServiceName, redis?.ServiceName);
+        _logger.LogInformation("DB-PROVISION: built {Count} variable links: [{Keys}] (linkVariables={Link})",
+            links.Count, string.Join(",", links.Select(l => l.Key)), linkVariables);
         if (links.Count > 0)
         {
             await provisioning.LinkDatabaseVariablesAsync(

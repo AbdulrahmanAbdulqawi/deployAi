@@ -1,0 +1,636 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.AppSpec;
+using DeployAI.Core.Deployments;
+using DeployAI.Core.Providers;
+using DeployAI.Core.Security;
+using DeployAI.Data;
+using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.GitHub;
+using Microsoft.EntityFrameworkCore;
+
+namespace DeployAI.Api.Services.AppModel;
+
+/// <summary>What one reference write did, and what the deploy log should say about it.</summary>
+/// <param name="Wrote">True when the target's settings were written from references; false means the caller keeps the previous wiring.</param>
+/// <param name="LogLines">Lines for the deploy log. Names keys and where their values come from, never a value.</param>
+public sealed record ServiceEnvWriteResult(bool Wrote, IReadOnlyList<string> LogLines);
+
+/// <summary>
+/// Writes one service's settings, resolved from its references against what the provider has right now,
+/// onto its app on every deploy (plan item 3.9; doc 14 §2.2, §2.5).
+/// </summary>
+public interface IServiceEnvironmentWriter
+{
+    /// <summary>
+    /// Builds the app's spec, reads the live facts, resolves <paramref name="target"/>'s service and writes
+    /// it in one batched call. Returns <c>Wrote = false</c> when this target is not one the writer handles
+    /// (see <see cref="ServiceEnvironmentWriter.Applies"/>) or when the write could not be made; the caller
+    /// then keeps the previous wiring. Never throws for a failure of its own.
+    /// </summary>
+    Task<ServiceEnvWriteResult> WriteAsync(
+        Project project,
+        DeployTarget target,
+        Deployment deployment,
+        ProviderCredentials credentials,
+        CancellationToken cancellationToken);
+}
+
+/// <inheritdoc cref="IServiceEnvironmentWriter"/>
+/// <remarks>
+/// <para>
+/// This replaces two guessed lists on Coolify. The server wiring wrote <c>Cors__Origins__0</c>,
+/// <c>Cors__AllowedOrigins__0</c>, <c>App__BaseUrl</c> and <c>App__FrontendUrl</c> onto every .NET server
+/// whatever it read, and was still the wrong guess for an API whose policy read a fifth name: its login
+/// failed on CORS while the API logged nothing. The database link wrote six connection keys in URL form,
+/// including into <c>ConnectionStrings__*</c>, which Npgsql does not accept. Here every key comes from what
+/// the app was seen to read (plan item 3.7), and every value from what Coolify returned this deploy (3.8).
+/// </para>
+/// <para>
+/// Runs on every deploy, so an app made before this existed gets it on its next deploy. A key DeployAt bound
+/// before and no longer binds is left on the app and named in the log: deleting a setting needs the user's
+/// consent (DD-7).
+/// </para>
+/// </remarks>
+public sealed class ServiceEnvironmentWriter(
+    DeployAIDbContext db,
+    IProviderFactory providers,
+    IProviderManagementFactory managementFactory,
+    IProviderCredentialTokenService tokens,
+    IBoundUnitLayoutSource boundLayout,
+    IRepositoryReader reader,
+    IEnvVarDetector detector,
+    IEncryptionService encryption,
+    ILogger<ServiceEnvironmentWriter> logger) : IServiceEnvironmentWriter
+{
+    private static readonly JsonSerializerOptions BindingsJson = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) }
+    };
+
+    private static readonly AppServiceScan Unread = new([], IsInconclusive: true, []);
+
+    /// <summary>The deploy-log line for a reference write that did not happen.</summary>
+    public static string CouldNotWriteLine(string reason) =>
+        $"Could not set settings from references ({reason}); used the previous wiring.";
+
+    /// <summary>
+    /// Whether this run writes <paramref name="target"/>'s settings from references: a Coolify website or
+    /// server the app model has given a service. Not a compose app: its one target stands for both halves,
+    /// and the proxy path its website reads is not a reference — it keeps the previous wiring.
+    /// </summary>
+    public static bool Applies(DeployTarget target)
+    {
+        if (target.ServiceId is null
+            || string.IsNullOrWhiteSpace(target.ProviderProjectId)
+            || !string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var config = DeployTargetConfig.Parse(target.ConfigJson);
+        return config.IsDeployableTarget
+            && !config.IsComposeTarget
+            && (DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Website)
+                || DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Server));
+    }
+
+    public async Task<ServiceEnvWriteResult> WriteAsync(
+        Project project,
+        DeployTarget target,
+        Deployment deployment,
+        ProviderCredentials credentials,
+        CancellationToken cancellationToken)
+    {
+        if (!Applies(target))
+        {
+            return new ServiceEnvWriteResult(false, []);
+        }
+
+        try
+        {
+            return await WriteCoreAsync(project, target, deployment, credentials, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // Advisory: the caller runs the previous wiring, so a failure here costs the deploy nothing it
+            // had before. The exception text stays in the server log; it can carry a provider's response.
+            logger.LogWarning(ex, "Could not write settings from references for target {TargetId}", target.Id);
+            return new ServiceEnvWriteResult(false, [CouldNotWriteLine(Describe(ex))]);
+        }
+    }
+
+    private async Task<ServiceEnvWriteResult> WriteCoreAsync(
+        Project project,
+        DeployTarget target,
+        Deployment deployment,
+        ProviderCredentials credentials,
+        CancellationToken cancellationToken)
+    {
+        var gitRef = deployment.GitCommitSha ?? deployment.Branch;
+        var targets = (await db.DeployTargets
+                .Include(t => t.Credential)
+                .Where(t => t.ProjectId == project.Id)
+                .ToListAsync(cancellationToken))
+            .OrderBy(t => t.CreatedAt)
+            .ThenBy(t => t.Id)
+            .ToList();
+        var services = (await db.Services
+                .Where(s => s.ProjectId == project.Id)
+                .ToListAsync(cancellationToken))
+            .OrderBy(s => s.CreatedAt)
+            .ThenBy(s => s.Name, StringComparer.Ordinal)
+            .ToList();
+        var own = services.FirstOrDefault(s => s.Id == target.ServiceId)
+            ?? throw new Refused("this app's service record is missing");
+
+        // Live facts are read from Coolify only this run. A Coolify server paired with a Vercel website
+        // would resolve its CORS key as "could not look", and the guessed write that did reach it would be
+        // skipped: the server would lose an origin it has today. So the whole app stays on the previous
+        // wiring until every part of it can be read.
+        if (targets.FirstOrDefault(t => t.ServiceId is not null
+                && DeployTargetConfig.Parse(t.ConfigJson).IsDeployableTarget
+                && !string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase)) is { } elsewhere)
+        {
+            return new ServiceEnvWriteResult(false,
+            [
+                $"Settings were not set from references: part of this app runs on {elsewhere.ProviderName}, and DeployAt "
+                + "reads live addresses only from Coolify so far; used the previous wiring."
+            ]);
+        }
+
+        // 1. What the spec is built from.
+        var githubToken = await ReadGitHubTokenAsync(project, cancellationToken);
+        var primaries = new Dictionary<Guid, DeployTarget>();
+        var inputs = new List<AppServiceInput>();
+        foreach (var service in services)
+        {
+            var primary = targets.FirstOrDefault(t => t.ServiceId == service.Id && DeployTargetConfig.Parse(t.ConfigJson).IsDeployableTarget);
+            if (primary is not null)
+            {
+                primaries[service.Id] = primary;
+            }
+
+            var config = primary is null ? null : DeployTargetConfig.Parse(primary.ConfigJson);
+            var role = config is null ? AppServiceRole.Declared
+                : DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Website) ? AppServiceRole.Website
+                : DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Server) ? AppServiceRole.Server
+                : AppServiceRole.Declared;
+            var kind = ServiceKindValues.TryParse(service.Kind, out var parsed) ? parsed
+                : role == AppServiceRole.Website ? ServiceKind.Static : ServiceKind.Web;
+            var scan = primary is not null && role != AppServiceRole.Declared
+                ? await ScanAsync(project, primary, gitRef, githubToken, cancellationToken)
+                : null;
+
+            inputs.Add(new AppServiceInput(
+                service.Name,
+                kind,
+                role,
+                config?.Framework,
+                service.UnitPath,
+                scan,
+                SingleOriginCompose: config?.IsComposeTarget == true,
+                CronSchedule: service.CronSchedule,
+                StartCommand: service.StartCommand));
+        }
+
+        var datastores = new List<(DatastoreSpec Spec, DeployTarget Target)>();
+        foreach (var database in targets.Where(t => DeployTargetConfig.Parse(t.ConfigJson).IsDatabaseTarget))
+        {
+            if (!DatastoreEngineValues.TryParse(DeployTargetConfig.Parse(database.ConfigJson).DatabaseEngine, out var engine))
+            {
+                continue;
+            }
+
+            // Named by engine; a second one of the same engine, by age, is "postgres-2".
+            var value = DatastoreEngineValues.ToValue(engine);
+            var count = datastores.Count(d => d.Spec.Engine == engine);
+            datastores.Add((new DatastoreSpec(count == 0 ? value : $"{value}-{count + 1}", engine), database));
+        }
+
+        var environment = target.EnvironmentId is { } environmentId
+            ? await db.Environments.FirstOrDefaultAsync(e => e.Id == environmentId, cancellationToken)
+            : null;
+        var environmentName = environment?.Name ?? AppModelService.ProductionName;
+        var environmentKind = EnvironmentKindValues.TryParse(environment?.Kind, out var parsedKind) ? parsedKind : EnvironmentKind.Production;
+
+        var built = AppSpecBuilder.Build(new AppSpecInputs(
+            environmentName,
+            environmentKind,
+            inputs,
+            datastores.Select(d => d.Spec).ToList(),
+            ReadUserSetKeys(project)));
+        if (AppSpecValidator.Validate(built.Spec) is { Count: > 0 } errors)
+        {
+            throw new Refused($"this app's settings did not check out: {errors[0].Message}");
+        }
+
+        var previouslyBound = BoundKeys(own.EnvBindingsJson);
+
+        // 2. What the provider has right now.
+        var facts = await ReadLiveFactsAsync(target, credentials, services, primaries, datastores, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+
+        // 3. Resolve, and write only this target's service.
+        var resolved = Core.AppSpec.ReferenceResolver.Resolve(built.Spec, facts, new SystemContext(environmentName, deployment.GitCommitSha));
+        var mine = resolved.Services.FirstOrDefault(s => s.Name == own.Name)
+            ?? throw new Refused("this app's service was not in its settings");
+
+        var management = managementFactory.GetManagement(target.ProviderName)
+            ?? throw new Refused("no settings writer is registered for this provider");
+        await WriteAsync(management, credentials, target.ProviderProjectId, mine, cancellationToken);
+
+        // Stored only once the write went through: the runner saves the shared context later whatever
+        // happened, and bindings kept from a failed write made the next deploy report "No longer set from
+        // references" against keys that were never written.
+        StoreBindings(services, built.Spec);
+        await db.SaveChangesAsync(cancellationToken);
+
+        return new ServiceEnvWriteResult(true, LogLines(mine, built, own.Name, previouslyBound));
+    }
+
+    private async Task<string?> ReadGitHubTokenAsync(Project project, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var user = await db.Users.FirstOrDefaultAsync(u => u.Id == project.UserId, cancellationToken);
+            return user is { GitHubTokenEncrypted.Length: > 0 } ? encryption.Decrypt(user.GitHubTokenEncrypted) : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Every scan then reports it could not look, and the builder says so per key.
+            logger.LogWarning(ex, "Could not read the GitHub token of project {ProjectId}", project.Id);
+            return null;
+        }
+    }
+
+    /// <summary>The env scan of one target, read exactly as <see cref="RequiredConfigurationCheck"/> reads it. A blind read is inconclusive, never empty.</summary>
+    private async Task<AppServiceScan> ScanAsync(
+        Project project,
+        DeployTarget target,
+        string gitRef,
+        string? githubToken,
+        CancellationToken cancellationToken)
+    {
+        var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (githubToken is null || parts.Length != 2)
+        {
+            return Unread;
+        }
+
+        try
+        {
+            var bound = await boundLayout.ResolveAsync(project, target, gitRef, githubToken, cancellationToken);
+            var layout = bound.Layout;
+            if (layout.IsInconclusive)
+            {
+                return Unread;
+            }
+
+            async Task<string?> Read(string file) =>
+                (await reader.FindAsync(githubToken, parts[0], parts[1], gitRef, layout, file, cancellationToken))?.Content;
+
+            return AppServiceScan.From(detector.Detect(new EnvScanInputs(
+                AppsettingsContent: await Read("appsettings.json"),
+                DotEnvExampleContent: await Read(".env.example"),
+                ComposeContent: await Read("docker-compose.yml"))));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Could not read the configuration of target {TargetId} at {Ref}", target.Id, gitRef);
+            return Unread;
+        }
+    }
+
+    /// <summary>
+    /// The key names the user set. Decrypted for the names only; the values are never read into the spec
+    /// or logged. A store that cannot be decrypted throws: writing without knowing which keys are the
+    /// user's could overwrite one.
+    /// </summary>
+    private IReadOnlyCollection<string> ReadUserSetKeys(Project project)
+    {
+        if (project.EnvironmentVariablesEncrypted is not { Length: > 0 } stored)
+        {
+            return [];
+        }
+
+        try
+        {
+            return ProjectEnvironmentStore.Parse(encryption.Decrypt(stored)).AllKeys().ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            throw new Refused("the settings you set could not be read, so DeployAt could not tell which are yours", ex);
+        }
+    }
+
+    private static IReadOnlyList<string> BoundKeys(string? json)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<List<EnvBinding>>(string.IsNullOrWhiteSpace(json) ? "[]" : json, BindingsJson)?
+                .Select(b => b.Key)
+                .ToList() ?? [];
+        }
+        catch (JsonException)
+        {
+            return [];
+        }
+    }
+
+    private static void StoreBindings(IReadOnlyList<Service> services, Core.AppSpec.AppSpec spec)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var built in spec.Services)
+        {
+            var service = services.FirstOrDefault(s => s.Name == built.Name);
+            var json = JsonSerializer.Serialize(built.Env, BindingsJson);
+            if (service is not null && !string.Equals(service.EnvBindingsJson, json, StringComparison.Ordinal))
+            {
+                service.EnvBindingsJson = json;
+                service.UpdatedAt = now;
+            }
+        }
+    }
+
+    private async Task<LiveFacts> ReadLiveFactsAsync(
+        DeployTarget target,
+        ProviderCredentials credentials,
+        IReadOnlyList<Service> services,
+        IReadOnlyDictionary<Guid, DeployTarget> primaries,
+        IReadOnlyList<(DatastoreSpec Spec, DeployTarget Target)> datastores,
+        CancellationToken cancellationToken)
+    {
+        static bool OnCoolify(DeployTarget t) =>
+            string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase);
+
+        var apps = primaries.Values.Where(t => OnCoolify(t) && !string.IsNullOrWhiteSpace(t.ProviderProjectId)).ToList();
+        var databases = datastores.Select(d => d.Target).Where(t => OnCoolify(t) && !string.IsNullOrWhiteSpace(t.ProviderProjectId)).ToList();
+        var liveApps = new Dictionary<Guid, LiveApplication>();
+        var liveDatabases = new Dictionary<Guid, LiveDatabase>();
+        var unread = new Dictionary<Guid, string>();
+
+        var reconciler = providers.GetProvider(ProviderNameValues.Coolify) as IProviderAppReconciler
+            ?? throw new Refused("Coolify's live state cannot be read");
+
+        // One read per Coolify connection: an app's resources can sit on more than one instance.
+        foreach (var group in apps.Concat(databases).GroupBy(t => t.CredentialId))
+        {
+            ProviderCredentials connection;
+            if (group.Key == target.CredentialId)
+            {
+                connection = credentials;
+            }
+            else
+            {
+                try
+                {
+                    connection = new ProviderCredentials(await tokens.GetTokenAsync(group.First().Credential, cancellationToken));
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogWarning(ex, "Could not open the Coolify connection {CredentialId}", group.Key);
+                    foreach (var member in group)
+                    {
+                        unread[member.Id] = "DeployAt could not open the Coolify connection it lives on";
+                    }
+
+                    continue;
+                }
+            }
+
+            var groupApps = group.Where(apps.Contains).ToList();
+            var groupDatabases = group.Where(databases.Contains).ToList();
+            var state = await reconciler.ReadLiveStateAsync(
+                connection,
+                new LiveStateRequest(
+                    groupApps.Select(t => new LiveApplicationRequest(t.ProviderProjectId, Placement(t))).ToList(),
+                    groupDatabases.Select(t => DatabaseUuid(t.ProviderProjectId)).ToList()),
+                cancellationToken);
+
+            foreach (var app in groupApps)
+            {
+                if (state.Applications.FirstOrDefault(a => a.Id == app.ProviderProjectId) is { } live)
+                {
+                    liveApps[app.Id] = live;
+                    if (live.State == LiveReadState.Found)
+                    {
+                        RecordPlacement(app, live);
+                    }
+                }
+            }
+
+            foreach (var database in groupDatabases)
+            {
+                if (state.Databases.FirstOrDefault(d => d.Id == DatabaseUuid(database.ProviderProjectId)) is { } live)
+                {
+                    liveDatabases[database.Id] = live;
+                }
+            }
+        }
+
+        var serviceFacts = services.Select(service =>
+        {
+            if (!primaries.TryGetValue(service.Id, out var app) || string.IsNullOrWhiteSpace(app.ProviderProjectId))
+            {
+                return ServiceFact(service.Name, FactState.NotCreated, $"{service.Name} has not been created yet");
+            }
+
+            if (!OnCoolify(app))
+            {
+                return ServiceFact(service.Name, FactState.CouldNotRead, $"DeployAt reads live settings only from Coolify so far, and {service.Name} is not on Coolify");
+            }
+
+            if (!liveApps.TryGetValue(app.Id, out var live))
+            {
+                return ServiceFact(service.Name, FactState.CouldNotRead,
+                    unread.GetValueOrDefault(app.Id) ?? $"DeployAt could not read {service.Name} from Coolify");
+            }
+
+            return live.State switch
+            {
+                LiveReadState.Found => new ServiceFacts(service.Name, FactState.Known, live.Domains.FirstOrDefault(), live.Domains,
+                    live.PrivateHost, live.Port, live.Reason),
+                LiveReadState.NotFound => ServiceFact(service.Name, FactState.NotCreated, $"{service.Name} has not been created yet"),
+                _ => ServiceFact(service.Name, FactState.CouldNotRead, live.Reason ?? $"DeployAt could not read {service.Name} from Coolify")
+            };
+        }).ToList();
+
+        var datastoreFacts = datastores.Select(d =>
+        {
+            if (!liveDatabases.TryGetValue(d.Target.Id, out var live))
+            {
+                var why = unread.GetValueOrDefault(d.Target.Id)
+                    ?? (OnCoolify(d.Target)
+                        ? $"DeployAt could not read {d.Spec.Name} from Coolify"
+                        : $"DeployAt reads live settings only from Coolify so far, and {d.Spec.Name} is not on Coolify");
+                return new DatastoreFacts(d.Spec.Name, d.Spec.Engine, FactState.CouldNotRead, null, why);
+            }
+
+            return live.State switch
+            {
+                LiveReadState.Found => new DatastoreFacts(d.Spec.Name, d.Spec.Engine, FactState.Known, live.InternalUrl, null),
+                LiveReadState.NotFound => new DatastoreFacts(d.Spec.Name, d.Spec.Engine, FactState.NotCreated, null, live.Reason),
+                _ => new DatastoreFacts(d.Spec.Name, d.Spec.Engine, FactState.CouldNotRead, null, live.Reason)
+            };
+        }).ToList();
+
+        return new LiveFacts(serviceFacts, datastoreFacts);
+
+        static ServiceFacts ServiceFact(string name, FactState state, string reason) => new(name, state, null, [], null, null, reason);
+    }
+
+    private static KnownPlacement? Placement(DeployTarget target) =>
+        !string.IsNullOrWhiteSpace(target.CoolifyProjectUuid) && !string.IsNullOrWhiteSpace(target.CoolifyEnvironmentUuid)
+            ? new KnownPlacement(target.CoolifyProjectUuid, target.CoolifyEnvironmentUuid)
+            : null;
+
+    /// <summary>A Coolify database target stores <c>{uuid}|{environment}</c>; the uuid is what Coolify reads by.</summary>
+    private static string DatabaseUuid(string providerProjectId)
+    {
+        var separator = providerProjectId.IndexOf('|', StringComparison.Ordinal);
+        return separator < 0 ? providerProjectId : providerProjectId[..separator];
+    }
+
+    /// <summary>Copies what Coolify reported onto the target's placement columns, touching only those that changed.</summary>
+    private static void RecordPlacement(DeployTarget target, LiveApplication live)
+    {
+        static void Set(string? value, string? current, Action<string> assign)
+        {
+            if (!string.IsNullOrWhiteSpace(value) && !string.Equals(value, current, StringComparison.Ordinal))
+            {
+                assign(value);
+            }
+        }
+
+        Set(live.ProjectUuid, target.CoolifyProjectUuid, v => target.CoolifyProjectUuid = v);
+        Set(live.EnvironmentUuid, target.CoolifyEnvironmentUuid, v => target.CoolifyEnvironmentUuid = v);
+        Set(live.ServerUuid, target.CoolifyServerUuid, v => target.CoolifyServerUuid = v);
+        Set(live.DestinationUuid, target.CoolifyDestinationUuid, v => target.CoolifyDestinationUuid = v);
+    }
+
+    private static async Task WriteAsync(
+        IProviderManagement management,
+        ProviderCredentials credentials,
+        string app,
+        ResolvedService service,
+        CancellationToken cancellationToken)
+    {
+        // Coolify's update path guards is_buildtime with has(), so an upsert cannot promote a record that
+        // exists as runtime-only; the build would never see it. Same reason, and same remedy, as
+        // FrontendEnvironmentWiringService.WriteCoolifyApiBaseAsync: delete it, and let the create mark it.
+        var buildTime = service.Env.Where(e => e.BuildTime).Select(e => e.Key).ToHashSet(StringComparer.Ordinal);
+        if (buildTime.Count > 0)
+        {
+            var existing = await management.ListEnvVarsAsync(credentials, app, cancellationToken);
+            foreach (var stale in existing.Where(e => !e.IsBuildTime && buildTime.Contains(e.Key)))
+            {
+                await management.DeleteEnvVarAsync(credentials, app, stale.Id, cancellationToken);
+            }
+        }
+
+        // Plain, not secret, for a secret value: the database link this replaces wrote plain, and Coolify's
+        // is_shown_once would lock the value in its UI. Production scope only (no "preview" target).
+        await management.UpsertEnvVarsAsync(
+            credentials,
+            app,
+            service.Env
+                .Select(e => new UpsertProviderEnvVarRequest(
+                    e.Key, e.Value, e.BuildTime ? ProviderEnvVarTypes.BuildTime : ProviderEnvVarTypes.Plain, []))
+                .ToList(),
+            cancellationToken);
+    }
+
+    private static IReadOnlyList<string> LogLines(
+        ResolvedService service,
+        AppSpecBuildResult built,
+        string name,
+        IReadOnlyList<string> previouslyBound)
+    {
+        var lines = new List<string>();
+        var own = service.Env.Where(e => e.Provenance != "system").ToList();
+        var system = service.Env.Count - own.Count;
+        var summary = own.Count == 0
+            ? "none beyond DeployAt's own"
+            : string.Join("; ", own.Select(e => $"{e.Key} <- {Source(e)}{Flags(e)}"));
+        lines.Add($"Settings from references: {summary}"
+            + (system > 0 ? $"; plus {system} DeployAt system setting(s) (DEPLOYAT_*)." : "."));
+
+        foreach (var missing in service.Unresolved)
+        {
+            lines.Add(missing.CouldNotLook
+                ? $"Not set: {missing.Key} (DeployAt could not look: {missing.Reason})."
+                : $"Not set: {missing.Key} ({missing.Reason}).");
+        }
+
+        // Why a binding came from a fallback, or why one a user might expect is absent. Bindings detected in
+        // the repository are already explained by the summary.
+        foreach (var why in built.Notes
+                     .Where(n => n.Service == name
+                         && !n.Why.StartsWith("Detected in ", StringComparison.Ordinal)
+                         && !n.Why.StartsWith("The app reads the connection string", StringComparison.Ordinal))
+                     .Select(n => n.Why)
+                     .Distinct(StringComparer.Ordinal))
+        {
+            lines.Add(why);
+        }
+
+        var bound = built.Spec.Services.First(s => s.Name == name).Env.Select(b => b.Key).ToHashSet(StringComparer.Ordinal);
+        var dropped = previouslyBound.Where(k => !bound.Contains(k)).Distinct(StringComparer.Ordinal).ToList();
+        if (dropped.Count > 0)
+        {
+            lines.Add($"No longer set from references, left on the app (removing a setting needs your consent): {string.Join(", ", dropped)}.");
+        }
+
+        lines.Add($"Settings hash {service.EnvHash[..12]}.");
+        return lines;
+    }
+
+    private static string Flags(ResolvedEnv env) => (env.BuildTime, env.Secret) switch
+    {
+        (true, true) => " (build-time, secret, value hidden)",
+        (true, false) => " (build-time)",
+        (false, true) => " (secret, value hidden)",
+        _ => string.Empty
+    };
+
+    /// <summary>Where a value came from, in words: "api's public address", "postgres".</summary>
+    private static string Source(ResolvedEnv env)
+    {
+        const string prefix = "reference ";
+        if (!env.Provenance.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            return env.Provenance;
+        }
+
+        return string.Join(" and ", env.Provenance[prefix.Length..]
+            .Split(", ", StringSplitOptions.RemoveEmptyEntries)
+            .Select(token =>
+            {
+                var dot = token.IndexOf('.', StringComparison.Ordinal);
+                var (who, field) = dot < 0 ? (token, string.Empty) : (token[..dot], token[(dot + 1)..]);
+                return field switch
+                {
+                    ReferenceFields.PublicUrl => $"{who}'s public address",
+                    ReferenceFields.PublicOrigins => $"{who}'s public origins",
+                    ReferenceFields.PrivateUrl => $"{who}'s private address",
+                    ReferenceFields.PrivateHost => $"{who}'s private host",
+                    ReferenceFields.Port => $"{who}'s port",
+                    ReferenceFields.Host => $"{who}'s host",
+                    _ => who
+                };
+            }));
+    }
+
+    private static string Describe(Exception ex) => ex switch
+    {
+        HttpRequestException => "Coolify could not be reached",
+        TaskCanceledException or TimeoutException => "a request to Coolify timed out",
+        Refused => ex.Message,
+        _ => $"an unexpected {ex.GetType().Name}"
+    };
+
+    /// <summary>A reason this writer stopped, worded for the deploy log; never carries a value.</summary>
+    private sealed class Refused(string message, Exception? inner = null) : Exception(message, inner);
+}

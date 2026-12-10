@@ -1,6 +1,7 @@
 using System.Text.Json;
 using DeployAI.Api.Hubs;
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
@@ -624,7 +625,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         harness.Storage.Verify(
             s => s.EnsureAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>()), Times.Once);
         harness.Databases.Verify(
-            d => d.EnsureFromRepoAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>()), Times.Once);
+            d => d.EnsureFromRepoAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>(), It.IsAny<bool>()), Times.Once);
     }
 
     // Plan item 1.26: the static preflight and the "repository changed since you chose this" notice,
@@ -1274,6 +1275,21 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         public Mock<IObjectStorageAutoProvisioner> Storage { get; } = new();
         public Mock<IRailwayDatabaseProvisioningService> Databases { get; } = new();
 
+        /// <summary>The legacy wiring; a recording mock.</summary>
+        public Mock<IFrontendEnvironmentWiringService> Wiring { get; } = new();
+
+        /// <summary>The reference writer (plan item 3.9); writes nothing unless a test says otherwise.</summary>
+        public Mock<IServiceEnvironmentWriter> EnvWriter { get; } = NoReferenceWrite();
+
+        private static Mock<IServiceEnvironmentWriter> NoReferenceWrite()
+        {
+            var writer = new Mock<IServiceEnvironmentWriter>();
+            writer
+                .Setup(w => w.WriteAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<Deployment>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ServiceEnvWriteResult(false, []));
+            return writer;
+        }
+
         /// <summary>The SignalR hub the runner broadcasts on; every client proxy is a recording mock.</summary>
         public Mock<IHubContext<DeploymentHub>> Hub { get; } = new() { DefaultValue = DefaultValue.Mock };
 
@@ -1319,7 +1335,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         public static async Task<Harness> CreateAsync(
             FakeCoolify coolify,
             string targetConfigJson,
-            Func<CoolifyProvider, IDeploymentProvider>? deployment = null)
+            Func<CoolifyProvider, IDeploymentProvider>? deployment = null,
+            bool withService = false)
         {
             var connection = new SqliteConnection("DataSource=:memory:");
             connection.Open();
@@ -1352,6 +1369,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 TokenEncrypted = [1],
                 CreatedAt = DateTimeOffset.UtcNow
             });
+            Guid? serviceId = withService ? Guid.NewGuid() : null;
             db.Projects.Add(new Project
             {
                 Id = projectId,
@@ -1375,6 +1393,19 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                     }
                 ]
             });
+            if (serviceId is { } id)
+            {
+                db.Services.Add(new Service
+                {
+                    Id = id,
+                    ProjectId = projectId,
+                    Name = "api",
+                    Kind = "web",
+                    CreatedAt = DateTimeOffset.UtcNow,
+                    UpdatedAt = DateTimeOffset.UtcNow
+                });
+            }
+
             db.Deployments.Add(new Deployment
             {
                 Id = deploymentId,
@@ -1394,6 +1425,13 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 ]
             });
             await db.SaveChangesAsync();
+            if (serviceId is not null)
+            {
+                var stored = await db.DeployTargets.SingleAsync(t => t.Id == harness._deployTargetId);
+                stored.ServiceId = serviceId;
+                await db.SaveChangesAsync();
+            }
+
             db.ChangeTracker.Clear();
 
             var provider = new CoolifyProvider(coolify.Handler.ToHttpClient());
@@ -1446,7 +1484,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 tokens.Object,
                 harness.GitHub.Object,
                 harness.Databases.Object,
-                new Mock<IFrontendEnvironmentWiringService>().Object,
+                harness.Wiring.Object,
+                harness.EnvWriter.Object,
                 ssr,
                 storage.Object,
                 requiredConfiguration.Object,

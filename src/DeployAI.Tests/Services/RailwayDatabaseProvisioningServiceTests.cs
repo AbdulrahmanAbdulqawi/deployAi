@@ -413,6 +413,70 @@ public class RailwayDatabaseProvisioningServiceTests
         Assert.Equal(EntityState.Unchanged, db.Entry(serverTarget).State);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Provision_WithoutLinkVariables_StillEnsuresAndRecordsTheDatabase_ButWritesNoKeys(bool linkVariables)
+    {
+        // Plan item 3.9: a server whose settings come from references must not also get the fixed list of
+        // connection keys, but its database still has to exist and be recorded for references to name it.
+        await using var connection = new SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        await using var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>().UseSqlite(connection).Options);
+        await db.Database.EnsureCreatedAsync();
+
+        var userId = Guid.NewGuid();
+        var credentialId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        db.Users.Add(new User { Id = userId, GitHubId = 1, GitHubLogin = Owner, GitHubTokenEncrypted = [1], CreatedAt = DateTimeOffset.UtcNow });
+        db.ProviderCredentials.Add(new ProviderCredential
+        {
+            Id = credentialId, UserId = userId, ProviderName = ProviderNameValues.Coolify, TokenEncrypted = [1], CreatedAt = DateTimeOffset.UtcNow
+        });
+        db.Projects.Add(new Project
+        {
+            Id = projectId, UserId = userId, Name = Repo, GitHubRepoFullName = $"{Owner}/{Repo}", DefaultBranch = Branch,
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow,
+            DeployTargets =
+            [
+                new DeployTarget
+                {
+                    Id = Guid.NewGuid(), ProjectId = projectId, ProviderName = ProviderNameValues.Coolify, CredentialId = credentialId,
+                    ProviderProjectId = "app-api", ConfigJson = """{"role":"server","rootDirectory":"api"}""", CreatedAt = DateTimeOffset.UtcNow
+                }
+            ]
+        });
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+        var project = await db.Projects.Include(p => p.DeployTargets).SingleAsync(p => p.Id == projectId);
+
+        var provisioning = new Mock<IProviderDatabaseProvisioning>();
+        provisioning
+            .Setup(p => p.EnsurePostgresAsync(It.IsAny<ProviderCredentials>(), "app-api", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProvisionedDatabaseService("db-pg", "app-postgres", "proj-1", "env-1"));
+        var provisioningFactory = new Mock<IProviderDatabaseProvisioningFactory>();
+        provisioningFactory.Setup(f => f.GetProvisioning(It.IsAny<string>())).Returns(provisioning.Object);
+        var tokens = new Mock<IProviderCredentialTokenService>();
+        tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>())).ReturnsAsync("token");
+        var service = new RailwayDatabaseProvisioningService(
+            db, provisioningFactory.Object, Mock.Of<IProviderManagementFactory>(), Mock.Of<IProviderServiceOperationsFactory>(),
+            tokens.Object, Mock.Of<IBoundUnitLayoutSource>(), new RepositoryFileReader(Mock.Of<IGitHubService>()),
+            Mock.Of<IEncryptionService>(), new DatabaseRequirementDetector(), NullLogger<RailwayDatabaseProvisioningService>.Instance);
+
+        await service.ProvisionAsync(
+            project,
+            project.DeployTargets.Single(),
+            new DatabaseProvisioningRequest(IncludePostgres: true, IncludeRedis: false, ConnectionStringKeys: ["Default"]),
+            CancellationToken.None,
+            linkVariables);
+
+        provisioning.Verify(p => p.LinkDatabaseVariablesAsync(
+            It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<DatabaseVariableLink>>(), It.IsAny<CancellationToken>()),
+            linkVariables ? Times.Once() : Times.Never());
+        var targets = await db.DeployTargets.AsNoTracking().Where(t => t.ProjectId == projectId).ToListAsync();
+        Assert.Contains(targets, t => t.ProviderProjectId == "db-pg|env-1");
+    }
+
     private static async Task<DeployAI.Core.Deployments.DatabaseRequirementProfile> Detect(
         Mock<IGitHubService> github,
         string serviceDirectory,

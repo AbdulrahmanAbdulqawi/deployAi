@@ -138,7 +138,43 @@ has nowhere else for a server secret to go, which is how four `MIRQAB_*` secrets
 frontend and were then baked into its image as build args by Coolify's Nixpacks builder. The
 store no longer confuses them; nothing yet warns that a secret is on the wrong kind of app.
 
+## Coolify settings come from references — plan 3.9 (unverified live)
+
+On every Coolify deploy of a website or server the app model has given a service (and that is not a
+compose app), `ServiceEnvironmentWriter` builds the app's spec from what each service was seen to read
+(`AppSpecBuilder`, 3.7: the env scan read through the bound unit at the pinned commit, exactly as
+`RequiredConfigurationCheck` reads it), reads what Coolify has now for every application and database
+(`IProviderAppReconciler.ReadLiveStateAsync`, 3.8, one read per Coolify connection), resolves the
+references (3.6) and writes **only the deploying service**: build-time keys whose existing record is
+runtime-only are deleted first, then one `UpsertEnvVarsAsync` (3.4) with every resolved key, production
+scope. The built bindings are stored on `Service.EnvBindingsJson`; Coolify placement uuids are stored on
+the target when they change. The deploy log names each key and where it came from ("NEXT_PUBLIC_API_URL
+<- api's public address (build-time); ConnectionStrings__Default <- postgres (secret, value hidden)"),
+every key left out with its reason — "has not been created yet" and "could not look" worded apart — the
+builder's notes ("no CORS setting found"), and the first 12 characters of the settings hash.
+
+When it writes, the two guessed writes it replaces are skipped for that target: the provisioning link's
+six connection keys (`EnsureFromRepoAsync(linkVariables: false)`; the database is still ensured and
+recorded) and the wiring's CORS/URL list and API base (`skipCoolifyEnvWrites`). A connection string now
+reaches `ConnectionStrings__*` in Npgsql's keyword form. If the write fails — Coolify unreachable, the
+user's stored settings unreadable — the deploy log says "Could not set settings from references
+(<reason>); used the previous wiring" and both legacy writes run as before.
+
+**Still open:** a key DeployAt bound before and no longer binds is left on the app and listed (deleting
+needs consent). The post-website-deploy re-sync (`WireServerTargetAfterWebsiteDeployAsync`) now skips the
+guessed server list on a paired server the writer owns; a server whose own reference write failed this
+deploy got the legacy list before its build, but is not re-written after the website's. An app with any
+part off Coolify (a Vercel website beside a Coolify server) keeps the previous wiring whole. Compose apps,
+Railway and Vercel keep the previous wiring. Not verified against a live Coolify: one bulk call per
+service, the server's detected CORS key holding the site's origins, the website bundle carrying the API
+URL, and a .NET app connecting with the keyword connection string.
+
 ## CORS wiring is a guess, and nothing checks whether the guess was right
+
+Narrowed by plan 3.9 (above): on Coolify, a service the app model knows gets the CORS key it was seen to
+read. What follows still holds for Railway and Vercel, for Coolify compose apps and targets with no
+service yet, and for the fallback when a server's configuration could not be read (the builder then binds
+the usual names, and says so).
 
 `ResolveServerCorsEnvKeys` writes a fixed list of key names per framework. It now includes
 ASP.NET's own `Cors__Origins__0` / `Cors__AllowedOrigins__0` alongside DeployAI's `App__*`

@@ -158,4 +158,122 @@ public class FrontendEnvironmentWiringBatchTests
         Assert.Equal(CrossProviderUrlWiring.ResolveApiEnvKeys("angular"), batch.Requests.Select(r => r.Key));
         Assert.All(batch.Requests, r => Assert.Equal("https://api.example.com", r.Value));
     }
+
+    [Fact]
+    public async Task CoolifyWebsiteApiBase_IsNotWritten_WhenReferencesSetIt()
+    {
+        // Plan item 3.9: the reference writer has already written the API address as a build-time value.
+        await using var db = FrontendEnvironmentWiringServiceTests.CreateDb();
+        var deploymentId = await FrontendEnvironmentWiringServiceTests.SeedCoolifyDualTargetDeploymentAsync(db);
+        var websiteTarget = await db.DeploymentTargets
+            .Include(t => t.DeployTarget)
+            .FirstAsync(t => t.DeployTarget!.ProviderProjectId == "app_web");
+
+        var coolify = new RecordingManagement("coolify");
+        var factory = new Mock<IProviderManagementFactory>();
+        factory.Setup(f => f.GetManagement("coolify")).Returns(coolify);
+
+        var service = FrontendEnvironmentWiringServiceTests.CreateService(
+            db,
+            factory,
+            new Mock<IProviderServiceOperationsFactory>(),
+            Tokens());
+
+        await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, websiteTarget, CancellationToken.None, skipCoolifyEnvWrites: true);
+
+        Assert.Empty(coolify.BatchCalls);
+        Assert.Empty(coolify.SingleCalls);
+    }
+
+    [Fact]
+    public async Task CoolifyServerWiring_SkipsOnlyTheServerWhoseSettingsReferencesSet()
+    {
+        await using var db = FrontendEnvironmentWiringServiceTests.CreateDb();
+        var projectId = await FrontendEnvironmentWiringServiceTests.SeedCoolifyDualTargetProjectAsync(db);
+        var serverId = (await db.DeployTargets.FirstAsync(t => t.ProviderProjectId == "app_api")).Id;
+
+        var coolify = new RecordingManagement("coolify");
+        var factory = new Mock<IProviderManagementFactory>();
+        factory.Setup(f => f.GetManagement("coolify")).Returns(coolify);
+
+        var urlResolver = new Mock<IProviderApplicationUrlResolver>();
+        urlResolver.SetupGet(r => r.ProviderName).Returns("coolify");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(It.IsAny<ProviderCredentials>(), "app_api", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://api.example.com");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(It.IsAny<ProviderCredentials>(), "app_web", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://web.example.com");
+        var resolverFactory = new Mock<IProviderApplicationUrlResolverFactory>();
+        resolverFactory.Setup(f => f.GetResolver("coolify")).Returns(urlResolver.Object);
+
+        var service = FrontendEnvironmentWiringServiceTests.CreateService(
+            db,
+            factory,
+            new Mock<IProviderServiceOperationsFactory>(),
+            Tokens(),
+            applicationUrlResolverFactory: resolverFactory);
+
+        await service.SyncCrossProviderEnvironmentAsync(
+            projectId,
+            new EnvironmentSyncOptions(
+                RedeployRailwayAfterUpdate: false,
+                EnsureWebsiteWiring: false,
+                ApplyVercelEnv: false,
+                ApplyRailwayEnv: true,
+                RunVerification: false,
+                Source: "deploy",
+                SkipCoolifyServerEnvWritesForTargetId: serverId),
+            CancellationToken.None);
+
+        Assert.DoesNotContain(coolify.BatchCalls, call => call.ProviderProjectId == "app_api");
+    }
+    /// <summary>
+    /// After a Coolify website deploy the whole-project sync ran again with the guessed server keys
+    /// (App__BaseUrl, App__FrontendUrl, Cors__*), over a server whose settings references now write.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AfterAWebsiteDeploy_TheGuessedServerKeysAreWrittenOnlyWhereReferencesDoNotSetThem(
+        bool partsHaveServices,
+        bool expectServerWrite)
+    {
+        await using var db = FrontendEnvironmentWiringServiceTests.CreateDb();
+        await FrontendEnvironmentWiringServiceTests.SeedCoolifyDualTargetProjectAsync(db);
+        if (partsHaveServices)
+        {
+            foreach (var target in await db.DeployTargets.ToListAsync())
+            {
+                target.ServiceId = Guid.NewGuid();
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var websiteDeployTargetId = (await db.DeployTargets.FirstAsync(t => t.ProviderProjectId == "app_web")).Id;
+        var websiteTarget = await db.DeploymentTargets.FirstAsync(t => t.DeployTargetId == websiteDeployTargetId);
+
+        var coolify = new RecordingManagement("coolify");
+        var factory = new Mock<IProviderManagementFactory>();
+        factory.Setup(f => f.GetManagement("coolify")).Returns(coolify);
+
+        var urlResolver = new Mock<IProviderApplicationUrlResolver>();
+        urlResolver.SetupGet(r => r.ProviderName).Returns("coolify");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(It.IsAny<ProviderCredentials>(), "app_api", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://api.example.com");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(It.IsAny<ProviderCredentials>(), "app_web", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://web.example.com");
+        var resolverFactory = new Mock<IProviderApplicationUrlResolverFactory>();
+        resolverFactory.Setup(f => f.GetResolver("coolify")).Returns(urlResolver.Object);
+
+        var service = FrontendEnvironmentWiringServiceTests.CreateService(
+            db,
+            factory,
+            new Mock<IProviderServiceOperationsFactory>(),
+            Tokens(),
+            applicationUrlResolverFactory: resolverFactory);
+
+        await service.WireServerTargetAfterWebsiteDeployAsync(websiteTarget.DeploymentId, websiteTarget, CancellationToken.None);
+
+        Assert.Equal(expectServerWrite, coolify.BatchCalls.Any(call => call.ProviderProjectId == "app_api"));
+    }
 }

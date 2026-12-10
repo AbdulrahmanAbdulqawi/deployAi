@@ -680,6 +680,7 @@ public class DeploymentJobRunnerCommitPinTests
                 harness.GitHub.Object,
                 new Mock<IRailwayDatabaseProvisioningService>().Object,
                 new Mock<IFrontendEnvironmentWiringService>().Object,
+                Mock.Of<DeployAI.Api.Services.AppModel.IServiceEnvironmentWriter>(w => w.WriteAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<Deployment>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()) == Task.FromResult(new DeployAI.Api.Services.AppModel.ServiceEnvWriteResult(false, Array.Empty<string>()))),
                 new Mock<ISsrWebsiteBuildProvisioner>().Object,
                 storage.Object,
                 requiredConfiguration.Object,

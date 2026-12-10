@@ -366,7 +366,10 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   Coolify's `is_preview` twins (14 keys, each with its twin), which env reads and the every-deploy
   repair now honour instead of deleting; a second writer is ruled out only once a live app is checked.
 - ~~The managed environment store was project-wide~~ — closed; a secret on a website-only project still has nowhere else to go.
-- CORS wiring is a guessed key-name list with nothing checking whether the guess was right.
+- CORS wiring is a guessed key-name list with nothing checking whether the guess was right — on Railway,
+  Vercel and Coolify compose apps, and where a server's configuration could not be read. A Coolify
+  service the app model knows now gets the key it reads, from references, in one batch per deploy (plan
+  3.9, unverified live).
 - Secrets DeployAI generates exist only in DeployAI's own database, with no export path.
 
 ### Compose deployments — [docs/gaps/compose-deployments.md](docs/gaps/compose-deployments.md)

@@ -358,6 +358,7 @@ public sealed class DeploymentJobRunner
     private readonly IGitHubService _gitHubService;
     private readonly IRailwayDatabaseProvisioningService _railwayDatabaseProvisioning;
     private readonly IFrontendEnvironmentWiringService _frontendEnvironmentWiring;
+    private readonly AppModel.IServiceEnvironmentWriter _serviceEnvironmentWriter;
     private readonly ISsrWebsiteBuildProvisioner _ssrWebsiteBuildProvisioner;
     private readonly IObjectStorageAutoProvisioner _objectStorageAutoProvisioner;
     private readonly IRequiredConfigurationCheck _requiredConfiguration;
@@ -383,6 +384,7 @@ public sealed class DeploymentJobRunner
         IGitHubService gitHubService,
         IRailwayDatabaseProvisioningService railwayDatabaseProvisioning,
         IFrontendEnvironmentWiringService frontendEnvironmentWiring,
+        AppModel.IServiceEnvironmentWriter serviceEnvironmentWriter,
         ISsrWebsiteBuildProvisioner ssrWebsiteBuildProvisioner,
         IObjectStorageAutoProvisioner objectStorageAutoProvisioner,
         IRequiredConfigurationCheck requiredConfiguration,
@@ -407,6 +409,7 @@ public sealed class DeploymentJobRunner
         _gitHubService = gitHubService;
         _railwayDatabaseProvisioning = railwayDatabaseProvisioning;
         _frontendEnvironmentWiring = frontendEnvironmentWiring;
+        _serviceEnvironmentWriter = serviceEnvironmentWriter;
         _ssrWebsiteBuildProvisioner = ssrWebsiteBuildProvisioner;
         _objectStorageAutoProvisioner = objectStorageAutoProvisioner;
         _requiredConfiguration = requiredConfiguration;
@@ -509,13 +512,21 @@ public sealed class DeploymentJobRunner
             var dockerfileStepFailed = false;
 
             var coolifyConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+
+            // Plan item 3.9: a Coolify website or server the app model has given a service gets its
+            // settings from references, written further down once its databases are ensured. Decided
+            // here because the website's legacy API-address write runs before then; if the reference
+            // write later fails, the legacy writes run after all.
+            var settingsFromReferences = AppModel.ServiceEnvironmentWriter.Applies(deployTarget);
+
             if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(coolifyConfig.Role, "website", StringComparison.OrdinalIgnoreCase))
             {
                 await _frontendEnvironmentWiring.WireWebsiteTargetBeforeDeployAsync(
                     deployment.Id,
                     target,
-                    cancellationToken);
+                    cancellationToken,
+                    skipCoolifyEnvWrites: settingsFromReferences);
 
                 // Advisory: a framework that inlines env at build time can only see it through a
                 // Dockerfile we own, because Nixpacks builds get none of the app's environment. If
@@ -743,18 +754,54 @@ public sealed class DeploymentJobRunner
                     cancellationToken);
             }
 
-            if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(targetConfig.Role, "server", StringComparison.OrdinalIgnoreCase))
+            var coolifyServer = string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(targetConfig.Role, "server", StringComparison.OrdinalIgnoreCase);
+            if (coolifyServer)
             {
+                // Provisioning runs either way; the fixed list of six connection keys is written only
+                // where references do not set the server's settings.
                 var databaseNote = await _railwayDatabaseProvisioning.EnsureFromRepoAsync(
                     project,
                     deployTarget,
                     deployment.GitCommitSha ?? deployment.Branch,
-                    cancellationToken);
+                    cancellationToken,
+                    linkVariables: !settingsFromReferences);
                 await ReportDatabaseScanAsync(target, deployment, databaseNote, cancellationToken);
                 DetachDeployTargetChanges();
                 targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+            }
 
+            // After the duplicate repair and the database ensure, so the write lands on one record per key
+            // and the databases it references exist; before the config sync and the trigger, so the build
+            // and the container see it.
+            var wroteFromReferences = settingsFromReferences
+                && await WriteSettingsFromReferencesAsync(project, deployTarget, target, deployment, credentials, cancellationToken);
+            if (settingsFromReferences && !wroteFromReferences)
+            {
+                // The previous wiring, exactly as it ran before references existed: nothing this deploy
+                // had before is lost because the reference write failed.
+                if (coolifyServer)
+                {
+                    await _railwayDatabaseProvisioning.EnsureFromRepoAsync(
+                        project,
+                        deployTarget,
+                        deployment.GitCommitSha ?? deployment.Branch,
+                        cancellationToken,
+                        linkVariables: true);
+                    DetachDeployTargetChanges();
+                    targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+                }
+                else
+                {
+                    await _frontendEnvironmentWiring.WireWebsiteTargetBeforeDeployAsync(
+                        deployment.Id,
+                        target,
+                        cancellationToken);
+                }
+            }
+
+            if (coolifyServer)
+            {
                 // Advisory: wiring the website's API URL onto the server is a convenience, not a
                 // prerequisite for the build. A hiccup here (e.g. drift comparison against an app
                 // whose env list has a duplicated key) must not fail the deploy before it starts.
@@ -763,7 +810,8 @@ public sealed class DeploymentJobRunner
                     await _frontendEnvironmentWiring.WireServerTargetBeforeRailwayDeployAsync(
                         deployment.Id,
                         target,
-                        cancellationToken);
+                        cancellationToken,
+                        skipCoolifyEnvWrites: wroteFromReferences);
                 }
                 catch (Exception wiringEx) when (wiringEx is not OperationCanceledException)
                 {
@@ -2462,6 +2510,43 @@ public sealed class DeploymentJobRunner
     /// Provisioning nothing because the app needs nothing, and provisioning nothing because nobody
     /// could look, used to produce identical output: none. Only one of them is safe.
     /// </remarks>
+    /// <summary>
+    /// Writes the target's settings from references (plan item 3.9) and puts what the writer says in the
+    /// deploy log. Advisory: a failure is a warning and one log line, and the caller runs the previous wiring.
+    /// </summary>
+    private async Task<bool> WriteSettingsFromReferencesAsync(
+        Project project,
+        DeployTarget deployTarget,
+        DeploymentTarget target,
+        Deployment deployment,
+        ProviderCredentials credentials,
+        CancellationToken cancellationToken)
+    {
+        AppModel.ServiceEnvWriteResult result;
+        try
+        {
+            result = await _serviceEnvironmentWriter.WriteAsync(project, deployTarget, deployment, credentials, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Could not set settings from references for target {TargetId}; using the previous wiring.", target.Id);
+            result = new AppModel.ServiceEnvWriteResult(false,
+                [AppModel.ServiceEnvironmentWriter.CouldNotWriteLine($"an unexpected {ex.GetType().Name}")]);
+        }
+
+        foreach (var line in result.LogLines)
+        {
+            await PersistAndBroadcastLogAsync(
+                target,
+                deployment.Id,
+                await NextSequenceAsync(target.Id, cancellationToken),
+                line,
+                cancellationToken);
+        }
+
+        return result.Wrote;
+    }
+
     private async Task ReportDatabaseScanAsync(
         DeploymentTarget target,
         Deployment deployment,

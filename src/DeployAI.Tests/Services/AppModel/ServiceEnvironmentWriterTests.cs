@@ -1,0 +1,514 @@
+using DeployAI.Api.Services;
+using DeployAI.Api.Services.AppModel;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.AppSpec;
+using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Graph;
+using DeployAI.Core.Providers;
+using DeployAI.Core.Security;
+using DeployAI.Data;
+using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.GitHub;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using Xunit;
+
+namespace DeployAI.Tests.Services.AppModel;
+
+/// <summary>
+/// Plan item 3.9: every Coolify deploy writes the settings a service's references resolve to, in one
+/// batched call for that service, instead of the guessed lists it used to write. The guessed server list
+/// put <c>App__BaseUrl</c>, <c>App__FrontendUrl</c> and two CORS names onto every .NET server whatever it
+/// read, and was still wrong for an API whose policy read a fifth name: its login failed on CORS while the
+/// API logged nothing.
+/// </summary>
+public class ServiceEnvironmentWriterTests
+{
+    private const string Sha = "abc123";
+    private const string WebApp = "app-web";
+    private const string ApiApp = "app-api";
+    private const string PostgresUuid = "db-pg";
+    private const string InternalUrl = "postgres://postgres:secret@db-pg:5432/app";
+
+    private static readonly string[] LegacyGuessedKeys =
+        ["App__BaseUrl", "App__FrontendUrl", "Cors__AllowedOrigins__0", "DATABASE_URL", "ConnectionStrings__DefaultConnection", "POSTGRES_URL"];
+
+    [Fact]
+    public async Task ASplitOriginServerGetsOneBatchHoldingOnlyItsDetectedCorsKeyAndAKeywordConnectionString()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        var batch = Assert.Single(fixture.Management.Batches);
+        Assert.Equal(ApiApp, batch.App);
+        var keys = batch.Requests.Select(r => r.Key).Where(k => !SystemVariables.All.Contains(k)).OrderBy(k => k, StringComparer.Ordinal);
+        Assert.Equal(["ConnectionStrings__Default", "Cors__Origins__0"], keys);
+        Assert.Equal("https://web.example.com", batch.Requests.Single(r => r.Key == "Cors__Origins__0").Value);
+        Assert.Equal(
+            "Host=db-pg;Port=5432;Database=app;Username=postgres;Password=secret",
+            batch.Requests.Single(r => r.Key == "ConnectionStrings__Default").Value);
+        Assert.DoesNotContain(batch.Requests, r => LegacyGuessedKeys.Contains(r.Key));
+        Assert.All(batch.Requests, r => Assert.DoesNotContain("preview", r.Targets));
+        Assert.Equal(0, fixture.Management.SingleWrites);
+
+        // The deploy log names the binding, never the connection string's password.
+        var log = string.Join("\n", result.LogLines);
+        Assert.Contains("ConnectionStrings__Default <- postgres (secret, value hidden)", log);
+        Assert.DoesNotContain("secret@", log);
+        Assert.DoesNotContain("Password=", log);
+        Assert.Contains("Cors__Origins__0", log);
+    }
+
+    [Fact]
+    public async Task AWebsiteGetsItsApiAddressAsABuildTimeSetting_AfterItsRuntimeOnlyRecordIsRemoved()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.Management.Existing[WebApp] =
+            [new ProviderEnvVar("env-old", "NEXT_PUBLIC_API_URL", "https://old.example.com", "plain", [], false, IsBuildTime: false)];
+
+        var result = await fixture.WriteAsync(fixture.WebTarget);
+
+        Assert.True(result.Wrote);
+        var batch = Assert.Single(fixture.Management.Batches);
+        Assert.Equal(WebApp, batch.App);
+        var apiUrl = batch.Requests.Single(r => r.Key == "NEXT_PUBLIC_API_URL");
+        Assert.Equal("https://api.example.com", apiUrl.Value);
+        Assert.Equal(ProviderEnvVarTypes.BuildTime, apiUrl.Type);
+        Assert.Equal(["env-old"], fixture.Management.Deleted);
+        Assert.Contains(result.LogLines, l => l.Contains("NEXT_PUBLIC_API_URL <- api's public address (build-time)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AWebsiteThatIsNotCreatedYetLeavesTheCorsKeyOut_AndTheLogSaysWhy()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.WebState = LiveReadState.NotFound;
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        var batch = Assert.Single(fixture.Management.Batches);
+        Assert.DoesNotContain(batch.Requests, r => r.Key.StartsWith("Cors__", StringComparison.Ordinal));
+        Assert.Contains(batch.Requests, r => r.Key == "ConnectionStrings__Default");
+        Assert.Contains(result.LogLines, l => l.Contains("Cors__Origins__0", StringComparison.Ordinal)
+            && l.Contains("has not been created yet", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AWebsiteThatCouldNotBeReadIsReportedAsCouldNotLook_NotAsAbsent()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.WebState = LiveReadState.CouldNotRead;
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        Assert.Contains(result.LogLines, l => l.Contains("Cors__Origins__0", StringComparison.Ordinal)
+            && l.Contains("could not look", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public async Task AKeyTheUserSetIsNotWritten()
+    {
+        await using var fixture = await Fixture.CreateAsync(userSetKeys: ["ConnectionStrings__Default"]);
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        var batch = Assert.Single(fixture.Management.Batches);
+        Assert.DoesNotContain(batch.Requests, r => r.Key == "ConnectionStrings__Default");
+        Assert.Contains(batch.Requests, r => r.Key == "Cors__Origins__0");
+    }
+
+    [Fact]
+    public async Task TheBuiltBindingsAreStoredOnTheService()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+
+        await fixture.WriteAsync(fixture.ApiTarget);
+
+        fixture.Db.ChangeTracker.Clear();
+        var api = await fixture.Db.Services.SingleAsync(s => s.Name == "api");
+        Assert.Contains("Cors__Origins__0", api.EnvBindingsJson, StringComparison.Ordinal);
+        Assert.Contains("${{postgres.CONNECTION_STRING}}", api.EnvBindingsJson, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Bindings say what was written. Stored before a write that then failed, the runner's later save kept
+    /// them, and the next deploy's "No longer set from references" compared against keys never written.
+    /// </summary>
+    [Fact]
+    public async Task AWriteThatFailsStoresNoBindings_EvenWhenTheRunnerSavesAfterwards()
+    {
+        var failing = new Mock<IProviderManagement>();
+        failing.SetupGet(m => m.ProviderName).Returns(ProviderNameValues.Coolify);
+        failing.Setup(m => m.ListEnvVarsAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        failing.Setup(m => m.UpsertEnvVarsAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("bad gateway"));
+        await using var fixture = await Fixture.CreateAsync(management: failing.Object);
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+        await fixture.Db.SaveChangesAsync();
+
+        Assert.False(result.Wrote);
+        fixture.Db.ChangeTracker.Clear();
+        var api = await fixture.Db.Services.SingleAsync(s => s.Name == "api");
+        Assert.DoesNotContain("Cors__Origins__0", api.EnvBindingsJson ?? "", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PlacementIsRecordedOnce_AndASecondDeployPassesItAndRewritesNothing()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+
+        await fixture.WriteAsync(fixture.ApiTarget);
+
+        fixture.Db.ChangeTracker.Clear();
+        var stored = await fixture.Db.DeployTargets.SingleAsync(t => t.ProviderProjectId == ApiApp);
+        Assert.Equal("proj-1", stored.CoolifyProjectUuid);
+        Assert.Equal("env-1", stored.CoolifyEnvironmentUuid);
+        Assert.Equal("server-1", stored.CoolifyServerUuid);
+        Assert.Equal("dest-1", stored.CoolifyDestinationUuid);
+        Assert.Null(fixture.Requests[0].Applications.Single(a => a.Id == ApiApp).Placement);
+
+        fixture.Counter.Modified = 0;
+        var again = await fixture.ReloadTarget(ApiApp);
+        await fixture.WriteAsync(again);
+
+        Assert.Equal(new KnownPlacement("proj-1", "env-1"), fixture.Requests[1].Applications.Single(a => a.Id == ApiApp).Placement);
+        Assert.Equal(0, fixture.Counter.Modified);
+    }
+
+    [Fact]
+    public async Task ATargetWithNoServiceIsLeftToThePreviousWiring()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.ApiTarget.ServiceId = null;
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.False(result.Wrote);
+        Assert.Empty(fixture.Management.Batches);
+    }
+
+    [Fact]
+    public async Task AnAppWithAPartOffCoolifyKeepsThePreviousWiring_RatherThanLosingItsCorsOrigin()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.WebTarget.ProviderName = "vercel";
+        await fixture.Db.SaveChangesAsync();
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.False(result.Wrote);
+        Assert.Empty(fixture.Management.Batches);
+        Assert.Contains(result.LogLines, l => l.Contains("used the previous wiring", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ALiveReadThatThrowsWritesNothing_AndSaysThePreviousWiringWasUsed()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.ReadThrows = new HttpRequestException("connection refused");
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.False(result.Wrote);
+        Assert.Empty(fixture.Management.Batches);
+        Assert.Contains(result.LogLines, l => l.StartsWith("Could not set settings from references (", StringComparison.Ordinal)
+            && l.EndsWith("used the previous wiring.", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ARepositoryThatCannotBeReadFallsBackToTheUsualNames_AndSaysSo()
+    {
+        await using var fixture = await Fixture.CreateAsync(apiReadable: false);
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.True(result.Wrote);
+        Assert.Contains(result.LogLines, l => l.Contains("could not read the server's configuration", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task TheLogCarriesTheFirstTwelveCharactersOfTheSettingsHash()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+
+        var result = await fixture.WriteAsync(fixture.ApiTarget);
+
+        Assert.Contains(result.LogLines, l => System.Text.RegularExpressions.Regex.IsMatch(l, "hash [0-9a-f]{12}\\b"));
+    }
+
+    /// <summary>Counts deploy-target rows a save writes.</summary>
+    internal sealed class SaveCounter : SaveChangesInterceptor
+    {
+        public int Modified { get; set; }
+
+        public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
+        {
+            Count(eventData);
+            return base.SavingChanges(eventData, result);
+        }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            Count(eventData);
+            return base.SavingChangesAsync(eventData, result, cancellationToken);
+        }
+
+        private void Count(DbContextEventData eventData) =>
+            Modified += eventData.Context!.ChangeTracker.Entries<DeployTarget>().Count(e => e.State == EntityState.Modified);
+    }
+
+    /// <summary>Records every env write the writer makes.</summary>
+    internal sealed class RecordingManagement : IProviderManagement
+    {
+        public List<(string App, IReadOnlyList<UpsertProviderEnvVarRequest> Requests)> Batches { get; } = [];
+        public List<string> Deleted { get; } = [];
+        public Dictionary<string, IReadOnlyList<ProviderEnvVar>> Existing { get; } = new();
+        public int SingleWrites { get; private set; }
+
+        public string ProviderName => ProviderNameValues.Coolify;
+
+        public Task<IReadOnlyList<ProviderEnvVar>> UpsertEnvVarsAsync(
+            ProviderCredentials credentials, string providerProjectId,
+            IReadOnlyList<UpsertProviderEnvVarRequest> requests, CancellationToken cancellationToken)
+        {
+            Batches.Add((providerProjectId, requests.ToList()));
+            return Task.FromResult<IReadOnlyList<ProviderEnvVar>>(requests
+                .Select(r => new ProviderEnvVar(r.Key, r.Key, null, r.Type, r.Targets, false)).ToList());
+        }
+
+        public Task<ProviderEnvVar> UpsertEnvVarAsync(
+            ProviderCredentials credentials, string providerProjectId, UpsertProviderEnvVarRequest request, CancellationToken cancellationToken)
+        {
+            SingleWrites++;
+            return Task.FromResult(new ProviderEnvVar(request.Key, request.Key, null, request.Type, request.Targets, false));
+        }
+
+        public Task<IReadOnlyList<ProviderEnvVar>> ListEnvVarsAsync(
+            ProviderCredentials credentials, string providerProjectId, CancellationToken cancellationToken) =>
+            Task.FromResult(Existing.TryGetValue(providerProjectId, out var existing) ? existing : (IReadOnlyList<ProviderEnvVar>)[]);
+
+        public Task DeleteEnvVarAsync(
+            ProviderCredentials credentials, string providerProjectId, string envVarId, CancellationToken cancellationToken)
+        {
+            Deleted.Add(envVarId);
+            return Task.CompletedTask;
+        }
+
+        public Task<ProviderProject> CreateProjectAsync(
+            ProviderCredentials credentials, CreateProviderProjectRequest request, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task DeleteProjectAsync(ProviderCredentials credentials, string providerProjectId, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+    }
+
+    internal sealed class Fixture : IAsyncDisposable
+    {
+        private Fixture(DeployAIDbContext db, SaveCounter counter)
+        {
+            Db = db;
+            Counter = counter;
+        }
+
+        public DeployAIDbContext Db { get; }
+        public SaveCounter Counter { get; }
+        public Project Project { get; private set; } = null!;
+        public DeployTarget WebTarget { get; private set; } = null!;
+        public DeployTarget ApiTarget { get; private set; } = null!;
+        public Deployment Deployment { get; private set; } = null!;
+        public RecordingManagement Management { get; } = new();
+        public List<LiveStateRequest> Requests { get; } = [];
+        public LiveReadState WebState { get; set; } = LiveReadState.Found;
+        public Exception? ReadThrows { get; set; }
+        private ServiceEnvironmentWriter Writer { get; set; } = null!;
+
+        /// <summary>The connection the writer is handed and the token service returns.</summary>
+        public string Token { get; private set; } = "coolify-token";
+
+        /// <param name="provider">The live-state reader; a recording fake unless a test supplies one.</param>
+        /// <param name="management">The env writer; <see cref="Management"/> unless a test supplies one.</param>
+        /// <param name="placement">Seeds the app targets' known Coolify placement.</param>
+        public static async Task<Fixture> CreateAsync(
+            IReadOnlyList<string>? userSetKeys = null,
+            bool apiReadable = true,
+            IDeploymentProvider? provider = null,
+            IProviderManagement? management = null,
+            string? token = null,
+            bool placement = false)
+        {
+            var counter = new SaveCounter();
+            var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
+                .UseInMemoryDatabase(Guid.NewGuid().ToString())
+                .AddInterceptors(counter)
+                .Options);
+            var fixture = new Fixture(db, counter);
+            fixture.Token = token ?? fixture.Token;
+            await fixture.SeedAsync(userSetKeys, placement);
+            fixture.Writer = fixture.BuildWriter(apiReadable, provider, management);
+            return fixture;
+        }
+
+        public Task<ServiceEnvWriteResult> WriteAsync(DeployTarget target) =>
+            Writer.WriteAsync(Project, target, Deployment, new ProviderCredentials(Token), CancellationToken.None);
+
+        public async Task<DeployTarget> ReloadTarget(string app)
+        {
+            Db.ChangeTracker.Clear();
+            Project = await Db.Projects.Include(p => p.DeployTargets).ThenInclude(t => t.Credential).SingleAsync();
+            Deployment = await Db.Deployments.SingleAsync();
+            return Project.DeployTargets.Single(t => t.ProviderProjectId == app);
+        }
+
+        private async Task SeedAsync(IReadOnlyList<string>? userSetKeys, bool placement)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var userId = Guid.NewGuid();
+            var credentialId = Guid.NewGuid();
+            var projectId = Guid.NewGuid();
+            var web = new Service { Id = Guid.NewGuid(), ProjectId = projectId, Name = "web", Kind = "static", UnitPath = "client", CreatedAt = now, UpdatedAt = now };
+            var api = new Service { Id = Guid.NewGuid(), ProjectId = projectId, Name = "api", Kind = "web", UnitPath = "server", CreatedAt = now, UpdatedAt = now };
+
+            Db.Users.Add(new User { Id = userId, GitHubId = 1, GitHubLogin = "tester", GitHubTokenEncrypted = [1], CreatedAt = now });
+            Db.ProviderCredentials.Add(new ProviderCredential
+            {
+                Id = credentialId, UserId = userId, ProviderName = ProviderNameValues.Coolify, TokenEncrypted = [1], CreatedAt = now
+            });
+
+            byte[]? stored = null;
+            if (userSetKeys is { Count: > 0 })
+            {
+                var store = ProjectEnvironmentStore.Parse(null);
+                foreach (var key in userSetKeys)
+                {
+                    store.Set(null, key, new StoredEnvVar("user-value", true));
+                }
+
+                stored = System.Text.Encoding.UTF8.GetBytes(store.Serialize());
+            }
+
+            Project = new Project
+            {
+                Id = projectId, UserId = userId, Name = "Demo", GitHubRepoFullName = "tester/demo", DefaultBranch = "main",
+                CreatedAt = now, UpdatedAt = now, EnvironmentVariablesEncrypted = stored
+            };
+            Db.Projects.Add(Project);
+            Db.Services.AddRange(web, api);
+
+            WebTarget = new DeployTarget
+            {
+                Id = Guid.NewGuid(), ProjectId = projectId, ProviderName = ProviderNameValues.Coolify, CredentialId = credentialId,
+                ProviderProjectId = WebApp, ServiceId = web.Id, CreatedAt = now,
+                ConfigJson = new DeployTargetConfig { Role = DeploymentPartRoles.Website, Framework = "nextjs", RootDirectory = "client" }.ToJson()
+            };
+            ApiTarget = new DeployTarget
+            {
+                Id = Guid.NewGuid(), ProjectId = projectId, ProviderName = ProviderNameValues.Coolify, CredentialId = credentialId,
+                ProviderProjectId = ApiApp, ServiceId = api.Id, CreatedAt = now.AddSeconds(1),
+                ConfigJson = new DeployTargetConfig { Role = DeploymentPartRoles.Server, Framework = "dotnet", RootDirectory = "server" }.ToJson()
+            };
+            var database = new DeployTarget
+            {
+                Id = Guid.NewGuid(), ProjectId = projectId, ProviderName = ProviderNameValues.Coolify, CredentialId = credentialId,
+                ProviderProjectId = $"{PostgresUuid}|env-1", CreatedAt = now.AddSeconds(2),
+                ConfigJson = DeployTargetConfig.FromDatabaseService("postgres", "proj-1", "app-postgres").ToJson()
+            };
+            if (placement)
+            {
+                foreach (var app in new[] { WebTarget, ApiTarget })
+                {
+                    app.CoolifyProjectUuid = "proj-1";
+                    app.CoolifyEnvironmentUuid = "env-1";
+                }
+            }
+
+            Db.DeployTargets.AddRange(WebTarget, ApiTarget, database);
+
+            Deployment = new Deployment { Id = Guid.NewGuid(), ProjectId = projectId, Branch = "main", GitCommitSha = Sha, CreatedAt = now };
+            Db.Deployments.Add(Deployment);
+            await Db.SaveChangesAsync();
+        }
+
+        private ServiceEnvironmentWriter BuildWriter(bool apiReadable, IDeploymentProvider? liveProvider, IProviderManagement? management)
+        {
+            var encryption = new Mock<IEncryptionService>();
+            encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>()))
+                .Returns((byte[] bytes) => bytes.Length == 1 ? "gh-token" : System.Text.Encoding.UTF8.GetString(bytes));
+
+            static RepositoryLayout Read(string dir) => new(dir, dir, null, [dir], [dir]);
+            var layouts = new Mock<IBoundUnitLayoutSource>();
+            layouts.Setup(l => l.ResolveAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), Sha, "gh-token", It.IsAny<CancellationToken>()))
+                .ReturnsAsync((Project _, DeployTarget t, string _, string _, CancellationToken _) =>
+                    t.ProviderProjectId == ApiApp
+                        ? new BoundUnitLayout(apiReadable ? Read("server") : RepositoryLayout.Unread("server", "not read"),
+                            apiReadable ? BoundLayoutSource.Detection : BoundLayoutSource.Unbound, null, apiReadable ? null : "not read")
+                        : new BoundUnitLayout(Read("client"), BoundLayoutSource.Detection, null, null));
+
+            var reader = new Mock<IRepositoryReader>();
+            reader.Setup(r => r.FindAsync("gh-token", "tester", "demo", Sha, It.IsAny<RepositoryLayout>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((string _, string _, string _, string? _, RepositoryLayout layout, string file, CancellationToken _) =>
+                    (layout.ProjectDirectory, file) switch
+                    {
+                        ("server", "appsettings.json") => new RepositoryFile("server/appsettings.json", "api-appsettings"),
+                        ("client", ".env.example") => new RepositoryFile("client/.env.example", "web-dotenv"),
+                        _ => null
+                    });
+
+            var detector = new Mock<IEnvVarDetector>();
+            detector.Setup(d => d.Detect(It.IsAny<EnvScanInputs>())).Returns((EnvScanInputs inputs) =>
+                inputs.AppsettingsContent == "api-appsettings"
+                    ? new EnvScanResult(
+                        [new DetectedEnvVar("Cors__Origins__0", false, Sources: ["appsettings"]),
+                         new DetectedEnvVar("ConnectionStrings__Default", true, Sources: ["appsettings"])],
+                        ["appsettings"], [])
+                    : inputs.DotEnvExampleContent == "web-dotenv"
+                        ? new EnvScanResult([new DetectedEnvVar("NEXT_PUBLIC_API_URL", false, Sources: ["dotenv"])], ["dotenv"], [])
+                        : new EnvScanResult([], [], ["appsettings", "dotenv", "compose"]));
+
+            var provider = new Mock<IDeploymentProvider>();
+            provider.As<IProviderAppReconciler>()
+                .Setup(r => r.ReadLiveStateAsync(It.IsAny<ProviderCredentials>(), It.IsAny<LiveStateRequest>(), It.IsAny<CancellationToken>()))
+                .Returns((ProviderCredentials _, LiveStateRequest request, CancellationToken _) =>
+                {
+                    Requests.Add(request);
+                    if (ReadThrows is not null)
+                    {
+                        throw ReadThrows;
+                    }
+
+                    return Task.FromResult(new ProviderLiveState(
+                        request.Applications.Select(a => a.Id == WebApp
+                            ? new LiveApplication(a.Id, WebState, WebState == LiveReadState.Found ? null : "web was not read",
+                                WebState == LiveReadState.Found ? ["https://web.example.com"] : [], 3000, a.Id,
+                                "proj-1", "env-1", "server-1", "dest-1")
+                            : new LiveApplication(a.Id, LiveReadState.Found, null, ["https://api.example.com"], 8080, a.Id,
+                                "proj-1", "env-1", "server-1", "dest-1")).ToList(),
+                        request.DatabaseIds.Select(id => new LiveDatabase(id, DatastoreEngine.Postgres, LiveReadState.Found, null, InternalUrl)).ToList()));
+                });
+            var providers = new Mock<IProviderFactory>();
+            providers.Setup(p => p.GetProvider(ProviderNameValues.Coolify)).Returns(liveProvider ?? provider.Object);
+
+            var managementFactory = new Mock<IProviderManagementFactory>();
+            managementFactory.Setup(f => f.GetManagement(ProviderNameValues.Coolify)).Returns(management ?? Management);
+
+            var tokens = new Mock<IProviderCredentialTokenService>();
+            tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>())).ReturnsAsync(() => Token);
+
+            return new ServiceEnvironmentWriter(
+                Db, providers.Object, managementFactory.Object, tokens.Object, layouts.Object, reader.Object,
+                detector.Object, encryption.Object, NullLogger<ServiceEnvironmentWriter>.Instance);
+        }
+
+        public async ValueTask DisposeAsync() => await Db.DisposeAsync();
+    }
+}

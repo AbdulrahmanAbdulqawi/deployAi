@@ -75,6 +75,7 @@ builder.Services.AddScoped<ISpecOverrideService, SpecOverrideService>();
 // Puts every project on the service/environment model (plan item 3.5), on every deploy and at
 // creation, so a project made before the model existed gets it on its next deploy.
 builder.Services.AddScoped<IAppModelService, AppModelService>();
+builder.Services.AddScoped<IServiceEnvironmentWriter, ServiceEnvironmentWriter>();
 // The layout the server-side deploy-time file readers read through: the detected unit at the
 // pinned ref, the one-level resolver only when detection has no unit (plan item 1.19).
 builder.Services.AddScoped<IBoundUnitLayoutSource, BoundUnitLayoutSource>();
