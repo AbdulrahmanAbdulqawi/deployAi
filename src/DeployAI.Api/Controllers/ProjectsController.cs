@@ -1,4 +1,5 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
@@ -27,6 +28,7 @@ public sealed class ProjectsController : ControllerBase
     private readonly IProjectTeardownService _projectTeardown;
     private readonly IProjectBranchDeployService _branchDeployService;
     private readonly IGitHubWebhookRegistrationService _webhookRegistration;
+    private readonly IAppModelService _appModel;
 
     public ProjectsController(
         DeployAIDbContext db,
@@ -34,7 +36,8 @@ public sealed class ProjectsController : ControllerBase
         IRailwayDatabaseProvisioningService railwayDatabaseProvisioning,
         IProjectTeardownService projectTeardown,
         IProjectBranchDeployService branchDeployService,
-        IGitHubWebhookRegistrationService webhookRegistration)
+        IGitHubWebhookRegistrationService webhookRegistration,
+        IAppModelService appModel)
     {
         _db = db;
         _currentUser = currentUser;
@@ -42,6 +45,7 @@ public sealed class ProjectsController : ControllerBase
         _projectTeardown = projectTeardown;
         _branchDeployService = branchDeployService;
         _webhookRegistration = webhookRegistration;
+        _appModel = appModel;
     }
 
     /// <summary>Lists the current user's projects with each one's latest deployment status.</summary>
@@ -201,6 +205,10 @@ public sealed class ProjectsController : ControllerBase
 
         _db.Projects.Add(project);
         await _db.SaveChangesAsync(cancellationToken);
+
+        // The app model is built here so a new project has its services from the start, and again on
+        // every deploy so one made before it existed catches up. Advisory: it never fails a create.
+        await _appModel.EnsureAsync(project, project.DefaultBranch, cancellationToken);
 
         var serverTarget = project.DeployTargets.FirstOrDefault(t =>
         {

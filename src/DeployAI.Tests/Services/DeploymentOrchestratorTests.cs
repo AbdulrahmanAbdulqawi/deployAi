@@ -1,4 +1,5 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
@@ -25,7 +26,8 @@ public class DeploymentOrchestratorTests
     private static DeploymentOrchestrator CreateOrchestrator(
         DeployAIDbContext db,
         IBackgroundJobClient backgroundJobs,
-        DeploymentReadinessResult? readiness = null)
+        DeploymentReadinessResult? readiness = null,
+        IAppModelService? appModel = null)
     {
         var readinessService = new Mock<IDeploymentReadinessService>();
         readinessService
@@ -41,7 +43,8 @@ public class DeploymentOrchestratorTests
             backgroundJobs,
             readinessService.Object,
             gitHubService.Object,
-            encryption.Object);
+            encryption.Object,
+            appModel ?? NoAppModelChanges());
     }
     [Fact]
     public async Task TriggerAsync_CreatesDeploymentAndEnqueuesJobs()
@@ -114,6 +117,52 @@ public class DeploymentOrchestratorTests
         var saved = await db.Deployments.Include(d => d.Targets).SingleAsync();
         Assert.Equal(projectId, saved.ProjectId);
         Assert.Single(saved.Targets);
+    }
+
+    /// <summary>
+    /// Plan item 3.5: the app-model sync runs on every trigger, at the commit being deployed, and what
+    /// it has to say opens the deploy log the user is watching rather than only the server log.
+    /// </summary>
+    [Fact]
+    public async Task TriggerAsync_SyncsTheAppModelAtTheCommit_AndOpensTheFirstTargetsLogWithItsNotes()
+    {
+        var options = new DbContextOptionsBuilder<DeployAIDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var db = new DeployAIDbContext(options);
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var websiteId = Guid.NewGuid();
+        var serverId = Guid.NewGuid();
+        db.Users.Add(new User { Id = userId, GitHubId = 1, GitHubLogin = "tester", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
+        db.Projects.Add(new Project
+        {
+            Id = projectId, UserId = userId, Name = "Demo", GitHubRepoFullName = "tester/demo", DefaultBranch = "main",
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow,
+            DeployTargets =
+            [
+                new DeployTarget { Id = websiteId, ProjectId = projectId, ProviderName = "coolify", CredentialId = Guid.NewGuid(), ProviderProjectId = "web", ConfigJson = """{"role":"website"}""", CreatedAt = DateTimeOffset.UtcNow },
+                new DeployTarget { Id = serverId, ProjectId = projectId, ProviderName = "coolify", CredentialId = Guid.NewGuid(), ProviderProjectId = "api", ConfigJson = """{"role":"server"}""", CreatedAt = DateTimeOffset.UtcNow }
+            ]
+        });
+        await db.SaveChangesAsync();
+
+        var appModel = new Mock<IAppModelService>();
+        appModel
+            .Setup(a => a.EnsureAsync(It.Is<Project>(p => p.Id == projectId), "abc123", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppModelSyncResult(["worker"], 2, ["first note", "second note"]));
+        var backgroundJobs = new Mock<IBackgroundJobClient>();
+        backgroundJobs.Setup(x => x.Create(It.IsAny<Job>(), It.IsAny<IState>())).Returns("job-id");
+
+        await CreateOrchestrator(db, backgroundJobs.Object, appModel: appModel.Object)
+            .TriggerAsync(projectId, userId, "main", CancellationToken.None);
+
+        appModel.Verify(a => a.EnsureAsync(It.IsAny<Project>(), "abc123", It.IsAny<CancellationToken>()), Times.Once);
+        var serverRun = await db.DeploymentTargets.SingleAsync(t => t.DeployTargetId == serverId);
+        var logs = await db.DeploymentLogs.OrderBy(l => l.Sequence).ToListAsync();
+        Assert.All(logs, l => Assert.Equal(serverRun.Id, l.DeploymentTargetId));
+        Assert.Equal(new[] { 0, 1 }, logs.Select(l => l.Sequence).ToArray());
+        Assert.Equal(new[] { "first note", "second note" }, logs.Select(l => l.Line).ToArray());
     }
 
     [Fact]
@@ -1232,5 +1281,14 @@ public class DeploymentOrchestratorTests
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
         Assert.DoesNotContain(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal));
+    }
+
+    private static IAppModelService NoAppModelChanges()
+    {
+        var appModel = new Mock<IAppModelService>();
+        appModel
+            .Setup(a => a.EnsureAsync(It.IsAny<Project>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppModelSyncResult([], 0, []));
+        return appModel.Object;
     }
 }

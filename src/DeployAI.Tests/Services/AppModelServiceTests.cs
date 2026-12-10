@@ -1,0 +1,429 @@
+using DeployAI.Api.Services.AppModel;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.AppSpec;
+using DeployAI.Core.Detection;
+using DeployAI.Data;
+using DeployAI.Data.Entities;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace DeployAI.Tests.Services;
+
+/// <summary>
+/// Plan item 3.5: every project is moved onto the service/environment model on every deploy, not
+/// only when it is created — a backfill that runs once never reaches a project made after it, and a
+/// project made before it never gets one at all. Each sync must be idempotent: the second run with
+/// nothing changed writes nothing.
+/// </summary>
+public class AppModelServiceTests
+{
+    private const string StaticWebsite =
+        """{"role":"website","rootDirectory":"client","detectionUnitPath":"client","coolifyBuildPack":"static"}""";
+    private const string Server =
+        """{"role":"server","rootDirectory":"api","detectionUnitPath":"api","startCommand":"node server.js"}""";
+    private const string Postgres = """{"role":"database","databaseEngine":"postgres"}""";
+
+    private readonly string _dbName = Guid.NewGuid().ToString();
+    private readonly Guid _projectId = Guid.NewGuid();
+    private readonly FakeDetection _detection = new();
+
+    [Fact]
+    public async Task ALegacyProject_GetsProduction_AndAServicePerDeployableTarget()
+    {
+        await SeedAsync(StaticWebsite, Server, Postgres);
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var environment = Assert.Single(await db.Environments.Where(e => e.ProjectId == _projectId).ToListAsync());
+        Assert.Equal("production", environment.Name);
+        Assert.Equal(EnvironmentKindValues.Production, environment.Kind);
+        Assert.Equal("active", environment.State);
+
+        var services = await db.Services.Where(s => s.ProjectId == _projectId).ToListAsync();
+        Assert.Equal(2, services.Count);
+        var web = Assert.Single(services, s => s.Name == "web");
+        Assert.Equal(ServiceKindValues.Static, web.Kind);
+        Assert.Equal("client", web.UnitPath);
+        Assert.Equal(Service.Origins.Target, web.Origin);
+        var api = Assert.Single(services, s => s.Name == "api");
+        Assert.Equal(ServiceKindValues.Web, api.Kind);
+        Assert.Equal("api", api.UnitPath);
+
+        var targets = await db.DeployTargets.Where(t => t.ProjectId == _projectId).ToListAsync();
+        Assert.All(targets, t => Assert.Equal(environment.Id, t.EnvironmentId));
+        Assert.Equal(web.Id, targets.Single(t => t.ConfigJson == StaticWebsite).ServiceId);
+        Assert.Equal(api.Id, targets.Single(t => t.ConfigJson == Server).ServiceId);
+        Assert.Null(targets.Single(t => t.ConfigJson == Postgres).ServiceId);
+
+        Assert.Equal(new[] { "api", "web" }, result.CreatedServices.Order().ToArray());
+        Assert.Equal(3, result.TargetsAttached);
+    }
+
+    [Theory]
+    [InlineData("""{"role":"website","outputDirectory":"public","framework":"hugo"}""", ServiceKindValues.Static)]
+    [InlineData("""{"role":"website","outputDirectory":"dist","framework":"next"}""", ServiceKindValues.Web)]
+    [InlineData("""{"role":"website","outputDirectory":"dist","framework":"hugo","startCommand":"npm start"}""", ServiceKindValues.Web)]
+    [InlineData("""{"role":"website","framework":"hugo"}""", ServiceKindValues.Web)]
+    [InlineData("""{"role":"website","composeFileLocation":"/docker-compose.yml","outputDirectory":"dist"}""", ServiceKindValues.Web)]
+    public async Task AWebsitesKind_FollowsItsBuild(string config, string expectedKind)
+    {
+        await SeedAsync(config);
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Equal(expectedKind, (await db.Services.SingleAsync(s => s.ProjectId == _projectId)).Kind);
+    }
+
+    [Fact]
+    public async Task AComposeTarget_IsNamedApp()
+    {
+        await SeedAsync("""{"role":"website","composeFileLocation":"/docker-compose.yml"}""");
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Equal("app", (await db.Services.SingleAsync(s => s.ProjectId == _projectId)).Name);
+    }
+
+    [Fact]
+    public async Task ASecondRun_WithNothingChanged_WritesNothing()
+    {
+        await SeedAsync(StaticWebsite, Server, Postgres);
+        _detection.Processes = [Worker("api", "worker", "node worker.js", "api/Procfile")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+
+        Dictionary<Guid, DateTimeOffset> updatedAt;
+        await using (var snapshot = NewDb())
+            updatedAt = await snapshot.Services.ToDictionaryAsync(s => s.Id, s => s.UpdatedAt);
+
+        await using var db = NewDb();
+        var saves = new SaveCounter();
+        await using var counted = NewDb(saves);
+        var result = await NewService(counted).EnsureAsync(await LoadAsync(counted), "abc123", CancellationToken.None);
+
+        Assert.Empty(result.CreatedServices);
+        Assert.Equal(0, result.TargetsAttached);
+        Assert.Equal(0, saves.ChangedRows);
+        Assert.Single(await db.Environments.ToListAsync());
+        var services = await db.Services.ToListAsync();
+        Assert.Equal(3, services.Count);
+        Assert.All(services, s => Assert.Equal(updatedAt[s.Id], s.UpdatedAt));
+    }
+
+    [Fact]
+    public async Task ANameAlreadyTaken_UsesTheUnitsLastSegment()
+    {
+        await SeedAsync("""{"role":"server","detectionUnitPath":"services/Billing_API"}""");
+        await using (var seed = NewDb())
+        {
+            seed.Services.Add(new Service
+            {
+                Id = Guid.NewGuid(), ProjectId = _projectId, Name = "api", Kind = ServiceKindValues.Worker,
+                Origin = Service.Origins.Declared, ProcessName = "api", UnitPath = "other",
+                CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var target = await db.DeployTargets.SingleAsync(t => t.ProjectId == _projectId);
+        Assert.Equal("billing-api", (await db.Services.SingleAsync(s => s.Id == target.ServiceId)).Name);
+    }
+
+    [Fact]
+    public async Task AProcfileWorker_BesideTheWebProcess_BecomesADeclaredWorkerService()
+    {
+        await SeedAsync(Server);
+        _detection.Processes = [Worker("api", "worker", "node worker.js", "api/Procfile")];
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var worker = await db.Services.SingleAsync(s => s.ProjectId == _projectId && s.Origin == Service.Origins.Declared);
+        Assert.Equal("worker", worker.Name);
+        Assert.Equal(ServiceKindValues.Worker, worker.Kind);
+        Assert.Equal("api", worker.UnitPath);
+        Assert.Equal("worker", worker.ProcessName);
+        Assert.Equal("node worker.js", worker.StartCommand);
+        Assert.Null(worker.CronSchedule);
+        Assert.Empty(await db.DeployTargets.Where(t => t.ServiceId == worker.Id).ToListAsync());
+        Assert.Contains("worker", result.CreatedServices);
+        Assert.Contains(result.Notes, n =>
+            n.Contains("api/Procfile declares a worker 'worker' (node worker.js)") &&
+            n.Contains("running workers is not available yet"));
+    }
+
+    [Fact]
+    public async Task ARenderCronWithASchedule_BecomesACronService()
+    {
+        await SeedAsync(Server);
+        _detection.Processes = [Job("api", "nightly", "node jobs/nightly.js", "render.yaml", "0 3 * * *")];
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var cron = await db.Services.SingleAsync(s => s.ProjectId == _projectId && s.Origin == Service.Origins.Declared);
+        Assert.Equal(ServiceKindValues.Cron, cron.Kind);
+        Assert.Equal("nightly", cron.Name);
+        Assert.Equal("0 3 * * *", cron.CronSchedule);
+        Assert.Equal("node jobs/nightly.js", cron.StartCommand);
+    }
+
+    [Fact]
+    public async Task AJobWithNoSchedule_CreatesNothing_AndSaysWhichFileDeclaredIt()
+    {
+        await SeedAsync(Server);
+        _detection.Processes = [Job("api", "cleanup", "node cleanup.js", "render.yaml", schedule: null)];
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Empty(await db.Services.Where(s => s.Origin == Service.Origins.Declared).ToListAsync());
+        Assert.Contains(result.Notes, n => n.Contains("render.yaml") && n.Contains("cleanup"));
+    }
+
+    [Fact]
+    public async Task AnInferredProcess_IsNotAdopted()
+    {
+        await SeedAsync(Server);
+        _detection.Processes =
+        [
+            new DeclaredProcess("api", "migrate", UnitRole.Worker, "go run ./cmd/migrate",
+                [new Evidence("api/cmd/migrate/main.go", "package main", "go", EvidenceTiers.ConfigFileOnly)],
+                DetectedValue<string>.NotApplicable("a worker runs continuously"))
+        ];
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Empty(await db.Services.Where(s => s.Origin == Service.Origins.Declared).ToListAsync());
+        Assert.DoesNotContain("migrate", result.CreatedServices);
+    }
+
+    [Fact]
+    public async Task AnUnreadableRepository_SaysItCouldNotLook_AndStillBuildsTheTargetServices()
+    {
+        await SeedAsync(StaticWebsite, Server);
+        _detection.FailureReason = "GitHub answered 404 for this repository.";
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Contains(result.Notes, n =>
+            n.Contains("could not read the repository, so declared workers and cron jobs were not checked"));
+        Assert.Equal(2, await db.Services.CountAsync(s => s.ProjectId == _projectId));
+        Assert.All(await db.DeployTargets.ToListAsync(), t => Assert.NotNull(t.ServiceId));
+    }
+
+    [Fact]
+    public async Task DetectionThrowing_IsAdvisory_AndReportedAsCouldNotLook()
+    {
+        await SeedAsync(Server);
+        _detection.Throw = true;
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Contains(result.Notes, n => n.Contains("could not read the repository"));
+        Assert.Single(await db.Services.Where(s => s.ProjectId == _projectId).ToListAsync());
+    }
+
+    [Fact]
+    public async Task ARepositoryThatDeclaresNothing_SaysNothingAboutCouldNotLook()
+    {
+        await SeedAsync(Server);
+        _detection.Processes = [];
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.DoesNotContain(result.Notes, n => n.Contains("could not"));
+    }
+
+    [Fact]
+    public async Task ADeclarationRemoved_KeepsTheService_AndSaysItIsNoLongerDeclared()
+    {
+        await SeedAsync(Server);
+        _detection.Processes = [Worker("api", "worker", "node worker.js", "api/Procfile")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+
+        _detection.Processes = [];
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "def456", CancellationToken.None);
+
+        Assert.Single(await db.Services.Where(s => s.Origin == Service.Origins.Declared).ToListAsync());
+        Assert.Contains(result.Notes, n => n.Contains("'worker'") && n.Contains("no longer declared"));
+    }
+
+    [Fact]
+    public async Task APartlyUnreadableRepository_DoesNotCallAMissingDeclarationRemoved()
+    {
+        await SeedAsync(Server);
+        _detection.Processes = [Worker("api", "worker", "node worker.js", "api/Procfile")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+
+        _detection.Processes = [];
+        _detection.Inconclusive = true;
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "def456", CancellationToken.None);
+
+        Assert.DoesNotContain(result.Notes, n => n.Contains("no longer declared"));
+        Assert.Contains(result.Notes, n => n.Contains("could not read all of the repository"));
+    }
+
+    [Fact]
+    public async Task ALostUniqueIndexRace_IsRetriedOnce_AndLeavesOneEnvironment()
+    {
+        await SeedAsync(StaticWebsite, Server);
+        var failOnce = new FailFirstSave();
+
+        await using var db = NewDb(failOnce);
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.True(failOnce.Failed);
+        await using var check = NewDb();
+        Assert.Single(await check.Environments.ToListAsync());
+        Assert.Equal(2, await check.Services.CountAsync());
+        Assert.All(await check.DeployTargets.ToListAsync(), t => Assert.NotNull(t.EnvironmentId));
+        Assert.Equal(2, result.CreatedServices.Count);
+    }
+
+    [Theory]
+    [InlineData("web", "apps/Admin Panel", new[] { "web" }, "admin-panel")]
+    [InlineData("web", "apps/admin", new[] { "web", "admin" }, "web-2")]
+    [InlineData("web", null, new[] { "web" }, "web-2")]
+    [InlineData("web", "", new[] { "web", "web-2" }, "web-3")]
+    [InlineData("api", "api", new[] { "api" }, "api-2")]
+    [InlineData("api", "server", new string[0], "api")]
+    public void Suggest_TriesTheBaseThenTheUnitSegmentThenANumber(string baseName, string? unitPath, string[] taken, string expected)
+    {
+        Assert.Equal(expected, ServiceNaming.Suggest(baseName, unitPath, new HashSet<string>(taken)));
+    }
+
+    private static DeclaredProcess Worker(string unit, string name, string command, string file) =>
+        new(unit, name, UnitRole.Worker, command,
+            [new Evidence(file, $"{name}: {command}", "procfile", EvidenceTiers.ExplicitConfig)],
+            DetectedValue<string>.NotApplicable("a worker runs continuously"));
+
+    private static DeclaredProcess Job(string unit, string name, string command, string file, string? schedule)
+    {
+        var evidence = new Evidence(file, $"cron service {name}", "render", EvidenceTiers.ExplicitConfig);
+        return new(unit, name, UnitRole.Job, command, [evidence],
+            schedule is null
+                ? DetectedValue<string>.Inconclusive($"{file} declares {name} with no schedule", evidence)
+                : DetectedValue<string>.Detected(schedule, 0.95, evidence));
+    }
+
+    private AppModelService NewService(DeployAIDbContext db) =>
+        new(db, _detection, NullLogger<AppModelService>.Instance);
+
+    private DeployAIDbContext NewDb(params IInterceptor[] interceptors)
+    {
+        var builder = new DbContextOptionsBuilder<DeployAIDbContext>().UseInMemoryDatabase(_dbName);
+        if (interceptors.Length > 0)
+            builder.AddInterceptors(interceptors);
+        return new DeployAIDbContext(builder.Options);
+    }
+
+    private async Task<Project> LoadAsync(DeployAIDbContext db) =>
+        await db.Projects.Include(p => p.DeployTargets).SingleAsync(p => p.Id == _projectId);
+
+    private async Task SeedAsync(params string[] configs)
+    {
+        await using var db = NewDb();
+        var project = new Project
+        {
+            Id = _projectId,
+            UserId = Guid.NewGuid(),
+            Name = "Legacy app",
+            GitHubRepoFullName = "acme/legacy",
+            DefaultBranch = "main",
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        };
+        foreach (var config in configs)
+        {
+            project.DeployTargets.Add(new DeployTarget
+            {
+                Id = Guid.NewGuid(),
+                ProjectId = _projectId,
+                ProviderName = "coolify",
+                CredentialId = Guid.NewGuid(),
+                ProviderProjectId = $"app-{Guid.NewGuid():N}",
+                ConfigJson = config,
+                CreatedAt = DateTimeOffset.UtcNow
+            });
+        }
+
+        db.Projects.Add(project);
+        await db.SaveChangesAsync();
+    }
+
+    private sealed class FakeDetection : IDetectionService
+    {
+        public IReadOnlyList<DeclaredProcess>? Processes { get; set; } = [];
+        public string? FailureReason { get; set; }
+        public bool Throw { get; set; }
+        public bool Inconclusive { get; set; }
+
+        public Task<ProjectDetection> DetectAsync(Project project, string gitRef, CancellationToken ct)
+        {
+            if (Throw)
+                throw new InvalidOperationException("detection blew up");
+            if (FailureReason is not null)
+                return Task.FromResult(new ProjectDetection(null, null, FailureReason));
+
+            var result = new DetectionResult(
+                gitRef, 14, [], [], [], [], [], Inconclusive,
+                Inconclusive ? ["a directory listing failed"] : [], Processes: Processes);
+            return Task.FromResult(new ProjectDetection(null, result, null, result));
+        }
+
+        public Task<TargetDetection> DetectForTargetAsync(Project project, DeployTarget target, string gitRef, CancellationToken ct) =>
+            throw new NotSupportedException();
+
+        public Task<ProjectDetection> DetectRepositoryAsync(string githubToken, string owner, string repo, string gitRef, CancellationToken ct) =>
+            throw new NotSupportedException();
+    }
+
+    /// <summary>Counts the rows each save wrote, so "writes nothing" is asserted rather than assumed.</summary>
+    private sealed class SaveCounter : SaveChangesInterceptor
+    {
+        public int ChangedRows { get; private set; }
+
+        public override ValueTask<int> SavedChangesAsync(SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            ChangedRows += result;
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    /// <summary>
+    /// Stands in for a second trigger that inserted the same rows first: InMemory enforces no unique
+    /// index, so the refusal Postgres would give is raised here instead, once.
+    /// </summary>
+    private sealed class FailFirstSave : SaveChangesInterceptor
+    {
+        public bool Failed { get; private set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (!Failed)
+            {
+                Failed = true;
+                throw new DbUpdateException("duplicate key value violates unique constraint \"IX_environments_ProjectId_Name\"");
+            }
+
+            return ValueTask.FromResult(result);
+        }
+    }
+}

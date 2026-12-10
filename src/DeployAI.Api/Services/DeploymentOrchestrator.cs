@@ -1,4 +1,5 @@
 using DeployAI.Api.Hubs;
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
@@ -30,19 +31,22 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
     private readonly IDeploymentReadinessService _readinessService;
     private readonly IGitHubService _gitHubService;
     private readonly IEncryptionService _encryption;
+    private readonly IAppModelService _appModel;
 
     public DeploymentOrchestrator(
         DeployAIDbContext db,
         IBackgroundJobClient backgroundJobs,
         IDeploymentReadinessService readinessService,
         IGitHubService gitHubService,
-        IEncryptionService encryption)
+        IEncryptionService encryption,
+        IAppModelService appModel)
     {
         _db = db;
         _backgroundJobs = backgroundJobs;
         _readinessService = readinessService;
         _gitHubService = gitHubService;
         _encryption = encryption;
+        _appModel = appModel;
     }
 
     public async Task<TriggerDeploymentResult> TriggerAsync(
@@ -83,6 +87,8 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             commitMessage = commit?.Commit.Message;
         }
 
+        var appModel = await _appModel.EnsureAsync(project, commitSha ?? branch, cancellationToken);
+
         var deployment = new Deployment
         {
             Id = Guid.NewGuid(),
@@ -118,10 +124,11 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             throw new DeployAIException("no_targets", "Connect a hosting destination before publishing.");
         }
 
+        var orderedTargetIds = OrderDeploymentTargetIds(deployment, project, enqueuedTargetIds);
+        AddAppModelNotes(orderedTargetIds[0], appModel);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
 
-        var orderedTargetIds = OrderDeploymentTargetIds(deployment, project, enqueuedTargetIds);
         string? parentJobId = null;
         foreach (var deploymentTargetId in orderedTargetIds)
         {
@@ -186,6 +193,8 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             commitMessage = commit?.Commit.Message;
         }
 
+        var appModel = await _appModel.EnsureAsync(project, commitSha ?? branch, cancellationToken);
+
         var deployment = new Deployment
         {
             Id = Guid.NewGuid(),
@@ -208,6 +217,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         };
 
         deployment.Targets.Add(deploymentTarget);
+        AddAppModelNotes(deploymentTarget.Id, appModel);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
 
@@ -218,6 +228,26 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             deployment.Id,
             deployment.Status,
             [new TriggerDeploymentTargetResult(deployTarget.ProviderName, DeploymentStatuses.Pending)]);
+    }
+
+    /// <summary>
+    /// Writes the app-model sync's notes as the first lines of the deploy log the user reads first,
+    /// so what DeployAt recorded (a declared worker it cannot run yet, a repository it could not read)
+    /// is said where the deploy is watched rather than only in the server log.
+    /// </summary>
+    private void AddAppModelNotes(Guid deploymentTargetId, AppModelSyncResult appModel)
+    {
+        var loggedAt = DateTimeOffset.UtcNow;
+        for (var i = 0; i < appModel.Notes.Count; i++)
+        {
+            _db.DeploymentLogs.Add(new DeploymentLog
+            {
+                DeploymentTargetId = deploymentTargetId,
+                Sequence = i,
+                Line = appModel.Notes[i],
+                LoggedAt = loggedAt
+            });
+        }
     }
 
     /// <summary>

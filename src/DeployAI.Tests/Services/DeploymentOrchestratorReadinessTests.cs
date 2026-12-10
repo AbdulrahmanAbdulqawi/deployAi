@@ -1,4 +1,5 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Security;
@@ -294,6 +295,16 @@ public class DeploymentOrchestratorReadinessTests
             backgroundJobs.Object,
             readinessService.Object,
             gitHub,
-            encryption.Object);
+            encryption.Object,
+            NoAppModelChanges());
+    }
+
+    private static IAppModelService NoAppModelChanges()
+    {
+        var appModel = new Mock<IAppModelService>();
+        appModel
+            .Setup(a => a.EnsureAsync(It.IsAny<Project>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppModelSyncResult([], 0, []));
+        return appModel.Object;
     }
 }
