@@ -351,6 +351,11 @@ public class DeploymentJobRunnerCommitPinTests
                         : Json($$"""{"deployment_uuid":"{{CoolifyDeploymentId}}","status":"{{deploymentStatus}}","logs":"[{\"output\":\"building\"}]"}""");
                 }
 
+                if (request.Method == HttpMethod.Get && path.EndsWith($"/applications/{AppUuid}/scheduled-tasks"))
+                {
+                    return Json("[]");
+                }
+
                 if (request.Method == HttpMethod.Get && path.EndsWith($"/applications/{AppUuid}"))
                 {
                     if (ApplicationReadFails)
@@ -681,6 +686,7 @@ public class DeploymentJobRunnerCommitPinTests
                 new Mock<IRailwayDatabaseProvisioningService>().Object,
                 new Mock<IFrontendEnvironmentWiringService>().Object,
                 Mock.Of<DeployAI.Api.Services.AppModel.IServiceEnvironmentWriter>(w => w.WriteAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<Deployment>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()) == Task.FromResult(new DeployAI.Api.Services.AppModel.ServiceEnvWriteResult(false, Array.Empty<string>()))),
+                Mock.Of<DeployAI.Api.Services.AppModel.ICronTaskSync>(c => c.SyncAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()) == Task.FromResult(new DeployAI.Api.Services.AppModel.CronSyncResult(Array.Empty<string>()))),
                 new Mock<ISsrWebsiteBuildProvisioner>().Object,
                 storage.Object,
                 requiredConfiguration.Object,

@@ -1,6 +1,7 @@
 using DeployAI.Api.Hubs;
 using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Detection;
+using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
@@ -351,6 +352,7 @@ public sealed class DeploymentJobRunner
     private readonly IRailwayDatabaseProvisioningService _railwayDatabaseProvisioning;
     private readonly IFrontendEnvironmentWiringService _frontendEnvironmentWiring;
     private readonly AppModel.IServiceEnvironmentWriter _serviceEnvironmentWriter;
+    private readonly AppModel.ICronTaskSync _cronTasks;
     private readonly ISsrWebsiteBuildProvisioner _ssrWebsiteBuildProvisioner;
     private readonly IObjectStorageAutoProvisioner _objectStorageAutoProvisioner;
     private readonly IRequiredConfigurationCheck _requiredConfiguration;
@@ -377,6 +379,7 @@ public sealed class DeploymentJobRunner
         IRailwayDatabaseProvisioningService railwayDatabaseProvisioning,
         IFrontendEnvironmentWiringService frontendEnvironmentWiring,
         AppModel.IServiceEnvironmentWriter serviceEnvironmentWriter,
+        AppModel.ICronTaskSync cronTasks,
         ISsrWebsiteBuildProvisioner ssrWebsiteBuildProvisioner,
         IObjectStorageAutoProvisioner objectStorageAutoProvisioner,
         IRequiredConfigurationCheck requiredConfiguration,
@@ -402,6 +405,7 @@ public sealed class DeploymentJobRunner
         _railwayDatabaseProvisioning = railwayDatabaseProvisioning;
         _frontendEnvironmentWiring = frontendEnvironmentWiring;
         _serviceEnvironmentWriter = serviceEnvironmentWriter;
+        _cronTasks = cronTasks;
         _ssrWebsiteBuildProvisioner = ssrWebsiteBuildProvisioner;
         _objectStorageAutoProvisioner = objectStorageAutoProvisioner;
         _requiredConfiguration = requiredConfiguration;
@@ -1131,6 +1135,16 @@ public sealed class DeploymentJobRunner
                 await PersistAndBroadcastLogAsync(target, deployment.Id, sequence, status.ErrorMessage!, cancellationToken);
             }
 
+            // A cron job's task belongs to the app, not to this release: a failed deploy leaves the old
+            // container running the tasks, so they are reconciled whichever way the deploy ended — and
+            // on every deploy, so a schedule changed or a confirmation withdrawn since the last one
+            // reaches the app that already exists (plan item 3.18).
+            if (target.Status is DeploymentStatuses.Success or DeploymentStatuses.Failed)
+            {
+                sequence = await SyncCronJobsAsync(
+                    project, target, deployTarget, deployment, targetConfig, credentials, sequence, cancellationToken);
+            }
+
             // A release that never became healthy: Coolify's log of it carries the container's last
             // lines, which is where the app said which port it took. Written before the deployment is
             // finalized, because the failure analysis reads this log and classifies the prefixed line
@@ -1293,6 +1307,114 @@ public sealed class DeploymentJobRunner
         await PersistDeploymentTargetStateAsync(target, cancellationToken);
         await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
         await FinalizeDeploymentAsync(deployment.Id, cancellationToken);
+    }
+
+    /// <summary>
+    /// Puts the project's confirmed cron jobs on the Coolify app that runs their code, and names on the
+    /// run's first target every confirmed cron job that has no such app. Advisory: never throws, never
+    /// changes the target's status; returns the log sequence after the lines it wrote.
+    /// </summary>
+    private async Task<int> SyncCronJobsAsync(
+        Project project,
+        DeploymentTarget target,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        DeployTargetConfig targetConfig,
+        ProviderCredentials credentials,
+        int sequence,
+        CancellationToken cancellationToken)
+    {
+        var lines = new List<string>();
+        try
+        {
+            var services = await _db.Services.AsNoTracking()
+                .Where(s => s.ProjectId == project.Id)
+                .ToListAsync(cancellationToken);
+            var serviceById = services.ToDictionary(s => s.Id);
+            Service? ServiceOf(DeployTarget t) =>
+                t.ServiceId is { } id && serviceById.TryGetValue(id, out var service) ? service : null;
+            var crons = services
+                .Where(s => string.Equals(s.Kind, ServiceKindValues.Cron, StringComparison.Ordinal))
+                .OrderBy(s => s.Name, StringComparer.Ordinal)
+                .ToList();
+            var targets = project.DeployTargets.ToList();
+            static bool OnCoolify(DeployTarget t) =>
+                string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase);
+
+            // Once per run, not once per target: a cron job with nowhere to run is the project's news.
+            if (crons.Any(c => c.ConfirmedAt is not null) &&
+                await IsFirstTargetOfRunAsync(target, deployment, targets, cancellationToken))
+            {
+                foreach (var cron in crons.Where(c => c.ConfirmedAt is not null))
+                {
+                    var owner = CronTaskSync.OwnerOf(targets, ServiceOf, cron.UnitPath);
+                    if (owner is null || !OnCoolify(owner))
+                    {
+                        lines.Add($"Cron job '{cron.Name}' has no app to run in on Coolify.");
+                    }
+                }
+            }
+
+            var runsCode = DeploymentPartRoles.Is(targetConfig.Role, DeploymentPartRoles.Server) ||
+                           DeploymentPartRoles.Is(targetConfig.Role, DeploymentPartRoles.Worker);
+            if (OnCoolify(deployTarget) && runsCode)
+            {
+                // Only the unit's owner schedules its crons: syncing every server of the unit would run
+                // each job once per app. Another app in the unit, or one whose unit has no cron at all,
+                // is synced against an empty set, which only removes tasks DeployAt made there before.
+                // An app whose unit is unknown could take a cron it does not own, and removing every
+                // task on it would be as wrong: the sync itself declines when the project declares
+                // crons and says so in one line ("does not know which part..."), so the deploy log
+                // never reads as if nothing was looked at.
+                var own = ServiceOf(deployTarget);
+                var sync = own is null ||
+                    CronTaskSync.OwnerOf(targets, ServiceOf, own.UnitPath)?.Id == deployTarget.Id ||
+                    !crons.Any(c => CronTaskSync.SameUnit(c.UnitPath, own.UnitPath));
+                if (sync)
+                {
+                    var result = await _cronTasks.SyncAsync(project, deployTarget, credentials, cancellationToken);
+                    lines.AddRange(result.LogLines);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            // The exception text stays in the server log: a provider's response can carry a token.
+            _logger.LogWarning(ex, "Cron sync failed for deploy target {TargetId}", deployTarget.Id);
+            lines.Add($"Could not schedule cron jobs: {CronTaskSync.Describe(ex)}.");
+        }
+
+        foreach (var line in lines)
+        {
+            sequence++;
+            await PersistAndBroadcastLogAsync(target, deployment.Id, sequence, line, cancellationToken);
+        }
+
+        return sequence;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="target"/> is the run's first deployable target, by when its deploy target
+    /// was configured. Database and storage targets are left out: they never reach the provider deploy.
+    /// </summary>
+    private async Task<bool> IsFirstTargetOfRunAsync(
+        DeploymentTarget target,
+        Deployment deployment,
+        IReadOnlyList<DeployTarget> targets,
+        CancellationToken cancellationToken)
+    {
+        var inRun = await _db.DeploymentTargets.AsNoTracking()
+            .Where(t => t.DeploymentId == deployment.Id)
+            .Select(t => new { t.Id, t.DeployTargetId })
+            .ToListAsync(cancellationToken);
+        var configured = targets.ToDictionary(t => t.Id);
+        var first = inRun
+            .Where(t => configured.TryGetValue(t.DeployTargetId, out var dt) &&
+                        DeployTargetConfig.Parse(dt.ConfigJson).IsDeployableTarget)
+            .OrderBy(t => configured[t.DeployTargetId].CreatedAt)
+            .ThenBy(t => t.Id)
+            .FirstOrDefault();
+        return first?.Id == target.Id;
     }
 
     private const string RunGateWaitingLinePrefix = "Waiting for the deploy of this app that started at ";

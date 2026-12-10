@@ -170,6 +170,9 @@ public class DeploymentOrchestratorRailwayDockerTests
         public Mock<IDetectionService> Detection { get; } = new();
         public List<Dictionary<string, string>> Environments { get; } = [];
 
+        /// <summary>The cron sync (plan item 3.18); a recording mock that schedules nothing.</summary>
+        public Mock<DeployAI.Api.Services.AppModel.ICronTaskSync> CronTasks { get; } = new() { DefaultValue = DefaultValue.Mock };
+
         public void BindUnit(DeployableUnit unit) =>
             Detection
                 .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -312,6 +315,7 @@ public class DeploymentOrchestratorRailwayDockerTests
                 new Mock<IRailwayDatabaseProvisioningService>().Object,
                 new Mock<IFrontendEnvironmentWiringService>().Object,
                 Mock.Of<DeployAI.Api.Services.AppModel.IServiceEnvironmentWriter>(w => w.WriteAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<Deployment>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()) == Task.FromResult(new DeployAI.Api.Services.AppModel.ServiceEnvWriteResult(false, Array.Empty<string>()))),
+                harness.CronTasks.Object,
                 new Mock<ISsrWebsiteBuildProvisioner>().Object,
                 storage.Object,
                 requiredConfiguration.Object,

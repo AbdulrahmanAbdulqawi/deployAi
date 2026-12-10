@@ -55,17 +55,27 @@ public sealed class CronTaskSync(DeployAIDbContext db, IProviderFactory provider
             .Include(t => t.Credential)
             .Include(t => t.Service)
             .Where(t => t.ProjectId == cron.ProjectId && t.ServiceId != null)
-            .OrderBy(t => t.CreatedAt)
             .ToListAsync(ct);
 
-        return candidates.FirstOrDefault(t =>
-        {
-            if (t.Service is null || !SameUnit(t.Service.UnitPath, cron.UnitPath))
-                return false;
-            var config = DeployTargetConfig.Parse(t.ConfigJson);
-            return config.IsDeployableTarget && DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Server);
-        });
+        return OwnerOf(candidates, t => t.Service, cron.UnitPath);
     }
+
+    /// <summary>
+    /// <see cref="FindOwnerAsync"/> over targets already loaded: the oldest deployable server whose
+    /// service (<paramref name="serviceOf"/>) sits in <paramref name="unitPath"/>. Ordered in memory, so
+    /// the deploy path and the controller pick the same owner from the same rows.
+    /// </summary>
+    public static DeployTarget? OwnerOf(IEnumerable<DeployTarget> targets, Func<DeployTarget, Service?> serviceOf, string? unitPath) =>
+        targets
+            .OrderBy(t => t.CreatedAt)
+            .FirstOrDefault(t =>
+            {
+                var service = serviceOf(t);
+                if (service is null || !SameUnit(service.UnitPath, unitPath))
+                    return false;
+                var config = DeployTargetConfig.Parse(t.ConfigJson);
+                return config.IsDeployableTarget && DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Server);
+            });
 
     public async Task<CronSyncResult> SyncAsync(Project project, DeployTarget owner, ProviderCredentials credentials, CancellationToken ct)
     {

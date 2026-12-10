@@ -1290,6 +1290,18 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             return writer;
         }
 
+        /// <summary>The cron sync (plan item 3.18); schedules nothing unless a test says otherwise.</summary>
+        public Mock<ICronTaskSync> CronTasks { get; } = NoCronSync();
+
+        private static Mock<ICronTaskSync> NoCronSync()
+        {
+            var sync = new Mock<ICronTaskSync>();
+            sync
+                .Setup(s => s.SyncAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new CronSyncResult([]));
+            return sync;
+        }
+
         /// <summary>The SignalR hub the runner broadcasts on; every client proxy is a recording mock.</summary>
         public Mock<IHubContext<DeploymentHub>> Hub { get; } = new() { DefaultValue = DefaultValue.Mock };
 
@@ -1336,7 +1348,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             FakeCoolify coolify,
             string targetConfigJson,
             Func<CoolifyProvider, IDeploymentProvider>? deployment = null,
-            bool withService = false)
+            bool withService = false,
+            bool realCronSync = false)
         {
             var connection = new SqliteConnection("DataSource=:memory:");
             connection.Open();
@@ -1486,6 +1499,9 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 harness.Databases.Object,
                 harness.Wiring.Object,
                 harness.EnvWriter.Object,
+                realCronSync
+                    ? new CronTaskSync(db, providers.Object, NullLogger<CronTaskSync>.Instance)
+                    : harness.CronTasks.Object,
                 ssr,
                 storage.Object,
                 requiredConfiguration.Object,
