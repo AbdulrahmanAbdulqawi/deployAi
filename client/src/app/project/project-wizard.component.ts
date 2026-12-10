@@ -1,7 +1,7 @@
 import { Component, OnInit, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { catchError, forkJoin, map, Observable, of, switchMap, throwError } from 'rxjs';
+import { catchError, forkJoin, from, map, Observable, of, switchMap, throwError } from 'rxjs';
 import { ApiService } from '../core/services/api.service';
 import {
   CredentialSummary,
@@ -30,6 +30,7 @@ import {
   DeploymentPlanDeclaredProcess,
   DeploymentPlanSource,
   DetectionAnswer,
+  PublishStatus,
   SetSpecOverrideRequest,
   SpecOverrideDeployValue,
   SpecOverrideField
@@ -1080,15 +1081,27 @@ export class ProjectWizardComponent implements OnInit {
       // Env lands between create and the first deploy — the planner's proven ordering — so a
       // compose app boots configured instead of crash-looping on missing secrets.
       switchMap(project => this.pushEnvironmentIfCollected(project.id).pipe(map(() => project))),
+      // Through Publish (plan item 4.21): files DeployAt writes itself are one approval here, not a
+      // "not ready" error that sends the user to Fix setup and a pull request to merge.
       switchMap(project =>
-        this.api.triggerDeployment(project.id).pipe(
-          map(response => ({ project, response }))
+        from(this.projectsStore.publishWithApproval(project.id)).pipe(
+          map(result => ({ project, result }))
         )
       )
     ).subscribe({
-      next: ({ project, response }) => {
+      next: ({ project, result }) => {
         this.saving.set(false);
         this.projectsStore.refresh();
+        if (result?.status !== PublishStatus.Started || !result.deploymentId) {
+          // The project exists either way; declining or a file only the user can fix leaves it on its page.
+          if (result?.message) {
+            this.error.set(result.message);
+          }
+          void this.router.navigate(['/projects', project.id]);
+          return;
+        }
+
+        const response = { deploymentId: result.deploymentId };
         if (this.specOverrideNotices().length > 0) {
           // The deploy is running either way; stopping here only makes sure the notice is read
           // rather than navigated past.

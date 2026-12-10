@@ -89,7 +89,7 @@ describe('ProjectWizardComponent detection binding', () => {
         { provide: ApiService, useValue: api },
         { provide: Router, useValue: jasmine.createSpyObj('Router', { navigate: Promise.resolve(true) }) },
         { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } },
-        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh') } }
+        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh'), publishWithApproval: jasmine.createSpy('publishWithApproval').and.resolveTo(null) } }
       ]
     }).compileComponents();
 

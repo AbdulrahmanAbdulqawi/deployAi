@@ -1019,6 +1019,24 @@ export interface MissingDeploymentFile {
   severity: 'blocking' | 'recommended' | 'warning';
 }
 
+/** What pressing Publish led to (plan item 4.21); values match the API. */
+export enum PublishStatus {
+  Started = 'Started',
+  NeedsApproval = 'NeedsApproval',
+  Blocked = 'Blocked'
+}
+
+export interface PublishResult {
+  status: PublishStatus;
+  deploymentId: string | null;
+  /** The files DeployAt adds through its own setup pull request, which it merges. */
+  filesToAdd: string[];
+  /** What stops the deploy that DeployAt cannot write itself. */
+  filesToFix: MissingDeploymentFile[];
+  message?: string | null;
+  pullRequestUrl?: string | null;
+}
+
 export interface DeploymentReadinessResult {
   isReady: boolean;
   commitSha?: string;

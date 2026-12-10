@@ -12,6 +12,7 @@ import {
   DeploymentPlanKind,
   DeploymentPlanSource,
   ProviderName,
+  PublishStatus,
   SpecOverrideField
 } from '../core/models/api.models';
 import { ApiService } from '../core/services/api.service';
@@ -216,7 +217,7 @@ describe('ProjectWizardComponent detection questions', () => {
         provideHttpClientTesting(),
         { provide: Router, useValue: router },
         { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } },
-        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh') } }
+        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh'), publishWithApproval: jasmine.createSpy('publishWithApproval').and.resolveTo({ status: PublishStatus.Started, deploymentId: 'dep-1', filesToAdd: [], filesToFix: [] }) } }
       ]
     }).compileComponents();
 
@@ -249,7 +250,7 @@ describe('ProjectWizardComponent detection questions', () => {
     expect(deployButton()!.disabled).toBeFalse();
   });
 
-  it('sends the answered folder in from-plan and stores it as one spec override after creation', () => {
+  it('sends the answered folder in from-plan and stores it as one spec override after creation', async () => {
     loadPlan(detectionPlan());
     radio('services/api')!.click();
     fixture.detectChanges();
@@ -275,11 +276,11 @@ describe('ProjectWizardComponent detection questions', () => {
     });
     put.flush({});
 
-    http.expectOne(request => request.url === '/api/projects/project-1/deployments').flush({ deploymentId: 'dep-1' });
+    await fixture.whenStable();
     expect(router.navigate).toHaveBeenCalledWith(['/projects', 'project-1', 'deploy', 'dep-1']);
   });
 
-  it('shows a failed override save as a notice, and still deploys the project it created', () => {
+  it('shows a failed override save as a notice, and still deploys the project it created', async () => {
     loadPlan(detectionPlan());
     radio('services/api')!.click();
     fixture.detectChanges();
@@ -290,7 +291,7 @@ describe('ProjectWizardComponent detection questions', () => {
       { error: { code: 'unit_not_found', message: "There is no app at 'services/api'." } },
       { status: 400, statusText: 'Bad Request' }
     );
-    http.expectOne(request => request.url === '/api/projects/project-1/deployments').flush({ deploymentId: 'dep-1' });
+    await fixture.whenStable();
     fixture.detectChanges();
 
     expect(component.error()).toBeNull();
@@ -350,7 +351,7 @@ describe('ProjectWizardComponent detection questions', () => {
    * question — deploy the website alone, or point at the server's folder. Answering "alone" deploys
    * the website and stores deploy=false on the server's folder, so the next detection does not ask.
    */
-  it("asks about a server it cannot read, and stores 'Deploy the website alone' as deploy=false", () => {
+  it("asks about a server it cannot read, and stores 'Deploy the website alone' as deploy=false", async () => {
     const websitePart = {
       role: 'website',
       providerName: ProviderName.Coolify,
@@ -401,7 +402,7 @@ describe('ProjectWizardComponent detection questions', () => {
     const put = http.expectOne(request => request.url === '/api/projects/project-1/spec-overrides');
     expect(put.request.body).toEqual({ unitPath: 'api', field: SpecOverrideField.Deploy, value: 'false', ref: 'abc123' });
     put.flush({});
-    http.expectOne(request => request.url === '/api/projects/project-1/deployments').flush({ deploymentId: 'dep-1' });
+    await fixture.whenStable();
     expect(router.navigate).toHaveBeenCalledWith(['/projects', 'project-1', 'deploy', 'dep-1']);
   });
 
@@ -467,7 +468,7 @@ describe('ProjectWizardComponent detection questions', () => {
       expect(component.activePlanParts().map(part => part.role)).toEqual(['website']);
     });
 
-    it('adds the server detection read there, and stores deploy=true on the unit it found', () => {
+    it('adds the server detection read there, and stores deploy=true on the unit it found', async () => {
       loadPhpPlan();
       pickFolder('backend/src');
 
@@ -506,7 +507,7 @@ describe('ProjectWizardComponent detection questions', () => {
       const put = http.expectOne(request => request.url === '/api/projects/project-1/spec-overrides');
       expect(put.request.body).toEqual({ unitPath: 'backend', field: SpecOverrideField.Deploy, value: 'true', ref: 'abc123' });
       put.flush({});
-      http.expectOne(request => request.url === '/api/projects/project-1/deployments').flush({ deploymentId: 'dep-1' });
+      await fixture.whenStable();
     });
   });
 
@@ -592,7 +593,7 @@ describe('ProjectWizardComponent requested datastores', () => {
         { provide: ApiService, useValue: api },
         { provide: Router, useValue: jasmine.createSpyObj('Router', { navigate: Promise.resolve(true) }) },
         { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } },
-        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh') } }
+        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh'), publishWithApproval: jasmine.createSpy('publishWithApproval').and.resolveTo(null) } }
       ]
     }).compileComponents();
 
@@ -672,7 +673,7 @@ describe('ProjectWizardComponent compose plan hosting', () => {
         { provide: ApiService, useValue: api },
         { provide: Router, useValue: jasmine.createSpyObj('Router', { navigate: Promise.resolve(true) }) },
         { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } },
-        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh') } }
+        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh'), publishWithApproval: jasmine.createSpy('publishWithApproval').and.resolveTo(null) } }
       ]
     }).compileComponents();
 
@@ -715,6 +716,22 @@ describe('ProjectWizardComponent compose plan hosting', () => {
     const parts = api.createProjectFromPlan.calls.mostRecent().args[0]['parts'] as { role: string }[];
     expect(parts.map(part => part.role)).toEqual(['website']);
   });
+
+  // Plan item 4.21: the first deploy goes through Publish, so files DeployAt writes are one approval
+  // rather than a "not ready" error that sends the user to Fix setup and a pull request.
+  it('publishes the new project through the one-approval publish', async () => {
+    const store = TestBed.inject(ProjectsStore) as unknown as { publishWithApproval: jasmine.Spy };
+    store.publishWithApproval.and.resolveTo({
+      status: PublishStatus.Started, deploymentId: 'dep-9', filesToAdd: ['docker-compose.coolify.yml'], filesToFix: []
+    });
+
+    component.deployFromPlan();
+    await fixture.whenStable();
+
+    expect(store.publishWithApproval).toHaveBeenCalledOnceWith('project-1');
+    expect(api.triggerDeployment).not.toHaveBeenCalled();
+    expect(TestBed.inject(Router).navigate).toHaveBeenCalledWith(['/projects', 'project-1', 'deploy', 'dep-9']);
+  });
 });
 
 /**
@@ -737,7 +754,7 @@ describe('ProjectWizardComponent Coolify project choice', () => {
         },
         { provide: Router, useValue: jasmine.createSpyObj('Router', { navigate: Promise.resolve(true) }) },
         { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } },
-        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh') } }
+        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh'), publishWithApproval: jasmine.createSpy('publishWithApproval').and.resolveTo(null) } }
       ]
     }).compileComponents();
 

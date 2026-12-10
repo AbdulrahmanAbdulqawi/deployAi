@@ -27,20 +27,32 @@ public sealed class DeploymentsController : ControllerBase
     private readonly IDeploymentOrchestrator _orchestrator;
     private readonly IDeploymentFixService _fixService;
     private readonly IDeploymentVerificationService _deploymentVerification;
+    private readonly IPublishService _publish;
 
     public DeploymentsController(
         DeployAIDbContext db,
         ICurrentUserService currentUser,
         IDeploymentOrchestrator orchestrator,
         IDeploymentFixService fixService,
-        IDeploymentVerificationService deploymentVerification)
+        IDeploymentVerificationService deploymentVerification,
+        IPublishService publish)
     {
         _db = db;
+        _publish = publish;
         _currentUser = currentUser;
         _orchestrator = orchestrator;
         _fixService = fixService;
         _deploymentVerification = deploymentVerification;
     }
+
+    /// <summary>
+    /// Publish in one step (plan item 4.21): deploys, or answers which files DeployAt has to add first;
+    /// sent again with <c>approveSetupFiles</c>, adds them through its own setup pull request, merges it and
+    /// deploys. What DeployAt cannot write is the only thing that stops it.
+    /// </summary>
+    [HttpPost("projects/{projectId:guid}/publish")]
+    public async Task<ActionResult<PublishResult>> Publish(Guid projectId, [FromBody] PublishRequest request, CancellationToken cancellationToken) =>
+        Ok(await _publish.PublishAsync(projectId, RequireUserId(), request.ApproveSetupFiles, cancellationToken));
 
     /// <summary>
     /// Triggers a deployment of every deploy target on a project. Returns immediately (202) with
@@ -627,6 +639,8 @@ public sealed class DeploymentsController : ControllerBase
     }
 
     public sealed record TriggerDeploymentRequest(string? Branch);
+
+    public sealed record PublishRequest(bool ApproveSetupFiles);
 
     public sealed record VerificationFixRequest(string CheckId, Guid? TargetId);
 }

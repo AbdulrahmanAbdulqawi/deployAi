@@ -1,0 +1,155 @@
+using DeployAI.Api.Services;
+using DeployAI.Api.Services.DeploymentTemplates;
+using DeployAI.Core.Deployments;
+using DeployAI.Core.Exceptions;
+using DeployAI.Data;
+using DeployAI.Data.Entities;
+using Microsoft.EntityFrameworkCore;
+using Moq;
+
+namespace DeployAI.Tests.Services;
+
+/// <summary>
+/// Publish takes one approval (plan item 4.21). Before it, a first deploy was "required fixes, 33%",
+/// "Fix setup", a pull request to merge on GitHub, then Publish again: four steps for files DeployAt
+/// writes itself. Now Publish names the files, the user approves once, and DeployAt opens its setup PR,
+/// merges it (owner decision D-K; still a PR, never a push to the default branch) and deploys.
+/// </summary>
+public class PublishServiceTests
+{
+    private const string ComposeFile = "docker-compose.coolify.yml";
+
+    private readonly Mock<IDeploymentOrchestrator> _orchestrator = new();
+    private readonly Mock<IDeploymentReadinessService> _readiness = new();
+    private readonly Mock<IDeploymentSetupService> _setup = new();
+    private Guid _userId;
+    private Guid _projectId;
+
+    [Fact]
+    public async Task AReadyProject_StartsDeploying_WithNoQuestion()
+    {
+        await using var db = await SeedAsync();
+        _orchestrator.Setup(Trigger()).ReturnsAsync(Started());
+
+        var result = await Service(db).PublishAsync(_projectId, _userId, approveSetupFiles: false, CancellationToken.None);
+
+        Assert.Equal(PublishStatus.Started, result.Status);
+        _setup.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task MissingFilesDeployAtWrites_AskOnce_AndNameTheFiles()
+    {
+        await using var db = await SeedAsync();
+        _orchestrator.Setup(Trigger()).ThrowsAsync(NotReady());
+        _readiness.Setup(r => r.ScanProjectAsync(_projectId, "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(NotReadyResult(new MissingDeploymentFile(ComposeFile, "missing", DeploymentFileSeverity.Blocking)));
+
+        var result = await Service(db).PublishAsync(_projectId, _userId, approveSetupFiles: false, CancellationToken.None);
+
+        Assert.Equal(PublishStatus.NeedsApproval, result.Status);
+        Assert.Equal([ComposeFile], result.FilesToAdd);
+        Assert.Empty(result.FilesToFix);
+        _setup.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task OnApproval_OpensTheSetupPr_MergesIt_AndDeploys()
+    {
+        await using var db = await SeedAsync();
+        _orchestrator.SetupSequence(Trigger()).ThrowsAsync(NotReady()).ReturnsAsync(Started());
+        _readiness.Setup(r => r.ScanProjectAsync(_projectId, "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(NotReadyResult(new MissingDeploymentFile(ComposeFile, "missing", DeploymentFileSeverity.Blocking)));
+        _setup.Setup(s => s.FindPendingSetupAsync(_userId, "owner", "app", "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((PendingDeploymentSetup?)null);
+        _setup.Setup(s => s.GenerateSetupBranchAsync(_userId, "owner", "app", It.IsAny<DeploymentSetupRequest>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentSetupResult("deployai/setup-1", 7, "https://github.com/owner/app/pull/7", [ComposeFile]));
+        _setup.Setup(s => s.MergeSetupPullRequestAsync(_userId, "owner", "app", 7, _projectId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentSetupMergeResult(true, "completed", null, [], []));
+
+        var result = await Service(db).PublishAsync(_projectId, _userId, approveSetupFiles: true, CancellationToken.None);
+
+        Assert.Equal(PublishStatus.Started, result.Status);
+        Assert.Equal("https://github.com/owner/app/pull/7", result.PullRequestUrl);
+        _setup.Verify(s => s.MergeSetupPullRequestAsync(_userId, "owner", "app", 7, _projectId, It.IsAny<CancellationToken>()), Times.Once);
+        _orchestrator.Verify(Trigger(), Times.Exactly(2));
+    }
+
+    [Fact]
+    public async Task ASetupPrAlreadyOpen_IsMerged_NotOpenedAgain()
+    {
+        await using var db = await SeedAsync();
+        _orchestrator.SetupSequence(Trigger()).ThrowsAsync(NotReady()).ReturnsAsync(Started());
+        _readiness.Setup(r => r.ScanProjectAsync(_projectId, "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(NotReadyResult(new MissingDeploymentFile(ComposeFile, "missing", DeploymentFileSeverity.Blocking)));
+        _setup.Setup(s => s.FindPendingSetupAsync(_userId, "owner", "app", "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PendingDeploymentSetup("deployai/setup-1", 5, "https://github.com/owner/app/pull/5"));
+        _setup.Setup(s => s.MergeSetupPullRequestAsync(_userId, "owner", "app", 5, _projectId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentSetupMergeResult(true, "completed", null, [], []));
+
+        var result = await Service(db).PublishAsync(_projectId, _userId, approveSetupFiles: true, CancellationToken.None);
+
+        Assert.Equal(PublishStatus.Started, result.Status);
+        _setup.Verify(s => s.GenerateSetupBranchAsync(
+            It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DeploymentSetupRequest>(),
+            It.IsAny<Func<string, Task>?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AFileDeployAtCannotWrite_BlocksWithoutAsking_AndIsTheOnlyThingListed()
+    {
+        await using var db = await SeedAsync();
+        _orchestrator.Setup(Trigger()).ThrowsAsync(NotReady());
+        var userFile = new MissingDeploymentFile("src/Api/appsettings.Production.json", "Needs your database name.", DeploymentFileSeverity.Blocking);
+        _readiness.Setup(r => r.ScanProjectAsync(_projectId, "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(NotReadyResult(new MissingDeploymentFile(ComposeFile, "missing", DeploymentFileSeverity.Blocking), userFile));
+
+        var result = await Service(db).PublishAsync(_projectId, _userId, approveSetupFiles: true, CancellationToken.None);
+
+        Assert.Equal(PublishStatus.Blocked, result.Status);
+        Assert.Equal([userFile], result.FilesToFix);
+        _setup.VerifyNoOtherCalls();
+    }
+
+    private PublishService Service(DeployAIDbContext db) =>
+        new(db, _orchestrator.Object, _readiness.Object, _setup.Object, new DeploymentTemplateResolver(new DeploymentTemplateCatalog()));
+
+    private System.Linq.Expressions.Expression<Func<IDeploymentOrchestrator, Task<TriggerDeploymentResult>>> Trigger() =>
+        o => o.TriggerAsync(_projectId, _userId, "main", It.IsAny<CancellationToken>(), It.IsAny<DeploymentTriggeredBy>());
+
+    private static TriggerDeploymentResult Started() => new(Guid.NewGuid(), "pending", []);
+
+    private static DeployAIException NotReady() => new("deployment_not_ready", "Deployment files are missing.");
+
+    private static DeploymentReadinessResult NotReadyResult(params MissingDeploymentFile[] missing) =>
+        new(false, "abc123", false, missing, [], UsesSingleOriginCompose: true);
+
+    private async Task<DeployAIDbContext> SeedAsync()
+    {
+        var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>().UseInMemoryDatabase(Guid.NewGuid().ToString()).Options);
+        _userId = Guid.NewGuid();
+        _projectId = Guid.NewGuid();
+        var credentialId = Guid.NewGuid();
+        db.Users.Add(new User { Id = _userId, GitHubId = 1, GitHubLogin = "owner", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
+        db.ProviderCredentials.Add(new ProviderCredential
+        {
+            Id = credentialId, UserId = _userId, ProviderName = "coolify", Label = "Default", TokenEncrypted = [1], CreatedAt = DateTimeOffset.UtcNow
+        });
+        db.Projects.Add(new Project
+        {
+            Id = _projectId, UserId = _userId, Name = "app", GitHubRepoFullName = "owner/app", DefaultBranch = "main",
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow,
+            DeployTargets =
+            [
+                new DeployTarget
+                {
+                    Id = Guid.NewGuid(), ProjectId = _projectId, ProviderName = "coolify", CredentialId = credentialId,
+                    ProviderProjectId = "app-uuid", CreatedAt = DateTimeOffset.UtcNow,
+                    ConfigJson = $$"""{"role":"website","framework":"angular","rootDirectory":"web","composeFileLocation":"{{ComposeFile}}","composeServerDirectory":"src/Api","composeServerRootDirectory":"src/Api","composeServerFramework":"dotnet"}"""
+                }
+            ]
+        });
+        await db.SaveChangesAsync();
+        return db;
+    }
+}

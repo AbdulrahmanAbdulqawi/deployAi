@@ -168,6 +168,7 @@ builder.Services.AddScoped<IDeploymentRestoreService, DeploymentRestoreService>(
 builder.Services.AddSingleton<IProviderHealthService, ProviderHealthService>();
 builder.Services.AddHttpClient();
 builder.Services.AddScoped<IDeploymentOrchestrator, DeploymentOrchestrator>();
+builder.Services.AddScoped<IPublishService, PublishService>();
 builder.Services.AddScoped<DeploymentJobRunner>();
 builder.Services.AddScoped<DeployAI.Api.Services.Releases.IReleaseLedger, DeployAI.Api.Services.Releases.ReleaseLedger>();
 // One running deploy per app: two overlapping deploys of one Coolify app raced on its single pinned

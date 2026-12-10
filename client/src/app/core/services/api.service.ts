@@ -77,7 +77,8 @@ import {
   MissingConfigurationItem,
   SetSpecOverrideRequest,
   SpecOverrideField,
-  SpecOverrideList
+  SpecOverrideList,
+  PublishResult
 } from '../models/api.models';
 
 @Injectable({ providedIn: 'root' })
@@ -639,6 +640,11 @@ export class ApiService {
   /** Removes one choice, so the field goes back to what detection finds. */
   deleteSpecOverride(projectId: string, unitPath: string, field: SpecOverrideField) {
     return this.http.delete<void>(`/api/projects/${projectId}/spec-overrides`, { params: { unitPath, field } });
+  }
+
+  /** Publish in one step (plan item 4.21): deploys, or names the files DeployAt adds after one approval. */
+  publish(projectId: string, approveSetupFiles: boolean) {
+    return this.http.post<PublishResult>(`/api/projects/${projectId}/publish`, { approveSetupFiles });
   }
 
   triggerDeployment(projectId: string, branch?: string) {
