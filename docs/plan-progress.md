@@ -157,7 +157,14 @@ Review findings carried forward from 2.1–2.9 are the "Open:" clauses in each r
 ## Phase 3 — AppSpec, service kinds, references
 in-progress — items 3.1–3.9 landed 2026-12-10 (3.1, 3.3, 3.6, 3.7 done; 3.2, 3.4, 3.5, 3.8, 3.9 blocked-live), items 3.10–3.18 landed 2026-12-10 (3.10–3.12 done; 3.13–3.18 blocked-live on Coolify checks). The done-when (doc 13 matrix rows 10–18 on a staging Coolify) needs the reference corpus; blocked-live here.
 
-Remaining for a later run: Not in this run, numbered from 3.19:
+**Scope decision (owner, 2026-12-10): from here the loop builds only for Coolify and Hetzner.** The
+goal was to learn how Vercel, Railway and Render host apps and apply that on our own Coolify plus
+Hetzner, not to extend those providers. Existing Railway and Vercel support stays as it is and is
+kept green, but gets no new features. 3.19 and 3.20 (live-state readers for Railway and Vercel)
+landed before the decision and stay; item (a) below and the Railway/Vercel halves of (e) are
+`skipped` (scope). New items number from 3.22.
+
+Remaining for a later run (originally numbered from 3.19; now from 3.22):
 - (a) References on Railway and Vercel: Railway's own `${{svc.VAR}}` or resolved values from a Railway live-facts reader; Railway app services get DATABASE_URL; retire the guessed CORS key list in FrontendEnvironmentWiringService's post-website-deploy and drift paths (SyncCrossProviderEnvironmentAsync / ResolveApiEnvKeys) and the writer's 'part of the app is elsewhere' refusal.
 - (b) Workers on Dockerfile builds. Coolify ignores start_command for build_pack=dockerfile (coolify-api.md §7 #16), so 3.13 refuses them. Needs a generated per-process Dockerfile target (`dockerfile_target_build`, v4.6) or an owned entrypoint that reads a process name; a product decision is needed.
 - (c) Confirming declared workers and crons in the wizard; 3.17 covers settings only.
@@ -189,6 +196,10 @@ Remaining for a later run: Not in this run, numbered from 3.19:
 | 3.16 Reconcile on every Coolify deploy: workers created, private/worker kind settings, plan in the deploy log | blocked-live | `b5065bd` | Applied lines still read "Would create ..." (shared Describe wording); a recreated worker keeps its own config |
 | 3.17 Settings: services with kinds, worker/cron confirmation, private toggle, cron run history | done | `8d6cdcc` | Frontend only; "from your Procfile" is hardcoded; stale runs response cancelled |
 | 3.18 Schedule cron jobs on every Coolify deploy of their owning app | blocked-live | `cffdc97` | Unknown owner service logs the could-not line; a throw before the sync skips scheduling; Coolify matched by provider name per spec |
+| 3.19 Railway live-state reader | blocked-live | `8a6b2fc` | Landed before the 2026-12-10 scope decision; kept, no further Railway work |
+| 3.20 Vercel live-state reader | blocked-live | `87d0ced` | Landed before the 2026-12-10 scope decision; kept, no further Vercel work |
+| 3.21 RemovalProposal consent store (migration 18) | blocked-live | `d8ef818` | Store only; the approve API/UI and applying removals on Coolify follow. Migration not applied to real PostgreSQL here |
+| (a) References on Railway and Vercel | skipped | — | Scope decision 2026-12-10: Coolify and Hetzner only |
 
 ## Phase 4 — Releases and rollback
 todo
@@ -292,3 +303,4 @@ Items whose code is in but which need a real Coolify / Hetzner run (or, from Pha
 - 2026-12-09 (`15b7450`): Phase 2 items 2.19–2.27 landed — 2.19 done (assumed default, owner may overturn); 2.20–2.27 blocked-live (Coolify checks). Release wrapper now keys off the sync's resolved build pack; Elixir/Phoenix, Deno/Fresh and Bun (Elysia, Hono) detected (pipeline 10–12); multi-module Maven/Gradle Spring Boot built from the root (pipeline 13); stale 2.5 wrapper cleared; .NET SPA Node major read from the SPA; website image lockfile ownership, tree-first workspace roots and Yarn 1 on Node 25. Final run on the integrated branch: backend 3477/3477, Railway GraphQL build 0 errors; frontend not rerun (client/ unchanged since the last green run, 200/200 at `464cf8b`).
 - 2026-12-10 (`7107eff`): Phase 3 items 3.1–3.9 landed — 3.1, 3.3, 3.6, 3.7 done; 3.2, 3.4, 3.5, 3.8, 3.9 blocked-live (PostgreSQL / Coolify / Railway checks). AppSpec types, validator and reference-graph order; Service and Environment tables (migration 16); cron and image-only datastore detection; batched env writes; AppModelService; ReferenceResolver and AppSpecBuilder; the Coolify read-side reconciler; resolved references written once per service on Coolify, retiring the guessed CORS and database keys there. Final run on the integrated branch with no fixes needed: backend 3753/3753 (Phase 2 end 3477), Railway GraphQL build 0 errors; frontend not rerun (client/ unchanged since the last green run, 200/200).
 - 2026-12-10 (`cffdc97`): Phase 3 items 3.10–3.18 landed — 3.10–3.12, 3.17 done; 3.13–3.16, 3.18 blocked-live (Coolify checks). Reference-graph deploy order; reconcile contracts, planner and cron overlap lock; service confirmation and user kind (migration 17, chain now 17); Coolify reconcile Apply, scheduled tasks, cron sync, per-deploy reconcile and cron scheduling; settings panel for services. Final run: backend 3931/3931 (one flaky timing test, `CronCommandWrapperTests.SecondConcurrentRun_…`, failed once under full-suite load and was fixed by gating the first run on a file instead of `sleep 3`), Railway GraphQL build 0 errors, frontend 213/213.
+- 2026-12-10 (`d8ef818`): Phase 3 items 3.19–3.21 landed (Railway and Vercel live-state readers, RemovalProposal consent store, migration 18); the run was stopped after its first wave. Owner scope decision: the loop builds only for Coolify and Hetzner from here; Railway/Vercel support is kept but gets no new features. Remaining Phase 3 work re-planned from 3.22.
