@@ -176,6 +176,9 @@ builder.Services.AddScoped<DeployAI.Api.Services.Releases.IReleaseLedger, Deploy
 builder.Services.Configure<DeployRunGateOptions>(builder.Configuration.GetSection(DeployRunGateOptions.SectionName));
 builder.Services.AddScoped<IDeployTargetRunGate, DeployTargetRunGate>();
 builder.Services.AddScoped<CommitPinReleaseJob>();
+// Plan item 4.37: a release's first minutes of runtime output, kept in its deploy log.
+builder.Services.Configure<RuntimeLogCaptureOptions>(builder.Configuration.GetSection(RuntimeLogCaptureOptions.SectionName));
+builder.Services.AddScoped<RuntimeLogCaptureJob>();
 // Going back to an earlier release of one service (plan item 4.7, DD-8), and the job that watches it.
 builder.Services.AddScoped<DeployAI.Api.Services.Releases.IReleaseRollbackService, DeployAI.Api.Services.Releases.ReleaseRollbackService>();
 builder.Services.AddScoped<DeployAI.Api.Services.Releases.ReleaseRollbackJob>();

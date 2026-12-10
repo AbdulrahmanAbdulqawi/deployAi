@@ -1621,6 +1621,75 @@ public class DeploymentOrchestratorTests
         Assert.Equal(DeploymentStatuses.Success, target.Status);
     }
 
+    // Plan item 4.37: the first minutes of the new container's output are kept in the deploy log by a
+    // follow-up job, so the deploy is marked live without waiting minutes for it.
+    [Fact]
+    public async Task RunAsync_AFinishedCoolifyDeploy_HandsTheRuntimeLogCaptureToAFollowUpJob_AfterItsStatusIsSaved()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished")
+        {
+            ApplicationExtraJson = """ "status":"running:healthy","restart_count":0,"max_restart_count":10,"restart_limit_reached":false """
+        };
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+        string? statusWhenEnqueued = null;
+        harness.BackgroundJobs
+            .Setup(c => c.Create(It.Is<Job>(j => j.Type == typeof(RuntimeLogCaptureJob)), It.IsAny<IState>()))
+            .Callback(() =>
+            {
+                using var reader = new DeployAI.Data.DeployAIDbContext(
+                    new DbContextOptionsBuilder<DeployAI.Data.DeployAIDbContext>()
+                        .UseSqlite(harness.Db.Database.GetDbConnection())
+                        .ConfigureWarnings(w => w.Ignore(Microsoft.EntityFrameworkCore.Diagnostics.CoreEventId.ManyServiceProvidersCreatedWarning))
+                        .Options);
+                statusWhenEnqueued = reader.DeploymentTargets.AsNoTracking().Single(t => t.Id == harness.DeploymentTargetId).Status;
+            })
+            .Returns("job-1");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.BackgroundJobs.Verify(c => c.Create(
+            It.Is<Job>(j => j.Type == typeof(RuntimeLogCaptureJob) && (Guid)j.Args[0] == harness.DeploymentTargetId),
+            It.IsAny<EnqueuedState>()), Times.Once);
+        Assert.Equal(DeploymentStatuses.Success, statusWhenEnqueued);
+    }
+
+    // A crash-looping release is exactly the one whose output is worth keeping.
+    [Fact]
+    public async Task RunAsync_AFinishedDeployWhoseAppCrashLoops_StillCapturesItsRuntimeLog()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished")
+        {
+            ApplicationExtraJson =
+                $$"""
+                "status":"restarting:unknown","restart_count":7,"last_restart_type":"crash",
+                "last_restart_at":"{{DateTimeOffset.UtcNow.AddMinutes(5):O}}","max_restart_count":10,"restart_limit_reached":true
+                """
+        };
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.BackgroundJobs.Verify(c => c.Create(
+            It.Is<Job>(j => j.Type == typeof(RuntimeLogCaptureJob)), It.IsAny<IState>()), Times.Once);
+    }
+
+    // A failed build ran no new container; reading /logs now would read the old one and file its
+    // output under this release.
+    [Fact]
+    public async Task RunAsync_AFailedCoolifyDeploy_DoesNotCaptureTheOldContainersLog()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.BackgroundJobs.Verify(c => c.Create(
+            It.Is<Job>(j => j.Type == typeof(RuntimeLogCaptureJob)), It.IsAny<IState>()), Times.Never);
+    }
+
     // Plan item 3.36: a database the user asked for is ensured on every Coolify server deploy, before
     // the reference write, so ${{mysql.*}} resolves against a datastore that exists by then.
     [Fact]

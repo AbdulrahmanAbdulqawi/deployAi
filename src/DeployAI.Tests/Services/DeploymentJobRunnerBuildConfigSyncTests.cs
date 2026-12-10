@@ -1352,6 +1352,9 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         public Guid DeploymentTargetId { get; private set; }
         public Mock<IServerDockerfileProvisioner> Dockerfiles { get; } = new();
         public Mock<IGitHubService> GitHub { get; } = new();
+
+        /// <summary>Follow-up jobs the runner hands off, such as the runtime log capture (plan item 4.37).</summary>
+        public Mock<Hangfire.IBackgroundJobClient> BackgroundJobs { get; } = new();
         public Mock<IRequiredConfigurationCheck> RequiredConfiguration { get; } = new();
         public Mock<IObjectStorageAutoProvisioner> Storage { get; } = new();
         public Mock<IRailwayDatabaseProvisioningService> Databases { get; } = new();
@@ -1636,7 +1639,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
                 releaseLedger?.Invoke(db) ?? new DeployAI.Api.Services.Releases.ReleaseLedger(db),
                 harness.ReleaseStatus.Object,
                 TimeProvider.System,
-                NullLogger<DeploymentJobRunner>.Instance);
+                NullLogger<DeploymentJobRunner>.Instance,
+                harness.BackgroundJobs.Object);
 
             return harness;
         }

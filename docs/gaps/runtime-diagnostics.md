@@ -96,3 +96,29 @@ later. The status mapping also stopped reading `restarting:unknown` / `degraded:
 running. Still open: Coolify exposes no exit code and no OOMKilled on any version (only
 `docker inspect` over SSH has them), the hourly monitor does not use this reading, and a compose
 app with a finished one-shot service may now read failed permanently. Unverified live.
+
+## Update 2026-12-10 — a release keeps its first runtime output (plan 4.37)
+
+After a Coolify deploy whose container the provider called started (including one plan 4.35 then
+fails as a crash loop or early exit), `DeploymentJobRunner` saves the release's status and then
+enqueues `RuntimeLogCaptureJob`. It reads `GET applications/{uuid}/logs` three times across two
+minutes (`Deployments:RuntimeLogCapture`: `Window`, `Reads`, `LinesPerRead`, `MaxLines`), keeps
+only what follows the lines it already captured, stops at 500 lines and says so, and writes each
+line into that release's deploy log prefixed `[runtime] `. A failed read (every read, or the last)
+writes one `[runtime] could not read the app's logs: <reason>` line; output read but empty says so
+too. A failed build or health check is not captured: `/logs` would read the old container, and
+Coolify has already put the new one's last lines in the deploy log under `Container logs:`.
+
+`RuntimeExceptionCheck` now falls back to the deploy log when the live container cannot be read
+(the read throws or returns nothing): it reads the newest of the app's last three releases that
+kept any output — `[runtime]` lines and Coolify's `Container logs:` block — and reports a failure
+found there as a finding. Finding none stays inconclusive with the live read's reason. This closes
+"never consulted the deploy log" for the exception check only.
+
+Still open: the `runtime-logs` endpoints do not fall back to the deploy log; after a health-check
+rollback the live read usually *succeeds* against the old, healthy container, so the fallback does
+not trigger in exactly that case (the check would need to know the latest release never went live
+and prefer its log); a compose app's capture is only the first container's (section above); the
+captured lines are persisted but not broadcast over SignalR, so an open page sees them on reload;
+and the end of the `Container logs:` block is found heuristically (the next Coolify line, at most
+100 lines). Unverified against a live Coolify.

@@ -541,7 +541,8 @@ public sealed class DeploymentJobRunner
         IReleaseLedger releaseLedger,
         IGitHubReleaseStatusReporter releaseStatus,
         TimeProvider time,
-        ILogger<DeploymentJobRunner> logger)
+        ILogger<DeploymentJobRunner> logger,
+        IBackgroundJobClient? backgroundJobs = null)
     {
         _db = db;
         _providerFactory = providerFactory;
@@ -573,7 +574,11 @@ public sealed class DeploymentJobRunner
         _releaseStatus = releaseStatus;
         _time = time;
         _logger = logger;
+        _backgroundJobs = backgroundJobs;
     }
+
+    /// <summary>Hands off follow-up work such as the runtime log capture; null (tests) hands off nothing.</summary>
+    private readonly IBackgroundJobClient? _backgroundJobs;
 
     /// <summary>
     /// How long to wait before reading the container state a second time, to confirm a bad first
@@ -670,6 +675,10 @@ public sealed class DeploymentJobRunner
         await _db.SaveChangesAsync(cancellationToken);
         await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
         await ReportReleaseStartedAsync(target, deployment, project, cancellationToken);
+
+        // Set once the provider said this release's container started -- whatever the container
+        // check below makes of it -- so its first output is kept (plan item 4.37).
+        var containerStarted = false;
 
         try
         {
@@ -1446,6 +1455,7 @@ public sealed class DeploymentJobRunner
             target.Status = MapStatus(status.Status);
             target.DeployUrl ??= status.DeployUrl;
             target.CompletedAt = DateTimeOffset.UtcNow;
+            containerStarted = target.Status == DeploymentStatuses.Success;
 
             // Before anything below treats the release as live: a crash-looping or exited container is
             // a failed release, and the failure analysis reads the line this writes (plan 4.35).
@@ -1686,6 +1696,11 @@ public sealed class DeploymentJobRunner
         DetachDeployTargetChanges();
         await PersistDeploymentTargetStateAsync(target, cancellationToken);
 
+        if (containerStarted)
+        {
+            EnqueueRuntimeLogCapture(target);
+        }
+
         // Plan item 4.4 (DD-8): the deploy target's pointer moves only to a release that went live; a
         // failed one leaves production pointing at whatever was serving before it.
         if (target.Status == DeploymentStatuses.Success)
@@ -1700,6 +1715,33 @@ public sealed class DeploymentJobRunner
 
         await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
         await FinalizeDeploymentAsync(deployment.Id, cancellationToken);
+    }
+
+    /// <summary>
+    /// Plan item 4.37: hands the capture of this release's first runtime output to
+    /// <see cref="RuntimeLogCaptureJob"/>, after the release's status is saved, so a deploy is marked
+    /// live without waiting out the capture window. Coolify only -- the one provider whose container
+    /// output can be read. Only after the provider said the container started: after a failed build or
+    /// health check, <c>/logs</c> reads the old container (whose health-check failure output Coolify
+    /// already wrote into this deploy log as "Container logs:").
+    /// </summary>
+    private void EnqueueRuntimeLogCapture(DeploymentTarget target)
+    {
+        if (_backgroundJobs is null ||
+            !string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        try
+        {
+            var deploymentTargetId = target.Id;
+            _backgroundJobs.Enqueue<RuntimeLogCaptureJob>(job => job.RunAsync(deploymentTargetId, CancellationToken.None));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not queue the runtime log capture for release {DeploymentTargetId}.", target.Id);
+        }
     }
 
     /// <summary>
