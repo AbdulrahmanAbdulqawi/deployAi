@@ -71,6 +71,29 @@ public class DotnetRootContextTests
     }
 
     /// <summary>
+    /// Applyat (2026-12-10): net10.0 came from Directory.Build.props, the csproj named none, and the
+    /// setup PR's image was .NET 8 — a build that could not start. The resolved versions win.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheImageUsesTheResolvedDotnetVersions_NotTheCsprojAlone(bool rootContext)
+    {
+        var signals = new RepositorySignals(
+            rootContext ? string.Empty : "server",
+            CsprojContent: """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""",
+            CsprojFileName: "Applyat.Api.csproj",
+            ProjectFilePath: rootContext ? "src/Applyat.Api/Applyat.Api.csproj" : null,
+            DotnetSdkMajor: 10,
+            DotnetRuntimeMajor: 10);
+
+        var dockerfile = new DotnetAdapter().CreateServiceNode("api", signals).Source.Dockerfile!.Content!;
+
+        Assert.Contains("FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build", dockerfile);
+        Assert.Contains("FROM mcr.microsoft.com/dotnet/aspnet:10.0", dockerfile);
+    }
+
+    /// <summary>
     /// A project that does sit in its own build context keeps the image it already had — that one
     /// caches its restore layer, and every app deployed from it builds this way today.
     /// </summary>

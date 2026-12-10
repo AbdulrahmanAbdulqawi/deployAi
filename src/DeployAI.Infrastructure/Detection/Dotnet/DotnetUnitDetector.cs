@@ -93,7 +93,7 @@ public static class DotnetUnitDetector
             role,
             type,
             DetectedValue<string>.Detected(slug, 1, Fact(facts.Path, declaration)),
-            RuntimeVersion(facts),
+            RuntimeVersion(facts, snapshot),
             DetectedValue<Builder>.Defaulted(
                 Builder.OwnedDockerfile,
                 ".NET builds on DeployAt's Dockerfile; Nixpacks picks the first .csproj anywhere and defaults the port to 3000 (doc 14 §0.3 #7)"),
@@ -104,11 +104,20 @@ public static class DotnetUnitDetector
             HealthPath(facts, type, snapshot));
     }
 
-    private static DetectedValue<string> RuntimeVersion(CsprojFacts facts)
+    private static DetectedValue<string> RuntimeVersion(CsprojFacts facts, RepositorySnapshot snapshot)
     {
         if (facts.TargetFrameworks.Count == 0)
-            return DetectedValue<string>.Inconclusive(
-                $"'{facts.Path}' sets no TargetFramework; it may come from Directory.Build.props, which this detector does not evaluate");
+        {
+            // Applyat (2026-12-10): a shared Directory.Build.props is where a multi-project solution puts
+            // its framework. Reading that as "could not tell" left the image on .NET 8 for a net10.0 app.
+            var inherited = DotnetImageVersions.TargetFrameworkOf(snapshot, facts.Path);
+            return inherited is { Major: { } major, Source: { } source }
+                ? DetectedValue<string>.Detected(
+                    $"net{major}.0", 1,
+                    Fact(source, $"TargetFramework is net{major}.0, which {facts.Path} inherits"))
+                : DetectedValue<string>.Inconclusive(
+                    $"'{facts.Path}' sets no TargetFramework, and Directory.Build.props gave none DeployAt could read: {inherited.Detail}");
+        }
 
         var property = facts.TargetFrameworks.Count == 1 ? "TargetFramework" : "TargetFrameworks";
         return DetectedValue<string>.Detected(

@@ -636,3 +636,130 @@ describe('ProjectWizardComponent requested datastores', () => {
     expect('requestedDatastores' in sentPayload()).toBeFalse();
   });
 });
+
+/**
+ * A compose plan is one Coolify application hosting both halves. Applyat's first run (2026-12-10):
+ * the hosting step still demanded "a Coolify app for your API", the only answer was the same compose
+ * app, and the project came out with two targets deploying one application — the website target's
+ * image step then replaced the compose file's web image.
+ */
+describe('ProjectWizardComponent compose plan hosting', () => {
+  let fixture: ComponentFixture<ProjectWizardComponent>;
+  let component: ProjectWizardComponent;
+  let api: {
+    listRepos: jasmine.Spy;
+    getCredentials: jasmine.Spy;
+    getEnvSchema: jasmine.Spy;
+    createProjectFromPlan: jasmine.Spy;
+    triggerDeployment: jasmine.Spy;
+  };
+
+  const website = { role: 'website', providerName: ProviderName.Coolify, rootDirectory: 'web', framework: 'angular' };
+  const server = { role: 'server', providerName: ProviderName.Coolify, rootDirectory: '', serviceDirectory: 'src/Api', framework: 'dotnet' };
+
+  beforeEach(async () => {
+    api = {
+      listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
+      getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
+      createProjectFromPlan: jasmine.createSpy('createProjectFromPlan').and.returnValue(of({ id: 'project-1' })),
+      triggerDeployment: jasmine.createSpy('triggerDeployment').and.returnValue(of({ deploymentId: 'dep-1' }))
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [ProjectWizardComponent],
+      providers: [
+        { provide: ApiService, useValue: api },
+        { provide: Router, useValue: jasmine.createSpyObj('Router', { navigate: Promise.resolve(true) }) },
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } },
+        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh') } }
+      ]
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(ProjectWizardComponent);
+    component = fixture.componentInstance;
+    fixture.detectChanges();
+
+    component.credentials.set([{ id: 'cred-coolify', providerName: ProviderName.Coolify, label: 'Default', isValid: true }]);
+    component.selectedRepo.set({ fullName: 'tester/applyat', private: false } as never);
+    component.selectedBranch.set('main');
+    component.deploymentPlan.set({
+      parts: [website, server],
+      confidence: 'high',
+      plainSummary: '',
+      planKind: DeploymentPlanKind.CoolifyCompose,
+      detection: { source: DeploymentPlanSource.Detection, inconclusive: false, reasons: [], ambiguities: [], unsupported: [] }
+    } as never);
+    component.activePlanParts.set([website, server] as never);
+    component.deploymentMode = 'coolify-fullstack';
+    component.selectedCoolifyCredentialId = 'cred-coolify';
+    component.selectedCoolifyWebsiteProjectId.set('compose-app');
+  });
+
+  it('lets the hosting step continue with the one compose app and no API app', () => {
+    expect(component.canContinueFromHostingStep()).toBeTrue();
+  });
+
+  it('does not offer an API app picker', () => {
+    component.step.set(4);
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).not.toContain('Your API on Coolify');
+  });
+
+  it('creates one target even when an API app was picked earlier', () => {
+    component.selectedCoolifyServerProjectId.set('compose-app');
+
+    component.deployFromPlan();
+
+    const parts = api.createProjectFromPlan.calls.mostRecent().args[0]['parts'] as { role: string }[];
+    expect(parts.map(part => part.role)).toEqual(['website']);
+  });
+});
+
+/**
+ * Creating a Coolify app with no project chosen among several used to go ahead with whatever the
+ * select displayed — its first entry, which on Applyat's run (2026-12-10) was a live app's project.
+ */
+describe('ProjectWizardComponent Coolify project choice', () => {
+  let component: ProjectWizardComponent;
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [ProjectWizardComponent],
+      providers: [
+        {
+          provide: ApiService,
+          useValue: {
+            listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+            getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] }))
+          }
+        },
+        { provide: Router, useValue: jasmine.createSpyObj('Router', { navigate: Promise.resolve(true) }) },
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } },
+        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh') } }
+      ]
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(ProjectWizardComponent);
+    component = fixture.componentInstance;
+    component.selectedRepo.set({ fullName: 'tester/applyat', private: false } as never);
+    component.coolifyInfrastructure.set({
+      projects: [{ id: 'live', name: 'live-app' }, { id: 'test', name: 'test' }],
+      servers: [],
+      githubApps: []
+    } as never);
+  });
+
+  it('refuses to create an app until a project is chosen', () => {
+    component.selectedCoolifyProjectUuid = '';
+
+    expect(component.coolifyCreateBlockedReason()).toBe('Choose the Coolify project this app goes into.');
+  });
+
+  it('creates once a project is chosen', () => {
+    component.selectedCoolifyProjectUuid = 'test';
+
+    expect(component.coolifyCreateBlockedReason()).toBeNull();
+  });
+});

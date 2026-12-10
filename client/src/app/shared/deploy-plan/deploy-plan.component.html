@@ -93,6 +93,7 @@
           <select
             [ngModel]="selectedDestinationId"
             (ngModelChange)="destinationChange.emit($event)">
+            <option value="" disabled>Choose a project…</option>
             @for (destination of destinations; track destination.id) {
               <option [value]="destination.id">{{ destination.name }}</option>
             }

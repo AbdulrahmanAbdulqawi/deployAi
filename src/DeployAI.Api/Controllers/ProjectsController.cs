@@ -371,8 +371,25 @@ public sealed class ProjectsController : ControllerBase
                 "Databases other than Postgres and Redis are created on Coolify; this app has no Coolify server.");
         }
 
-        var targets = request.Parts
-            .Where(part => !string.Equals(part.Role, "database", StringComparison.OrdinalIgnoreCase))
+        // A compose app is one application for every service its file names. Applyat (2026-12-10) was
+        // created with a second, compose-less target on the same app, and the server steps rebuilt it as a
+        // Dockerfile app; the wizard no longer sends that shape, and no client may.
+        var deployableParts = request.Parts
+            .Where(part => !string.Equals(part.Role, DeploymentPartRoles.Database, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        foreach (var compose in deployableParts.Where(part => !string.IsNullOrWhiteSpace(part.ComposeFileLocation)))
+        {
+            if (deployableParts.Any(other => !ReferenceEquals(other, compose)
+                                             && other.CredentialId == compose.CredentialId
+                                             && string.Equals(other.ProviderProjectId, compose.ProviderProjectId, StringComparison.Ordinal)))
+            {
+                throw new DeployAIException(
+                    "compose_app_shared",
+                    "This app deploys from a Docker Compose file, which runs the website and the API together; it cannot also be a separate part of the project.");
+            }
+        }
+
+        var targets = deployableParts
             .Select(part => new ProjectTargetRequest(
                 part.ProviderName,
                 part.CredentialId,

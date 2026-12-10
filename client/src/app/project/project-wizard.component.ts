@@ -1173,6 +1173,9 @@ export class ProjectWizardComponent implements OnInit {
 
     const parts = this.activePlanParts()
       .filter(part => part.role !== 'database')
+      // The server half rides on the website target below; as a target of its own it deployed the
+      // same compose app twice, whatever app had been picked for it.
+      .filter(part => !(composePart && part.role === 'server'))
       .map(part => {
         const isWebsite = part.role === 'website';
         const isCoolify = part.providerName === ProviderName.Coolify;
@@ -1375,6 +1378,11 @@ export class ProjectWizardComponent implements OnInit {
     if (!repo || !branch || !this.selectedCoolifyCredentialId || !projectName) {
       return throwError(() => new Error('Missing Coolify connection.'));
     }
+    // Every create path, not only the buttons that show the reason: the plan card's deploy creates too.
+    const blocked = this.coolifyCreateBlockedReason();
+    if (blocked) {
+      return throwError(() => new Error(blocked));
+    }
 
     return this.api.createCoolifyProject(
       this.selectedCoolifyCredentialId,
@@ -1560,9 +1568,11 @@ export class ProjectWizardComponent implements OnInit {
   hostingStepBlockedHint(): string {
     if (this.isCoolifyFullStack()) {
       if (!this.selectedCoolifyWebsiteProjectId()) {
-        return 'Select or create a Coolify app for your website.';
+        return this.isSingleOriginComposePlan()
+          ? 'Select or create the Coolify app for your site and API.'
+          : 'Select or create a Coolify app for your website.';
       }
-      if (!this.selectedCoolifyServerProjectId()) {
+      if (!this.isSingleOriginComposePlan() && !this.selectedCoolifyServerProjectId()) {
         return 'Select or create a Coolify app for your API.';
       }
       return 'Finish hosting setup to continue.';
@@ -1581,8 +1591,10 @@ export class ProjectWizardComponent implements OnInit {
 
   canContinueFromHostingStep(): boolean {
     if (this.isCoolifyFullStack()) {
+      // A compose plan is one application for both halves: asking for an API app too left the
+      // same app as the only answer, and two targets deploying it (Applyat, 2026-12-10).
       return !!this.selectedCoolifyWebsiteProjectId() &&
-        !!this.selectedCoolifyServerProjectId() &&
+        (this.isSingleOriginComposePlan() || !!this.selectedCoolifyServerProjectId()) &&
         !!this.selectedCoolifyCredentialId;
     }
     if (this.publishWebsite && !this.selectedVercelProjectId()) {
@@ -2152,6 +2164,11 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   coolifyCreateBlockedReason(): string | null {
+    // With several projects and none named after the repo, nothing is picked on purpose; creating
+    // anyway went wherever the select happened to display — a live app's project on Applyat's run.
+    if ((this.coolifyInfrastructure()?.projects.length ?? 0) > 1 && !this.selectedCoolifyProjectUuid) {
+      return 'Choose the Coolify project this app goes into.';
+    }
     const repo = this.selectedRepo();
     if (repo?.private && !this.selectedCoolifyGithubAppId) {
       const apps = this.coolifyInfrastructure()?.githubApps ?? [];

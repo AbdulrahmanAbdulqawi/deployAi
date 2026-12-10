@@ -53,9 +53,13 @@ public static class DotnetServerDockerfile
         string serviceDirectory,
         string? csprojContent,
         string csprojFileName,
-        int? spaNodeMajor = null)
+        int? spaNodeMajor = null,
+        DotnetImageVersion? versions = null)
     {
-        var major = ResolveTargetFrameworkMajor(csprojContent) ?? 8;
+        // The resolved versions read Directory.Build.props and global.json too (Applyat, 2026-12-10); the
+        // csproj-only read stays for callers that have no snapshot.
+        var major = versions?.RuntimeMajor ?? ResolveTargetFrameworkMajor(csprojContent) ?? 8;
+        var sdkMajor = versions?.SdkMajor ?? major;
         var assemblyName = Path.GetFileNameWithoutExtension(csprojFileName);
         var relativeProjectDir = RelativePath(buildRootDirectory, serviceDirectory);
         var csprojPath = string.IsNullOrEmpty(relativeProjectDir)
@@ -87,7 +91,7 @@ public static class DotnetServerDockerfile
             {{GeneratedDockerfile.Marker}}
             # The build context is this directory so the sibling projects the API references are
             # all present; publish targets the API project by its relative path.
-            FROM mcr.microsoft.com/dotnet/sdk:{{major}}.0 AS build
+            FROM mcr.microsoft.com/dotnet/sdk:{{sdkMajor}}.0 AS build
             WORKDIR /src
             COPY . .
             {{nodeStep}}RUN dotnet publish {{csprojPath}} -c Release -o /app

@@ -288,6 +288,52 @@ public class SsrFrontendDockerfileTests
 
     private static string Normalized(string text) => text.Replace("\r\n", "\n");
 
+    // Applyat (2026-12-10): package.json pinned npm@11.8.0 and its lockfile was written by npm 11. The
+    // node:22 image carries npm 10, and `npm ci` refused the lockfile as out of sync — a failure the
+    // repository had already said how to avoid.
+    private const string NpmPinnedPackageJson =
+        """{ "name": "web", "packageManager": "npm@11.8.0", "dependencies": { "@angular/core": "^20.0.0" }, "scripts": { "build": "ng build" } }""";
+
+    [Fact]
+    public void Build_NpmPinnedByPackageManager_InstallsThatNpmBeforeTheInstall()
+    {
+        var dockerfile = Normalized(SsrFrontendDockerfile.Build(NpmPinnedPackageJson, hasLockfile: true, outputDirectory: "dist/web/browser"));
+
+        var pin = dockerfile.IndexOf("RUN npm install -g npm@11.8.0", StringComparison.Ordinal);
+        var install = dockerfile.IndexOf("RUN npm ci", StringComparison.Ordinal);
+        Assert.True(pin > 0, "the pinned npm is never installed");
+        Assert.True(pin < install, "the pinned npm is installed after the install that needs it");
+    }
+
+    [Fact]
+    public void BuildWorkspaceMember_NpmPinnedAtTheRoot_InstallsThatNpm()
+    {
+        var dockerfile = Normalized(SsrFrontendDockerfile.BuildWorkspaceMember(
+            VitePackageJson,
+            """{ "name": "root", "private": true, "workspaces": ["apps/*"], "packageManager": "npm@11.8.0+sha512.abc" }""",
+            appDirectory: "apps/site",
+            packageManager: PackageManagerNames.Npm,
+            lockfileName: "package-lock.json",
+            buildCommand: "npm run build -w apps/site",
+            startCommand: null,
+            outputDirectory: "dist"));
+
+        Assert.Contains("RUN npm install -g npm@11.8.0\n", dockerfile);
+    }
+
+    [Theory]
+    [InlineData("""{ "packageManager": "pnpm@9.0.0" }""")]
+    [InlineData("""{ "packageManager": "npm@latest" }""")]
+    [InlineData("""{ "packageManager": "npm@11.8.0 && curl evil" }""")]
+    [InlineData("""{ "packageManager": 11 }""")]
+    [InlineData("not json")]
+    public void Build_NoUsableNpmPin_AddsNoNpmInstall(string packageJson)
+    {
+        var dockerfile = SsrFrontendDockerfile.Build(packageJson, hasLockfile: true, outputDirectory: "dist");
+
+        Assert.DoesNotContain("npm install -g npm@", dockerfile);
+    }
+
     [Fact]
     public void Build_Npm_IsByteIdenticalToWhatWasGeneratedBefore_ForANextApp()
     {

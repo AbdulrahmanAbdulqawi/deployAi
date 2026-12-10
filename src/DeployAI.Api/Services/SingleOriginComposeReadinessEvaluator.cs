@@ -206,7 +206,8 @@ internal static class SingleOriginComposeReadinessEvaluator
             missing.AddRange(EvaluateNginxConf(nginxPath, fileContentsByPath[nginxPath]!));
         }
 
-        if (IsMissing(fileContentsByPath, healthControllerPath))
+        if (IsMissing(fileContentsByPath, healthControllerPath)
+            && WouldRouteAHealthController(fileContentsByPath.GetValueOrDefault(programPath)))
         {
             missing.Add(new MissingDeploymentFile(
                 healthControllerPath,
@@ -362,6 +363,37 @@ internal static class SingleOriginComposeReadinessEvaluator
             .Split('\n')
             .Any(line => line.TrimEnd().TrimEnd(':').Trim().Equals(serviceName, StringComparison.OrdinalIgnoreCase) &&
                          line.TrimEnd().EndsWith(":", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Whether a generated <c>Controllers/HealthController.cs</c> would be served: the app maps controllers
+    /// and declares no health endpoint of its own. An unread Program.cs is the old answer, yes.
+    /// </summary>
+    /// <remarks>
+    /// Applyat (2026-12-10) is a minimal API with <c>MapHealthChecks("/health")</c>; its setup PR added a
+    /// controller nothing routes, and readiness then reported the health endpoint as handled.
+    /// </remarks>
+    internal static bool WouldRouteAHealthController(string? programCs)
+    {
+        if (programCs is null)
+        {
+            return true;
+        }
+
+        if (OwnHealthEndpoint.IsMatch(programCs))
+        {
+            return false;
+        }
+
+        return ServesControllers.IsMatch(programCs);
+    }
+
+    private static readonly Regex OwnHealthEndpoint = new(
+        @"\bMapHealthChecks\s*\(|\bMap(?:Get|Methods)\s*\(\s*@?""[^""]*health",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex ServesControllers = new(
+        @"\b(?:AddControllers|AddControllersWithViews|AddMvc|MapControllers|MapControllerRoute|MapDefaultControllerRoute)\b",
+        RegexOptions.CultureInvariant);
 
     private static bool UsesWideOpenCors(string? programCs) =>
         !string.IsNullOrWhiteSpace(programCs) &&

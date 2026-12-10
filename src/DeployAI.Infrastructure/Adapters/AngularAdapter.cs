@@ -39,7 +39,11 @@ public sealed class AngularAdapter : IFrameworkAdapter
     {
         var profile = _detector.Detect(signals.Directory, signals.AngularJson, signals.PackageJson);
         var buildCommand = string.IsNullOrWhiteSpace(profile.BuildCommand) ? "npm run build" : profile.BuildCommand;
-        var outputDirectory = profile.OutputDirectory?.Trim().Trim('/') ?? "dist/app/browser";
+        // Detection's answer first: angular.json with no outputPath on the application builder writes
+        // dist/<project>/browser, and this profile's fallback said dist/<folder> (Applyat, 2026-12-10).
+        var outputDirectory = signals.OutputDirectory?.Trim().Trim('/')
+                              ?? profile.OutputDirectory?.Trim().Trim('/')
+                              ?? "dist/app/browser";
 
         // The final stage serves through nginx so the node can also act as the deployment's
         // reverse proxy — the single-origin transform adds that capability and the generator

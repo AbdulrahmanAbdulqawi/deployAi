@@ -1117,6 +1117,80 @@ public class ServerDockerfileProvisionerTests
         Assert.DoesNotContain("SPA build", result.Notice ?? string.Empty, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The Applyat shape: the project file sets no TargetFramework, a root Directory.Build.props sets
+    /// net10.0 for every project, and global.json pins SDK 10.0.102.
+    /// </summary>
+    private static SnapshotFixture FrameworkFromBuildProps(string globalJson = """{ "sdk": { "version": "10.0.102" } }""") =>
+        SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("Directory.Build.props",
+                """<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable></PropertyGroup></Project>""")
+            .File("global.json", globalJson)
+            .File("src/Applyat.Api/Applyat.Api.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""");
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_TargetFrameworkFromDirectoryBuildProps_BuildsOnThatSdk()
+    {
+        // Applyat's first deploy (2026-12-10): net10.0 lived in Directory.Build.props, the generator
+        // read only the csproj, fell back to 8 without a word, and the build failed with "Requested SDK
+        // version: 10.0.102 ... Installed SDKs:" -- on the first deploy and on every regeneration after.
+        var github = new Mock<IGitHubService>();
+        var written = CaptureUpsert(github, out _);
+        var (unit, snapshot) = Detected(FrameworkFromBuildProps().Build(), "src/Applyat.Api");
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Contains("FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build", written.Value);
+        Assert.Contains("FROM mcr.microsoft.com/dotnet/aspnet:10.0", written.Value);
+        Assert.Contains("dotnet-ef --version 10.*", written.Value);
+        Assert.Contains(".NET 10", result.Notice);
+        Assert.Contains("Directory.Build.props", result.Notice);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_GlobalJsonPinningANewerSdk_BuildsOnThatSdkAndRunsOnTheTarget()
+    {
+        // A net8.0 app may pin a newer SDK in global.json; the build stage must have that SDK, while
+        // the runtime image stays on the framework the app targets.
+        var github = new Mock<IGitHubService>();
+        var written = CaptureUpsert(github, out _);
+        var (unit, snapshot) = Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("global.json", """{ "sdk": { "version": "10.0.102", "rollForward": "latestFeature" } }""")
+            .File("api/My.Api.csproj", WebCsproj)
+            .Build(), "api");
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Contains("FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build", written.Value);
+        Assert.Contains("FROM mcr.microsoft.com/dotnet/aspnet:8.0", written.Value);
+    }
+
+    [Fact]
+    public async Task EnsureDockerfileForUnitAsync_NoTargetFrameworkAnywhere_SaysItCouldNotTell()
+    {
+        // The fallback stays .NET 8, but it is now said where the user reads: a silent default is how
+        // a wrong image looked like a decision.
+        var github = new Mock<IGitHubService>();
+        CaptureUpsert(github, out _);
+        var (unit, snapshot) = Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("api/My.Api.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+            .Build(), "api");
+
+        var result = await Create(github).EnsureDockerfileForUnitAsync(
+            "token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+
+        Assert.NotNull(result);
+        Assert.Contains("could not tell", result.Notice);
+        Assert.Contains(".NET 8", result.Notice);
+    }
+
     private static (DeployableUnit Unit, RepositorySnapshot Snapshot) Detected(RepositorySnapshot snapshot, string appRoot)
     {
         var result = new DetectionPipeline().Detect(snapshot, []);

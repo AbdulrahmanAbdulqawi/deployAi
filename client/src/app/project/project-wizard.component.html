@@ -656,7 +656,7 @@
           </section>
 
           <section class="wizard__host-block">
-            <h3 class="wizard__host-title">Your site on Coolify</h3>
+            <h3 class="wizard__host-title">{{ isSingleOriginComposePlan() ? 'Your site and API on Coolify' : 'Your site on Coolify' }}</h3>
             <div class="wizard__mode-toggle">
               <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'existing'" (click)="setCoolifyWebsiteHostingMode('existing')">Use existing</button>
               <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'create'" (click)="setCoolifyWebsiteHostingMode('create')">Create new</button>
@@ -684,6 +684,7 @@
                 <label class="wizard__field">
                   <span class="u-label-caps">Coolify project</span>
                   <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
+                    <option value="" disabled>Choose a project…</option>
                     @for (project of coolifyDestinations(); track project.id) {
                       <option [value]="project.id">{{ project.name }}</option>
                     }
@@ -744,6 +745,8 @@
             }
           </section>
 
+          <!-- A compose plan's API runs inside the one compose app chosen above. -->
+          @if (!isSingleOriginComposePlan()) {
           <section class="wizard__host-block">
             <h3 class="wizard__host-title">Your API on Coolify</h3>
             <div class="wizard__mode-toggle">
@@ -773,6 +776,7 @@
                 <label class="wizard__field">
                   <span class="u-label-caps">Coolify project</span>
                   <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
+                    <option value="" disabled>Choose a project…</option>
                     @for (project of coolifyDestinations(); track project.id) {
                       <option [value]="project.id">{{ project.name }}</option>
                     }
@@ -838,6 +842,15 @@
               <p class="wizard__detected">{{ detectedDatabaseSummary() }}</p>
             }
           </section>
+          } @else if (detectingDatabaseRequirements() || detectedDatabaseSummary()) {
+            <section class="wizard__host-block">
+              @if (detectingDatabaseRequirements()) {
+                <p class="wizard__muted">Checking DB…</p>
+              } @else {
+                <p class="wizard__detected">{{ detectedDatabaseSummary() }}</p>
+              }
+            </section>
+          }
         }
 
         @if (publishCoolify) {
@@ -886,6 +899,7 @@
                     <label class="wizard__field">
                       <span class="u-label-caps">Coolify project</span>
                       <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
+                        <option value="" disabled>Choose a project…</option>
                         @for (project of coolifyInfrastructure()!.projects; track project.id) {
                           <option [value]="project.id">{{ project.name }}</option>
                         }

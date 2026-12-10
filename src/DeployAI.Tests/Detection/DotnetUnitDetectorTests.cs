@@ -230,10 +230,28 @@ public class DotnetUnitDetectorTests
     }
 
     [Fact]
+    public void ATargetFrameworkInheritedFromDirectoryBuildProps_IsDetectedFromThatFile()
+    {
+        // Applyat (2026-12-10): net10.0 in the root Directory.Build.props, none in the project. Reading it
+        // as "could not tell" left the image generators to default to .NET 8, and the build had no SDK.
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("Directory.Build.props", "<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>")
+            .File("src/Api/Api.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+            .Build();
+
+        var api = Detect(snapshot, "src/Api/Api.csproj");
+
+        AssertDetected(api.RuntimeVersion, "net10.0", "Directory.Build.props");
+        Assert.Equal(UnitRole.Server, api.Role);
+    }
+
+    [Fact]
     public void AMissingTargetFramework_IsInconclusive_NotAGuess_AndPointsAtDirectoryBuildProps()
     {
+        // A props file that declares no framework (or a value DeployAt cannot read) is still "could not
+        // tell", never a default.
         var snapshot = SnapshotFixture.Repo("o/r")
-            .File("Directory.Build.props", "<Project><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>")
+            .File("Directory.Build.props", "<Project><PropertyGroup><Nullable>enable</Nullable></PropertyGroup></Project>")
             .File("Api/Api.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
             .Build();
 
@@ -242,7 +260,7 @@ public class DotnetUnitDetectorTests
         Assert.Equal(DetectionStatus.Inconclusive, api.RuntimeVersion.Status);
         Assert.Null(api.RuntimeVersion.Value);
         Assert.Contains("Directory.Build.props", api.RuntimeVersion.Reason, StringComparison.Ordinal);
-        Assert.Contains("'Api/Api.csproj'", api.RuntimeVersion.Reason, StringComparison.Ordinal);
+        Assert.Contains("Api/Api.csproj", api.RuntimeVersion.Reason, StringComparison.Ordinal);
         // The rest of what the project says is still known.
         Assert.Equal(UnitRole.Server, api.Role);
     }

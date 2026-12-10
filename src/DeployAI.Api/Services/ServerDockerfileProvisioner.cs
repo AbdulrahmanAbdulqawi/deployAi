@@ -5,6 +5,7 @@ using DeployAI.Core.Deployments.Generation;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Adapters;
+using DeployAI.Infrastructure.Detection.Dotnet;
 using DeployAI.Infrastructure.GitHub;
 
 namespace DeployAI.Api.Services;
@@ -357,8 +358,9 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         // same "regenerate, commit only on change" as the rest of the file, so a worker added, renamed
         // or removed reaches an existing app's Dockerfile on its next deploy. With no workers the text
         // is byte-identical, so an app without workers never gets a commit from this.
+        var versions = DotnetImageVersions.Resolve(snapshot, manifestPath, buildRoot);
         var dockerfileContent = DockerfileProcessStages.Apply(
-            DotnetServerDockerfile.Build(buildRoot, projectDir, csproj.Text, fileName, spaNodeMajor),
+            DotnetServerDockerfile.Build(buildRoot, projectDir, csproj.Text, fileName, spaNodeMajor, versions),
             workerStages ?? []);
 
         var result = await WriteUnlessUserOwnedAsync(
@@ -394,6 +396,17 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             {
                 Notice = $"{displacedBy} is not this server's Dockerfile, so DeployAt's is at "
                          + $"{RepositoryPath.Combine(buildRoot, location)} and builds from {DisplayDirectory(buildRoot)}."
+            };
+        }
+
+        // Which .NET the image is on, and from which file, whenever the project file alone would not say:
+        // a silent default of .NET 8 is how Applyat's net10.0 app (framework in Directory.Build.props)
+        // failed with no SDK installed.
+        if (versions.WorthSaying)
+        {
+            result = result with
+            {
+                Notice = string.IsNullOrWhiteSpace(result.Notice) ? versions.Line : $"{result.Notice} {versions.Line}"
             };
         }
 

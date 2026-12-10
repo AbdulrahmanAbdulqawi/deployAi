@@ -51,6 +51,39 @@ public class SnapshotSignalsTests
     }
 
     [Fact]
+    public void DotnetUnit_CarriesTheDotnetVersionItInheritsAndTheSdkGlobalJsonPins()
+    {
+        // Applyat's setup PR (2026-12-10) built a net10.0 API on .NET 8 images: its framework is in
+        // Directory.Build.props, and the setup generator only ever saw the csproj.
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("Directory.Build.props", "<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>")
+            .File("global.json", """{ "sdk": { "version": "10.0.102" } }""")
+            .File("src/Applyat.Api/Applyat.Api.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+            .Build();
+        var api = UnitAt(snapshot, "src/Applyat.Api");
+
+        var (signals, _) = SnapshotSignals.For(snapshot, api, "");
+
+        Assert.Equal(10, signals.DotnetRuntimeMajor);
+        Assert.Equal(10, signals.DotnetSdkMajor);
+    }
+
+    [Fact]
+    public void WebsiteUnit_CarriesTheOutputFolderDetectionFound_RelativeToItsContext()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("web/package.json", """{ "name": "web", "dependencies": { "@angular/core": "^20.0.0" }, "scripts": { "build": "ng build" } }""")
+            .File("web/angular.json", """{ "projects": { "web": { "projectType": "application", "root": "", "architect": { "build": { "builder": "@angular/build:application" } } } } }""")
+            .Path("web/package-lock.json")
+            .Build();
+        var web = UnitAt(snapshot, "web");
+
+        var (signals, _) = SnapshotSignals.For(snapshot, web, "web");
+
+        Assert.Equal("dist/web/browser", signals.OutputDirectory);
+    }
+
+    [Fact]
     public void DotnetUnit_BuiltFromItsOwnDirectory_HasNoProjectFilePath()
     {
         var snapshot = SnapshotFixture.Repo("o/r")

@@ -113,8 +113,10 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// 16: the persistent volumes the repository declares for an app it builds — a built compose service's
     /// named volumes, a <c>render.yaml</c> service's <c>disk</c> — are recorded (plan item 3.41); a version-15
     /// result never looked, so it could not tell a repository with none from one it did not read, so it is stale.
+    /// 17: a .NET project that sets no TargetFramework takes the one its nearest Directory.Build.props declares,
+    /// with that file as evidence; a version-16 result called Applyat's net10.0 API "could not tell", so it is stale.
     /// </remarks>
-    public int Version => 16;
+    public int Version => 17;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a

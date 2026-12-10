@@ -34,7 +34,10 @@ public sealed class DotnetAdapter : IFrameworkAdapter
     public ServiceNode CreateServiceNode(string serviceId, RepositorySignals signals)
     {
         var assemblyName = ResolveAssemblyName(signals);
-        var targetSdkMajor = ResolveTargetFrameworkMajor(signals.CsprojContent) ?? 8;
+        // Resolved from Directory.Build.props and global.json when the caller had the snapshot (Applyat,
+        // 2026-12-10: net10.0 in the props file, a .NET 8 image from the csproj alone).
+        var runtimeMajor = signals.DotnetRuntimeMajor ?? ResolveTargetFrameworkMajor(signals.CsprojContent) ?? 8;
+        var sdkMajor = Math.Max(signals.DotnetSdkMajor ?? runtimeMajor, runtimeMajor);
 
         DockerfileSpec dockerfile;
         if (signals.HasDockerfile)
@@ -48,7 +51,7 @@ public sealed class DotnetAdapter : IFrameworkAdapter
         else if (!string.IsNullOrWhiteSpace(signals.ProjectFilePath))
         {
             dockerfile = new DockerfileSpec(
-                RootContextDockerfile(signals.Directory, signals.ProjectFilePath!, assemblyName, targetSdkMajor),
+                RootContextDockerfile(signals.Directory, signals.ProjectFilePath!, assemblyName, sdkMajor, runtimeMajor),
                 ExistingPath: null,
                 ExposedPort: ContainerPort);
         }
@@ -56,14 +59,14 @@ public sealed class DotnetAdapter : IFrameworkAdapter
         {
             var content = $"""
                 # Built with ./{signals.Directory} as the context; COPY paths are relative to it.
-                FROM mcr.microsoft.com/dotnet/sdk:{targetSdkMajor}.0 AS build
+                FROM mcr.microsoft.com/dotnet/sdk:{sdkMajor}.0 AS build
                 WORKDIR /src
                 COPY *.csproj .
                 RUN dotnet restore
                 COPY . .
                 RUN dotnet publish -c Release -o /app
 
-                FROM mcr.microsoft.com/dotnet/aspnet:{targetSdkMajor}.0
+                FROM mcr.microsoft.com/dotnet/aspnet:{runtimeMajor}.0
                 WORKDIR /app
                 COPY --from=build /app .
                 ENV ASPNETCORE_URLS=http://+:{ContainerPort}
@@ -106,7 +109,8 @@ public sealed class DotnetAdapter : IFrameworkAdapter
         string directory,
         string projectFilePath,
         string assemblyName,
-        int targetSdkMajor)
+        int sdkMajor,
+        int runtimeMajor)
     {
         var project = projectFilePath.Replace('\\', '/').TrimStart('/');
         var context = string.IsNullOrEmpty(directory) ? string.Empty : directory;
@@ -114,13 +118,13 @@ public sealed class DotnetAdapter : IFrameworkAdapter
         return $"""
             # Built with ./{context} as the context — the project references siblings inside it, so
             # the build cannot run from the project's own folder. COPY paths are relative to it.
-            FROM mcr.microsoft.com/dotnet/sdk:{targetSdkMajor}.0 AS build
+            FROM mcr.microsoft.com/dotnet/sdk:{sdkMajor}.0 AS build
             WORKDIR /src
             COPY . .
             RUN dotnet restore "{project}"
             RUN dotnet publish "{project}" -c Release -o /app --no-restore
 
-            FROM mcr.microsoft.com/dotnet/aspnet:{targetSdkMajor}.0
+            FROM mcr.microsoft.com/dotnet/aspnet:{runtimeMajor}.0
             WORKDIR /app
             COPY --from=build /app .
             ENV ASPNETCORE_URLS=http://+:{ContainerPort}

@@ -99,6 +99,7 @@ public static class SsrFrontendDockerfile
         builder.AppendLine($"FROM node:{nodeMajor}-alpine AS build");
         builder.AppendLine("WORKDIR /app");
         AppendManagerSetup(builder, manager.Setup, nodeMajor);
+        AppendPinnedNpm(builder, manager, packageJsonContent);
         if (manager.CopyTreeBeforeInstall || copyTreeBeforeInstall)
         {
             // Yarn Berry reads .yarnrc.yml and .yarn/ (its pinned release, its plugins) at install
@@ -131,7 +132,7 @@ public static class SsrFrontendDockerfile
         if (!ShipsOwnServer(packageJsonContent) && !string.IsNullOrWhiteSpace(outputDirectory))
         {
             AppendStaticRuntime(builder, outputDirectory!);
-            return builder.ToString();
+            return Lf(builder);
         }
 
         // Both runtime stages stay on alpine: DeployAt gates the release on Coolify's health check,
@@ -157,7 +158,7 @@ public static class SsrFrontendDockerfile
         builder.AppendLine($"EXPOSE {ContainerPort}");
         builder.Append($"CMD {ToExecForm(start)}");
 
-        return builder.ToString();
+        return Lf(builder);
     }
 
     /// <summary>
@@ -208,6 +209,8 @@ public static class SsrFrontendDockerfile
         builder.AppendLine($"FROM node:{nodeMajor}-alpine AS build");
         builder.AppendLine("WORKDIR /app");
         AppendManagerSetup(builder, manager.Setup, nodeMajor);
+        // packageManager is a workspace-root field; a member's own is the fallback.
+        AppendPinnedNpm(builder, manager, rootPackageJsonContent, appPackageJsonContent);
         // The whole tree before the install, for every manager: which manifests a workspace install
         // reads depends on its member globs, and a COPY naming a missing path fails the build.
         builder.AppendLine("COPY . .");
@@ -226,7 +229,7 @@ public static class SsrFrontendDockerfile
         {
             var output = outputDirectory.Trim().Replace('\\', '/').Trim('/');
             AppendStaticRuntime(builder, appDir.Length == 0 ? output : $"{appDir}/{output}");
-            return builder.ToString();
+            return Lf(builder);
         }
 
         builder.AppendLine($"FROM node:{nodeMajor}-alpine");
@@ -247,7 +250,7 @@ public static class SsrFrontendDockerfile
         builder.AppendLine($"EXPOSE {ContainerPort}");
         builder.Append($"CMD {ToExecForm(start)}");
 
-        return builder.ToString();
+        return Lf(builder);
     }
 
     /// <summary>
@@ -266,6 +269,14 @@ public static class SsrFrontendDockerfile
         PackageManagerNames.Bun => lockfileName is "bun.lock" or "bun.lockb",
         _ => false,
     };
+
+    /// <summary>
+    /// The builder's text with LF line endings. <c>AppendLine</c> writes the host's newline, so DeployAt
+    /// running on Windows wrote CRLF Dockerfiles into users' repositories, and an unchanged file read
+    /// back as changed (three tests failed only on Windows for this).
+    /// </summary>
+    private static string Lf(System.Text.StringBuilder builder) =>
+        builder.ToString().Replace("\r\n", "\n", StringComparison.Ordinal);
 
     /// <summary>The lockfile a repository on <paramref name="manager"/> would commit.</summary>
     public static string LockfileFor(string manager) => manager switch
@@ -504,6 +515,60 @@ public static class SsrFrontendDockerfile
             RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
         return match.Success && int.TryParse(match.Groups[1].Value, out var major) ? major : null;
+    }
+
+    /// <summary>
+    /// The exact npm a <c>packageManager: npm@x.y.z</c> field pins, without corepack's <c>+sha…</c> suffix;
+    /// null for any other manager, a range or tag, or a value that is not a plain version.
+    /// </summary>
+    /// <remarks>
+    /// Applyat (2026-12-10): the pin was npm 11, the node:22 image carries npm 10, and <c>npm ci</c> called
+    /// the npm-11 lockfile out of sync. Corepack, which honours the field for pnpm and Yarn, does not manage
+    /// npm, so the image has to install it. Only a strict version is accepted: the value goes into a
+    /// <c>RUN</c> line.
+    /// </remarks>
+    public static string? ResolvePinnedNpmVersion(string? packageJsonContent)
+    {
+        if (string.IsNullOrWhiteSpace(packageJsonContent))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(packageJsonContent);
+            if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object
+                || !document.RootElement.TryGetProperty("packageManager", out var field)
+                || field.ValueKind != System.Text.Json.JsonValueKind.String)
+            {
+                return null;
+            }
+
+            var match = NpmPin.Match(field.GetString()!.Trim());
+            return match.Success ? match.Groups[1].Value : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static readonly Regex NpmPin = new(
+        @"^npm@(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?:\+[0-9A-Za-z.]+)?$", RegexOptions.CultureInvariant);
+
+    /// <summary>Installs the npm the repository pins, before anything npm runs.</summary>
+    private static void AppendPinnedNpm(StringBuilder builder, NodeManager manager, params string?[] packageJsons)
+    {
+        if (manager.Name != PackageManagerNames.Npm)
+        {
+            return;
+        }
+
+        if (packageJsons.Select(ResolvePinnedNpmVersion).FirstOrDefault(v => v is not null) is { } version)
+        {
+            builder.AppendLine("# package.json pins this npm; the lockfile was written by it.");
+            builder.AppendLine($"RUN npm install -g npm@{version}");
+        }
     }
 
     public static IReadOnlyList<string> ResolvePublicKeys(IReadOnlyList<string>? keys) =>

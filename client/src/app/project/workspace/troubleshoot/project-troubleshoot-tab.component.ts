@@ -69,16 +69,21 @@ export class ProjectTroubleshootTabComponent implements OnInit {
       this.aiSetup.setEnabled(enabled);
     }
 
-    if (enabled) {
-      this.loadDeploymentReadiness();
-    } else {
-      this.deploymentReadiness.set(null);
-    }
+    this.loadDeploymentReadiness();
   }
 
+  /**
+   * Setup for either shape DeployAt writes files for, AI on or off: the toggle only chooses who writes
+   * them. Gated on split origin and AI, a compose app's "Fix setup" (Applyat, 2026-12-10) landed on a
+   * page with nothing to fix it with.
+   */
   showSetupPanel(): boolean {
     const readiness = this.deploymentReadiness();
-    return this.aiSetup.enabled() && !!readiness?.usesSplitOrigin;
+    return !!readiness && (readiness.usesSplitOrigin || !!readiness.usesSingleOriginCompose);
+  }
+
+  setupSectionLabel(): string {
+    return this.deploymentReadiness()?.usesSingleOriginCompose ? 'Docker Compose setup' : 'Split-origin setup';
   }
 
   canShowVerificationPanel(): boolean {
@@ -160,9 +165,9 @@ export class ProjectTroubleshootTabComponent implements OnInit {
       return [];
     }
 
-    return project.targets.map(target => {
+    return project.targets.flatMap(target => {
       const config = parseTargetConfig(target.config);
-      return {
+      const part: DeploymentPlanPart = {
         role: config.role ?? target.providerName,
         providerName: target.providerName,
         rootDirectory: config.rootDirectory,
@@ -174,6 +179,18 @@ export class ProjectTroubleshootTabComponent implements OnInit {
         framework: config.framework,
         dockerfilePath: config.dockerfilePath
       };
+      if (!config.composeFileLocation) {
+        return [part];
+      }
+      // One compose target hosts the API too; setup needs both halves, as DeployTargetPlanParts
+      // rebuilds them on the server from the same stored fields.
+      return [part, {
+        role: 'server',
+        providerName: target.providerName,
+        rootDirectory: config.composeServerRootDirectory ?? config.composeServerDirectory,
+        serviceDirectory: config.composeServerDirectory,
+        framework: config.composeServerFramework
+      } as DeploymentPlanPart];
     });
   }
 
@@ -277,10 +294,6 @@ export class ProjectTroubleshootTabComponent implements OnInit {
   }
 
   private loadReadinessForPage(project: ProjectDetail): Observable<DeploymentReadinessResult | null> {
-    if (!this.aiSetup.enabled()) {
-      return of(null);
-    }
-
     return this.api.getProjectDeploymentReadiness(this.projectId, project.defaultBranch).pipe(
       catchError(() => of(null))
     );

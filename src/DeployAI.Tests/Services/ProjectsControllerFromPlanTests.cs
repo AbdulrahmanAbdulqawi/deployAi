@@ -83,9 +83,61 @@ public sealed class ProjectsControllerFromPlanTests : IClassFixture<DeployAIWebA
         Assert.Equal("web", configs["website"].RootDirectory);
     }
 
+    /// <summary>
+    /// Applyat (2026-12-10): the wizard asked for an API app on a compose plan, the only answer was the
+    /// compose app itself, and the project was created with a second, compose-less target deploying the
+    /// same application — which the server steps then treated as a Dockerfile app. Refused, not dropped:
+    /// a client sending it has a plan the user did not see.
+    /// </summary>
+    [Fact]
+    public async Task AnotherPartOnTheComposeApp_IsRefused_AndNothingIsCreated()
+    {
+        var (response, userId) = await PostFromPlanAsync(null, null, (website, server) =>
+        {
+            website["composeFileLocation"] = "/docker-compose.yml";
+            server["providerProjectId"] = website["providerProjectId"];
+        });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Contains("compose_app_shared", await response.Content.ReadAsStringAsync());
+        using var scope = _app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+        Assert.False(await db.Projects.AnyAsync(p => p.UserId == userId));
+    }
+
+    [Fact]
+    public async Task AComposeAppAndASeparateServerApp_AreBothCreated()
+    {
+        var (response, _) = await PostFromPlanAsync(null, null, (website, _) =>
+            website["composeFileLocation"] = "/docker-compose.yml");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+    }
+
     private async Task<Dictionary<string, DeployTargetConfig>> CreateFromPlanAsync(
         string? serverUnitPath,
         string? websiteUnitPath)
+    {
+        var (response, userId) = await PostFromPlanAsync(serverUnitPath, websiteUnitPath, null);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+
+        using (var scope = _app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+            var targets = await db.DeployTargets.AsNoTracking()
+                .Where(t => t.Project.UserId == userId)
+                .ToListAsync();
+            return targets
+                .Select(t => DeployTargetConfig.Parse(t.ConfigJson))
+                .ToDictionary(c => c.Role!, c => c);
+        }
+    }
+
+    private async Task<(HttpResponseMessage Response, Guid UserId)> PostFromPlanAsync(
+        string? serverUnitPath,
+        string? websiteUnitPath,
+        Action<Dictionary<string, object?>, Dictionary<string, object?>>? shape)
     {
         var userId = Guid.NewGuid();
         var credentialId = Guid.NewGuid();
@@ -146,6 +198,7 @@ public sealed class ProjectsControllerFromPlanTests : IClassFixture<DeployAIWebA
             website["detectionUnitPath"] = websiteUnitPath;
         if (serverUnitPath is not null)
             server["detectionUnitPath"] = serverUnitPath;
+        shape?.Invoke(website, server);
 
         var response = await client.PostAsJsonAsync("/api/projects/from-plan", new
         {
@@ -155,17 +208,6 @@ public sealed class ProjectsControllerFromPlanTests : IClassFixture<DeployAIWebA
             parts = new[] { website, server }
         });
 
-        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
-
-        using (var scope = _app.Services.CreateScope())
-        {
-            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
-            var targets = await db.DeployTargets.AsNoTracking()
-                .Where(t => t.Project.UserId == userId)
-                .ToListAsync();
-            return targets
-                .Select(t => DeployTargetConfig.Parse(t.ConfigJson))
-                .ToDictionary(c => c.Role!, c => c);
-        }
+        return (response, userId);
     }
 }

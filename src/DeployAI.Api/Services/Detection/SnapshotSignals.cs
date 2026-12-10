@@ -1,5 +1,6 @@
 using DeployAI.Core.Deployments.Adapters;
 using DeployAI.Core.Detection;
+using DeployAI.Infrastructure.Detection.Dotnet;
 
 namespace DeployAI.Api.Services.Detection;
 
@@ -107,6 +108,13 @@ public static class SnapshotSignals
         var (csprojContent, csprojFileName, projectFilePath) = ProjectFile(unit, appRoot, context, Read);
         var (hasDockerfile, dockerfileContent, dockerfileNotUsed) = Dockerfile(snapshot, unit, context, Read);
 
+        // The same versions the per-deploy generator uses, so the setup PR's image and the first deploy's
+        // agree. Applyat's setup PR built a net10.0 API on .NET 8 because only the csproj was read.
+        var dotnetVersions = csprojContent is not null
+                             && DotnetImageVersions.Resolve(snapshot, unit.ManifestPath, context) is { Known: true } resolved
+            ? resolved
+            : null;
+
         var signals = new RepositorySignals(
             context,
             PackageJson: InAppRoot("package.json"),
@@ -121,7 +129,10 @@ public static class SnapshotSignals
             CargoToml: InAppRoot("Cargo.toml"),
             AppsettingsJson: InAppRoot("appsettings.json"),
             ViteConfig: Read(vite),
-            ProjectFilePath: projectFilePath);
+            ProjectFilePath: projectFilePath,
+            DotnetSdkMajor: dotnetVersions?.SdkMajor,
+            DotnetRuntimeMajor: dotnetVersions?.RuntimeMajor,
+            OutputDirectory: OutputFromContext(unit, context));
 
         return new SnapshotSignalsResult(signals, unreadable.Distinct(StringComparer.Ordinal).ToList())
         {
@@ -199,6 +210,24 @@ public static class SnapshotSignals
     /// The project file the unit is built from, and its path from the context when the context is above
     /// the app root — the "through solution" shape the adapter builds with the root-context image.
     /// </summary>
+    /// <summary>
+    /// The unit's build output relative to <paramref name="context"/>, when detection settled one inside it.
+    /// Applyat's setup PR (2026-12-10) copied <c>dist/web</c> from an Angular build that wrote
+    /// <c>dist/web/browser</c>: the adapter re-read angular.json with its own, older fallback.
+    /// </summary>
+    private static string? OutputFromContext(DeployableUnit unit, string context)
+    {
+        var output = unit.Build.OutputDirectory;
+        if (output.Status is DetectionStatus.Inconclusive or DetectionStatus.NotApplicable
+            || string.IsNullOrWhiteSpace(output.Value)
+            || RepositoryPath.Normalize(output.Value) is not { } path)
+        {
+            return null;
+        }
+
+        return RepositoryPath.RelativeTo(path, context) is { Length: > 0 } relative ? relative : null;
+    }
+
     private static (string? Content, string? FileName, string? PathFromContext) ProjectFile(
         DeployableUnit unit, string appRoot, string context, Func<string?, string?> read)
     {

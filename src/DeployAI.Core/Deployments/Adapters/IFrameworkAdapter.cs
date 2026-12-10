@@ -64,7 +64,23 @@ public sealed record RepositorySignals(
     /// this the context looks like nothing an adapter recognises, and the deployment gets no
     /// Dockerfile at all.
     /// </remarks>
-    string? ProjectFilePath = null);
+    string? ProjectFilePath = null,
+    /// <summary>
+    /// The .NET SDK major the build stage needs: the higher of the target framework and the SDK
+    /// <c>global.json</c> pins. Null when the caller resolved none, and the adapter falls back to the
+    /// project file alone.
+    /// </summary>
+    int? DotnetSdkMajor = null,
+    /// <summary>
+    /// The .NET runtime major the project targets, including one it inherits from
+    /// <c>Directory.Build.props</c> — where a multi-project solution usually declares it.
+    /// </summary>
+    int? DotnetRuntimeMajor = null,
+    /// <summary>
+    /// Where the build writes its files, relative to <see cref="Directory"/>, as detection found it.
+    /// Null when the caller had no detection; the adapter then reads the framework config itself.
+    /// </summary>
+    string? OutputDirectory = null);
 
 public sealed record AdapterDetection(
     /// <summary>0..1. Specific signals (angular.json, a csproj) score high; generic ones (bare package.json) low.</summary>

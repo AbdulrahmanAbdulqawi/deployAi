@@ -32,7 +32,7 @@
           <span class="settings-toggle__text">
             <strong>AI deployment setup</strong>
             <span class="settings-toggle__hint">
-              Let Claude generate and fix this app's split-origin deployment files. When off, DeployAt uses built-in templates.
+              Let Claude generate and fix this app's deployment files. When off, DeployAt uses built-in templates.
             </span>
           </span>
           <input
@@ -52,7 +52,7 @@
       </section>
     } @else if (showSetupPanel()) {
       <section class="troubleshoot__section">
-        <h2 class="section__label u-label-caps">Split-origin setup</h2>
+        <h2 class="section__label u-label-caps">{{ setupSectionLabel() }}</h2>
         @if (repoOwner() && repoName()) {
           <app-deployment-setup-panel
             [owner]="repoOwner()!"
@@ -63,12 +63,6 @@
             [readiness]="deploymentReadiness()"
             (setupComplete)="onSetupComplete()" />
         }
-      </section>
-    } @else if (!aiSetup.enabled()) {
-      <section class="troubleshoot__section troubleshoot__section--empty">
-        <p class="detail__muted">
-          Enable AI deployment setup above to review split-origin files and generate configuration with Claude.
-        </p>
       </section>
     }
 
@@ -98,7 +92,7 @@
       } @else {
         <div class="troubleshoot__empty u-glass-panel">
           <app-ui-icon name="log" size="sm" statusClass="muted" />
-          <p class="detail__muted">Publish this app at least once to review build and deploy output from Vercel and Railway.</p>
+          <p class="detail__muted">Publish this app at least once to review build and deploy output from your hosting.</p>
         </div>
       }
     </section>

@@ -91,6 +91,24 @@ describe('DeployPlanComponent', () => {
   });
 
   /**
+   * With several projects and none matching the repository, nothing is chosen, and the select used to
+   * show the first one anyway: Applyat's run (2026-12-10) displayed a live app's project as the place
+   * the new app would land. An unchosen project reads as unchosen.
+   */
+  it('shows no project as chosen when none is', async () => {
+    fixture.componentRef.setInput('destinations', [
+      { id: 'proj-a', name: 'live-app' },
+      { id: 'proj-b', name: 'test' }
+    ]);
+    fixture.componentRef.setInput('selectedDestinationId', '');
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const select = fixture.nativeElement.querySelector('.plan-card__destination select') as HTMLSelectElement;
+    expect(select.selectedOptions[0]?.textContent?.trim()).toBe('Choose a project…');
+  });
+
+  /**
    * The card that refuses the deploy is where the offer to fix it belongs. It used to say "use
    * Manual override to set up these files, then come back" — a screen that reconfigures which
    * parts get deployed and never writes a file, for files DeployAI generates itself. A
