@@ -307,6 +307,17 @@ internal static class SingleOriginComposeReadinessEvaluator
                 "The compose file routes the domain to port 80 on the web service, and this image listens on a different port. The container runs, the deploy reports success, and every request gets a 502 from the proxy.",
                 DeploymentFileSeverity.Blocking);
         }
+
+        // Applyat, deploy 077ba0de: a file this template wrote before it learned the pinned npm and the
+        // fallback; npm ci refused a lockfile written by a newer npm. The correction travels with the gap.
+        if (DeploymentTemplates.ComposeWebDockerfile.Refresh(content) is { } refreshed)
+        {
+            yield return new MissingDeploymentFile(
+                path,
+                "DeployAt wrote this Dockerfile before it learned to install the npm your package.json asks for, so the install fails when the lockfile was written by a newer npm. DeployAt updates the install step and leaves the rest of the file as it is.",
+                DeploymentFileSeverity.Blocking,
+                refreshed);
+        }
     }
 
     /// <summary>
