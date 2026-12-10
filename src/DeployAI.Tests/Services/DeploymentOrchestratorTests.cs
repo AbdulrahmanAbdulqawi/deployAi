@@ -27,7 +27,8 @@ public class DeploymentOrchestratorTests
         DeployAIDbContext db,
         IBackgroundJobClient backgroundJobs,
         DeploymentReadinessResult? readiness = null,
-        IAppModelService? appModel = null)
+        IAppModelService? appModel = null,
+        IAppReconcileService? appReconcile = null)
     {
         var readinessService = new Mock<IDeploymentReadinessService>();
         readinessService
@@ -44,7 +45,8 @@ public class DeploymentOrchestratorTests
             readinessService.Object,
             gitHubService.Object,
             encryption.Object,
-            appModel ?? NoAppModelChanges());
+            appModel ?? NoAppModelChanges(),
+            appReconcile ?? NoReconcile());
     }
     [Fact]
     public async Task TriggerAsync_CreatesDeploymentAndEnqueuesJobs()
@@ -163,6 +165,81 @@ public class DeploymentOrchestratorTests
         Assert.All(logs, l => Assert.Equal(serverRun.Id, l.DeploymentTargetId));
         Assert.Equal(new[] { 0, 1 }, logs.Select(l => l.Sequence).ToArray());
         Assert.Equal(new[] { "first note", "second note" }, logs.Select(l => l.Line).ToArray());
+    }
+
+    /// <summary>
+    /// Plan item 3.16: the reconcile runs after the app-model sync and before the run's targets are
+    /// made, so a worker instance it creates now is deployed in this same run, after the server it
+    /// copies (3.10's order), and what it planned follows the app-model notes in the first log.
+    /// </summary>
+    [Fact]
+    public async Task TriggerAsync_DeploysAWorkerCreatedByTheReconcileInTheSameRun_AfterTheServer()
+    {
+        var options = new DbContextOptionsBuilder<DeployAIDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        await using var db = new DeployAIDbContext(options);
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var credentialId = Guid.NewGuid();
+        var serverId = new Guid("00000000-0000-0000-0000-000000000009");
+        var workerTargetId = new Guid("00000000-0000-0000-0000-000000000001");
+        var apiService = new Service { Id = Guid.NewGuid(), ProjectId = projectId, Name = "api", Kind = "web", UnitPath = "api" };
+        var workerService = new Service
+        {
+            Id = Guid.NewGuid(), ProjectId = projectId, Name = "worker", Kind = "worker", UnitPath = "api",
+            Origin = Service.Origins.Declared, ProcessName = "worker", StartCommand = "node worker.js", ConfirmedAt = DateTimeOffset.UtcNow
+        };
+        db.Users.Add(new User { Id = userId, GitHubId = 1, GitHubLogin = "tester", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
+        db.Services.AddRange(apiService, workerService);
+        db.Projects.Add(new Project
+        {
+            Id = projectId, UserId = userId, Name = "Demo", GitHubRepoFullName = "tester/demo", DefaultBranch = "main",
+            CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow,
+            DeployTargets =
+            [
+                new DeployTarget { Id = serverId, ProjectId = projectId, ServiceId = apiService.Id, ProviderName = "coolify", CredentialId = credentialId, ProviderProjectId = "api", ConfigJson = """{"role":"server"}""", CreatedAt = DateTimeOffset.UtcNow }
+            ]
+        });
+        await db.SaveChangesAsync();
+
+        var appModel = new Mock<IAppModelService>();
+        appModel
+            .Setup(a => a.EnsureAsync(It.IsAny<Project>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppModelSyncResult([], 0, ["app-model note"]));
+        var reconcile = new Mock<IAppReconcileService>();
+        reconcile
+            .Setup(r => r.ReconcileAsync(It.Is<Project>(p => p.Id == projectId), It.IsAny<AppModelSyncResult>(), It.IsAny<CancellationToken>()))
+            .Returns(async (Project _, AppModelSyncResult _, CancellationToken ct) =>
+            {
+                // What the real service does for a created worker: one new target, saved.
+                db.DeployTargets.Add(new DeployTarget
+                {
+                    Id = workerTargetId, ProjectId = projectId, ServiceId = workerService.Id, ProviderName = "coolify",
+                    CredentialId = credentialId, ProviderProjectId = "api-worker",
+                    ConfigJson = """{"role":"worker","startCommand":"node worker.js"}""", CreatedAt = DateTimeOffset.UtcNow
+                });
+                await db.SaveChangesAsync(ct);
+                return new AppReconcileResult(["Would create 'worker' as a worker service."], [workerTargetId]);
+            });
+        var enqueued = new List<Guid>();
+        var backgroundJobs = new Mock<IBackgroundJobClient>();
+        backgroundJobs
+            .Setup(x => x.Create(It.IsAny<Job>(), It.IsAny<IState>()))
+            .Callback<Job, IState>((job, _) => enqueued.Add((Guid)job.Args[0]))
+            .Returns(() => $"job-{enqueued.Count}");
+
+        var result = await CreateOrchestrator(db, backgroundJobs.Object, appModel: appModel.Object, appReconcile: reconcile.Object)
+            .TriggerAsync(projectId, userId, "main", CancellationToken.None);
+
+        Assert.Equal(2, result.Targets.Count);
+        var runOf = await db.DeploymentTargets.ToDictionaryAsync(t => t.DeployTargetId, t => t.Id);
+        Assert.Equal(new[] { runOf[serverId], runOf[workerTargetId] }, enqueued.ToArray());
+
+        var logs = await db.DeploymentLogs.OrderBy(l => l.Sequence).ToListAsync();
+        Assert.All(logs, l => Assert.Equal(runOf[serverId], l.DeploymentTargetId));
+        Assert.Equal(new[] { "app-model note", "Would create 'worker' as a worker service." }, logs.Select(l => l.Line).ToArray());
+        Assert.Equal(new[] { 0, 1 }, logs.Select(l => l.Sequence).ToArray());
     }
 
     /// <summary>
@@ -1360,6 +1437,15 @@ public class DeploymentOrchestratorTests
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
         Assert.DoesNotContain(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.PortMismatchPrefix, StringComparison.Ordinal));
+    }
+
+    internal static IAppReconcileService NoReconcile()
+    {
+        var reconcile = new Mock<IAppReconcileService>();
+        reconcile
+            .Setup(r => r.ReconcileAsync(It.IsAny<Project>(), It.IsAny<AppModelSyncResult>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AppReconcileResult([], []));
+        return reconcile.Object;
     }
 
     private static IAppModelService NoAppModelChanges()

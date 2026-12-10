@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Detection;
@@ -65,6 +66,15 @@ public static class ReleaseHealthGate
         string? sentBuildPack = null,
         string? sentPort = null)
     {
+        // Plan item 3.16: a worker listens on nothing, so an HTTP check on its port would fail every
+        // release, and the unit it shares with its server declares the server's path, not the worker's.
+        // Off with the reconciler's own reason, so this sync and the reconcile say the same thing.
+        if (DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Worker))
+        {
+            return new ReleaseHealthGateDecision(null,
+                $"This worker has no health check: {ReconcilePlanner.WorkerHealthOffReason}.");
+        }
+
         var onDeployAtsImage = DecideOnDeployAtsImage(config, build, dockerfileStepFailed);
         if (onDeployAtsImage.HealthCheck is not null || unit is null)
         {

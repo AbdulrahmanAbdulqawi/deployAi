@@ -296,7 +296,8 @@ public class DeploymentOrchestratorReadinessTests
             readinessService.Object,
             gitHub,
             encryption.Object,
-            NoAppModelChanges());
+            NoAppModelChanges(),
+            DeploymentOrchestratorTests.NoReconcile());
     }
 
     private static IAppModelService NoAppModelChanges()

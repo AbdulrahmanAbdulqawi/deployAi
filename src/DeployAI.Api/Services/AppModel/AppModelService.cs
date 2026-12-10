@@ -13,7 +13,20 @@ namespace DeployAI.Api.Services.AppModel;
 /// <param name="CreatedServices">The names of the services this sync created.</param>
 /// <param name="TargetsAttached">How many deploy targets this sync gave an environment or a service.</param>
 /// <param name="Notes">What the user should read, in words, for the deploy log.</param>
-public sealed record AppModelSyncResult(IReadOnlyList<string> CreatedServices, int TargetsAttached, IReadOnlyList<string> Notes);
+/// <param name="NoLongerDeclared">
+/// The names of the declared services the repository was read in full and no longer declares; empty when
+/// none is, and also when the repository could not be read in full (a declaration missing from a partial
+/// read may only be unseen, so it is never reported as gone).
+/// </param>
+public sealed record AppModelSyncResult(
+    IReadOnlyList<string> CreatedServices,
+    int TargetsAttached,
+    IReadOnlyList<string> Notes,
+    IReadOnlyList<string>? NoLongerDeclared = null)
+{
+    /// <inheritdoc cref="AppModelSyncResult" path="/param[@name='NoLongerDeclared']"/>
+    public IReadOnlyList<string> NoLongerDeclared { get; init; } = NoLongerDeclared ?? [];
+}
 
 /// <summary>
 /// Puts a project on the service/environment model (doc 14 §3.7, plan item 3.5): one
@@ -108,6 +121,7 @@ public sealed class AppModelService(
     {
         var notes = new List<string>();
         var created = new List<string>();
+        var noLongerDeclared = new List<string>();
         var now = DateTimeOffset.UtcNow;
 
         // Read from the store rather than the project's navigation: a caller may have loaded the
@@ -183,12 +197,12 @@ public sealed class AppModelService(
         if (db.ChangeTracker.HasChanges())
             await db.SaveChangesAsync(ct);
 
-        await SyncDeclaredProcessesAsync(project, gitRef, services, taken, created, notes, now, ct);
+        await SyncDeclaredProcessesAsync(project, gitRef, services, taken, created, notes, noLongerDeclared, now, ct);
 
         if (db.ChangeTracker.HasChanges())
             await db.SaveChangesAsync(ct);
 
-        return new AppModelSyncResult(created, attached, notes);
+        return new AppModelSyncResult(created, attached, notes, noLongerDeclared);
     }
 
     /// <summary>
@@ -203,6 +217,7 @@ public sealed class AppModelService(
         HashSet<string> taken,
         List<string> created,
         List<string> notes,
+        List<string> noLongerDeclared,
         DateTimeOffset now,
         CancellationToken ct)
     {
@@ -329,6 +344,9 @@ public sealed class AppModelService(
                      s.ProcessName is not null &&
                      !stillDeclared.Contains((s.UnitPath ?? string.Empty, s.ProcessName))))
         {
+            // The reconcile (plan item 3.16) offers its application for removal behind consent; it reads
+            // the orphan from here, so "no longer declared" has one answer, given only after a full read.
+            noLongerDeclared.Add(orphan.Name);
             notes.Add(
                 $"The {(orphan.Kind == ServiceKindValues.Cron ? "cron job" : "worker")} '{orphan.Name}' is no longer declared in " +
                 $"the repository{(string.IsNullOrEmpty(orphan.UnitPath) ? "" : $" under {orphan.UnitPath}")}. DeployAt has kept it; " +

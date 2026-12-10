@@ -29,6 +29,7 @@ public class ServiceEnvironmentWriterTests
     private const string Sha = "abc123";
     private const string WebApp = "app-web";
     private const string ApiApp = "app-api";
+    private const string WorkerApp = "app-worker";
     private const string PostgresUuid = "db-pg";
     private const string InternalUrl = "postgres://postgres:secret@db-pg:5432/app";
 
@@ -185,6 +186,27 @@ public class ServiceEnvironmentWriterTests
         Assert.Equal(0, fixture.Counter.Modified);
     }
 
+    /// <summary>
+    /// Plan item 3.16: a worker DeployAt created from the server's code is scanned like the server from its
+    /// unit, so it is given the same database reference; before, only a website or server got settings
+    /// from references, and a worker started with no connection string at all.
+    /// </summary>
+    [Fact]
+    public async Task AWorkerReceivesTheDatabaseReference_ScannedLikeAServerFromItsUnit()
+    {
+        await using var fixture = await Fixture.CreateAsync(worker: true);
+
+        var result = await fixture.WriteAsync(fixture.WorkerTarget!);
+
+        Assert.True(result.Wrote);
+        var batch = Assert.Single(fixture.Management.Batches);
+        Assert.Equal(WorkerApp, batch.App);
+        Assert.Equal(
+            "Host=db-pg;Port=5432;Database=app;Username=postgres;Password=secret",
+            batch.Requests.Single(r => r.Key == "ConnectionStrings__Default").Value);
+        Assert.DoesNotContain(batch.Requests, r => r.Key == "Cors__Origins__0");
+    }
+
     [Fact]
     public async Task ATargetWithNoServiceIsLeftToThePreviousWiring()
     {
@@ -326,6 +348,7 @@ public class ServiceEnvironmentWriterTests
         public Project Project { get; private set; } = null!;
         public DeployTarget WebTarget { get; private set; } = null!;
         public DeployTarget ApiTarget { get; private set; } = null!;
+        public DeployTarget? WorkerTarget { get; private set; }
         public Deployment Deployment { get; private set; } = null!;
         public RecordingManagement Management { get; } = new();
         public List<LiveStateRequest> Requests { get; } = [];
@@ -345,7 +368,8 @@ public class ServiceEnvironmentWriterTests
             IDeploymentProvider? provider = null,
             IProviderManagement? management = null,
             string? token = null,
-            bool placement = false)
+            bool placement = false,
+            bool worker = false)
         {
             var counter = new SaveCounter();
             var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
@@ -354,7 +378,7 @@ public class ServiceEnvironmentWriterTests
                 .Options);
             var fixture = new Fixture(db, counter);
             fixture.Token = token ?? fixture.Token;
-            await fixture.SeedAsync(userSetKeys, placement);
+            await fixture.SeedAsync(userSetKeys, placement, worker);
             fixture.Writer = fixture.BuildWriter(apiReadable, provider, management);
             return fixture;
         }
@@ -370,7 +394,7 @@ public class ServiceEnvironmentWriterTests
             return Project.DeployTargets.Single(t => t.ProviderProjectId == app);
         }
 
-        private async Task SeedAsync(IReadOnlyList<string>? userSetKeys, bool placement)
+        private async Task SeedAsync(IReadOnlyList<string>? userSetKeys, bool placement, bool worker)
         {
             var now = DateTimeOffset.UtcNow;
             var userId = Guid.NewGuid();
@@ -433,6 +457,26 @@ public class ServiceEnvironmentWriterTests
             }
 
             Db.DeployTargets.AddRange(WebTarget, ApiTarget, database);
+            if (worker)
+            {
+                var workerService = new Service
+                {
+                    Id = Guid.NewGuid(), ProjectId = projectId, Name = "worker", Kind = "worker", UnitPath = "server",
+                    Origin = Service.Origins.Declared, ProcessName = "worker", StartCommand = "dotnet Worker.dll",
+                    ConfirmedAt = now, CreatedAt = now.AddSeconds(3), UpdatedAt = now
+                };
+                Db.Services.Add(workerService);
+                WorkerTarget = new DeployTarget
+                {
+                    Id = Guid.NewGuid(), ProjectId = projectId, ProviderName = ProviderNameValues.Coolify, CredentialId = credentialId,
+                    ProviderProjectId = WorkerApp, ServiceId = workerService.Id, CreatedAt = now.AddSeconds(3),
+                    ConfigJson = new DeployTargetConfig
+                    {
+                        Role = DeploymentPartRoles.Worker, Framework = "dotnet", RootDirectory = "server", StartCommand = "dotnet Worker.dll"
+                    }.ToJson()
+                };
+                Db.DeployTargets.Add(WorkerTarget);
+            }
 
             Deployment = new Deployment { Id = Guid.NewGuid(), ProjectId = projectId, Branch = "main", GitCommitSha = Sha, CreatedAt = now };
             Db.Deployments.Add(Deployment);
@@ -449,7 +493,7 @@ public class ServiceEnvironmentWriterTests
             var layouts = new Mock<IBoundUnitLayoutSource>();
             layouts.Setup(l => l.ResolveAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), Sha, "gh-token", It.IsAny<CancellationToken>()))
                 .ReturnsAsync((Project _, DeployTarget t, string _, string _, CancellationToken _) =>
-                    t.ProviderProjectId == ApiApp
+                    t.ProviderProjectId is ApiApp or WorkerApp
                         ? new BoundUnitLayout(apiReadable ? Read("server") : RepositoryLayout.Unread("server", "not read"),
                             apiReadable ? BoundLayoutSource.Detection : BoundLayoutSource.Unbound, null, apiReadable ? null : "not read")
                         : new BoundUnitLayout(Read("client"), BoundLayoutSource.Detection, null, null));

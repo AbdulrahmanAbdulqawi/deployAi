@@ -32,6 +32,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
     private readonly IGitHubService _gitHubService;
     private readonly IEncryptionService _encryption;
     private readonly IAppModelService _appModel;
+    private readonly IAppReconcileService _appReconcile;
 
     public DeploymentOrchestrator(
         DeployAIDbContext db,
@@ -39,7 +40,8 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         IDeploymentReadinessService readinessService,
         IGitHubService gitHubService,
         IEncryptionService encryption,
-        IAppModelService appModel)
+        IAppModelService appModel,
+        IAppReconcileService appReconcile)
     {
         _db = db;
         _backgroundJobs = backgroundJobs;
@@ -47,6 +49,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         _gitHubService = gitHubService;
         _encryption = encryption;
         _appModel = appModel;
+        _appReconcile = appReconcile;
     }
 
     public async Task<TriggerDeploymentResult> TriggerAsync(
@@ -89,6 +92,11 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
 
         var appModel = await _appModel.EnsureAsync(project, commitSha ?? branch, cancellationToken);
 
+        // Plan item 3.16: before the run's targets are made, so an instance created now (a worker the user
+        // confirmed) has its target in project.DeployTargets and is deployed in this same run, in 3.10's
+        // order. Advisory; what it planned or could not do follows the app-model notes in the first log.
+        var reconcile = await _appReconcile.ReconcileAsync(project, appModel, cancellationToken);
+
         var deployment = new Deployment
         {
             Id = Guid.NewGuid(),
@@ -128,7 +136,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             .Where(s => s.ProjectId == project.Id)
             .ToListAsync(cancellationToken);
         var (orderedTargetIds, brokenCycles) = OrderRun(deployment, project, enqueuedTargetIds, services);
-        var nextSequence = AddAppModelNotes(orderedTargetIds[0], appModel);
+        var nextSequence = AddAppModelNotes(orderedTargetIds[0], [.. appModel.Notes, .. reconcile.LogLines]);
         AddBrokenCycleLines(orderedTargetIds[0], brokenCycles, nextSequence);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
@@ -221,7 +229,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         };
 
         deployment.Targets.Add(deploymentTarget);
-        AddAppModelNotes(deploymentTarget.Id, appModel);
+        AddAppModelNotes(deploymentTarget.Id, appModel.Notes);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
 
@@ -235,26 +243,27 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
     }
 
     /// <summary>
-    /// Writes the app-model sync's notes as the first lines of the deploy log the user reads first,
-    /// so what DeployAt recorded (a declared worker it cannot run yet, a repository it could not read)
-    /// is said where the deploy is watched rather than only in the server log.
+    /// Writes the app-model sync's notes, and on a full trigger the reconcile's lines after them, as the
+    /// first lines of the deploy log the user reads first, so what DeployAt recorded (a declared worker
+    /// it cannot run yet, a repository it could not read, an instance it created) is said where the
+    /// deploy is watched rather than only in the server log.
     /// </summary>
     /// <returns>The next free sequence number in that log.</returns>
-    private int AddAppModelNotes(Guid deploymentTargetId, AppModelSyncResult appModel)
+    private int AddAppModelNotes(Guid deploymentTargetId, IReadOnlyList<string> notes)
     {
         var loggedAt = DateTimeOffset.UtcNow;
-        for (var i = 0; i < appModel.Notes.Count; i++)
+        for (var i = 0; i < notes.Count; i++)
         {
             _db.DeploymentLogs.Add(new DeploymentLog
             {
                 DeploymentTargetId = deploymentTargetId,
                 Sequence = i,
-                Line = appModel.Notes[i],
+                Line = notes[i],
                 LoggedAt = loggedAt
             });
         }
 
-        return appModel.Notes.Count;
+        return notes.Count;
     }
 
     /// <summary>
@@ -605,6 +614,8 @@ public sealed class DeploymentJobRunner
                         target.Id);
                 }
 
+                await CheckRequiredConfigurationAsync(project, deployTarget, target, deployment, cancellationToken);
+
                 // An app that stores files needs a bucket before it meets its first upload. Left to
                 // the user to notice and ask for, it does not happen: the app falls back to the
                 // container filesystem, accepts the upload, reports success, and loses the file on
@@ -613,36 +624,6 @@ public sealed class DeploymentJobRunner
                 // Advisory, like the Dockerfile step above: a bucket that cannot be created must not
                 // fail a deploy that would otherwise succeed. It is always reported, though — every
                 // outcome that matters ends up in the deploy log the user reads.
-                // What the code being deployed needs, against what this app actually has. Three
-                // incidents in one day were this gap: a crash-loop on missing Jwt settings, every
-                // route down on missing Storage settings, and Events 500ing on a missing Tickets
-                // key. The build was green and the migration chain valid in all three -- the fault
-                // was never in the code, it was between the code and the target.
-                try
-                {
-                    // Read at the commit this deploy builds (DD-1); GitHub's contents API takes a SHA
-                    // as a ref.
-                    var configuration = await _requiredConfiguration.CheckAsync(
-                        project, deployTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
-
-                    if (!string.IsNullOrWhiteSpace(configuration.Message))
-                    {
-                        await PersistAndBroadcastLogAsync(
-                            target,
-                            deployment.Id,
-                            await NextSequenceAsync(target.Id, cancellationToken),
-                            configuration.Message,
-                            cancellationToken);
-                    }
-                }
-                catch (Exception configEx) when (configEx is not OperationCanceledException)
-                {
-                    _logger.LogWarning(
-                        configEx,
-                        "Configuration check failed for server target {TargetId}; continuing.",
-                        target.Id);
-                }
-
                 try
                 {
                     var storage = await _objectStorageAutoProvisioner.EnsureAsync(
@@ -665,6 +646,16 @@ public sealed class DeploymentJobRunner
                         "Object storage check failed for server target {TargetId}; continuing.",
                         target.Id);
                 }
+            }
+            else if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
+                     DeploymentPartRoles.Is(coolifyConfig.Role, DeploymentPartRoles.Worker))
+            {
+                // Plan item 3.16: a worker runs the server's code under its own command. It gets no
+                // Dockerfile (one generated for its unit starts the web server, which is what a worker
+                // copied from a Dockerfile app would run), no bucket of its own (the server provisions
+                // the app's), and no website wiring. What its code needs from its settings is checked
+                // all the same: a worker that crash-loops on a missing key fails as quietly as a server.
+                await CheckRequiredConfigurationAsync(project, deployTarget, target, deployment, cancellationToken);
             }
 
             var provider = _providerFactory.GetProvider(target.ProviderName);
@@ -774,7 +765,7 @@ public sealed class DeploymentJobRunner
                     DetachDeployTargetChanges();
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
                 }
-                else
+                else if (DeploymentPartRoles.Is(coolifyConfig.Role, DeploymentPartRoles.Website))
                 {
                     await _frontendEnvironmentWiring.WireWebsiteTargetBeforeDeployAsync(
                         deployment.Id,
@@ -879,6 +870,10 @@ public sealed class DeploymentJobRunner
                     ? (null, null)
                     : await DescribeUnitBuildAsync(project, deployTarget, deployment, targetConfig, cancellationToken);
 
+                // A worker shares its unit with the server it was copied from, so the unit's start is the
+                // server's; sent as is, the worker would run a second web server (plan item 3.16).
+                var isWorker = DeploymentPartRoles.Is(targetConfig.Role, DeploymentPartRoles.Worker);
+
                 var syncRequest = new UpdateProviderApplicationConfigRequest(
                     targetConfig.Framework,
                     targetConfig.RootDirectory,
@@ -921,7 +916,7 @@ public sealed class DeploymentJobRunner
                         OutputDirectory = unitBuild.PublishDirectory ?? targetConfig.OutputDirectory,
                         InstallCommand = unitBuild.InstallCommand ?? targetConfig.InstallCommand,
                         BuildCommand = unitBuild.BuildCommand ?? targetConfig.BuildCommand,
-                        StartCommand = unitBuild.StartCommand ?? targetConfig.StartCommand,
+                        StartCommand = isWorker ? targetConfig.StartCommand : unitBuild.StartCommand ?? targetConfig.StartCommand,
                         ExposedPort = unitBuild.ExposedPort ?? targetConfig.ExposedPort,
                     };
 
@@ -941,7 +936,10 @@ public sealed class DeploymentJobRunner
                 // off detection's confidence in the builder. Only the start moves; pack, base
                 // directory and commands stay as the target sends them, and the wrapped command is
                 // never written to ConfigJson (DD-7).
+                // Not for a worker: its server runs the migration, and two containers migrating one
+                // database at once is a race, not a safeguard.
                 if (unitBuild is null &&
+                    !isWorker &&
                     !targetConfig.IsComposeTarget &&
                     unitDetection?.Unit is { } releaseUnit &&
                     CoolifyUnitBuild.SettledRelease(releaseUnit) is not null &&
@@ -1043,7 +1041,8 @@ public sealed class DeploymentJobRunner
 
                 if (!targetConfig.IsComposeTarget)
                 {
-                    routedPort = RoutedPortOf(syncRequest);
+                    // A worker listens on nothing: no port is routed to it, so none is written into PORT.
+                    routedPort = isWorker ? null : RoutedPortOf(syncRequest);
                     if (routedPort is int port)
                     {
                         await EnsurePortSettingAsync(project, target, deployTarget, deployment, credentials, targetConfig, port, cancellationToken);
@@ -1545,6 +1544,44 @@ public sealed class DeploymentJobRunner
         }
 
         return (detection, build);
+    }
+
+    /// <summary>
+    /// What the code being deployed needs, against what this app actually has. Three incidents in one day
+    /// were this gap: a crash-loop on missing Jwt settings, every route down on missing Storage settings,
+    /// and Events 500ing on a missing Tickets key. The build was green and the migration chain valid in
+    /// all three -- the fault was never in the code, it was between the code and the target. Advisory.
+    /// </summary>
+    private async Task CheckRequiredConfigurationAsync(
+        Data.Entities.Project project,
+        DeployTarget deployTarget,
+        DeploymentTarget target,
+        Deployment deployment,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            // Read at the commit this deploy builds (DD-1); GitHub's contents API takes a SHA as a ref.
+            var configuration = await _requiredConfiguration.CheckAsync(
+                project, deployTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
+
+            if (!string.IsNullOrWhiteSpace(configuration.Message))
+            {
+                await PersistAndBroadcastLogAsync(
+                    target,
+                    deployment.Id,
+                    await NextSequenceAsync(target.Id, cancellationToken),
+                    configuration.Message,
+                    cancellationToken);
+            }
+        }
+        catch (Exception configEx) when (configEx is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                configEx,
+                "Configuration check failed for target {TargetId}; continuing.",
+                target.Id);
+        }
     }
 
     /// <summary>

@@ -69,8 +69,8 @@ public sealed class ServiceEnvironmentWriter(
         $"Could not set settings from references ({reason}); used the previous wiring.";
 
     /// <summary>
-    /// Whether this run writes <paramref name="target"/>'s settings from references: a Coolify website or
-    /// server the app model has given a service. Not a compose app: its one target stands for both halves,
+    /// Whether this run writes <paramref name="target"/>'s settings from references: a Coolify website,
+    /// server or worker (plan item 3.16) the app model has given a service. Not a compose app: its one target stands for both halves,
     /// and the proxy path its website reads is not a reference — it keeps the previous wiring.
     /// </summary>
     public static bool Applies(DeployTarget target)
@@ -86,7 +86,8 @@ public sealed class ServiceEnvironmentWriter(
         return config.IsDeployableTarget
             && !config.IsComposeTarget
             && (DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Website)
-                || DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Server));
+                || DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Server)
+                || DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Worker));
     }
 
     public async Task<ServiceEnvWriteResult> WriteAsync(
@@ -172,7 +173,12 @@ public sealed class ServiceEnvironmentWriter(
                 : AppServiceRole.Declared;
             var kind = ServiceKindValues.TryParse(service.Kind, out var parsed) ? parsed
                 : role == AppServiceRole.Website ? ServiceKind.Static : ServiceKind.Web;
-            var scan = primary is not null && role != AppServiceRole.Declared
+
+            // A worker DeployAt created (plan item 3.16) stays a declared service, but it has a target on
+            // its unit, so it is scanned from it like a server: what its code reads decides what it gets.
+            var scanned = role != AppServiceRole.Declared
+                || DeploymentPartRoles.Is(config?.Role, DeploymentPartRoles.Worker);
+            var scan = primary is not null && scanned
                 ? await ScanAsync(project, primary, gitRef, githubToken, cancellationToken)
                 : null;
 

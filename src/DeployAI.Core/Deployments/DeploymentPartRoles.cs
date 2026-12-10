@@ -14,6 +14,14 @@ public static class DeploymentPartRoles
     public const string Database = "database";
 
     /// <summary>
+    /// A long-running process that listens on nothing (a queue consumer, a bot), run as its own
+    /// application built from the same code as a server (plan item 3.16). Deployed, so it is a deploy
+    /// target, but it has no domain, no port and no health path, and it is never one half of a
+    /// website/server pair.
+    /// </summary>
+    public const string Worker = "worker";
+
+    /// <summary>
     /// An object storage bucket. Provisioned like a database and wired in as env vars — never a
     /// deploy target, so it must not appear in provider pickers or progress bars.
     /// </summary>
