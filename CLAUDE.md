@@ -522,6 +522,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~The split-origin template writes `railway.toml`, which Railway stops reading on 2027-01-01~~ —
   closed; the Dockerfile path and restart policy go on the service instance through
   `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
+- A worker on a Dockerfile build is now deployed from its own Dockerfile stage (plans 3.31-3.35: stages written into the generated server Dockerfile, a PR for a user's own Dockerfile, `dockerfile_target_build` on Coolify 4.6+), and MySQL, MariaDB and MongoDB are requested from the wizard or Settings and ensured every deploy (3.36-3.39); all unverified on a live Coolify. Open: the create path writes no worker stages until the next deploy, a worker waiting on its stage PR makes the deployment `partial`, and crons get no stage (Coolify runs them in the owning app's container).
 - No standalone workers, cron jobs, MySQL/Mongo, app volumes, PR previews, or migrations for
   non-.NET stacks outside Coolify Nixpacks builds and Railway servers (plans 2.5, 2.12); Elixir (Phoenix, since 2.20), Deno (since 2.23) and Bun servers (since 2.25) are detected, all unverified live (Python, Go and Rust are, since plan
   1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8; Ruby — Rails and Rack — since 2.11; Java — single-module

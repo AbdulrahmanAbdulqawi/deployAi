@@ -155,7 +155,7 @@ Review findings carried forward from 2.1–2.9 are the "Open:" clauses in each r
 | 2.27 Multi-module Maven/Gradle: JVM workspace mapper, Spring Boot module built from the root (pipeline 13) | blocked-live | `15b7450` | Module built with `-pl … -am` / `:x:bootJar` from the root; a module outside the aggregator's directory stays undecided with a reason; web starter followed through sibling modules; Boot from the root build without a web starter is undecided. Review flagged one major, fixed before merge. Open: that module's fallback wording is inaccurate |
 
 ## Phase 3 — AppSpec, service kinds, references
-in-progress — items 3.22–3.30 landed 2026-12-10 (3.29 done; the rest blocked-live); items 3.1–3.9 landed 2026-12-10 (3.1, 3.3, 3.6, 3.7 done; 3.2, 3.4, 3.5, 3.8, 3.9 blocked-live), items 3.10–3.18 landed 2026-12-10 (3.10–3.12 done; 3.13–3.18 blocked-live on Coolify checks). The done-when (doc 13 matrix rows 10–18 on a staging Coolify) needs the reference corpus; blocked-live here.
+in-progress — items 3.31–3.39 landed 2026-12-10 (3.31, 3.37, 3.38 done; the rest blocked-live), items 3.22–3.30 landed 2026-12-10 (3.29 done; the rest blocked-live); items 3.1–3.9 landed 2026-12-10 (3.1, 3.3, 3.6, 3.7 done; 3.2, 3.4, 3.5, 3.8, 3.9 blocked-live), items 3.10–3.18 landed 2026-12-10 (3.10–3.12 done; 3.13–3.18 blocked-live on Coolify checks). The done-when (doc 13 matrix rows 10–18 on a staging Coolify) needs the reference corpus; blocked-live here.
 
 **Scope decision (owner, 2026-12-10): from here the loop builds only for Coolify and Hetzner.** The
 goal was to learn how Vercel, Railway and Render host apps and apply that on our own Coolify plus
@@ -164,21 +164,56 @@ kept green, but gets no new features. 3.19 and 3.20 (live-state readers for Rail
 landed before the decision and stay; item (a) below and the Railway/Vercel halves of (e) are
 `skipped` (scope). New items number from 3.22.
 
-Remaining for a later run: After 3.22-3.30, Phase 3 still needs these, in priority order:
-- (e, rest) Wire datastore provisioning on Coolify. The wizard and settings should offer MySQL, MariaDB and MongoDB (calling 3.27's `EnsureDatastoreAsync` from the provisioning path that `RailwayDatabaseProvisioningService` and `ProjectsController`'s `IncludePostgres`/`IncludeRedis` drive today), and should offer the declared datastores from 3.30's table for provisioning, with engine and version taken from the declaration.
-- (f) Volumes on Coolify. This needs an `IProviderVolumes` contract plus a `CoolifyProvider.Storages` partial for POST/GET/DELETE `/applications/{uuid}/storages`, a volume source (compose volumes, render.yaml disk, or set by the user), and the plain warning that a volume blocks zero-downtime and that object storage is preferred. Removing a volume goes through `RemovalProposal` consent.
-- (g) Watch paths in `GitHubWebhookHandler`, computed from the reference closure, with each skipped service recorded with a reason.
-- (6) Retire the guessed CORS key list on the Coolify compose path, which `ServiceEnvironmentWriter.Applies` still excludes.
-- (i) Carried points:
-  - per-key env loops on the Coolify paths in `ObjectStorageProvisioningService`, `ProjectEnvironmentController` and `DeploymentOrchestrator`;
-  - `DatabaseProvisioning`'s silent skip of an unreadable Coolify project, which must say could-not-look;
-  - the DATABASE_URL fallback on Redis-only scans and inconclusive scans binding legacy keys (product questions);
-  - `KindOf` labelling SPAs as web;
-  - 3.12's question of whether a role change clears a user-set private kind;
-  - 3.23 leaves the orphan's deploy history cascading away with its target, which needs a decision.
-- (h) Splitting `ConfigJson` (low priority).
-- (b) Workers on Dockerfile builds stays a blocked decision (owner decided 2026-12-10: per-process build stages; not built).
-- (j) The done-when check on a staging Coolify stays blocked-live.
+Remaining for a later run: This run covers priority (1) item (b) and priority (2), the datastore wiring. Phase 3 still needs these, in priority order:
+
+(3) Volumes on Coolify:
+- an `IProviderVolumes` Core contract and a `CoolifyProvider.Storages` partial (POST/GET/DELETE `/applications/{uuid}/storages`, `type: persistent`, never `fs_path`);
+- volume sources: compose `volumes:`, the render.yaml `disk`, and volumes the user sets, which probably needs a volumes table and migration 21;
+- reconciling volumes on every deploy;
+- the plain warning that a volume blocks zero-downtime and that object storage is preferred;
+- removal through `RemovalProposal` consent (a new `RemovalKind`);
+- a Settings panel.
+
+(4) Watch paths in `GitHubWebhookHandler`, computed from the reference closure, with each skipped service recorded with a reason.
+
+(5) Retire the guessed CORS key list on the Coolify compose path, which `ServiceEnvironmentWriter.Applies` still excludes.
+
+(6) Carried points:
+- per-key env loops on the Coolify paths in `ObjectStorageProvisioningService`, `ProjectEnvironmentController` and `DeploymentOrchestrator`;
+- `DatabaseProvisioning`'s silent skip of an unreadable Coolify project, which must say could-not-look;
+- `KindOf` labelling SPAs as web.
+
+(h) Splitting `ConfigJson` (low priority).
+
+Product questions, left open and not implemented:
+- the DATABASE_URL fallback on Redis-only scans (3.38 deliberately leaves the fallback Postgres-only);
+- whether a role change clears a user-set private kind;
+- 3.23's orphan deploy-history cascade;
+- new from 3.35: whether a worker waiting on its stage PR should count as a failed target (it makes the deployment `partial`).
+
+New owner note from this plan: crons get no Dockerfile stage, because Coolify runs scheduled tasks inside the owning app's container (3.14 and 3.18). This narrows the owner's 'worker/cron' wording to workers and is recorded in 3.31.
+
+Integrator notes:
+- `DeploymentOrchestrator.cs` is touched by 3.36 (wave 1), 3.33 (wave 2) and 3.35 (wave 3).
+- `Program.cs` is touched by 3.36 (wave 1) and 3.34 (wave 2).
+- Migration 20 comes from 3.36. Keep the EF `ManyServiceProvidersCreatedWarning` ignore from a5368bb in any new test option builder.
+- Run filtered tests per item and the full suites once at the end of the batch (repository memory note feedback_targeted_tests).
+
+Blocked-live: the done-when (doc 13 matrix rows 10–18 on a staging Coolify), plus each item's live check as written in its spec.
+
+Items 3.31–3.39 (this run; items (b) and (e) of the earlier list are now built, unverified live):
+
+| Item | Status | Commit | Notes |
+|---|---|---|---|
+| 3.31 Per-process Dockerfile build stages (Core, pure) | done | `e58ea6d` | Slug maps odd chars to `-`; a no-FROM file gets no section (callers check HasStage); a user stage named like a worker stage can duplicate a name |
+| 3.32 Coolify version gate (4.6), `dockerfile_target_build`, 3.13's Dockerfile-worker refusal lifted | blocked-live | `c76a43a` | Unreadable and below-4.6 versions send no PATCH or POST; needs a live Coolify 4.6+ |
+| 3.33 Generated server Dockerfile carries one stage per worker, regenerated every deploy | blocked-live | `ee0ec72` | Create path passes no workers, so the controller strips the section at create until the next deploy restores it (gap) |
+| 3.34 Pull request adding worker stages to a user's own Dockerfile | blocked-live | `8f083d8` | Never edits in place; stale head branch after a closed PR, and `FindOpenPullRequestAsync` reading only 30 PRs, are open; real GitHub not run |
+| 3.35 Deploy a worker from its stage: target sync, PR wait, could-not lines | blocked-live | `531c8bb` | Scan-chosen context uses the detected unit build; a worker waiting on its PR makes the deployment `partial` (product question) |
+| 3.36 Coolify datastores the user asked for, ensured on every deploy (migration 20) | blocked-live | `c358335` | Re-ensured every deploy incl. linked Postgres/Redis; migration chain now 20, not applied to real PostgreSQL 16 |
+| 3.37 Datastores API, declared datastores in the plan, requested from create-from-plan | done | `01cf046` | Undeclared AddAsync calls run after the project save, outside a transaction (open) |
+| 3.38 References bind MySQL, MariaDB and MongoDB keys the app reads | done | `fbf3fe9` | DATABASE_URL fallback stays Postgres-only; an unread scan binds no lone MySQL; quoting parity with Postgres |
+| 3.39 Wizard and Settings offer MySQL, MariaDB, MongoDB and declared datastores | blocked-live | `cca081a` | Mocked ApiService plus reconciled with 3.37's real routes; no live browser check; same-engine duplicates and nameless adds are a product question; `npm run build` shows a pre-existing DnsConnectComponent template error |
 
 The Railway and Vercel halves are skipped under the 2026-12-10 scope decision. Items (c) and (d) of the earlier list landed as 3.28 and 3.22-3.25.
 
@@ -312,6 +347,14 @@ Items whose code is in but which need a real Coolify / Hetzner run (or, from Pha
 | 3.26, 3.28 | A worker and a cron ticked in the wizard appear under Settings, Services after create-from-plan; the cron keeps its repository schedule |
 | 3.27 | `POST /databases/{mysql,mariadb,mongodb}` field names; `GET /databases` reports `environment_id`; a second call finds the existing database and creates none |
 | 3.30 | Apply migration 19 (`AddDatastores`) to a real PostgreSQL 16; existing projects keep their database names |
+| 3.31 | Nothing live; pure |
+| 3.32 | On Coolify v4.6+ `PATCH applications/{uuid}` accepts `dockerfile_target_build`; below 4.6 or with an unreadable version no PATCH is sent |
+| 3.33 | A deployed server image built from the generated Dockerfile starts the web stage by default, and a worker app built with the worker target starts only its process |
+| 3.34 | The stage PR opens, is idempotent on the second run, and a merged stage is detected on real GitHub; a leftover head branch after a closed PR |
+| 3.35 | On Coolify v4.6+: a scan-chosen root-context user Dockerfile with the merged stage builds the worker with `base_directory` "/" and `dockerfile_location` "/api/Dockerfile"; whether Coolify accepts `dockerfile_target_build` before the app is on the dockerfile pack (would remove the auto-deploy risk) |
+| 3.36 | A requested MariaDB appears beside the server on a real Coolify and a second deploy creates none; apply migration 20 to a real PostgreSQL 16 |
+| 3.37 | Create-from-plan with declared datastores against a real Coolify and PostgreSQL |
+| 3.39 | Wizard and Settings datastore panels in a real browser against the real 3.37 endpoints, including the 409 `datastores_need_coolify` body |
 
 ## Log
 - 2026-12-08 (`f5e5ff6`): Phase 0 complete — 0.2 and 0.8 done; 0.1, 0.3–0.7 blocked-live with boundary tests in. Final run on the integrated branch: backend 1488/1488 (baseline 1366), Railway GraphQL build 0 errors, frontend 147/147 (baseline 140). Docs: D10 and doc 13 §3.3 #1 marked fixed; CLAUDE.md test count corrected; two newly open gaps recorded (user Dockerfile `EXPOSE` port not pushed on deploy; Railway's detach still restores job-start values).
@@ -328,3 +371,4 @@ Items whose code is in but which need a real Coolify / Hetzner run (or, from Pha
 - 2026-12-10 (`d8ef818`): Phase 3 items 3.19–3.21 landed (Railway and Vercel live-state readers, RemovalProposal consent store, migration 18); the run was stopped after its first wave. Owner scope decision: the loop builds only for Coolify and Hetzner from here; Railway/Vercel support is kept but gets no new features. Remaining Phase 3 work re-planned from 3.22.
 - 2026-12-10: owner decision on workers on Dockerfile builds: per-process build stages selected with `dockerfile_target_build`, a PR for user-owned Dockerfiles (item (b) above). Queued for the next Phase 3 run.
 - 2026-12-10 (`0769e03`): Phase 3 items 3.22-3.30 landed — 3.29 done; 3.22-3.28, 3.30 blocked-live (Coolify / PostgreSQL / browser checks). Reconcile outcomes worded as what happened and approved application deletes on Coolify; env-key removal proposals and a Removals panel; declared workers and crons in the plan and wizard; MySQL/MariaDB/MongoDB provisioning contract on Coolify (not yet wired to the wizard); render.yaml datastores; datastores table (migration 19, chain now 19). Final run: backend 4083/4083, Railway GraphQL build 0 errors, frontend 230/230. A full-suite-only failure (22 EfRepositorySnapshotStore tests, then 5 MigrationChain tests: EF `ManyServiceProvidersCreatedWarning` after twenty providers in one process) was fixed by ignoring that warning in the two test option builders; the suite passed in isolation, so filtered per-item runs could not see it.
+- 2026-12-10 (`cca081a`): Phase 3 items 3.31–3.39 landed — 3.31, 3.37, 3.38 done; 3.32–3.36, 3.39 blocked-live (Coolify 4.6+ / PostgreSQL / GitHub / browser checks). Per-process Dockerfile stages, version gate and `dockerfile_target_build`, worker stages in the generated Dockerfile and a PR for user Dockerfiles, deploying a worker from its stage, user-requested datastores ensured every deploy (migration 20, chain now 20), datastores API and wizard/Settings UI, MySQL/MariaDB/MongoDB reference binding. Final verification: backend 4244/4244, Railway GraphQL build green, frontend 246/246. Volumes, watch paths, compose CORS and carried points remain.
