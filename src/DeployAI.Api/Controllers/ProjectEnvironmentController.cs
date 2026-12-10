@@ -179,7 +179,7 @@ public sealed class ProjectEnvironmentController : ControllerBase
                 evidence = m.Evidence,
                 // A section names a prefix, not a key, so the value is offered against the prefix
                 // and the caller completes the name. Suggesting "Jwt" as a whole key would be wrong.
-                suggestedValue = GeneratedSecrets.For(m.Name)
+                suggestedValue = GeneratedSecrets.CanGenerate(m.Name) ? GeneratedSecrets.For(m.Name) : null
             })
             .ToArray();
 

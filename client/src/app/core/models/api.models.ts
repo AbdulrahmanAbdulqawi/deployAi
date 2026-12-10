@@ -758,6 +758,11 @@ export interface EnvSchemaVar {
   sources: string[];
   suggestedValue?: string | null;
   /**
+   * False for a credential another service issues (an OAuth client secret, an API key, a token):
+   * there is one right value and DeployAt cannot invent it, so no Generate button is offered.
+   */
+  canGenerate?: boolean;
+  /**
    * Where a prefilled value came from, when it came from a connection the user linked rather than
    * a random generator ("your Coolify connection"). Absent for generated secrets.
    */

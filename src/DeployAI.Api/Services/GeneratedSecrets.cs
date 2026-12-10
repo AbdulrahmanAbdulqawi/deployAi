@@ -71,6 +71,31 @@ public static class GeneratedSecrets
     }
 
     /// <summary>
+    /// Whether a random value can be right for this key at all.
+    /// </summary>
+    /// <remarks>
+    /// Only for a value the app signs or checks with itself — a JWT key, an encryption key, a
+    /// webhook secret it shares outward. A credential another service issued (an OAuth client
+    /// secret, an API key, an access key, a token, a private key) has exactly one right value, and
+    /// a generated one is accepted, stored, and fails every real call. DeployAt's own first
+    /// self-deploy offered random GitHub, Anthropic, Vercel and Railway secrets this way. Before
+    /// that, Mirqab's MIRQAB_GITHUB_PRIVATE_KEY arrived prefilled with a generated string: a private
+    /// key has a public half held by whoever issued it, and no random string can be that half.
+    /// </remarks>
+    public static bool CanGenerate(string keyName)
+    {
+        var normalized = keyName.Replace("_", string.Empty, StringComparison.Ordinal)
+            .Replace(".", string.Empty, StringComparison.Ordinal)
+            .Replace(":", string.Empty, StringComparison.Ordinal)
+            .ToUpperInvariant();
+
+        return !IssuedElsewhereSuffixes.Any(suffix => normalized.EndsWith(suffix, StringComparison.Ordinal));
+    }
+
+    private static readonly string[] IssuedElsewhereSuffixes =
+        ["CLIENTSECRET", "APIKEY", "ACCESSKEY", "TOKEN", "PRIVATEKEY"];
+
+    /// <summary>
     /// The value to offer for a key, by what the name implies. Passwords need every character
     /// class; everything else is a plain high-entropy string.
     /// </summary>

@@ -34,6 +34,22 @@ public class MissingConfigurationEndpointTests
     }
 
     [Fact]
+    public async Task GetMissingConfiguration_OffersNoValueForACredentialAnotherServiceIssues()
+    {
+        // A random string for an OAuth client secret is accepted, saved, and fails every sign-in.
+        // The container still names it, and the user still has to be told — just not handed a
+        // value that looks like an answer.
+        var (controller, projectId, targetId) = Build(
+            logs: "Error: missing required environment variable GITHUB_CLIENT_SECRET");
+
+        var body = await Invoke(controller, projectId, targetId);
+
+        var entry = Assert.Single(GetArray(body, "missing"));
+        Assert.Equal("GITHUB_CLIENT_SECRET", Prop(entry, "name"));
+        Assert.True(string.IsNullOrEmpty(Prop(entry, "suggestedValue")));
+    }
+
+    [Fact]
     public async Task GetMissingConfiguration_LeavesOutKeysThatAreAlreadySet()
     {
         // Offering to overwrite a working secret is how you break a running app, and a key that is

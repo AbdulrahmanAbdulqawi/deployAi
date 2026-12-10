@@ -125,4 +125,24 @@ describe('ProjectWizardComponent env scan coverage', () => {
     expect(component.envScanInconclusive()).toBeFalse();
     expect(component.requiredEnvVars().map(v => v.name)).toEqual(['Jwt__SigningKey']);
   });
+
+  /**
+   * DeployAt's own first self-deploy offered Generate — and a prefilled random value — for
+   * GitHub__ClientSecret. A generated OAuth secret is accepted and fails every sign-in.
+   */
+  it('offers Generate only for a secret the app signs with, not one another service issues', () => {
+    component.envSchema.set([
+      { name: 'Jwt__Secret', isSecret: true, hasDefault: false, category: 'generic', sources: [], canGenerate: true },
+      { name: 'GitHub__ClientSecret', isSecret: true, hasDefault: false, category: 'generic', sources: [], canGenerate: false }
+    ]);
+    fixture.detectChanges();
+
+    const rows = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('.wizard__env-field')
+    ) as HTMLElement[];
+    const row = (name: string) => rows.find(r => r.textContent?.includes(name))!;
+
+    expect(row('Jwt__Secret').querySelector('.wizard__env-generate')).not.toBeNull();
+    expect(row('GitHub__ClientSecret').querySelector('.wizard__env-generate')).toBeNull();
+  });
 });

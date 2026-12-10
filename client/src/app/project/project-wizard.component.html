@@ -154,9 +154,10 @@
                       Generate is only honest for a value this app signs with. Offering it for a
                       credential that authenticates somewhere else produces a container that starts,
                       passes /health and fails every real call — so a setting DeployAI recognises as
-                      belonging to a linked connection does not get the button.
+                      belonging to a linked connection does not get the button, and neither does one
+                      the server says another service issues (canGenerate false).
                     -->
-                    @if (variable.isSecret && !variable.suggestedFrom) {
+                    @if (variable.isSecret && !variable.suggestedFrom && variable.canGenerate !== false) {
                       <button type="button" class="wizard__env-generate" (click)="regenerateSecret(variable.name)">
                         Generate
                       </button>

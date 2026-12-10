@@ -321,6 +321,9 @@ public sealed class GitHubController : ControllerBase
                 category = env.Category.ToString().ToLowerInvariant(),
                 sources = env.SeenIn,
                 suggestedValue = suggestions.Values.GetValueOrDefault(env.Name),
+                // Whether a Generate button is honest for this setting — false for a credential
+                // another service issues, where any value DeployAt invents is wrong.
+                canGenerate = env.IsSecret && GeneratedSecrets.CanGenerate(env.Name),
                 // Only set when the value came from something the user linked, so the form can say
                 // "from your Coolify connection" instead of showing an unexplained prefilled box —
                 // and can say what accepting it grants, where it grants anything.
@@ -356,7 +359,7 @@ public sealed class GitHubController : ControllerBase
         var suggestions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var sources = new Dictionary<string, EnvSuggestion>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var env in detected.Where(e => e.IsSecret && !e.HasDefault && !IsUnguessableCredential(e.Name)))
+        foreach (var env in detected.Where(e => e.IsSecret && !e.HasDefault && GeneratedSecrets.CanGenerate(e.Name)))
         {
             // Long enough for JWT signing keys; users shouldn't have to invent secrets.
             // Passwords get every character class — ASP.NET Identity's default policy
@@ -509,25 +512,6 @@ public sealed class GitHubController : ControllerBase
                 suggestions[env.Name] = value;
             }
         }
-    }
-
-    /// <summary>
-    /// A credential that has to match something outside this app, so inventing one is never right.
-    /// </summary>
-    /// <remarks>
-    /// Generating is correct for a value the app only ever signs with — a JWT key, a ticket
-    /// signature — because nothing else has to agree with it. It is actively harmful for a
-    /// credential that authenticates somewhere else: a private key has a public half held by whoever
-    /// issued it, and a random 48 characters cannot be that half. Observed on Mirqab, whose
-    /// MIRQAB_GITHUB_PRIVATE_KEY arrived at the form prefilled with a generated string. That deploys
-    /// a container that starts, answers /health, and fails every GitHub call it makes — the failure
-    /// shape this codebase has spent a long time removing. An empty box is the honest answer.
-    /// </remarks>
-    private static bool IsUnguessableCredential(string name)
-    {
-        var upper = name.ToUpperInvariant();
-        return upper.EndsWith("PRIVATE_KEY", StringComparison.Ordinal) ||
-               upper.EndsWith("PRIVATEKEY", StringComparison.Ordinal);
     }
 
     private static string GenerateSecret(int length) => GeneratedSecrets.Secret(length);
