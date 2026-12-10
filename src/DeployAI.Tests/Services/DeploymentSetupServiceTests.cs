@@ -550,6 +550,63 @@ public class DeploymentSetupServiceTests
         Assert.Contains(capturedMissing!, file => file.Path.Contains("Program.cs", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// A file readiness already corrected (a generated Dockerfile on an older .NET, Applyat 2026-12-10) is
+    /// committed as readiness wrote it. Sent to a template, it would come back as the template's file and
+    /// lose what the generator put there; sent to Claude, it would cost a call for an answer already known.
+    /// </summary>
+    [Fact]
+    public async Task GenerateSetupBranchAsync_CommitsAFileReadinessCorrected_AsItIs_WithoutTheGenerator()
+    {
+        await using var db = CreateDb();
+        var userId = await SeedUserAsync(db);
+
+        var readiness = new Mock<IDeploymentReadinessService>();
+        readiness
+            .Setup(service => service.ScanRepositoryAsync(
+                It.IsAny<string>(), "owner", "repo", "main",
+                It.IsAny<IReadOnlyList<DeploymentPlanPart>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentReadinessResult(
+                false, "sha123", false,
+                [new MissingDeploymentFile("Dockerfile", "older .NET", DeploymentFileSeverity.Blocking, "FROM mcr.microsoft.com/dotnet/sdk:10.0")],
+                [],
+                UsesSingleOriginCompose: true));
+
+        var generator = new Mock<IDeploymentFileGenerator>(MockBehavior.Strict);
+
+        IReadOnlyList<(string Path, string Content)>? committed = null;
+        var gitHub = new Mock<IGitHubService>();
+        gitHub.Setup(service => service.CreateBranchAsync(It.IsAny<string>(), "owner", "repo", It.IsAny<string>(), "sha123", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("sha123");
+        gitHub.Setup(service => service.CommitFilesAsync(It.IsAny<string>(), "owner", "repo", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<IReadOnlyList<(string, string)>>(), It.IsAny<CancellationToken>()))
+            .Callback((string _, string _, string _, string _, string _, IReadOnlyList<(string, string)> files, CancellationToken _) => committed = files)
+            .ReturnsAsync("commit456");
+        gitHub.Setup(service => service.GetRepositoryAsync(It.IsAny<string>(), "owner", "repo", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubRepo("owner/repo", "main", false));
+        gitHub.Setup(service => service.CreatePullRequestAsync(It.IsAny<string>(), "owner", "repo", It.IsAny<string>(), It.IsAny<string>(), "main", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubPullRequestResponse(7, "https://github.com/owner/repo/pull/7"));
+
+        var encryption = new Mock<IEncryptionService>();
+        encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("token");
+
+        var service = new DeploymentSetupService(
+            db, gitHub.Object, readiness.Object, SelectorReturning(generator.Object, DeploymentFileGeneratorSelector.TemplateMode),
+            new Mock<IFrontendEnvironmentWiringService>().Object, encryption.Object, new Mock<IProjectBranchDeployService>().Object);
+
+        var parts = new[]
+        {
+            new DeploymentPlanPart("website", "coolify", RootDirectory: "web", Framework: "angular", ComposeFileLocation: "docker-compose.coolify.yml"),
+            new DeploymentPlanPart("server", "coolify", RootDirectory: "", Framework: "dotnet", ComposeFileLocation: "docker-compose.coolify.yml")
+        };
+
+        var result = await service.GenerateSetupBranchAsync(
+            userId, "owner", "repo", new DeploymentSetupRequest("main", parts), null, CancellationToken.None);
+
+        Assert.Equal(7, result.PullRequestNumber);
+        var file = Assert.Single(committed!);
+        Assert.Equal(("Dockerfile", "FROM mcr.microsoft.com/dotnet/sdk:10.0"), file);
+    }
+
     private static IDeploymentFileGeneratorSelector SelectorReturning(
         IDeploymentFileGenerator generator,
         string mode = DeploymentFileGeneratorSelector.AiMode)

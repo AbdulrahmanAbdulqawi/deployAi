@@ -53,10 +53,18 @@ internal sealed class PublishService(
         var generatable = scan.MissingFiles
             .Where(file => file.Severity is DeploymentFileSeverity.Blocking or DeploymentFileSeverity.Recommended)
             .ToList();
+        // A file readiness already corrected (a generated Dockerfile left on an older .NET) is DeployAt's to
+        // write as surely as one a template covers, and setup commits it as it is.
         var written = templates.ResolveForGaps(parts, generatable)
             .Select(template => template.TargetPath)
+            .Concat(generatable.Where(file => file.Replacement is not null).Select(file => file.Path))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var filesToAdd = generatable.Where(file => written.Contains(file.Path)).Select(file => file.Path).ToList();
+        // One line per file: two findings about one file read as two files to a user approving them.
+        var filesToAdd = generatable
+            .Where(file => written.Contains(file.Path))
+            .Select(file => file.Path)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
         var filesToFix = scan.MissingFiles
             .Where(file => file.Severity == DeploymentFileSeverity.Blocking && !written.Contains(file.Path))
             .ToList();

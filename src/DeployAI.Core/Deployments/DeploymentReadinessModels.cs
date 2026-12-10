@@ -9,10 +9,19 @@ public enum DeploymentFileSeverity
 }
 
 /// <summary>A split-origin wiring file the repo is missing, why it's needed, and how serious the gap is.</summary>
+/// <param name="Path">The file's path in the repository.</param>
+/// <param name="Reason">Why it is needed, in words a user can read.</param>
+/// <param name="Severity">Whether it stops the deploy.</param>
+/// <param name="Replacement">
+/// The file's whole corrected text, when readiness already knows it: a file DeployAt generated that has
+/// fallen behind the repository (its .NET images, say). Setup writes it as it is, with no template or
+/// Claude call. Never sent over the wire: it is a file's content, and the client only lists paths.
+/// </param>
 public sealed record MissingDeploymentFile(
     string Path,
     string Reason,
-    DeploymentFileSeverity Severity);
+    DeploymentFileSeverity Severity,
+    [property: System.Text.Json.Serialization.JsonIgnore] string? Replacement = null);
 
 /// <summary>The result of scanning a repo/project for split-origin deployment readiness.</summary>
 public sealed record DeploymentReadinessResult(

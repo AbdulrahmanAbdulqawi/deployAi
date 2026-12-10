@@ -73,6 +73,9 @@ internal static class SingleOriginComposeReadinessEvaluator
     /// </remarks>
     private static string ServerBuildPrefix(DeploymentPlanPart serverPart) => Prefix(serverPart.RootDirectory);
 
+    /// <summary>Where the api service's Dockerfile sits: at the root of its build context.</summary>
+    internal static string ApiDockerfilePath(DeploymentPlanPart serverPart) => $"{ServerBuildPrefix(serverPart)}Dockerfile";
+
     /// <summary>Where the server's own source lives — Program.cs, Controllers, appsettings.json.</summary>
     private static string ServerSourcePrefix(DeploymentPlanPart serverPart) =>
         Prefix(serverPart.ServiceDirectory ?? serverPart.RootDirectory);

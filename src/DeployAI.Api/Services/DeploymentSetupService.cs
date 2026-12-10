@@ -127,15 +127,26 @@ public sealed class DeploymentSetupService : IDeploymentSetupService
                 _ => $"Found {missing.Length} deployment target(s) to generate from built-in templates."
             });
 
-        var generated = await selection.Generator.GenerateMissingFilesAsync(
-            owner,
-            repo,
-            request.GitRef,
-            token,
-            request.Parts,
-            missing,
-            reportActivity,
-            cancellationToken);
+        // A file readiness already corrected is committed as it wrote it (Applyat, 2026-12-10: a Dockerfile
+        // DeployAt generated on .NET 8 while global.json pinned 10). A template would hand back its own file
+        // and lose what the original generator put there; Claude would cost a call for a known answer.
+        var corrected = missing
+            .Where(file => file.Replacement is not null)
+            .Select(file => new GeneratedDeploymentFile(file.Path, file.Replacement!))
+            .ToList();
+        var toGenerate = missing.Where(file => file.Replacement is null).ToArray();
+        var generated = toGenerate.Length == 0
+            ? []
+            : await selection.Generator.GenerateMissingFilesAsync(
+                owner,
+                repo,
+                request.GitRef,
+                token,
+                request.Parts,
+                toGenerate,
+                reportActivity,
+                cancellationToken);
+        generated = [.. corrected, .. generated];
         if (generated.Count == 0)
         {
             throw new DeployAIException("setup_generation_failed", "Could not generate deployment files.");

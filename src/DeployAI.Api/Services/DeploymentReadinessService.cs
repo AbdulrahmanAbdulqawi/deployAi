@@ -6,6 +6,7 @@ using DeployAI.Core.Detection;
 using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.Detection.Dotnet;
 using DeployAI.Infrastructure.GitHub;
 using Microsoft.EntityFrameworkCore;
 
@@ -214,9 +215,10 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
         // whether the services happen to be called `api` and `web`.
         var warnings = new List<string>();
         RepositoryGraphScan? composeStructure = null;
+        DotnetImageVersion? serverDotnet = null;
         if (usesCompose)
         {
-            composeStructure = await ScanComposeStructureAsync(token, owner, repo, gitRef, warnings, cancellationToken);
+            (composeStructure, serverDotnet) = await ScanComposeStructureAsync(token, owner, repo, gitRef, server, warnings, cancellationToken);
 
             // Inconclusive must not read as "nothing wrong with it". The file checks still run and
             // can still block, but the structural questions went unasked and the user is told so.
@@ -229,7 +231,12 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
         }
 
         var missing = SplitOriginDetection.EvaluateRepositoryFiles(
-            !usesCompose, website, server, fileContents, composeStructure);
+            !usesCompose, website, server, fileContents, composeStructure).ToList();
+
+        if (usesCompose && serverDotnet is not null)
+        {
+            missing.AddRange(StaleGeneratedApiDockerfile(server, fileContents, serverDotnet));
+        }
 
         if (!string.IsNullOrWhiteSpace(website.Framework) &&
             CrossProviderUrlWiring.UsesRelativeApiPaths(website.Framework) &&
@@ -258,11 +265,12 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
     /// scan survived as the fallback for an unreadable repository until plan item 1.39, so the case
     /// detection could not see was the one judged by the answer it was written to replace.
     /// </remarks>
-    private async Task<RepositoryGraphScan> ScanComposeStructureAsync(
+    private async Task<(RepositoryGraphScan Scan, DotnetImageVersion? ServerDotnet)> ScanComposeStructureAsync(
         string token,
         string owner,
         string repo,
         string gitRef,
+        DeploymentPlanPart server,
         List<string> warnings,
         CancellationToken cancellationToken)
     {
@@ -284,7 +292,7 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
                     warnings.Add($"Could not read what `{(directory.Length == 0 ? "/" : directory)}` builds from: {reason}.");
                 }
 
-                return scan;
+                return (scan, ServerDotnetVersions(snapshot, result, server));
             }
 
             failure = detected?.FailureReason ?? "the repository could not be read";
@@ -304,11 +312,57 @@ public sealed class DeploymentReadinessService : IDeploymentReadinessService
         // "could not check" rather than passing an empty graph or failing one nobody read. The caller
         // turns the inconclusive reason into the warning the user sees.
         var notChecked = $"Detection could not read this repository ({failure}), so its compose structure could not be checked.";
-        return RepositoryGraphScan.Inconclusive(notChecked) with
+        return (RepositoryGraphScan.Inconclusive(notChecked) with
         {
             UnreadableDirectories = [RepositoryPath.Root],
             UnreadableReasons = new Dictionary<string, string>(StringComparer.Ordinal) { [RepositoryPath.Root] = failure },
-        };
+        }, null);
+    }
+
+    /// <summary>
+    /// The .NET the compose app's API builds on, read the way the server Dockerfile generator reads it, or
+    /// null when detection found no single .NET project for it.
+    /// </summary>
+    private static DotnetImageVersion? ServerDotnetVersions(RepositorySnapshot snapshot, DetectionResult result, DeploymentPlanPart server)
+    {
+        var dotnet = result.Deployables
+            .Where(unit => unit.Role == UnitRole.Server
+                           && unit.ManifestPath?.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) == true)
+            .ToList();
+        var unit = dotnet.Count == 1
+            ? dotnet[0]
+            : dotnet.SingleOrDefault(candidate => string.Equals(
+                RepositoryPath.Normalize(candidate.AppRoot),
+                RepositoryPath.Normalize(server.ServiceDirectory ?? server.RootDirectory ?? string.Empty),
+                StringComparison.Ordinal));
+        return unit?.ManifestPath is { } manifest
+            ? DotnetImageVersions.Resolve(snapshot, manifest, server.RootDirectory)
+            : null;
+    }
+
+    /// <summary>
+    /// The compose API's Dockerfile, when DeployAt generated it and its .NET images have fallen behind what
+    /// the repository now pins. Applyat's live run (2026-12-10): a root Dockerfile marked as DeployAt's said
+    /// <c>sdk:8.0</c> while <c>global.json</c> pinned 10.0.102, readiness passed it because it existed, and
+    /// every Publish failed with exit code 145. Setup owns a compose app's Dockerfiles (plan item 4.20) and
+    /// wrote only missing ones, so this is how an existing app's file gets the fix: a blocking gap that
+    /// carries its correction, added on Publish with the same single approval.
+    /// </summary>
+    private static IEnumerable<MissingDeploymentFile> StaleGeneratedApiDockerfile(
+        DeploymentPlanPart server, IReadOnlyDictionary<string, string?> fileContents, DotnetImageVersion versions)
+    {
+        var path = SingleOriginComposeReadinessEvaluator.ApiDockerfilePath(server);
+        if (DotnetImageRefresh.Refresh(fileContents.GetValueOrDefault(path), versions) is not { } refreshed)
+        {
+            yield break;
+        }
+
+        yield return new MissingDeploymentFile(
+            path,
+            $"DeployAt generated this Dockerfile for an older .NET than this app now uses. {versions.Line} "
+            + "DeployAt updates the image versions and leaves the rest of the file as it is.",
+            DeploymentFileSeverity.Blocking,
+            refreshed);
     }
 
     private async Task<DeploymentReadinessResult> EvaluatePairsAsync(

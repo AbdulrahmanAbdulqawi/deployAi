@@ -111,6 +111,29 @@ public class PublishServiceTests
         _setup.VerifyNoOtherCalls();
     }
 
+    /// <summary>
+    /// Applyat's live run (2026-12-10): a Dockerfile DeployAt generated on .NET 8 has no template to answer
+    /// for it, but readiness carries its correction, so it is DeployAt's to fix in the same approval rather
+    /// than the user's. The same dialog had listed web/Dockerfile twice for its two findings.
+    /// </summary>
+    [Fact]
+    public async Task ACorrectedFile_IsAddedInTheSameApproval_AndEachPathIsNamedOnce()
+    {
+        await using var db = await SeedAsync();
+        _orchestrator.Setup(Trigger()).ThrowsAsync(NotReady());
+        _readiness.Setup(r => r.ScanProjectAsync(_projectId, "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(NotReadyResult(
+                new MissingDeploymentFile("Dockerfile", "older .NET", DeploymentFileSeverity.Blocking, "FROM mcr.microsoft.com/dotnet/sdk:10.0"),
+                new MissingDeploymentFile(ComposeFile, "missing", DeploymentFileSeverity.Blocking),
+                new MissingDeploymentFile(ComposeFile, "also wrong", DeploymentFileSeverity.Blocking)));
+
+        var result = await Service(db).PublishAsync(_projectId, _userId, approveSetupFiles: false, CancellationToken.None);
+
+        Assert.Equal(PublishStatus.NeedsApproval, result.Status);
+        Assert.Equal(["Dockerfile", ComposeFile], result.FilesToAdd);
+        Assert.Empty(result.FilesToFix);
+    }
+
     private PublishService Service(DeployAIDbContext db) =>
         new(db, _orchestrator.Object, _readiness.Object, _setup.Object, new DeploymentTemplateResolver(new DeploymentTemplateCatalog()));
 

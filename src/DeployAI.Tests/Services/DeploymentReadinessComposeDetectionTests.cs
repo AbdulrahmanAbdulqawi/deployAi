@@ -273,4 +273,88 @@ public class DeploymentReadinessComposeDetectionTests
         gitHub.Verify(g => g.ListContentsAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    /// <summary>
+    /// Applyat's live run (2026-12-10): the root Dockerfile was DeployAt's, generated on .NET 8, while
+    /// <c>global.json</c> pinned 10.0.102. Readiness found every file present and passed it, and the
+    /// build failed with exit code 145 on every Publish. A generated file that has fallen behind the
+    /// repository is a gap like a missing one, and readiness already holds its corrected text.
+    /// </summary>
+    [Fact]
+    public async Task A_generated_api_Dockerfile_on_an_older_dotnet_than_the_repository_pins_blocks_with_its_correction()
+    {
+        const string compose = """
+            services:
+              web:
+                build: ./web
+                expose:
+                  - '80'
+                depends_on:
+                  - api
+              api:
+                build: ./
+            """;
+        var staleDockerfile = DeployAI.Core.Deployments.Generation.GeneratedDockerfile.Marker + "\n" + """
+            FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
+            WORKDIR /src
+            COPY . .
+            RUN dotnet publish src/Applyat.Api/Applyat.Api.csproj -c Release -o /app
+            FROM mcr.microsoft.com/dotnet/aspnet:8.0
+            WORKDIR /app
+            COPY --from=build /app .
+            EXPOSE 8080
+            ENTRYPOINT ["dotnet", "Applyat.Api.dll"]
+            """.Replace("\r\n", "\n");
+        var files = new Dictionary<string, string>
+        {
+            ["docker-compose.coolify.yml"] = compose,
+            ["Dockerfile"] = staleDockerfile,
+            ["global.json"] = """{ "sdk": { "version": "10.0.102", "rollForward": "latestFeature" } }""",
+            ["Directory.Build.props"] = "<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup></Project>",
+            ["src/Applyat.Api/Applyat.Api.csproj"] = "<Project Sdk=\"Microsoft.NET.Sdk.Web\"></Project>",
+            ["src/Applyat.Api/Program.cs"] = "var app = WebApplication.CreateBuilder(args).Build(); app.Run();",
+            ["web/package.json"] = """{ "name": "web", "dependencies": { "@angular/core": "19.0.0" } }""",
+            ["web/angular.json"] = """{ "projects": {} }""",
+            ["web/Dockerfile"] = "FROM node:22-alpine AS build\nCOPY nginx.conf /etc/nginx/conf.d/default.conf\nEXPOSE 80\n",
+            ["web/nginx.conf"] = "server { listen 80; location /api/ { proxy_pass http://api:8080; } }",
+        };
+        var builder = SnapshotFixture.Repo("acme/app");
+        foreach (var (path, text) in files)
+        {
+            builder = builder.File(path, text);
+        }
+
+        var snapshot = builder.Build();
+        var result = new DetectionPipeline().Detect(snapshot, []) with
+        {
+            PlanShape = DeploymentPlanKind.CoolifyCompose,
+            ComposePath = "docker-compose.coolify.yml",
+        };
+        var detection = new Mock<IDetectionService>();
+        detection.Setup(d => d.DetectRepositoryAsync(Token, "acme", "app", Sha, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProjectDetection(snapshot, result, null, result));
+        var gitHub = new Mock<IGitHubService>(MockBehavior.Strict);
+        gitHub.Setup(g => g.GetBranchHeadShaAsync(Token, "acme", "app", "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Sha);
+        gitHub.Setup(g => g.GetFileContentAsync(Token, "acme", "app", It.IsAny<string>(), Sha, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string _, string _, string path, string? _, CancellationToken _) =>
+                files.GetValueOrDefault(path));
+        DeploymentPlanPart[] parts =
+        [
+            new("website", "coolify", RootDirectory: "web", Framework: "angular", ComposeFileLocation: "docker-compose.coolify.yml"),
+            new("server", "coolify", RootDirectory: "", ServiceDirectory: "src/Applyat.Api", Framework: "dotnet",
+                ComposeFileLocation: "docker-compose.coolify.yml")
+        ];
+
+        var readiness = await Service(gitHub, SnapshotOnlyScanner(), detection)
+            .ScanRepositoryAsync(Token, "acme", "app", "main", parts, CancellationToken.None);
+
+        var stale = Assert.Single(readiness.MissingFiles, f => f.Path == "Dockerfile");
+        Assert.Equal(DeploymentFileSeverity.Blocking, stale.Severity);
+        Assert.Contains(".NET 10", stale.Reason, StringComparison.Ordinal);
+        Assert.NotNull(stale.Replacement);
+        Assert.Contains("FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build", stale.Replacement);
+        Assert.Contains("FROM mcr.microsoft.com/dotnet/aspnet:10.0", stale.Replacement);
+        Assert.False(readiness.IsReady);
+    }
 }
