@@ -1,5 +1,6 @@
 using DeployAI.Data.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.ChangeTracking;
 
 namespace DeployAI.Data;
 
@@ -7,6 +8,75 @@ public class DeployAIDbContext : DbContext
 {
     public DeployAIDbContext(DbContextOptions<DeployAIDbContext> options) : base(options)
     {
+    }
+
+    // A deploy target owns its service releases and points back at one of them (DD-8), so deleting a
+    // target together with its releases is a cycle EF cannot order: it threw "circular dependency" on
+    // every project teardown and target removal once a pointer was set. Every save that deletes a target
+    // whose pointer is set therefore nulls those pointers in the database first, in the same transaction,
+    // and tells the tracker they are already null so the delete order has no cycle left in it.
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        var pointing = DeletedTargetsPointingAtARelease();
+        if (pointing.Count == 0)
+            return base.SaveChanges(acceptAllChangesOnSuccess);
+        if (!Database.IsRelational())
+        {
+            ForgetPointers(pointing);
+            return base.SaveChanges(acceptAllChangesOnSuccess);
+        }
+
+        using var transaction = Database.CurrentTransaction is null ? Database.BeginTransaction() : null;
+        var ids = pointing.Select(e => e.Entity.Id).ToList();
+        DeployTargets.Where(t => ids.Contains(t.Id))
+            .ExecuteUpdate(s => s.SetProperty(t => t.CurrentReleaseId, (Guid?)null));
+        ForgetPointers(pointing);
+        var written = base.SaveChanges(acceptAllChangesOnSuccess);
+        transaction?.Commit();
+        return written;
+    }
+
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        var pointing = DeletedTargetsPointingAtARelease();
+        if (pointing.Count == 0)
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        if (!Database.IsRelational())
+        {
+            ForgetPointers(pointing);
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+
+        await using var transaction = Database.CurrentTransaction is null
+            ? await Database.BeginTransactionAsync(cancellationToken)
+            : null;
+        var ids = pointing.Select(e => e.Entity.Id).ToList();
+        await DeployTargets.Where(t => ids.Contains(t.Id))
+            .ExecuteUpdateAsync(s => s.SetProperty(t => t.CurrentReleaseId, (Guid?)null), cancellationToken);
+        ForgetPointers(pointing);
+        var written = await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        if (transaction is not null)
+            await transaction.CommitAsync(cancellationToken);
+        return written;
+    }
+
+    private List<EntityEntry<DeployTarget>> DeletedTargetsPointingAtARelease()
+    {
+        ChangeTracker.DetectChanges();
+        return ChangeTracker.Entries<DeployTarget>()
+            .Where(e => e.State == EntityState.Deleted
+                && e.Property(t => t.CurrentReleaseId).OriginalValue is not null)
+            .ToList();
+    }
+
+    private static void ForgetPointers(IEnumerable<EntityEntry<DeployTarget>> entries)
+    {
+        foreach (var entry in entries)
+        {
+            var pointer = entry.Property(t => t.CurrentReleaseId);
+            pointer.CurrentValue = null;
+            pointer.OriginalValue = null;
+        }
     }
 
     public DbSet<User> Users => Set<User>();
@@ -87,6 +157,10 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.CoolifyEnvironmentUuid).HasMaxLength(64);
             entity.Property(e => e.CoolifyServerUuid).HasMaxLength(64);
             entity.Property(e => e.CoolifyDestinationUuid).HasMaxLength(64);
+            // Production's release pointer (DD-8). One-directional: a release does not list the targets
+            // pointing at it. Deleting the release unlinks the target rather than deleting it.
+            entity.HasOne(e => e.CurrentRelease).WithMany().HasForeignKey(e => e.CurrentReleaseId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
 
         modelBuilder.Entity<DeployEnvironment>(entity =>
@@ -212,6 +286,9 @@ public class DeployAIDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.HasOne(e => e.Deployment).WithMany(d => d.Targets).HasForeignKey(e => e.DeploymentId);
             entity.HasOne(e => e.DeployTarget).WithMany(t => t.DeploymentTargets).HasForeignKey(e => e.DeployTargetId);
+            // "The last service release of this target that reached stage X" is the release model's
+            // common question (rollback candidates, skip-if-unchanged).
+            entity.HasIndex(e => new { e.DeployTargetId, e.Stage });
         });
 
         modelBuilder.Entity<DeploymentLog>(entity =>

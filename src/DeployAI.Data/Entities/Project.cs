@@ -17,6 +17,16 @@ public class Project
     public string? HealthJson { get; set; }
 
     /// <summary>
+    /// Set when a rollback moved production back (doc 14 DD-8): auto-deploy stays paused until the user
+    /// resumes it, so the next push does not silently undo the rollback. Separate from
+    /// <see cref="AutoDeployEnabled"/>, which is the user's own choice.
+    /// </summary>
+    public bool AutoDeployPausedByRollback { get; set; }
+
+    /// <summary>When the rollback paused auto-deploy; null while it is not paused.</summary>
+    public DateTimeOffset? AutoDeployPausedAt { get; set; }
+
+    /// <summary>
     /// The project's environment variables as an encrypted JSON blob
     /// ({ name: { value, isSecret, isBuildTime } }), same discipline as
     /// ProviderCredential.TokenEncrypted. Values are also pushed to the deploy target;

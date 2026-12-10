@@ -178,6 +178,9 @@ namespace DeployAI.Data.Migrations
                     b.Property<Guid>("CredentialId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("CurrentReleaseId")
+                        .HasColumnType("uuid");
+
                     b.Property<Guid?>("EnvironmentId")
                         .HasColumnType("uuid");
 
@@ -198,6 +201,8 @@ namespace DeployAI.Data.Migrations
                     b.HasKey("Id");
 
                     b.HasIndex("CredentialId");
+
+                    b.HasIndex("CurrentReleaseId");
 
                     b.HasIndex("EnvironmentId");
 
@@ -297,7 +302,22 @@ namespace DeployAI.Data.Migrations
                     b.Property<Guid>("DeploymentId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("EnvHash")
+                        .HasColumnType("text");
+
+                    b.Property<byte[]>("EnvSnapshotEncrypted")
+                        .HasColumnType("bytea");
+
                     b.Property<string>("FailureAnalysisJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("FailureReason")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ImageTag")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ProvenanceJson")
                         .HasColumnType("text");
 
                     b.Property<string>("ProviderDeploymentId")
@@ -305,6 +325,15 @@ namespace DeployAI.Data.Migrations
 
                     b.Property<string>("ProviderName")
                         .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("SettingsHash")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SkipReason")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Stage")
                         .HasColumnType("text");
 
                     b.Property<DateTimeOffset?>("StartedAt")
@@ -316,9 +345,9 @@ namespace DeployAI.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("DeployTargetId");
-
                     b.HasIndex("DeploymentId");
+
+                    b.HasIndex("DeployTargetId", "Stage");
 
                     b.ToTable("deployment_targets", (string)null);
                 });
@@ -423,6 +452,12 @@ namespace DeployAI.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<bool>("AutoDeployEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("AutoDeployPausedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("AutoDeployPausedByRollback")
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset>("CreatedAt")
@@ -1268,6 +1303,11 @@ namespace DeployAI.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("DeployAI.Data.Entities.DeploymentTarget", "CurrentRelease")
+                        .WithMany()
+                        .HasForeignKey("CurrentReleaseId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("DeployAI.Data.Entities.DeployEnvironment", "Environment")
                         .WithMany("DeployTargets")
                         .HasForeignKey("EnvironmentId")
@@ -1285,6 +1325,8 @@ namespace DeployAI.Data.Migrations
                         .OnDelete(DeleteBehavior.SetNull);
 
                     b.Navigation("Credential");
+
+                    b.Navigation("CurrentRelease");
 
                     b.Navigation("Environment");
 

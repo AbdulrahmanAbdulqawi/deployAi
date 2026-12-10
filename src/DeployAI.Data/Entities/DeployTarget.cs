@@ -23,6 +23,17 @@ public class DeployTarget
     public string? CoolifyServerUuid { get; set; }
     public string? CoolifyDestinationUuid { get; set; }
 
+    /// <summary>
+    /// The service release production points at (doc 14 DD-8): rollback moves this pointer rather than
+    /// rewriting history. Null until a release goes live after Phase 4 — targets deployed before it have
+    /// no recorded live release, not a missing one. Deleting the release unlinks it; it never deletes
+    /// the target.
+    /// </summary>
+    public Guid? CurrentReleaseId { get; set; }
+
+    /// <summary>The service release <see cref="CurrentReleaseId"/> names.</summary>
+    public DeploymentTarget? CurrentRelease { get; set; }
+
     public Project Project { get; set; } = null!;
     public ProviderCredential Credential { get; set; } = null!;
     public Service? Service { get; set; }
