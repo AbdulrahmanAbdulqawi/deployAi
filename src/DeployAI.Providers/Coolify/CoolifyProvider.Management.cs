@@ -1505,8 +1505,22 @@ public sealed partial class CoolifyProvider
         ResolveProjectEnvironmentByEnvironmentIdAsync(
             CoolifyApiSupport.CoolifySession session,
             int environmentId,
+            CancellationToken cancellationToken) =>
+        (await WalkProjectsForEnvironmentAsync(session, environmentId, cancellationToken)).Match;
+
+    /// <summary>
+    /// The walk behind <see cref="ResolveProjectEnvironmentByEnvironmentIdAsync"/>, also counting
+    /// the projects whose environments could not be listed — so a miss can say whether it was
+    /// "no project lists it" or "some projects could not be looked at" (the reconciler reported
+    /// the second as the first).
+    /// </summary>
+    internal async Task<((string ProjectUuid, string EnvironmentName, string EnvironmentUuid)? Match, int UnreadProjects)>
+        WalkProjectsForEnvironmentAsync(
+            CoolifyApiSupport.CoolifySession session,
+            int environmentId,
             CancellationToken cancellationToken)
     {
+        var unread = 0;
         var projects = await ListCoolifyProjectsAsync(session, cancellationToken);
         foreach (var project in projects)
         {
@@ -1514,6 +1528,7 @@ public sealed partial class CoolifyProvider
             var response = await _httpClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
+                unread++;
                 continue;
             }
 
@@ -1522,11 +1537,11 @@ public sealed partial class CoolifyProvider
                 env.Id == environmentId && !string.IsNullOrWhiteSpace(env.Uuid) && !string.IsNullOrWhiteSpace(env.Name));
             if (match is not null)
             {
-                return (project.Uuid, match.Name, match.Uuid);
+                return ((project.Uuid, match.Name, match.Uuid), unread);
             }
         }
 
-        return null;
+        return (null, unread);
     }
 
     internal async Task<string?> ResolveSingleServerUuidAsync(

@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
+using DeployAI.Core.AppSpec;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using Microsoft.Extensions.Logging;
@@ -222,46 +223,12 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
     /// redis://:pass@host:6379 → host:6379,password=pass. Anything that isn't one of those
     /// URIs passes through untouched — it may already be in the right shape.
     /// </summary>
-    internal static string ConvertUriToDotnetConnectionString(string connectionString)
-    {
-        if (!Uri.TryCreate(connectionString, UriKind.Absolute, out var uri))
-        {
-            return connectionString;
-        }
-
-        switch (uri.Scheme.ToLowerInvariant())
-        {
-            case "postgres" or "postgresql":
-            {
-                var userInfo = uri.UserInfo.Split(':', 2);
-                var username = Uri.UnescapeDataString(userInfo[0]);
-                var password = userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : string.Empty;
-                var databaseName = Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
-                var port = uri.Port > 0 ? uri.Port : 5432;
-                return $"Host={uri.Host};Port={port};Database={databaseName};Username={username};Password={password}";
-            }
-            case "redis" or "rediss":
-            {
-                var port = uri.Port > 0 ? uri.Port : 6379;
-                var value = $"{uri.Host}:{port}";
-                var userInfo = uri.UserInfo.Split(':', 2);
-                var password = userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : null;
-                if (!string.IsNullOrEmpty(password))
-                {
-                    value += $",password={password}";
-                }
-
-                if (uri.Scheme.Equals("rediss", StringComparison.OrdinalIgnoreCase))
-                {
-                    value += ",ssl=true";
-                }
-
-                return value;
-            }
-            default:
-                return connectionString;
-        }
-    }
+    /// <remarks>
+    /// Delegates to Core's <see cref="ConnectionStringFormats.ToDotnet"/>: the two were copies, and a
+    /// copy fixed in one place is a reference that resolves differently depending on who wrote it.
+    /// </remarks>
+    internal static string ConvertUriToDotnetConnectionString(string connectionString) =>
+        ConnectionStringFormats.ToDotnet(connectionString);
 
     /// <summary>Strips a trailing "|env" suffix (if present) to get the raw Coolify database uuid.</summary>
     private static string ParseDatabaseUuid(string databaseProviderProjectId)
@@ -451,14 +418,27 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         string databaseUuid,
         CancellationToken cancellationToken)
     {
-        using var request = CreateRequest(HttpMethod.Get, session, $"databases/{databaseUuid}");
-        var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await SendDatabaseReadAsync(session, databaseUuid, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             return null;
         }
 
         return await response.Content.ReadFromJsonAsync<CoolifyDatabaseDetails>(cancellationToken);
+    }
+
+    /// <summary>
+    /// The one <c>GET databases/{uuid}</c> both <see cref="GetDatabaseAsync"/> and the reconciler's
+    /// live read send. The caller owns the response, so it can tell a 404 from any other failure —
+    /// <see cref="GetDatabaseAsync"/> answers null to both.
+    /// </summary>
+    private async Task<HttpResponseMessage> SendDatabaseReadAsync(
+        CoolifyApiSupport.CoolifySession session,
+        string databaseUuid,
+        CancellationToken cancellationToken)
+    {
+        using var request = CreateRequest(HttpMethod.Get, session, $"databases/{databaseUuid}");
+        return await _httpClient.SendAsync(request, cancellationToken);
     }
 
     /// <summary>Lowercases and strips non-alphanumeric characters to a Coolify-safe resource name, falling back to "app-postgres" if nothing usable remains.</summary>
@@ -548,6 +528,10 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
     private sealed class CoolifyDatabaseDetails
     {
+        /// <summary>The engine with Coolify's driver prefix, e.g. "standalone-postgresql".</summary>
+        [JsonPropertyName("database_type")]
+        public string? DatabaseType { get; set; }
+
         [JsonPropertyName("postgres_connection_string")]
         public string? PostgresConnectionString { get; set; }
 

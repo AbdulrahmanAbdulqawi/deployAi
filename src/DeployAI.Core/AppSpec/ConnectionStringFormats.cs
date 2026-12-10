@@ -1,9 +1,9 @@
 namespace DeployAI.Core.AppSpec;
 
 /// <summary>
-/// Converts a datastore connection URL into the shapes particular drivers expect. A provider-neutral
-/// copy of <c>CoolifyProvider.ConvertUriToDotnetConnectionString</c>, which plan item 3.8 makes
-/// delegate here; until then the two must agree case for case (both test classes hold the same cases).
+/// Converts a datastore connection URL into the shapes particular drivers expect. The single
+/// implementation: <c>CoolifyProvider.ConvertUriToDotnetConnectionString</c> delegates here (plan item
+/// 3.8), so the two cannot drift (both test classes still hold the same cases).
 /// </summary>
 public static class ConnectionStringFormats
 {
