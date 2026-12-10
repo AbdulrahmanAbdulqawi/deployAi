@@ -3,6 +3,8 @@ using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DeployAI.Infrastructure.GitHub;
 public sealed record GitHubUserProfile(
@@ -120,6 +122,32 @@ public sealed record GitHubCommitInfo(
 public sealed record GitHubHookResponse(
     [property: JsonPropertyName("id")] long Id);
 
+internal sealed record GitHubIdResponse(
+    [property: JsonPropertyName("id")] long Id);
+
+internal sealed record GitHubCreateDeploymentRequest(
+    [property: JsonPropertyName("ref")] string Ref,
+    [property: JsonPropertyName("environment")] string Environment,
+    [property: JsonPropertyName("description")] string Description,
+    [property: JsonPropertyName("auto_merge")] bool AutoMerge,
+    [property: JsonPropertyName("required_contexts")] string[] RequiredContexts,
+    [property: JsonPropertyName("transient_environment")] bool TransientEnvironment,
+    [property: JsonPropertyName("production_environment")] bool ProductionEnvironment);
+
+// An absent URL is left out rather than sent as null: GitHub types these as strings.
+internal sealed record GitHubDeploymentStatusRequest(
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("environment_url"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? EnvironmentUrl,
+    [property: JsonPropertyName("log_url"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? LogUrl,
+    [property: JsonPropertyName("description")] string Description,
+    [property: JsonPropertyName("auto_inactive")] bool AutoInactive);
+
+internal sealed record GitHubCommitStatusRequest(
+    [property: JsonPropertyName("state")] string State,
+    [property: JsonPropertyName("target_url"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? TargetUrl,
+    [property: JsonPropertyName("description")] string Description,
+    [property: JsonPropertyName("context")] string Context);
+
 public sealed record GitHubCommitDetails(
     [property: JsonPropertyName("message")] string Message);
 
@@ -228,6 +256,50 @@ public interface IGitHubService
         string repo,
         long hookId,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Tells GitHub that <paramref name="sha"/> is being released to <paramref name="environment"/>
+    /// (POST /repos/{owner}/{repo}/deployments). Returns the GitHub deployment id, or null when GitHub
+    /// refused it or could not be reached; never throws for a refusal, only for cancellation.
+    /// </summary>
+    Task<long?> CreateDeploymentAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string sha,
+        string environment,
+        string description,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Records where a GitHub deployment got to (state: in_progress, success, failure, error, inactive).
+    /// False when GitHub refused or could not be reached; never throws for a refusal.
+    /// </summary>
+    Task<bool> CreateDeploymentStatusAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        long deploymentId,
+        string state,
+        string? environmentUrl,
+        string? logUrl,
+        string description,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Sets a commit status (state: pending, success, failure, error) under <paramref name="context"/>.
+    /// False when GitHub refused or could not be reached; never throws for a refusal.
+    /// </summary>
+    Task<bool> CreateCommitStatusAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string sha,
+        string state,
+        string? targetUrl,
+        string description,
+        string context,
+        CancellationToken cancellationToken);
 }
 
 public sealed class GitHubService : IGitHubService
@@ -235,15 +307,18 @@ public sealed class GitHubService : IGitHubService
     private readonly HttpClient _httpClient;
     private readonly DeployAI.Infrastructure.Options.GitHubOptions _options;
     private readonly DeployAI.Infrastructure.Options.AppOptions _appOptions;
+    private readonly ILogger<GitHubService> _logger;
 
     public GitHubService(
         HttpClient httpClient,
         Microsoft.Extensions.Options.IOptions<DeployAI.Infrastructure.Options.GitHubOptions> options,
-        Microsoft.Extensions.Options.IOptions<DeployAI.Infrastructure.Options.AppOptions> appOptions)
+        Microsoft.Extensions.Options.IOptions<DeployAI.Infrastructure.Options.AppOptions> appOptions,
+        ILogger<GitHubService>? logger = null)
     {
         _httpClient = httpClient;
         _options = options.Value;
         _appOptions = appOptions.Value;
+        _logger = logger ?? NullLogger<GitHubService>.Instance;
     }
 
     public string BuildAuthorizationUrl(string state)
@@ -758,6 +833,135 @@ public sealed class GitHubService : IGitHubService
         EnsureGitHubAuthorized(response);
         response.EnsureSuccessStatusCode();
     }
+
+    public async Task<long?> CreateDeploymentAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string sha,
+        string environment,
+        string description,
+        CancellationToken cancellationToken)
+    {
+        var url = $"https://api.github.com/repos/{owner}/{repo}/deployments";
+        // auto_merge off and no required contexts: GitHub would otherwise try to merge the default
+        // branch into the ref (a 409 on any conflict) and wait on every other check — DeployAt is
+        // recording a release of exactly this commit, not asking GitHub's permission to make one.
+        var payload = new GitHubCreateDeploymentRequest(
+            sha, environment, TruncateStatusDescription(description), AutoMerge: false, RequiredContexts: [],
+            TransientEnvironment: false, ProductionEnvironment: true);
+
+        using var response = await SendReleaseReportAsync(url, accessToken, payload, "deployment", owner, repo, cancellationToken);
+        if (response is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var created = await response.Content.ReadFromJsonAsync<GitHubIdResponse>(cancellationToken);
+            return created is { Id: > 0 } ? created.Id : null;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
+        {
+            // A 2xx whose body cannot be read as JSON: not JSON at all (a proxy's page), or declaring
+            // a charset .NET cannot decode (InvalidOperationException). Never a reason to throw.
+            _logger.LogWarning(ex, "GitHub accepted the deployment for {Owner}/{Repo} but returned no readable id.", owner, repo);
+            return null;
+        }
+    }
+
+    public async Task<bool> CreateDeploymentStatusAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        long deploymentId,
+        string state,
+        string? environmentUrl,
+        string? logUrl,
+        string description,
+        CancellationToken cancellationToken)
+    {
+        var url = $"https://api.github.com/repos/{owner}/{repo}/deployments/{deploymentId}/statuses";
+        var payload = new GitHubDeploymentStatusRequest(state, environmentUrl, logUrl, TruncateStatusDescription(description), AutoInactive: true);
+        using var response = await SendReleaseReportAsync(url, accessToken, payload, "deployment status", owner, repo, cancellationToken);
+        return response is not null;
+    }
+
+    public async Task<bool> CreateCommitStatusAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string sha,
+        string state,
+        string? targetUrl,
+        string description,
+        string context,
+        CancellationToken cancellationToken)
+    {
+        var url = $"https://api.github.com/repos/{owner}/{repo}/statuses/{Uri.EscapeDataString(sha)}";
+        var payload = new GitHubCommitStatusRequest(state, targetUrl, TruncateStatusDescription(description), context);
+        using var response = await SendReleaseReportAsync(url, accessToken, payload, "commit status", owner, repo, cancellationToken);
+        return response is not null;
+    }
+
+    /// <summary>
+    /// POSTs one release report and hands back the response only when GitHub accepted it. Reporting a
+    /// release to GitHub is a courtesy on top of the release, never part of it: a refusal (409/422 for
+    /// a ref GitHub will not deploy, 403/404 for a token without access, 401, a rate limit, an outage,
+    /// a timeout) is logged and answered with null so a release that went live cannot fail here.
+    /// Only the caller's own cancellation is rethrown.
+    /// </summary>
+    private async Task<HttpResponseMessage?> SendReleaseReportAsync<TPayload>(
+        string url,
+        string accessToken,
+        TPayload payload,
+        string what,
+        string owner,
+        string repo,
+        CancellationToken cancellationToken)
+    {
+        HttpResponseMessage response;
+        try
+        {
+            using var request = CreateAuthorizedRequest(HttpMethod.Post, url, accessToken);
+            request.Content = JsonContent.Create(payload);
+            response = await _httpClient.SendAsync(request, cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException
+                                   || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            _logger.LogWarning(ex, "Could not reach GitHub to record a {What} on {Owner}/{Repo}.", what, owner, repo);
+            return null;
+        }
+
+        if (response.IsSuccessStatusCode)
+        {
+            return response;
+        }
+
+        _logger.LogWarning(
+            "GitHub refused the {What} on {Owner}/{Repo} with {Status}.", what, owner, repo, (int)response.StatusCode);
+        response.Dispose();
+        return null;
+    }
+
+    /// <summary>GitHub rejects a deployment or status description over 140 characters with a 422, losing the whole report.</summary>
+    private static string TruncateStatusDescription(string description)
+    {
+        if (description.Length <= MaxStatusDescriptionLength)
+        {
+            return description;
+        }
+
+        // Never cut between the two halves of a surrogate pair: a lone surrogate is invalid in the JSON body.
+        var length = char.IsHighSurrogate(description[MaxStatusDescriptionLength - 1])
+            ? MaxStatusDescriptionLength - 1
+            : MaxStatusDescriptionLength;
+        return description[..length];
+    }
+
+    private const int MaxStatusDescriptionLength = 140;
 
     private static string NormalizeContentPath(string? path)
     {

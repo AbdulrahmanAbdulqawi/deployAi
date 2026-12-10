@@ -104,6 +104,8 @@ builder.Services.AddScoped<IDeploymentVerificationService, DeploymentVerificatio
 builder.Services.AddScoped<IDeploymentReadinessService, DeploymentReadinessService>();
 builder.Services.AddScoped<IDeploymentSetupService, DeploymentSetupService>();
 builder.Services.AddScoped<IProjectBranchDeployService, ProjectBranchDeployService>();
+// Plan 4.6: tells GitHub a commit is being released and where it went live; wired into the run by 4.9.
+builder.Services.AddScoped<IGitHubReleaseStatusReporter, GitHubReleaseStatusReporter>();
 builder.Services.Configure<FixBuildOptions>(builder.Configuration.GetSection(FixBuildOptions.SectionName));
 builder.Services.AddScoped<IProcessBuildRunner, ProcessBuildRunner>();
 builder.Services.AddScoped<IFixBuildWorkspaceService, FixBuildWorkspaceService>();
