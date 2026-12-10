@@ -954,3 +954,56 @@ export interface EnvSchemaVar {
   /** What accepting the suggestion grants the app, when it grants more than the app needs. */
   suggestionExposure?: string | null;
 }
+
+/** What a service of the app is, as `GET /api/projects/{id}/app-services` sends it. */
+export enum ServiceKind {
+  Static = 'static',
+  Web = 'web',
+  Private = 'private',
+  Worker = 'worker',
+  Cron = 'cron'
+}
+
+/** Where a service came from: an app you deploy, or a line in your repository such as a Procfile. */
+export enum AppServiceOrigin {
+  Target = 'target',
+  Declared = 'declared'
+}
+
+/**
+ * The answer to "what are this cron job's recent runs". `not_scheduled` and `could_not_read` are
+ * different answers from an empty list on `found`: a server DeployAt could not ask has not
+ * "never run".
+ */
+export enum CronRunsState {
+  Found = 'found',
+  NotScheduled = 'not_scheduled',
+  CouldNotRead = 'could_not_read'
+}
+
+export interface AppService {
+  id: string;
+  name: string;
+  kind: ServiceKind;
+  kindSetBy: 'detected' | 'user';
+  origin: AppServiceOrigin;
+  processName?: string | null;
+  startCommand?: string | null;
+  cronSchedule?: string | null;
+  unitPath?: string | null;
+  confirmed: boolean;
+  instanceTargetId?: string | null;
+}
+
+export interface CronRun {
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  status: string;
+  message?: string | null;
+}
+
+export interface CronRunsResult {
+  state: CronRunsState;
+  reason?: string | null;
+  runs: CronRun[];
+}

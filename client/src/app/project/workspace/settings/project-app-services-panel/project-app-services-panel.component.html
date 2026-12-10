@@ -1,0 +1,134 @@
+<section class="app-services u-glass-panel">
+  <h2 class="app-services__label u-label-caps">What runs in this app</h2>
+
+  @if (loading()) {
+    <p class="app-services__muted">Loading this app's services…</p>
+  } @else if (loadError()) {
+    <p class="app-services__error">{{ loadError() }}</p>
+  } @else if (services().length === 0) {
+    <p class="app-services__muted">No services yet: they appear after the first deploy.</p>
+  } @else {
+    <ul class="app-services__list">
+      @for (service of services(); track service.id) {
+        <li class="service" [attr.data-service-id]="service.id">
+          <div class="service__head">
+            <span class="service__name">{{ service.name }}</span>
+            <span class="service__kind">{{ kindLabel(service) }}</span>
+          </div>
+
+          @if (isDeclared(service)) {
+            <p class="service__origin">
+              from your Procfile@if (service.processName) {, as <code>{{ service.processName }}</code>}@if (service.startCommand) {: <code>{{ service.startCommand }}</code>}
+            </p>
+          } @else if (service.unitPath) {
+            <p class="service__origin">The app you deploy, from <code>{{ service.unitPath }}</code></p>
+          }
+
+          @if (service.kind === ServiceKind.Cron && service.cronSchedule) {
+            <p class="service__schedule">Runs on the schedule <code>{{ service.cronSchedule }}</code></p>
+          }
+
+          @if (isDeclared(service)) {
+            <div class="service__actions">
+              @if (service.confirmed) {
+                <app-ui-button
+                  variant="secondary"
+                  [loading]="isActing(service)"
+                  [disabled]="isActing(service)"
+                  (click)="unconfirm(service)"
+                >Stop running</app-ui-button>
+              } @else {
+                <app-ui-button
+                  [loading]="isActing(service)"
+                  [disabled]="isActing(service)"
+                  (click)="confirm(service)"
+                >{{ confirmLabel(service) }}</app-ui-button>
+                <span class="service__hint">DeployAt runs it from your next deploy.</span>
+              }
+            </div>
+          }
+
+          @if (canSetReachability(service)) {
+            <label class="service__switch">
+              <input
+                type="checkbox"
+                role="switch"
+                [checked]="service.kind === ServiceKind.Web"
+                [disabled]="isActing(service)"
+                (change)="setReachable(service, $any($event.target))"
+              />
+              <span>Reachable from the internet</span>
+            </label>
+            <p class="service__hint">
+              Turned off, {{ service.name }} is private: it has no public address, and the other
+              services of this app reach it through <code>PRIVATE_URL</code>. Takes effect on your
+              next deploy.
+            </p>
+          }
+
+          @if (service.kind === ServiceKind.Cron) {
+            <div class="service__runs">
+              <app-ui-button variant="quiet" (click)="toggleRuns(service)">Recent runs</app-ui-button>
+
+              @if (isRunsOpen(service)) {
+                @if (runsLoading()[service.id]) {
+                  <p class="app-services__muted">Reading the runs…</p>
+                } @else if (runsError()[service.id]) {
+                  <p class="app-services__error">Couldn't load the runs: {{ runsError()[service.id] }}</p>
+                } @else {
+                  @if (runsFor(service); as result) {
+                    @switch (result.state) {
+                      @case (CronRunsState.NotScheduled) {
+                        <p class="app-services__muted">Not scheduled yet: deploy to schedule it.</p>
+                        @if (result.reason) {
+                          <p class="service__hint">{{ result.reason }}</p>
+                        }
+                      }
+                      @case (CronRunsState.CouldNotRead) {
+                        <p class="app-services__error">
+                          Couldn't reach your server to read the runs@if (result.reason) {: {{ result.reason }}}
+                        </p>
+                      }
+                      @case (CronRunsState.Found) {
+                        @if (result.runs.length === 0) {
+                          <p class="app-services__muted">It hasn't run yet.</p>
+                        } @else {
+                          <ul class="runs">
+                            @for (run of result.runs; track $index) {
+                              <li class="run">
+                                <span class="run__status">{{ run.status }}</span>
+                                <span class="run__when">
+                                  @if (run.startedAt) {
+                                    {{ run.startedAt | date: 'medium' }}
+                                  } @else {
+                                    start time unknown
+                                  }
+                                </span>
+                                @if (duration(run); as took) {
+                                  <span class="run__duration">{{ took }}</span>
+                                }
+                                @if (run.message) {
+                                  <details class="run__message">
+                                    <summary>Output</summary>
+                                    <pre>{{ run.message }}</pre>
+                                  </details>
+                                }
+                              </li>
+                            }
+                          </ul>
+                        }
+                      }
+                      @default {
+                        <p class="app-services__error">DeployAt gave an answer this page does not understand.</p>
+                      }
+                    }
+                  }
+                }
+              }
+            </div>
+          }
+        </li>
+      }
+    </ul>
+  }
+</section>

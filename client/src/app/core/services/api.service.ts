@@ -3,6 +3,9 @@ import { HttpClient } from '@angular/common/http';
 import { timeout, Observable } from 'rxjs';
 import {
   AccountSecret,
+  AppService,
+  CronRunsResult,
+  ServiceKind,
   CoolifyCreationDetection,
   CredentialSummary,
   DatabaseRequirementProfile,
@@ -1044,5 +1047,33 @@ export class ApiService {
       `/api/storage/connections/${id}/buckets`,
       { name }
     );
+  }
+
+  /** The app's services: servers, websites, and the workers and cron jobs its repository declares. */
+  listAppServices(projectId: string) {
+    return this.http.get<{ services: AppService[] }>(`/api/projects/${projectId}/app-services`);
+  }
+
+  /** Confirms a service, so DeployAt runs it from the next deploy. */
+  confirmAppService(projectId: string, serviceId: string) {
+    return this.http.post<AppService>(`/api/projects/${projectId}/app-services/${serviceId}/confirm`, {});
+  }
+
+  /** Stops DeployAt running a declared service. Nothing is deleted. */
+  unconfirmAppService(projectId: string, serviceId: string) {
+    return this.http.post<{ service: AppService; message: string }>(
+      `/api/projects/${projectId}/app-services/${serviceId}/unconfirm`,
+      {}
+    );
+  }
+
+  /** Makes a server public (`web`) or private (`private`). */
+  setAppServiceKind(projectId: string, serviceId: string, kind: ServiceKind.Web | ServiceKind.Private) {
+    return this.http.put<AppService>(`/api/projects/${projectId}/app-services/${serviceId}/kind`, { kind });
+  }
+
+  /** A cron job's recent runs, newest first. */
+  getCronRuns(projectId: string, serviceId: string) {
+    return this.http.get<CronRunsResult>(`/api/projects/${projectId}/app-services/${serviceId}/runs`);
   }
 }

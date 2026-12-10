@@ -1,0 +1,123 @@
+.app-services {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-6);
+  margin-bottom: var(--space-6);
+}
+
+.app-services__label {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.app-services__muted {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.app-services__error {
+  margin: 0;
+  color: var(--status-danger);
+}
+
+.app-services__list,
+.runs {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.service {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4);
+  background: var(--surface-inset);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+}
+
+.service__head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+
+.service__name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.service__kind {
+  padding: 0 var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--text-secondary);
+  background: var(--surface-chip);
+  border-radius: var(--radius-sm);
+}
+
+.service__origin,
+.service__schedule,
+.service__hint {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+}
+
+.service__actions,
+.service__switch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.service__switch {
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.service__runs {
+  display: grid;
+  gap: var(--space-2);
+  justify-items: start;
+}
+
+.run {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+}
+
+.run__status {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.run__when,
+.run__duration {
+  color: var(--text-muted);
+}
+
+.run__message {
+  flex-basis: 100%;
+
+  pre {
+    margin: var(--space-2) 0 0;
+    padding: var(--space-3);
+    max-height: 16rem;
+    overflow: auto;
+    font-family: var(--font-mono);
+    font-size: var(--font-size-sm);
+    white-space: pre-wrap;
+    background: var(--surface-card);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+  }
+}
+
+code {
+  font-family: var(--font-mono);
+}
