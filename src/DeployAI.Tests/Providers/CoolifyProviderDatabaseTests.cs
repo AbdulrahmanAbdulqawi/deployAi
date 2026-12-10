@@ -250,6 +250,84 @@ public class CoolifyProviderDatabaseTests
     }
 
     [Fact]
+    public async Task LinkDatabaseVariablesAsync_WritesEveryLinkInOneBulkPatch()
+    {
+        // Every database is read first, then every variable — each link plus DATABASE_URL's
+        // POSTGRES_URL twin — goes out in a single /envs/bulk. This used to be one PATCH per key.
+        var bodies = new List<string>();
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/databases/db-pg")
+            .Respond(HttpStatusCode.OK, "application/json", """
+            {
+              "postgres_connection_string": "postgres://user:pass@db:5432/app"
+            }
+            """);
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/databases/db-redis")
+            .Respond(HttpStatusCode.OK, "application/json", """
+            {
+              "internal_db_url": "redis://:secret@redis:6379"
+            }
+            """);
+        var bulk = handler.When(HttpMethod.Patch, $"{InstanceUrl}/api/v1/applications/app-api/envs/bulk")
+            .Respond(async request =>
+            {
+                bodies.Add(await request.Content!.ReadAsStringAsync());
+                return new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent("[]") };
+            });
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/applications/app-api/envs")
+            .Respond("application/json", "[]");
+
+        var provider = CreateProvider(handler);
+        await provider.LinkDatabaseVariablesAsync(
+            Credentials,
+            "app-api",
+            [
+                new DatabaseVariableLink("DATABASE_URL", "db-pg"),
+                new DatabaseVariableLink("ConnectionStrings__Redis", "db-redis")
+            ],
+            CancellationToken.None);
+
+        Assert.Equal(1, handler.GetMatchCount(bulk));
+        var keys = System.Text.Json.JsonDocument.Parse(Assert.Single(bodies)).RootElement
+            .GetProperty("data").EnumerateArray()
+            .Select(entry => entry.GetProperty("key").GetString())
+            .ToList();
+        Assert.Equal(["DATABASE_URL", "POSTGRES_URL", "ConnectionStrings__Redis"], keys);
+    }
+
+    [Fact]
+    public async Task LinkDatabaseVariablesAsync_ReadThatThrowsOnALaterLink_WritesNothing()
+    {
+        // Reads happen before the one write, so a read that throws on the second link means the
+        // first link is not written either -- the per-key loop had already written it. The
+        // previous values stay in place and the next deploy retries the whole set. A read that
+        // merely answers non-2xx is still skipped per link, not fatal.
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/databases/db-pg")
+            .Respond(HttpStatusCode.OK, "application/json", """
+            {
+              "postgres_connection_string": "postgres://user:pass@db:5432/app"
+            }
+            """);
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/databases/db-redis")
+            .Throw(new HttpRequestException("connection reset"));
+        var bulk = handler.When(HttpMethod.Patch, $"{InstanceUrl}/api/v1/applications/app-api/envs/bulk")
+            .Respond(HttpStatusCode.Created, "application/json", "[]");
+
+        var provider = CreateProvider(handler);
+        await Assert.ThrowsAnyAsync<Exception>(() => provider.LinkDatabaseVariablesAsync(
+            Credentials,
+            "app-api",
+            [
+                new DatabaseVariableLink("DATABASE_URL", "db-pg"),
+                new DatabaseVariableLink("ConnectionStrings__Redis", "db-redis")
+            ],
+            CancellationToken.None));
+
+        Assert.Equal(0, handler.GetMatchCount(bulk));
+    }
+
+    [Fact]
     public async Task LinkDatabaseVariablesAsync_RemovesDuplicateRecordsLeftByEarlierRuns()
     {
         // This is the path the duplicates arrived on, back when the upsert read before it wrote,

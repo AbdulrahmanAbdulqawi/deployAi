@@ -989,7 +989,8 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             }
         }
 
-        foreach (var key in CrossProviderUrlWiring.ResolveApiEnvKeys(websiteFramework))
+        var keys = CrossProviderUrlWiring.ResolveApiEnvKeys(websiteFramework);
+        foreach (var key in keys)
         {
             if (runtimeOnly.TryGetValue(key, out var staleRecordId))
             {
@@ -999,14 +1000,16 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                     staleRecordId,
                     cancellationToken);
             }
-
-            await management.UpsertEnvVarAsync(
-                credentials,
-                websiteDeployTarget.ProviderProjectId,
-                new UpsertProviderEnvVarRequest(key, apiBase, type, []),
-                cancellationToken);
-            appliedKeys.Add(key);
         }
+
+        // One write for every key, after the stale runtime-only records are gone, so the create
+        // path marks each of them build-time.
+        await management.UpsertEnvVarsAsync(
+            credentials,
+            websiteDeployTarget.ProviderProjectId,
+            keys.Select(key => new UpsertProviderEnvVarRequest(key, apiBase, type, [])).ToList(),
+            cancellationToken);
+        appliedKeys.AddRange(keys);
 
         return appliedKeys;
     }
@@ -1058,15 +1061,15 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             websiteOrigins,
             apiUrl);
 
-        foreach (var (key, value) in assignments)
-        {
-            await coolifyManagement.UpsertEnvVarAsync(
-                serverCredentials,
-                serverDeployTarget.ProviderProjectId,
-                new UpsertProviderEnvVarRequest(key, value, "plain", []),
-                cancellationToken);
-            appliedKeys.Add(key);
-        }
+        await coolifyManagement.UpsertEnvVarsAsync(
+            serverCredentials,
+            serverDeployTarget.ProviderProjectId,
+            assignments
+                .Select(assignment => new UpsertProviderEnvVarRequest(
+                    assignment.Key, assignment.Value, ProviderEnvVarTypes.Plain, []))
+                .ToList(),
+            cancellationToken);
+        appliedKeys.AddRange(assignments.Select(assignment => assignment.Key));
 
         return appliedKeys;
     }
@@ -1082,19 +1085,18 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
         var credentials = await GetCredentialsAsync(websiteDeployTarget, cancellationToken);
         var normalizedApiUrl = CrossProviderUrlWiring.NormalizeOrigin(apiUrl);
 
-        foreach (var key in CrossProviderUrlWiring.ResolveApiEnvKeys(websiteFramework))
-        {
-            await management.UpsertEnvVarAsync(
-                credentials,
-                websiteDeployTarget.ProviderProjectId,
-                new UpsertProviderEnvVarRequest(
+        var keys = CrossProviderUrlWiring.ResolveApiEnvKeys(websiteFramework);
+        await management.UpsertEnvVarsAsync(
+            credentials,
+            websiteDeployTarget.ProviderProjectId,
+            keys.Select(key => new UpsertProviderEnvVarRequest(
                     key,
                     normalizedApiUrl,
                     "encrypted",
-                    ["production", "preview", "development"]),
-                cancellationToken);
-            appliedKeys.Add(key);
-        }
+                    ["production", "preview", "development"]))
+                .ToList(),
+            cancellationToken);
+        appliedKeys.AddRange(keys);
 
         return appliedKeys;
     }
@@ -1118,19 +1120,15 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             websiteOrigins,
             apiUrl);
 
-        foreach (var assignment in assignments)
-        {
-            await railwayManagement.UpsertEnvVarAsync(
-                serverCredentials,
-                serverDeployTarget.ProviderProjectId,
-                new UpsertProviderEnvVarRequest(
-                    assignment.Key,
-                    assignment.Value,
-                    "plain",
-                    []),
-                cancellationToken);
-            appliedKeys.Add(assignment.Key);
-        }
+        await railwayManagement.UpsertEnvVarsAsync(
+            serverCredentials,
+            serverDeployTarget.ProviderProjectId,
+            assignments
+                .Select(assignment => new UpsertProviderEnvVarRequest(
+                    assignment.Key, assignment.Value, ProviderEnvVarTypes.Plain, []))
+                .ToList(),
+            cancellationToken);
+        appliedKeys.AddRange(assignments.Select(assignment => assignment.Key));
 
         return appliedKeys;
     }

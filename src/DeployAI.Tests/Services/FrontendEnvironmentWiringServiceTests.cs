@@ -42,10 +42,10 @@ public class FrontendEnvironmentWiringServiceTests
 
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, websiteTarget, CancellationToken.None);
 
-        coolifyManagement.Verify(m => m.UpsertEnvVarAsync(
+        coolifyManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "app_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "API_URL" && r.Value == "https://api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "API_URL" && r.Value == "https://api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -84,20 +84,20 @@ public class FrontendEnvironmentWiringServiceTests
 
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, websiteTarget, CancellationToken.None);
 
-        vercelManagement.Verify(m => m.UpsertEnvVarAsync(
+        vercelManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "prj_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "DEPLOYAI_API_URL" && r.Value == "https://api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "DEPLOYAI_API_URL" && r.Value == "https://api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
-        vercelManagement.Verify(m => m.UpsertEnvVarAsync(
+        vercelManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "prj_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "API_BASE_URL" && r.Value == "https://api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "API_BASE_URL" && r.Value == "https://api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
-        vercelManagement.Verify(m => m.UpsertEnvVarAsync(
+        vercelManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "prj_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "NG_APP_API_URL" && r.Value == "https://api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "NG_APP_API_URL" && r.Value == "https://api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
         proxy.Verify(p => p.EnsureApiProxyRoutesAsync(
             It.IsAny<ProviderCredentials>(),
@@ -167,20 +167,20 @@ public class FrontendEnvironmentWiringServiceTests
 
         await service.WireServerTargetAfterWebsiteDeployAsync(deploymentId, websiteTarget, CancellationToken.None);
 
-        railwayManagement.Verify(m => m.UpsertEnvVarAsync(
+        railwayManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "svc_api|env_1",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "App__FrontendUrl" && r.Value == "https://deployai-mu.vercel.app"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "App__FrontendUrl" && r.Value == "https://deployai-mu.vercel.app")),
             It.IsAny<CancellationToken>()), Times.Once);
-        railwayManagement.Verify(m => m.UpsertEnvVarAsync(
+        railwayManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "svc_api|env_1",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "AllowedOrigins__0" && r.Value == "https://deployai-mu.vercel.app"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "AllowedOrigins__0" && r.Value == "https://deployai-mu.vercel.app")),
             It.IsAny<CancellationToken>()), Times.Once);
-        railwayManagement.Verify(m => m.UpsertEnvVarAsync(
+        railwayManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "svc_api|env_1",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "App__BaseUrl" && r.Value == "https://deployai-mu.vercel.app"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "App__BaseUrl" && r.Value == "https://deployai-mu.vercel.app")),
             It.IsAny<CancellationToken>()), Times.Once);
         railwayOperations.Verify(o => o.RedeployServiceAsync(
             It.IsAny<ProviderCredentials>(),
@@ -242,10 +242,10 @@ public class FrontendEnvironmentWiringServiceTests
 
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, websiteTarget, CancellationToken.None);
 
-        vercelManagement.Verify(m => m.UpsertEnvVarAsync(
+        vercelManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "prj_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "NG_APP_API_URL" && r.Value == "https://live-api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "NG_APP_API_URL" && r.Value == "https://live-api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
         proxy.Verify(p => p.EnsureApiProxyRoutesAsync(
             It.IsAny<ProviderCredentials>(),
@@ -337,15 +337,15 @@ public class FrontendEnvironmentWiringServiceTests
 
         await service.WireServerTargetBeforeRailwayDeployAsync(deploymentId, railwayTarget, CancellationToken.None);
 
-        railwayManagement.Verify(m => m.UpsertEnvVarAsync(
+        railwayManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "svc_api|env_1",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "AllowedOrigins__0" && r.Value == "https://idaara-livid.vercel.app"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "AllowedOrigins__0" && r.Value == "https://idaara-livid.vercel.app")),
             It.IsAny<CancellationToken>()), Times.Once);
-        railwayManagement.Verify(m => m.UpsertEnvVarAsync(
+        railwayManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "svc_api|env_1",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "App__BaseUrl" && r.Value == "https://idaara-livid.vercel.app"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "App__BaseUrl" && r.Value == "https://idaara-livid.vercel.app")),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -451,10 +451,10 @@ public class FrontendEnvironmentWiringServiceTests
         Assert.Contains("API_BASE_URL", result.VercelKeysApplied);
         Assert.Contains("NG_APP_API_URL", result.VercelKeysApplied);
         Assert.Contains("App__FrontendUrl", result.RailwayKeysApplied);
-        vercelManagement.Verify(m => m.UpsertEnvVarAsync(
+        vercelManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "prj_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "API_URL" && r.Value == "https://api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "API_URL" && r.Value == "https://api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -1041,7 +1041,7 @@ public class FrontendEnvironmentWiringServiceTests
         return projectId;
     }
 
-    private static async Task<Guid> SeedCoolifyDualTargetProjectAsync(DeployAIDbContext db)
+    internal static async Task<Guid> SeedCoolifyDualTargetProjectAsync(DeployAIDbContext db)
     {
         var userId = Guid.NewGuid();
         var projectId = Guid.NewGuid();
@@ -1207,7 +1207,7 @@ public class FrontendEnvironmentWiringServiceTests
         managementFactory.Verify(f => f.GetManagement(It.IsAny<string>()), Times.Never);
     }
 
-    private static DeployAIDbContext CreateDb()
+    internal static DeployAIDbContext CreateDb()
     {
         var options = new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -1403,7 +1403,7 @@ public class FrontendEnvironmentWiringServiceTests
         return deploymentId;
     }
 
-    private static async Task<Guid> SeedCoolifyDualTargetDeploymentAsync(DeployAIDbContext db)
+    internal static async Task<Guid> SeedCoolifyDualTargetDeploymentAsync(DeployAIDbContext db)
     {
         var userId = Guid.NewGuid();
         var projectId = Guid.NewGuid();
@@ -1495,7 +1495,7 @@ public class FrontendEnvironmentWiringServiceTests
         return deploymentId;
     }
 
-    private static FrontendEnvironmentWiringService CreateService(
+    internal static FrontendEnvironmentWiringService CreateService(
         DeployAIDbContext db,
         Mock<IProviderManagementFactory> managementFactory,
         Mock<IProviderServiceOperationsFactory> serviceOperationsFactory,
@@ -1833,10 +1833,10 @@ public class FrontendEnvironmentWiringServiceTests
         var service = CreateService(db, factory, new Mock<IProviderServiceOperationsFactory>(), tokens);
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, websiteTarget, CancellationToken.None);
 
-        coolifyManagement.Verify(m => m.UpsertEnvVarAsync(
+        coolifyManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "app_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "API_URL" && r.Type == ProviderEnvVarTypes.BuildTime),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "API_URL" && r.Type == ProviderEnvVarTypes.BuildTime)),
             It.IsAny<CancellationToken>()), Times.Once);
         coolifyManagement.Verify(m => m.DeleteEnvVarAsync(
             It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
@@ -1874,10 +1874,10 @@ public class FrontendEnvironmentWiringServiceTests
         // The runtime-only record is removed and rewritten as build-time...
         coolifyManagement.Verify(m => m.DeleteEnvVarAsync(
             It.IsAny<ProviderCredentials>(), "app_web", "env_runtime", It.IsAny<CancellationToken>()), Times.Once);
-        coolifyManagement.Verify(m => m.UpsertEnvVarAsync(
+        coolifyManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "app_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "API_URL" && r.Type == ProviderEnvVarTypes.BuildTime),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "API_URL" && r.Type == ProviderEnvVarTypes.BuildTime)),
             It.IsAny<CancellationToken>()), Times.Once);
         // ...while one that is already build-time is only updated.
         coolifyManagement.Verify(m => m.DeleteEnvVarAsync(
@@ -1923,13 +1923,13 @@ public class FrontendEnvironmentWiringServiceTests
 
         // The key Vite actually reads, the path the generated nginx actually serves, and present
         // at build time — a runtime-only variable reaches a bundle that was already compiled.
-        management.Verify(m => m.UpsertEnvVarAsync(
+        management.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "app_compose",
-            It.Is<UpsertProviderEnvVarRequest>(r =>
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r =>
                 r.Key == "VITE_API_URL" &&
                 r.Value == "/api" &&
-                r.Type == ProviderEnvVarTypes.BuildTime),
+                r.Type == ProviderEnvVarTypes.BuildTime)),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -1948,10 +1948,10 @@ public class FrontendEnvironmentWiringServiceTests
         var service = CreateService(db, factory, new Mock<IProviderServiceOperationsFactory>(), tokens);
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, target, CancellationToken.None);
 
-        management.Verify(m => m.UpsertEnvVarAsync(
+        management.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             It.IsAny<string>(),
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Value!.Contains("http")),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Value!.Contains("http"))),
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -1970,10 +1970,10 @@ public class FrontendEnvironmentWiringServiceTests
         var service = CreateService(db, factory, new Mock<IProviderServiceOperationsFactory>(), tokens);
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, target, CancellationToken.None);
 
-        management.Verify(m => m.UpsertEnvVarAsync(
+        management.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             It.IsAny<string>(),
-            It.IsAny<UpsertProviderEnvVarRequest>(),
+            It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(),
             It.IsAny<CancellationToken>()), Times.Never);
     }
 }

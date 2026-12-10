@@ -74,7 +74,7 @@ Custom Railway scalars are mapped in `.graphqlrc.json`:
 |--------|-----------|
 | `DateTime` | `DateTimeOffset` |
 | `JSON` | `JsonElement` |
-| `EnvironmentVariables` | `Dictionary<string, string?>` (deserializes as JSON string in some responses; parsed via `RailwayGraphQlMapping.ParseVariablesJson`) |
+| `EnvironmentVariables` | Listed as `Dictionary<string, string?>`, but Strawberry Shake ignores this map and generates `string` (JSON object text). Responses are parsed via `RailwayGraphQlMapping.ParseVariablesJson`; as input, `RailwayEnvironmentVariablesSerializer` sends it as a JSON object (plan 3.4, `variableCollectionUpsert`) |
 | `EnvironmentConfig` | `string` |
 
 If codegen fails on unknown scalars, add a `Scalars.graphql` extension file or temporarily set `strictSchemaValidation: false` in `.graphqlrc.json`.

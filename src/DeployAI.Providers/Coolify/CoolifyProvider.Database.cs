@@ -174,6 +174,13 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         }
 
         var session = CoolifyApiSupport.ParseSession(credentials);
+
+        // Every database is read first and every variable then goes out in one /envs/bulk. This
+        // used to PATCH once per key -- and twice for DATABASE_URL -- on every deploy. Keyed
+        // ordinally, last write wins, which is what the per-key loop did when an explicit link
+        // and DATABASE_URL's POSTGRES_URL twin named the same key; the batch itself refuses a
+        // repeated key, so the collapse has to happen here.
+        var requests = new Dictionary<string, UpsertProviderEnvVarRequest>(StringComparer.Ordinal);
         foreach (var link in links)
         {
             var database = await GetDatabaseAsync(session, link.ReferenceValue, cancellationToken);
@@ -191,21 +198,16 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
                 ? ConvertUriToDotnetConnectionString(connectionString)
                 : connectionString;
 
-            await UpsertEnvVarAsync(
-                credentials,
-                appProviderProjectId,
-                new UpsertProviderEnvVarRequest(link.Key, value, "plain", []),
-                cancellationToken);
+            requests[link.Key] = new UpsertProviderEnvVarRequest(link.Key, value, ProviderEnvVarTypes.Plain, []);
 
             if (string.Equals(link.Key, "DATABASE_URL", StringComparison.OrdinalIgnoreCase))
             {
-                await UpsertEnvVarAsync(
-                    credentials,
-                    appProviderProjectId,
-                    new UpsertProviderEnvVarRequest("POSTGRES_URL", connectionString, "plain", []),
-                    cancellationToken);
+                requests["POSTGRES_URL"] = new UpsertProviderEnvVarRequest(
+                    "POSTGRES_URL", connectionString, ProviderEnvVarTypes.Plain, []);
             }
         }
+
+        await UpsertEnvVarsAsync(credentials, appProviderProjectId, requests.Values.ToList(), cancellationToken);
 
         // Applications provisioned before the /envs/bulk fix still carry duplicate records, and
         // this is both the path that created them and the one where they do the most damage: a

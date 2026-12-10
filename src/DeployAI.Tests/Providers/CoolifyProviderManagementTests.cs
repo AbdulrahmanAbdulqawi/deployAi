@@ -365,7 +365,8 @@ public class CoolifyProviderManagementTests
         Assert.Equal("NIXPACKS_APT_PKGS", body.GetProperty("key").GetString());
         Assert.Equal("ffmpeg curl", body.GetProperty("value").GetString());
         Assert.True(body.GetProperty("is_buildtime").GetBoolean());
-        Assert.False(body.TryGetProperty("is_preview", out _));
+        // Stated, not omitted: the batch sends is_preview on every entry (plan 3.4).
+        Assert.False(body.GetProperty("is_preview").GetBoolean());
     }
 
     private sealed class SentBody

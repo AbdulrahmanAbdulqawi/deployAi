@@ -840,8 +840,6 @@ public sealed partial class CoolifyProvider
         UpsertProviderEnvVarRequest request,
         CancellationToken cancellationToken)
     {
-        var session = CoolifyApiSupport.ParseSession(credentials);
-
         // Coolify's bulk endpoint resolves each entry by key server-side, updating when the key
         // exists and creating when it does not, in a single request.
         //
@@ -852,26 +850,69 @@ public sealed partial class CoolifyProvider
         // two DATABASE_URLs pointing at different Postgres instances, where which one reached the
         // container was left to chance. Going through /envs/bulk removes the client-side window
         // entirely; see UpsertEnvVarsAsync for the batched form.
-        var applied = await UpsertEnvVarsAsync(
-            session,
-            providerProjectId,
-            [request],
-            cancellationToken);
+        var applied = await UpsertEnvVarsAsync(credentials, providerProjectId, [request], cancellationToken);
+        return applied[0];
+    }
 
-        // Matched within the scope that was written: the returned id is what a caller later deletes
-        // by, and a response listing the preview twin first would otherwise aim that at the twin.
-        var wrotePreview = IsPreviewWrite(request);
-        var match = applied.FirstOrDefault(env =>
-            string.Equals(env.Key, request.Key, StringComparison.OrdinalIgnoreCase) &&
-            (env.IsPreview == true) == wrotePreview);
+    /// <summary>
+    /// Applies every request in one <c>PATCH applications/{uuid}/envs/bulk</c> and returns one
+    /// entry per request, in request order.
+    /// </summary>
+    /// <remarks>
+    /// Two callers -- database linking and the cross-origin wiring -- used to loop
+    /// <see cref="UpsertEnvVarAsync"/>, one PATCH per key on every deploy. A key may appear once:
+    /// Coolify resolves each bulk entry by key (case-sensitively, in Postgres), so two entries for
+    /// one key leave which value lands to the order the server happens to walk the array in.
+    /// </remarks>
+    public async Task<IReadOnlyList<ProviderEnvVar>> UpsertEnvVarsAsync(
+        ProviderCredentials credentials,
+        string providerProjectId,
+        IReadOnlyList<UpsertProviderEnvVarRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        if (requests.Count == 0)
+        {
+            return [];
+        }
 
-        return new ProviderEnvVar(
-            match?.Uuid ?? request.Key,
-            request.Key,
-            null,
-            request.Type,
-            request.Targets.ToList(),
-            match?.IsShownOnce == true);
+        var repeated = requests
+            .GroupBy(request => request.Key, StringComparer.Ordinal)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToList();
+        if (repeated.Count > 0)
+        {
+            throw new ArgumentException(
+                $"A Coolify env-var batch may set each key once; repeated: {string.Join(", ", repeated)}.",
+                nameof(requests));
+        }
+
+        var session = CoolifyApiSupport.ParseSession(credentials);
+        var applied = await UpsertEnvVarsAsync(session, providerProjectId, requests, cancellationToken);
+
+        return requests
+            .Select(request =>
+            {
+                // Matched within the scope that was written: the returned id is what a caller later
+                // deletes by, and a response listing the preview twin first would otherwise aim
+                // that at the twin.
+                // Exact key first: a batch may carry KEY and Key as two records (Coolify is
+                // case-sensitive), and a case-insensitive match would hand both the same id.
+                var wrotePreview = IsPreviewWrite(request);
+                var inScope = applied.Where(env => (env.IsPreview == true) == wrotePreview).ToList();
+                var match = inScope.FirstOrDefault(env => string.Equals(env.Key, request.Key, StringComparison.Ordinal))
+                    ?? inScope.FirstOrDefault(env =>
+                        string.Equals(env.Key, request.Key, StringComparison.OrdinalIgnoreCase));
+
+                return new ProviderEnvVar(
+                    match?.Uuid ?? request.Key,
+                    request.Key,
+                    null,
+                    request.Type,
+                    request.Targets.ToList(),
+                    match?.IsShownOnce == true);
+            })
+            .ToList();
     }
 
     /// <summary>
@@ -965,10 +1006,10 @@ public sealed partial class CoolifyProvider
             payload["is_buildtime"] = true;
         }
 
-        if (IsPreviewWrite(request))
-        {
-            payload["is_preview"] = true;
-        }
+        // Stated on every entry, false included, so the write never depends on how Coolify
+        // defaults an omitted scope: a production write that landed on the preview twin would
+        // leave the container reading the old value.
+        payload["is_preview"] = IsPreviewWrite(request);
 
         return payload;
     }

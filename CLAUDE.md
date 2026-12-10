@@ -358,7 +358,10 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~Duplicate env-var repair only runs on the database-linking path~~ — closed in `511db92`
   (`DeploymentOrchestrator` reconciles every target on every deploy); this line outlived the fix by
   seven weeks, the same way the env-scan bullet did.
-- Env-var upserts still loop one key at a time in two callers instead of batching.
+- ~~Env-var upserts still loop one key at a time in two callers instead of batching~~ — closed (plan 3.4,
+  tests `facb02d`); one `UpsertEnvVarsAsync` per service, unverified against a live Coolify or Railway.
+  Other per-key loops remain in object-storage provisioning, `ProjectEnvironmentController` and
+  `DeploymentOrchestrator`.
 - A brand-new app is born with duplicate variables — 14 on one created 2026-09-22. Probably
   Coolify's `is_preview` twins (14 keys, each with its twin), which env reads and the every-deploy
   repair now honour instead of deleting; a second writer is ruled out only once a live app is checked.

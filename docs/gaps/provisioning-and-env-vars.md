@@ -21,12 +21,40 @@ This entry advertised the gap as open for seven weeks after that commit (found 2
 inventorying the Coolify instance). Second time in a day a gaps entry had outlived its gap; see
 `verification-and-config-checks.md` for the first, and the same note about nothing detecting it.
 
-## Callers still upsert one key at a time
+## Callers upserted one key at a time — closed (plan 3.4)
 
-`UpsertEnvVarsAsync` can apply a whole set in a single request, but
-`FrontendEnvironmentWiringService` and `CoolifyProvider.Database` still loop key by key.
-Batching would cut N round trips to one and leave no window for a concurrent sync to
-interleave mid-set.
+`IProviderManagement.UpsertEnvVarsAsync` is now the seam's batched write, and both looping callers
+use it: one request per service per deploy instead of one per key.
+
+- **Coolify** sends exactly one `PATCH applications/{uuid}/envs/bulk` with every entry, each
+  stating `is_preview` (false unless the request targets preview), `is_literal`, `is_multiline`,
+  `is_shown_once` and, for build-time, `is_buildtime`. A key repeated in one batch is refused with
+  an `ArgumentException` before any request — Coolify resolves bulk entries by key, so two entries
+  for one key leave the winner to server iteration order. Results are matched per request within
+  the `is_preview` scope written, as the single-key upsert does.
+- **Railway** sends one `variableCollectionUpsert` (`replace: false`, `skipDeploys: true`).
+  Strawberry Shake ignores `.graphqlrc.json`'s `scalars` map and generated `EnvironmentVariables`
+  as a plain string, which would have gone out as a JSON *string*; `RailwayEnvironmentVariablesSerializer`
+  formats it as the object Railway expects.
+- **Vercel** has no collection write; the interface default loops the single-key upsert.
+
+Callers: `CoolifyProvider.LinkDatabaseVariablesAsync` reads every database, then writes every link
+(plus `DATABASE_URL`'s `POSTGRES_URL` twin, last one wins on a repeated key, as the loop did) in one
+batch before the duplicate repair. `FrontendEnvironmentWiringService` makes one batch per service
+for the Coolify API base (after deleting stale runtime-only records), the Coolify and Railway server
+assignments and the Vercel API keys. Tests: `CoolifyEnvBatchTests`, `RailwayEnvBatchTests`,
+`FrontendEnvironmentWiringBatchTests`, `CoolifyProviderDatabaseTests`.
+
+Because every database is read before the one write, a read that *throws* on a later link now
+writes no link at all, where the loop had already written the earlier ones (a non-2xx read is
+still skipped per link). Pinned by `LinkDatabaseVariablesAsync_ReadThatThrowsOnALaterLink_WritesNothing`.
+
+**Still looping one key at a time** (outside 3.4's two callers): `ObjectStorageProvisioningService`
+(storage env wiring), `ProjectEnvironmentController` (managed environment save), and two loops in
+`DeploymentOrchestrator`. Each should move to `UpsertEnvVarsAsync`.
+
+**Not verified live:** Coolify's bulk endpoint with ~20 keys in one call, and Railway accepting
+the collection upsert with `skipDeploys` (and the object-shaped `variables`).
 
 ## A brand-new application is born with duplicate variables
 

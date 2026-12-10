@@ -67,6 +67,66 @@ public sealed partial class RailwayProvider
             true);
     }
 
+    /// <summary>
+    /// Writes every request in one <c>variableCollectionUpsert</c>: merged into the service's
+    /// existing variables (<c>replace: false</c>), and with <c>skipDeploys</c> so the write itself
+    /// never starts a deploy -- the caller decides when the service redeploys.
+    /// </summary>
+    /// <remarks>
+    /// The cross-origin wiring used to loop <see cref="UpsertEnvVarAsync"/>, one mutation (plus one
+    /// project lookup) per key on every deploy. A key repeated in one batch is refused: a JSON map
+    /// cannot hold it twice, so one of the two values would be dropped without anyone being told.
+    /// </remarks>
+    public async Task<IReadOnlyList<ProviderEnvVar>> UpsertEnvVarsAsync(
+        ProviderCredentials credentials,
+        string providerProjectId,
+        IReadOnlyList<UpsertProviderEnvVarRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        if (requests.Count == 0)
+        {
+            return [];
+        }
+
+        var variables = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var request in requests)
+        {
+            if (!variables.TryAdd(request.Key, request.Value))
+            {
+                throw new ArgumentException(
+                    $"A Railway env-var batch may set each key once; repeated: {request.Key}.",
+                    nameof(requests));
+            }
+        }
+
+        var (serviceId, environmentId) = RailwayApiSupport.ParseProviderProjectId(providerProjectId);
+        var projectId = await GetProjectIdForServiceAsync(credentials, serviceId, cancellationToken);
+
+        await using var gql = _graphQl.CreateSession(credentials);
+        var result = await gql.Client.VariableCollectionUpsert.ExecuteAsync(
+            new VariableCollectionUpsertInput
+            {
+                ProjectId = projectId,
+                EnvironmentId = environmentId,
+                ServiceId = serviceId,
+                Variables = System.Text.Json.JsonSerializer.Serialize(variables),
+                Replace = false,
+                SkipDeploys = true
+            },
+            cancellationToken);
+        RailwayApiSupport.EnsureSuccess(result);
+
+        return requests
+            .Select(request => new ProviderEnvVar(
+                request.Key,
+                request.Key,
+                null,
+                request.Type,
+                request.Targets.ToList(),
+                true))
+            .ToList();
+    }
+
     public async Task DeleteEnvVarAsync(
         ProviderCredentials credentials,
         string providerProjectId,

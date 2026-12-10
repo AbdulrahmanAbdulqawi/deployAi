@@ -42,6 +42,35 @@ public interface IProviderManagement
         UpsertProviderEnvVarRequest request,
         CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Creates or updates every supplied environment variable on a provider project, returning one
+    /// entry per request in request order. An empty list makes no request.
+    /// </summary>
+    /// <remarks>
+    /// A provider with a collection write (Coolify's <c>/envs/bulk</c>, Railway's
+    /// <c>variableCollectionUpsert</c>) sends the whole set in one call. Two callers used to loop
+    /// <see cref="UpsertEnvVarAsync"/> one key at a time: N round trips per deploy, and on Railway a
+    /// set of writes that could interleave with a concurrent sync partway through. The default
+    /// loops, so a provider without a collection write (Vercel) need not think about it.
+    /// </remarks>
+    /// <param name="credentials">The connection to authenticate with.</param>
+    /// <param name="providerProjectId">The provider-side project/service id.</param>
+    /// <param name="requests">The variables to set; a provider may refuse a key repeated in one batch.</param>
+    async Task<IReadOnlyList<ProviderEnvVar>> UpsertEnvVarsAsync(
+        ProviderCredentials credentials,
+        string providerProjectId,
+        IReadOnlyList<UpsertProviderEnvVarRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        var applied = new List<ProviderEnvVar>(requests.Count);
+        foreach (var request in requests)
+        {
+            applied.Add(await UpsertEnvVarAsync(credentials, providerProjectId, request, cancellationToken));
+        }
+
+        return applied;
+    }
+
     /// <summary>Deletes an environment variable from a provider project.</summary>
     /// <param name="credentials">The connection to authenticate with.</param>
     /// <param name="providerProjectId">The provider-side project/service id.</param>
