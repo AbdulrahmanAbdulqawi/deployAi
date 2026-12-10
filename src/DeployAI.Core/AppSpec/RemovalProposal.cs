@@ -11,7 +11,13 @@ public enum RemovalKind
     Application,
 
     /// <summary>An environment key DeployAt bound earlier and no longer binds.</summary>
-    EnvKey
+    EnvKey,
+
+    /// <summary>
+    /// A persistent volume DeployAt created and the user or the repository no longer wants. Removing it
+    /// deletes the data in it, so it is only ever removed with consent (plan item 3.42).
+    /// </summary>
+    Volume
 }
 
 /// <summary>
@@ -49,11 +55,15 @@ public static class RemovalKindValues
     /// <summary>Stored value of <see cref="RemovalKind.EnvKey"/>.</summary>
     public const string EnvKey = "env-key";
 
+    /// <summary>Stored value of <see cref="RemovalKind.Volume"/>.</summary>
+    public const string Volume = "volume";
+
     /// <summary>Converts a <see cref="RemovalKind"/> to its stored string value.</summary>
     public static string ToValue(RemovalKind kind) => kind switch
     {
         RemovalKind.Application => Application,
         RemovalKind.EnvKey => EnvKey,
+        RemovalKind.Volume => Volume,
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown removal kind.")
     };
 
@@ -132,7 +142,8 @@ public static class RemovalStatusValues
 /// <param name="ServiceId">The service the removal belongs to, when there is one.</param>
 /// <param name="Subject">
 /// What exactly would be removed: the provider application id for <see cref="RemovalKind.Application"/>,
-/// the env key name for <see cref="RemovalKind.EnvKey"/>. Never a value.
+/// the env key name for <see cref="RemovalKind.EnvKey"/>, the provider storage id for
+/// <see cref="RemovalKind.Volume"/> (never the mount path, which a new volume may reuse). Never a value.
 /// </param>
 /// <param name="Reason">Why, in plain words for the user. Never contains a secret value.</param>
 public sealed record RemovalCandidate(RemovalKind Kind, Guid? DeployTargetId, Guid? ServiceId, string Subject, string Reason);

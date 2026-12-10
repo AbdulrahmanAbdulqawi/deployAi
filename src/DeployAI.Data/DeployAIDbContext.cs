@@ -31,6 +31,7 @@ public class DeployAIDbContext : DbContext
     public DbSet<DeployEnvironment> Environments => Set<DeployEnvironment>();
     public DbSet<RemovalProposal> RemovalProposals => Set<RemovalProposal>();
     public DbSet<Datastore> Datastores => Set<Datastore>();
+    public DbSet<Volume> Volumes => Set<Volume>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -143,6 +144,29 @@ public class DeployAIDbContext : DbContext
                 .OnDelete(DeleteBehavior.SetNull);
             // Deleting a database target keeps its row, and with it the name: the next database of that
             // engine must not inherit "postgres" and silently take over every reference to it.
+            entity.HasOne(e => e.DeployTarget).WithMany().HasForeignKey(e => e.DeployTargetId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        modelBuilder.Entity<Volume>(entity =>
+        {
+            entity.ToTable("volumes");
+            entity.HasKey(e => e.Id);
+            // Two volumes mounted at one path in one service would shadow each other: the second would
+            // silently hide the first one's data.
+            entity.HasIndex(e => new { e.ProjectId, e.ServiceId, e.MountPath }).IsUnique();
+            entity.HasIndex(e => e.ProjectId);
+            entity.Property(e => e.Name).IsRequired().HasMaxLength(100);
+            entity.Property(e => e.MountPath).IsRequired().HasMaxLength(500);
+            entity.Property(e => e.Origin).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.DeclaredIn).HasMaxLength(512);
+            entity.Property(e => e.ProviderStorageId).HasMaxLength(256);
+            entity.HasOne(e => e.Project).WithMany(p => p.Volumes).HasForeignKey(e => e.ProjectId)
+                .OnDelete(DeleteBehavior.Cascade);
+            // Deleting a service or a target keeps the row: it may still hold the provider storage id,
+            // the only proof that the data on the provider is DeployAt's to propose removing.
+            entity.HasOne(e => e.Service).WithMany().HasForeignKey(e => e.ServiceId)
+                .OnDelete(DeleteBehavior.SetNull);
             entity.HasOne(e => e.DeployTarget).WithMany().HasForeignKey(e => e.DeployTargetId)
                 .OnDelete(DeleteBehavior.SetNull);
         });

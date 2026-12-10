@@ -1,5 +1,6 @@
 using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Detection;
+using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;

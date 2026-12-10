@@ -1149,6 +1149,70 @@ namespace DeployAI.Data.Migrations
                     b.ToTable("users", (string)null);
                 });
 
+            modelBuilder.Entity("DeployAI.Data.Entities.Volume", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeclaredIn")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<Guid?>("DeployTargetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("MountPath")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Origin")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ProviderStorageId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ServiceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeployTargetId");
+
+                    b.HasIndex("ProjectId");
+
+                    b.HasIndex("ServiceId");
+
+                    b.HasIndex("ProjectId", "ServiceId", "MountPath")
+                        .IsUnique();
+
+                    b.ToTable("volumes", (string)null);
+                });
+
             modelBuilder.Entity("DeployAI.Data.Entities.AgentMemoryFile", b =>
                 {
                     b.HasOne("DeployAI.Data.Entities.Project", "Project")
@@ -1442,6 +1506,31 @@ namespace DeployAI.Data.Migrations
                     b.Navigation("DeployTarget");
                 });
 
+            modelBuilder.Entity("DeployAI.Data.Entities.Volume", b =>
+                {
+                    b.HasOne("DeployAI.Data.Entities.DeployTarget", "DeployTarget")
+                        .WithMany()
+                        .HasForeignKey("DeployTargetId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("DeployAI.Data.Entities.Project", "Project")
+                        .WithMany("Volumes")
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("DeployAI.Data.Entities.Service", "Service")
+                        .WithMany()
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("DeployTarget");
+
+                    b.Navigation("Project");
+
+                    b.Navigation("Service");
+                });
+
             modelBuilder.Entity("DeployAI.Data.Entities.DeployEnvironment", b =>
                 {
                     b.Navigation("DeployTargets");
@@ -1471,6 +1560,8 @@ namespace DeployAI.Data.Migrations
                     b.Navigation("Environments");
 
                     b.Navigation("Services");
+
+                    b.Navigation("Volumes");
                 });
 
             modelBuilder.Entity("DeployAI.Data.Entities.ProjectVerificationRun", b =>

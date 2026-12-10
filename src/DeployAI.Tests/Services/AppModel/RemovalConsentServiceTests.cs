@@ -34,6 +34,31 @@ public class RemovalConsentServiceTests
     }
 
     [Fact]
+    public void RemovalKindValues_Volume_RoundTripsAsItsStoredValue()
+    {
+        // Persisted: a renamed value would orphan every stored volume proposal (plan item 3.42).
+        Assert.Equal("volume", RemovalKindValues.ToValue(RemovalKind.Volume));
+        Assert.True(RemovalKindValues.TryParse("volume", out var parsed));
+        Assert.Equal(RemovalKind.Volume, parsed);
+        Assert.True(RemovalKindValues.TryParse("VOLUME", out parsed));
+        Assert.Equal(RemovalKind.Volume, parsed);
+    }
+
+    [Fact]
+    public async Task Sync_AVolumeCandidate_IsStoredAsAVolumeProposal_KeyedByProviderStorageId()
+    {
+        await using var f = await Fixture.CreateAsync();
+
+        var rows = await f.Service.SyncAsync(f.ProjectId, RemovalKind.Volume, f.TargetA,
+            [new RemovalCandidate(RemovalKind.Volume, f.TargetA, null, "storage-uuid-1", "You removed this volume.")],
+            CancellationToken.None);
+
+        var row = rows["storage-uuid-1"];
+        Assert.Equal("volume", row.Kind);
+        Assert.Equal(RemovalStatusValues.Proposed, row.Status);
+    }
+
+    [Fact]
     public async Task Sync_ReProposingAnApprovedCandidate_KeepsItApproved_AndRefreshesReason()
     {
         await using var f = await Fixture.CreateAsync();
