@@ -14,6 +14,28 @@ Owner decisions assumed until told otherwise:
   (open question 6).
 - Phase 7 (own the build) is not started by the loop; it is a decision after Phase 4.
 
+Owner decisions, 2026-12-10 (to be built; the loop picks these up as items, numbered in the phase that is running):
+- D-A Declared volumes (compose `volumes:`, render.yaml `disk`) are created automatically, not held for
+  confirmation. Creation is non-destructive; the zero-downtime warning goes to the deploy log and Settings;
+  removal stays consent-gated (RemovalProposal).
+- D-B A push that skips every service is recorded in the deployment history as a light "Nothing to deploy"
+  entry: not a failure, no email.
+- D-C A worker waiting on its Dockerfile-stage PR is a distinct target state ("waiting for you", with the
+  PR link), not a failure; it does not make the deployment `partial`.
+- D-D Worker stage names keep 3.31's slug (characters outside [a-z0-9_.-] become `-`). If a user's own
+  Dockerfile already has a stage of that name, leave it untouched, skip that worker and say why.
+- D-E No `DATABASE_URL` fallback on a Redis-only scan: bind only the keys the app reads. An inconclusive
+  scan keeps the legacy keys and says in the deploy log that it could not look.
+- D-F A role change to `website` clears a user-set private kind and says so in Settings; any other role
+  change keeps it.
+- D-G Removing an app keeps its deploy history: the target is marked removed (soft), its
+  DeploymentTarget rows are not cascaded away (overturns 3.23's cascade).
+- D-H Keep 2.19's default (release wrapper keyed off the effective Nixpacks pack).
+- D-I A preflight finding blocks a deploy only when the deploy is certain to fail (e.g. duplicate
+  migration ids), with a "deploy anyway" override; uncertain findings warn and continue.
+- D-J The generated .NET start-up migration runs under a PostgreSQL advisory lock, so two replicas
+  starting together cannot migrate concurrently.
+
 ## Phase 0 — Stop the bleeding — complete (2026-12-08; every item done or blocked-live)
 
 | Item | Status | Commit | Notes |
@@ -384,3 +406,4 @@ Items whose code is in but which need a real Coolify / Hetzner run (or, from Pha
 - 2026-12-10 (`0769e03`): Phase 3 items 3.22-3.30 landed — 3.29 done; 3.22-3.28, 3.30 blocked-live (Coolify / PostgreSQL / browser checks). Reconcile outcomes worded as what happened and approved application deletes on Coolify; env-key removal proposals and a Removals panel; declared workers and crons in the plan and wizard; MySQL/MariaDB/MongoDB provisioning contract on Coolify (not yet wired to the wizard); render.yaml datastores; datastores table (migration 19, chain now 19). Final run: backend 4083/4083, Railway GraphQL build 0 errors, frontend 230/230. A full-suite-only failure (22 EfRepositorySnapshotStore tests, then 5 MigrationChain tests: EF `ManyServiceProvidersCreatedWarning` after twenty providers in one process) was fixed by ignoring that warning in the two test option builders; the suite passed in isolation, so filtered per-item runs could not see it.
 - 2026-12-10 (`cca081a`): Phase 3 items 3.31–3.39 landed — 3.31, 3.37, 3.38 done; 3.32–3.36, 3.39 blocked-live (Coolify 4.6+ / PostgreSQL / GitHub / browser checks). Per-process Dockerfile stages, version gate and `dockerfile_target_build`, worker stages in the generated Dockerfile and a PR for user Dockerfiles, deploying a worker from its stage, user-requested datastores ensured every deploy (migration 20, chain now 20), datastores API and wizard/Settings UI, MySQL/MariaDB/MongoDB reference binding. Final verification: backend 4244/4244, Railway GraphQL build green, frontend 246/246. Volumes, watch paths, compose CORS and carried points remain.
 - 2026-12-10 (`0c30483`): Phase 3 items 3.40–3.48 landed — 3.41, 3.43 done; 3.40, 3.42, 3.44–3.48 blocked-live (Coolify storages / PostgreSQL migration 21 / GitHub webhook / browser checks). Persistent volumes on Coolify (contract, detection, table, API, deploy-time sync, Settings panel), watch-path scoped webhook deploys, compose references, and batched env writes. Final run on the integrated branch: backend 4442/4442 (3.39 end 4244), Railway GraphQL build 0 errors, frontend 262/262.
+- 2026-12-10: owner decisions D-A..D-J recorded (volumes auto-created, skipped pushes shown, stage-PR wait is its own state, stage naming, no Redis-only DATABASE_URL, website clears private, history kept on removal, 2.19 kept, preflight blocks only on certain failure with override, EF migration advisory lock).
