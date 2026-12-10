@@ -1,3 +1,4 @@
+using DeployAI.Api.Controllers;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
@@ -199,7 +200,10 @@ public sealed class AppModelService(
         }
 
         foreach (var service in services.Where(s => s.Origin == Service.Origins.Target))
-            ApplyTargetServiceRules(service, now);
+        {
+            var own = targets.FirstOrDefault(t => t.ServiceId == service.Id);
+            ApplyTargetServiceRules(service, own is null ? null : DeployTargetConfig.Parse(own.ConfigJson), now);
+        }
 
         // Services and datastores share one namespace in the spec: a reference names either.
         var datastores = await db.Datastores
@@ -213,7 +217,13 @@ public sealed class AppModelService(
 
         var (declarationsRead, detected) = await SyncDeclaredProcessesAsync(project, gitRef, services, taken, created, notes, noLongerDeclared, now, ct);
         if (detected is not null)
+        {
             SyncDeclaredDatastores(project, detected, datastores, datastoreNames, taken, notes, now);
+            var volumes = await db.Volumes
+                .Where(v => v.ProjectId == project.Id)
+                .ToListAsync(ct);
+            SyncDeclaredVolumes(project, detected, targets, services, volumes, notes, now);
+        }
 
         if (db.ChangeTracker.HasChanges())
             await db.SaveChangesAsync(ct);
@@ -492,6 +502,146 @@ public sealed class AppModelService(
     }
 
     /// <summary>
+    /// Records each persistent volume the repository declares for a server or worker (plan item 3.43) as an
+    /// unconfirmed row on that part's service: a compose line is not consent to put state on someone's
+    /// server, so nothing is created until the user confirms it. The declaration is the source of a declared
+    /// row's name and file; a user's row at the same path is never touched, and a confirmation is never
+    /// given or taken here. A declared row whose declaration is gone is marked removed, so the deploy-time
+    /// volume sync can offer its data for deletion behind consent rather than delete it.
+    /// </summary>
+    /// <remarks>
+    /// Only after a full read: a declaration missing from a partial or older reading may only be unseen, and
+    /// marking it removed would put a user's data up for deletion on the strength of a blind spot. A compose
+    /// plan is left alone: Coolify reads its volumes from the compose file itself.
+    /// </remarks>
+    private void SyncDeclaredVolumes(
+        Project project,
+        DetectionResult detected,
+        IReadOnlyList<DeployTarget> targets,
+        IReadOnlyList<Service> services,
+        List<Volume> volumes,
+        List<string> notes,
+        DateTimeOffset now)
+    {
+        var configs = targets.Select(t => (Target: t, Config: DeployTargetConfig.Parse(t.ConfigJson))).ToList();
+        if (detected.PlanShape == DeploymentPlanKind.CoolifyCompose || configs.Any(c => c.Config.IsComposeTarget))
+            return;
+
+        if (detected.Volumes is null || detected.IsInconclusive)
+        {
+            notes.Add(detected.Volumes is null
+                ? "DeployAt could not check the volumes this repository declares: its reading of the repository predates them."
+                : "DeployAt could not read all of the repository, so the volumes it declares were not checked this time.");
+            return;
+        }
+
+        var websites = configs
+            .Where(c => c.Target.ServiceId is not null && DeploymentPartRoles.Is(c.Config.Role, DeploymentPartRoles.Website))
+            .Select(c => c.Target.ServiceId!.Value)
+            .ToHashSet();
+
+        var matched = new HashSet<Volume>();
+        foreach (var declaration in detected.Volumes)
+        {
+            // A null unit path means the build context did not resolve inside the repository, not that the
+            // part lives at the root: matching it to the root service would put state on the wrong server.
+            var owner = declaration.UnitPath is null ? null : VolumeOwnerOf(declaration.UnitPath, services, websites);
+            if (owner is null)
+            {
+                notes.Add(
+                    $"Your {declaration.SourcePath} declares a volume for a part DeployAt does not deploy " +
+                    $"('{declaration.ServiceName}', at {declaration.MountPath}), so it was not recorded.");
+                continue;
+            }
+
+            // The same rules a user's own volume passes: '/app/data/' is the row at '/app/data', and a path
+            // DeployAt would refuse (relative, a colon, '..', /proc, /sys, /dev) is a note, never a
+            // confirmable row.
+            var mountPath = ProjectVolumesController.NormalizeMountPath(declaration.MountPath);
+            if (mountPath is null)
+            {
+                notes.Add(
+                    $"Your {declaration.SourcePath} declares a volume at '{declaration.MountPath}' for " +
+                    $"'{declaration.ServiceName}', which is not a path DeployAt will mount, so it was not recorded.");
+                continue;
+            }
+
+            var name = Truncate(declaration.Name, 100)!;
+            var declaredIn = Truncate(declaration.SourcePath, 512);
+            var row = volumes.FirstOrDefault(v => v.ServiceId == owner.Id && string.Equals(v.MountPath, mountPath, StringComparison.Ordinal));
+            if (row is null)
+            {
+                row = new Volume
+                {
+                    Id = Guid.NewGuid(),
+                    ProjectId = project.Id,
+                    ServiceId = owner.Id,
+                    Name = name,
+                    MountPath = mountPath,
+                    Origin = VolumeOriginValues.Declared,
+                    DeclaredIn = declaredIn,
+                    CreatedAt = now,
+                    UpdatedAt = now
+                };
+                db.Volumes.Add(row);
+                volumes.Add(row);
+            }
+            else if (row.Origin != VolumeOriginValues.Declared || matched.Contains(row))
+            {
+                // The user's own volume at this path is theirs, whatever the repository says. A second
+                // declaration of one path for one service (two compose services built from one unit) is the
+                // same volume; refreshing the row from each in turn would rewrite it on every sync.
+                continue;
+            }
+            else if (row.Name != name || row.DeclaredIn != declaredIn)
+            {
+                row.Name = name;
+                row.DeclaredIn = declaredIn;
+                row.UpdatedAt = now;
+            }
+
+            // A row marked removed stays removed when its declaration comes back: the user may have removed
+            // it themselves, and only they can say they want that data again.
+            matched.Add(row);
+            if (row.ConfirmedAt is null && row.RemovedAt is null)
+            {
+                notes.Add(
+                    $"Your {declaration.SourcePath} declares a volume '{row.Name}' at {row.MountPath} for {owner.Name}. " +
+                    "DeployAt has recorded it; it is created once you confirm it.");
+            }
+        }
+
+        foreach (var orphan in volumes.Where(v =>
+                     v.Origin == VolumeOriginValues.Declared && v.RemovedAt is null && !matched.Contains(v)))
+        {
+            orphan.RemovedAt = now;
+            orphan.UpdatedAt = now;
+            var serviceName = services.FirstOrDefault(s => s.Id == orphan.ServiceId)?.Name ?? "a service that no longer exists";
+            notes.Add(
+                $"{orphan.DeclaredIn ?? "The repository"} no longer declares the volume at {orphan.MountPath} for {serviceName}. " +
+                (orphan.ProviderStorageId is null
+                    ? "DeployAt will not create it."
+                    : "DeployAt has kept its data; removing it needs your go-ahead."));
+        }
+    }
+
+    /// <summary>
+    /// The service a volume declared in <paramref name="unitPath"/> belongs to: the web or private service
+    /// in that unit, else a worker there; never a website, whose files are rebuilt on every deploy, and
+    /// never a cron job. Null when the unit holds none of those.
+    /// </summary>
+    private static Service? VolumeOwnerOf(string? unitPath, IReadOnlyList<Service> services, IReadOnlySet<Guid> websites)
+    {
+        var inUnit = services
+            .Where(s => CronTaskSync.SameUnit(s.UnitPath, unitPath) && !websites.Contains(s.Id))
+            .OrderBy(s => s.CreatedAt)
+            .ThenBy(s => s.Name, StringComparer.Ordinal)
+            .ToList();
+        return inUnit.FirstOrDefault(s => s.Kind is ServiceKindValues.Web or ServiceKindValues.Private)
+               ?? inUnit.FirstOrDefault(s => s.Kind == ServiceKindValues.Worker);
+    }
+
+    /// <summary>
     /// The row recorded for a declaration no row yet matches. The one place a declared row is built, so the
     /// sync and a create-from-plan request (plan item 3.37) cannot drift apart and leave
     /// <see cref="IsRowOf"/> unable to find the row either wrote.
@@ -552,10 +702,10 @@ public sealed class AppModelService(
         {
             switch (entry.Entity)
             {
-                case Service or DeployEnvironment or Datastore when entry.State == EntityState.Added:
+                case Service or DeployEnvironment or Datastore or Volume when entry.State == EntityState.Added:
                     entry.State = EntityState.Detached;
                     break;
-                case Service or Datastore when entry.State == EntityState.Modified:
+                case Service or Datastore or Volume when entry.State == EntityState.Modified:
                     if (readStoredTargets)
                         await entry.ReloadAsync(ct);
                     else
@@ -579,11 +729,13 @@ public sealed class AppModelService(
 
     /// <summary>
     /// A service made from a deploy target is the app the user already chose to deploy, so it is
-    /// confirmed; and a kind the user chose is what it is. Applied to every such service on every sync
-    /// rather than at creation: migration 17 adds the confirmation with no backfill, so a service stored
-    /// before it is confirmed here, on its project's next deploy.
+    /// confirmed; a kind the user chose is what it is; and otherwise its kind follows its target's build.
+    /// Applied to every such service on every sync rather than at creation: migration 17 adds the
+    /// confirmation with no backfill, so a service stored before it is confirmed here, on its project's
+    /// next deploy; and every Angular or Vite site stored as Web before plan item 3.43 is corrected here
+    /// too, where a fix to <see cref="KindOf"/> alone would have reached only projects made after it.
     /// </summary>
-    private static void ApplyTargetServiceRules(Service service, DateTimeOffset now)
+    private static void ApplyTargetServiceRules(Service service, DeployTargetConfig? config, DateTimeOffset now)
     {
         var changed = false;
         if (service.ConfirmedAt is null)
@@ -592,10 +744,22 @@ public sealed class AppModelService(
             changed = true;
         }
 
-        if (service.UserKind is { } userKind && service.Kind != userKind)
+        if (service.UserKind is { } userKind)
         {
-            service.Kind = userKind;
-            changed = true;
+            if (service.Kind != userKind)
+            {
+                service.Kind = userKind;
+                changed = true;
+            }
+        }
+        else if (config is { IsDeployableTarget: true })
+        {
+            var derived = ServiceKindValues.ToValue(KindOf(config));
+            if (service.Kind != derived)
+            {
+                service.Kind = derived;
+                changed = true;
+            }
         }
 
         if (changed)
@@ -615,9 +779,14 @@ public sealed class AppModelService(
 
     /// <summary>
     /// A website is <see cref="ServiceKind.Static"/> when it is served as built files: Coolify's static
-    /// build pack, or an output directory with no start command from a framework the shared list does
-    /// not call server-rendered. Everything else that deploys listens on a port.
+    /// build pack; an output directory with no start command; or a start command that is only a static
+    /// file server (<c>npx serve -s dist</c>) — the last two only from a framework that does not render on
+    /// a server. Everything else that deploys listens on a port.
     /// </summary>
+    /// <remarks>
+    /// This used to ask <see cref="SsrFrontendFrameworks.Inlines"/>, which is about build-time env, not
+    /// rendering: every Angular and Vite site with an output directory was labelled Web (plan item 3.43).
+    /// </remarks>
     internal static ServiceKind KindOf(DeployTargetConfig config)
     {
         if (config.IsComposeTarget)
@@ -633,11 +802,40 @@ public sealed class AppModelService(
             return ServiceKind.Static;
         }
 
-        return !string.IsNullOrWhiteSpace(config.OutputDirectory) &&
-               string.IsNullOrWhiteSpace(config.StartCommand) &&
-               !SsrFrontendFrameworks.Inlines(config.Framework)
+        var start = config.StartCommand;
+        var servesFiles = IsStaticFileServer(start);
+        if (SsrFrontendFrameworks.RendersOnServer(config.Framework, servesFiles ? null : start))
+            return ServiceKind.Web;
+
+        return servesFiles || (string.IsNullOrWhiteSpace(start) && !string.IsNullOrWhiteSpace(config.OutputDirectory))
             ? ServiceKind.Static
             : ServiceKind.Web;
+    }
+
+    private static readonly HashSet<string> StaticFileServers = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "serve", "http-server", "nginx"
+    };
+
+    /// <summary>
+    /// Whether a start command only serves files: <c>serve</c>, <c>http-server</c> or <c>nginx</c>, run
+    /// directly or through <c>npx</c>, <c>bunx</c>, <c>pnpm dlx</c> or <c>yarn dlx</c>.
+    /// </summary>
+    private static bool IsStaticFileServer(string? startCommand)
+    {
+        if (string.IsNullOrWhiteSpace(startCommand))
+            return false;
+
+        var words = startCommand.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var i = 0;
+        if (words[0] is "npx" or "bunx")
+            i = 1;
+        else if (words.Length > 1 && words[0] is "pnpm" or "yarn" && words[1] == "dlx")
+            i = 2;
+        while (i < words.Length && words[i].StartsWith('-'))
+            i++;
+
+        return i < words.Length && StaticFileServers.Contains(words[i]);
     }
 
     private static string Reason(string? reason) =>

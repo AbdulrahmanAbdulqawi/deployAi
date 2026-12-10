@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
@@ -246,6 +247,44 @@ public sealed class AppModelSyncWiringTests : IClassFixture<DeployAIWebApplicati
         Assert.Contains(logs, l => l.Line.StartsWith("Created 'worker' as a worker service", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Plan item 3.43 through the real container and DbContext: the volume the repository declares for the
+    /// server is stored as an unconfirmed row bound to the server's service, and a second sync adds no other.
+    /// </summary>
+    [Fact]
+    public async Task SyncingTheAppModel_PersistsADeclaredVolume_BoundToTheServer()
+    {
+        var (_, userId) = await SeedUserAsync();
+        var projectId = Guid.NewGuid();
+        using (var scope = _app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+            db.Projects.Add(new Project
+            {
+                Id = projectId, UserId = userId, Name = "Uploads app", GitHubRepoFullName = "acme/uploads", DefaultBranch = "main",
+                CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow,
+                DeployTargets = [Target(projectId, """{"role":"server","detectionUnitPath":"api"}""")]
+            });
+            await db.SaveChangesAsync();
+        }
+
+        for (var run = 0; run < 2; run++)
+        {
+            using var scope = _app.Services.CreateScope();
+            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+            var project = await db.Projects.SingleAsync(p => p.Id == projectId);
+            await scope.ServiceProvider.GetRequiredService<IAppModelService>().EnsureAsync(project, "abc123", CancellationToken.None);
+        }
+
+        using var check = _app.Services.CreateScope();
+        var store = check.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+        var api = await store.Services.AsNoTracking().SingleAsync(s => s.ProjectId == projectId && s.Name == "api");
+        var volume = Assert.Single(await store.Volumes.AsNoTracking().Where(v => v.ProjectId == projectId).ToListAsync());
+        Assert.Equal(((Guid?)api.Id, "uploads", "/app/uploads", VolumeOriginValues.Declared, "docker-compose.yml"),
+            (volume.ServiceId, volume.Name, volume.MountPath, volume.Origin, volume.DeclaredIn));
+        Assert.Null(volume.ConfirmedAt);
+    }
+
     private static DeployTarget Target(Guid projectId, string config) => new()
     {
         Id = Guid.NewGuid(),
@@ -297,6 +336,11 @@ public sealed class AppModelSyncWiringTests : IClassFixture<DeployAIWebApplicati
                     new DeclaredProcess("api", "worker", UnitRole.Worker, "node worker.js",
                         [new Evidence("api/Procfile", "worker: node worker.js", "procfile", EvidenceTiers.ExplicitConfig)],
                         DetectedValue<string>.NotApplicable("a worker runs continuously"))
+                ],
+                Volumes:
+                [
+                    new DeclaredVolume("api", "api", "uploads", "/app/uploads", "docker-compose.yml",
+                        [new Evidence("docker-compose.yml", "uploads:/app/uploads", "compose", EvidenceTiers.ExplicitConfig)])
                 ]);
             return Task.FromResult(new ProjectDetection(null, result, null, result));
         }

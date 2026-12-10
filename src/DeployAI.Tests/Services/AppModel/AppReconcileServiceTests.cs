@@ -162,6 +162,45 @@ public class AppReconcileServiceTests
         Assert.DoesNotContain(fixture.Applied.SelectMany(p => p.Actions), a => a is ReconcileAction.CreateApplication);
     }
 
+    /// <summary>
+    /// Plan item 3.43 moved client-side SPAs from Web to Static. The reconcile only plans Web, Private and
+    /// Worker services, so the wizard's website application must drop out of it untouched: never read as
+    /// an orphan, never offered for removal.
+    /// </summary>
+    [Fact]
+    public async Task AWizardMadeStaticWebsite_IsLeftUntouched_AndNeverOfferedForRemoval()
+    {
+        await using var fixture = await Fixture.CreateAsync(workerConfirmed: true, workerTarget: true);
+        var now = DateTimeOffset.UtcNow;
+        var web = new Service
+        {
+            Id = Guid.NewGuid(), ProjectId = fixture.ProjectId, Name = "web", Kind = ServiceKindValues.Static, UnitPath = "client",
+            Origin = DeployAI.Data.Entities.Service.Origins.Target, ConfirmedAt = now, CreatedAt = now.AddSeconds(2), UpdatedAt = now
+        };
+        fixture.Db.Services.Add(web);
+        fixture.Db.DeployTargets.Add(new DeployTarget
+        {
+            Id = Guid.NewGuid(), ProjectId = fixture.ProjectId, ProviderName = ProviderNameValues.Coolify,
+            CredentialId = fixture.Server.CredentialId, ProviderProjectId = "app-web", ServiceId = web.Id,
+            EnvironmentId = fixture.Server.EnvironmentId, CreatedAt = now.AddSeconds(2),
+            CoolifyProjectUuid = "proj-1", CoolifyEnvironmentUuid = "env-1",
+            ConfigJson = new DeployTargetConfig
+            {
+                Role = DeploymentPartRoles.Website, Framework = "angular", RootDirectory = "client", DetectionUnitPath = "client",
+                OutputDirectory = "dist/browser"
+            }.ToJson()
+        });
+        await fixture.Db.SaveChangesAsync();
+
+        await fixture.ReconcileAsync(noLongerDeclared: ["web"]);
+
+        var actions = fixture.Applied.SelectMany(p => p.Actions).ToList();
+        Assert.DoesNotContain(actions.OfType<ReconcileAction.DeleteApplication>(), d => d.ApplicationId == "app-web");
+        Assert.DoesNotContain(fixture.LiveReads.SelectMany(r => r.Applications), a => a.Id == "app-web");
+        Assert.Empty(await fixture.RemovalsAsync());
+        Assert.Contains(await fixture.Db.DeployTargets.AsNoTracking().ToListAsync(), t => t.ProviderProjectId == "app-web");
+    }
+
     [Fact]
     public async Task AnApplyThatThrowsIsOneLine_AndTheDeployStillTriggers()
     {

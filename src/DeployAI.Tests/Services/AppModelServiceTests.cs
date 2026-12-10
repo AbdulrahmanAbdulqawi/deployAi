@@ -67,6 +67,16 @@ public class AppModelServiceTests
     [InlineData("""{"role":"website","outputDirectory":"dist","framework":"hugo","startCommand":"npm start"}""", ServiceKindValues.Web)]
     [InlineData("""{"role":"website","framework":"hugo"}""", ServiceKindValues.Web)]
     [InlineData("""{"role":"website","composeFileLocation":"/docker-compose.yml","outputDirectory":"dist"}""", ServiceKindValues.Web)]
+    // Plan item 3.43: a client-side SPA inlines its environment at build time, which is not the same as
+    // rendering on a server. Built files are built files.
+    [InlineData("""{"role":"website","outputDirectory":"dist/browser","framework":"angular"}""", ServiceKindValues.Static)]
+    [InlineData("""{"role":"website","outputDirectory":"dist","framework":"vite","startCommand":"npx serve -s dist"}""", ServiceKindValues.Static)]
+    [InlineData("""{"role":"website","framework":"react","startCommand":"http-server ./build"}""", ServiceKindValues.Static)]
+    [InlineData("""{"role":"website","outputDirectory":"dist","framework":"astro"}""", ServiceKindValues.Static)]
+    [InlineData("""{"role":"website","outputDirectory":"dist","framework":"astro","startCommand":"node ./dist/server/entry.mjs"}""", ServiceKindValues.Web)]
+    [InlineData("""{"role":"website","outputDirectory":"dist","framework":"vite","startCommand":"node server.js"}""", ServiceKindValues.Web)]
+    [InlineData("""{"role":"website","outputDirectory":".output","framework":"nuxt"}""", ServiceKindValues.Web)]
+    [InlineData("""{"role":"website","outputDirectory":".next","framework":"next"}""", ServiceKindValues.Web)]
     public async Task AWebsitesKind_FollowsItsBuild(string config, string expectedKind)
     {
         await SeedAsync(config);
@@ -632,6 +642,311 @@ public class AppModelServiceTests
         Assert.Equal("postgres", (await check.Datastores.SingleAsync()).Name);
     }
 
+    [Theory]
+    [InlineData("next", null, true)]
+    [InlineData("nextjs", null, true)]
+    [InlineData("Nuxt", null, true)]
+    [InlineData("sveltekit", null, true)]
+    [InlineData("remix", null, true)]
+    [InlineData("astro", null, false)]
+    [InlineData("astro", "node ./dist/server/entry.mjs", true)]
+    [InlineData("angular", null, false)]
+    [InlineData("vite", null, false)]
+    [InlineData("react", "npm start", false)]
+    [InlineData(null, null, false)]
+    public void RendersOnServer_IsTrueOnlyForFrameworksThatRenderOnAServer(string? framework, string? startCommand, bool expected)
+    {
+        Assert.Equal(expected, DeployAI.Core.Deployments.SsrFrontendFrameworks.RendersOnServer(framework, startCommand));
+    }
+
+    [Fact]
+    public async Task AStoredWebSpaService_IsCorrectedToStatic_OnTheNextSync()
+    {
+        await SeedAsync("""{"role":"website","outputDirectory":"dist","framework":"angular","detectionUnitPath":"client"}""");
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        await using (var before = NewDb())
+        {
+            // What every project made before plan item 3.43 holds: the kind was set once, at creation.
+            var web = await before.Services.SingleAsync();
+            web.Kind = ServiceKindValues.Web;
+            await before.SaveChangesAsync();
+        }
+
+        await using (var second = NewDb())
+            await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+
+        await using var db = NewDb();
+        Assert.Equal(ServiceKindValues.Static, (await db.Services.SingleAsync()).Kind);
+    }
+
+    [Fact]
+    public async Task AUserChosenKind_OnASpa_IsNotCorrected()
+    {
+        await SeedAsync("""{"role":"website","outputDirectory":"dist","framework":"angular","detectionUnitPath":"client"}""");
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        await using (var choose = NewDb())
+        {
+            var web = await choose.Services.SingleAsync();
+            web.Kind = ServiceKindValues.Web;
+            web.UserKind = ServiceKindValues.Web;
+            await choose.SaveChangesAsync();
+        }
+
+        await using (var second = NewDb())
+            await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+
+        await using var db = NewDb();
+        Assert.Equal(ServiceKindValues.Web, (await db.Services.SingleAsync()).Kind);
+    }
+
+    [Fact]
+    public async Task ADeclaredVolume_BecomesAnUnconfirmedRow_BoundToTheServerService()
+    {
+        await SeedAsync(StaticWebsite, Server);
+        _detection.Processes = [Worker("api", "worker", "node worker.js", "api/Procfile")];
+        _detection.Volumes = [Vol("api", "api", "data", "/app/data", "docker-compose.yml")];
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var api = await db.Services.SingleAsync(s => s.Name == "api");
+        var row = await db.Volumes.SingleAsync(v => v.ProjectId == _projectId);
+        Assert.Equal(
+            ((Guid?)api.Id, "data", "/app/data", VolumeOriginValues.Declared, "docker-compose.yml"),
+            (row.ServiceId, row.Name, row.MountPath, row.Origin, row.DeclaredIn));
+        Assert.Null(row.ConfirmedAt);
+        Assert.Null(row.RemovedAt);
+        Assert.Null(row.ProviderStorageId);
+    }
+
+    [Fact]
+    public async Task AVolumeDeclaredInAWorkersOnlyUnit_IsBoundToTheWorker()
+    {
+        await SeedAsync(Server);
+        _detection.Processes = [Worker("jobs", "worker", "node worker.js", "jobs/Procfile")];
+        _detection.Volumes = [Vol("jobs", "jobs", "spool", "/var/spool", "docker-compose.yml")];
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        var worker = await db.Services.SingleAsync(s => s.Name == "worker");
+        Assert.Equal(worker.Id, (await db.Volumes.SingleAsync()).ServiceId);
+    }
+
+    [Fact]
+    public async Task ASecondSync_WithVolumesUnchanged_WritesNothing()
+    {
+        await SeedAsync(Server);
+        _detection.Volumes = [Vol("api", "api", "data", "/app/data", "docker-compose.yml")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+
+        var saves = new SaveCounter();
+        await using (var counted = NewDb(saves))
+            await NewService(counted).EnsureAsync(await LoadAsync(counted), "abc123", CancellationToken.None);
+
+        Assert.Equal(0, saves.ChangedRows);
+        await using var db = NewDb();
+        Assert.Single(await db.Volumes.ToListAsync());
+    }
+
+    [Fact]
+    public async Task AVolumeDeclarationRemoved_MarksTheRowRemoved_KeepsItsConfirmation_AndSaysSo()
+    {
+        await SeedAsync(Server);
+        _detection.Volumes = [Vol("api", "api", "data", "/app/data", "docker-compose.yml")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        var confirmedAt = DateTimeOffset.UtcNow.AddDays(-1);
+        await using (var confirm = NewDb())
+        {
+            (await confirm.Volumes.SingleAsync()).ConfirmedAt = confirmedAt;
+            await confirm.SaveChangesAsync();
+        }
+
+        _detection.Volumes = [];
+        AppModelSyncResult result;
+        await using (var second = NewDb())
+            result = await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+
+        Assert.Contains(result.Notes, n => n.Contains("docker-compose.yml no longer declares the volume at /app/data for api", StringComparison.Ordinal));
+        DateTimeOffset removedAt;
+        await using (var check = NewDb())
+        {
+            var row = await check.Volumes.SingleAsync();
+            Assert.NotNull(row.RemovedAt);
+            Assert.Equal(confirmedAt, row.ConfirmedAt);
+            removedAt = row.RemovedAt!.Value;
+        }
+
+        var saves = new SaveCounter();
+        await using (var third = NewDb(saves))
+            await NewService(third).EnsureAsync(await LoadAsync(third), "abc123", CancellationToken.None);
+        Assert.Equal(0, saves.ChangedRows);
+        await using var db = NewDb();
+        Assert.Equal(removedAt, (await db.Volumes.SingleAsync()).RemovedAt);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnUnreadRepository_LeavesVolumeRowsAlone_AndSaysItCouldNotLook(bool inconclusive)
+    {
+        await SeedAsync(Server);
+        _detection.Volumes = [Vol("api", "api", "data", "/app/data", "docker-compose.yml")];
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+
+        // Inconclusive: part of the repository could not be read. Null: a stored result from a pipeline
+        // that never looked for volumes. Neither is "the volume is gone".
+        if (inconclusive)
+        {
+            _detection.Volumes = [Vol("api", "api", "other", "/app/other", "docker-compose.yml")];
+            _detection.Inconclusive = true;
+        }
+        else
+        {
+            _detection.Volumes = null;
+        }
+
+        AppModelSyncResult result;
+        var saves = new SaveCounter();
+        await using (var second = NewDb(saves))
+            result = await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+
+        Assert.Equal(0, saves.ChangedRows);
+        Assert.Contains(result.Notes, n => n.Contains("could not", StringComparison.OrdinalIgnoreCase) && n.Contains("volumes", StringComparison.Ordinal));
+        await using var db = NewDb();
+        var row = await db.Volumes.SingleAsync();
+        Assert.Equal("/app/data", row.MountPath);
+        Assert.Null(row.RemovedAt);
+    }
+
+    [Fact]
+    public async Task AVolumeForAWebsiteOrAnUndeployedPart_IsANote_NotARow()
+    {
+        await SeedAsync(StaticWebsite);
+        _detection.Volumes =
+        [
+            Vol("client", "web", "cache", "/app/cache", "docker-compose.yml"),
+            Vol("tools", "tools", "scratch", "/scratch", "docker-compose.yml")
+        ];
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Empty(await db.Volumes.ToListAsync());
+        Assert.Equal(2, result.Notes.Count(n => n.Contains("declares a volume for a part DeployAt does not deploy", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task AComposePlansVolumes_AreNotRecorded()
+    {
+        await SeedAsync(Server);
+        _detection.PlanShape = DeployAI.Core.Deployments.DeploymentPlanKind.CoolifyCompose;
+        _detection.Volumes = [Vol("api", "api", "data", "/app/data", "docker-compose.yml")];
+
+        await using var db = NewDb();
+        await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Empty(await db.Volumes.ToListAsync());
+    }
+
+    [Fact]
+    public async Task AUserVolume_AtTheDeclaredPath_IsNeverTouched()
+    {
+        await SeedAsync(Server);
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        var stamp = DateTimeOffset.UtcNow.AddDays(-2);
+        await using (var seed = NewDb())
+        {
+            var api = await seed.Services.SingleAsync();
+            seed.Volumes.Add(new Volume
+            {
+                Id = Guid.NewGuid(), ProjectId = _projectId, ServiceId = api.Id, Name = "mine", MountPath = "/app/data",
+                Origin = VolumeOriginValues.User, ConfirmedAt = stamp, CreatedAt = stamp, UpdatedAt = stamp
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _detection.Volumes = [Vol("api", "api", "data", "/app/data", "docker-compose.yml")];
+        await using (var second = NewDb())
+            await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+        _detection.Volumes = [];
+        await using (var third = NewDb())
+            await NewService(third).EnsureAsync(await LoadAsync(third), "abc123", CancellationToken.None);
+
+        await using var db = NewDb();
+        var row = await db.Volumes.SingleAsync();
+        Assert.Equal(("mine", VolumeOriginValues.User, (string?)null, stamp, (DateTimeOffset?)null),
+            (row.Name, row.Origin, row.DeclaredIn, row.UpdatedAt, row.RemovedAt));
+    }
+
+    [Fact]
+    public async Task ADeclaredMountPath_IsNormalisedLikeAUsersOwn_SoATrailingSlashIsTheSameRow()
+    {
+        await SeedAsync(Server);
+        await using (var first = NewDb())
+            await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+        var stamp = DateTimeOffset.UtcNow.AddDays(-2);
+        await using (var seed = NewDb())
+        {
+            var api = await seed.Services.SingleAsync();
+            seed.Volumes.Add(new Volume
+            {
+                Id = Guid.NewGuid(), ProjectId = _projectId, ServiceId = api.Id, Name = "mine", MountPath = "/app/data",
+                Origin = VolumeOriginValues.User, ConfirmedAt = stamp, CreatedAt = stamp, UpdatedAt = stamp
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        _detection.Volumes = [Vol("api", "api", "data", "/app/data/", "docker-compose.yml")];
+        await using (var second = NewDb())
+            await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+
+        await using var db = NewDb();
+        var row = await db.Volumes.SingleAsync();
+        Assert.Equal(("mine", VolumeOriginValues.User), (row.Name, row.Origin));
+    }
+
+    [Theory]
+    [InlineData("/proc/data")]
+    [InlineData("/sys")]
+    [InlineData("relative/path")]
+    [InlineData("/app/../etc")]
+    [InlineData("/host:/app")]
+    public async Task ADeclaredMountPathDeployAtWouldRefuse_IsANote_NotARow(string mountPath)
+    {
+        await SeedAsync(Server);
+        _detection.Volumes = [Vol("api", "api", "data", mountPath, "docker-compose.yml")];
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Empty(await db.Volumes.ToListAsync());
+        Assert.Contains(result.Notes, n => n.Contains("not a path DeployAt will mount", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AVolumeWhoseBuildContextDidNotResolve_IsNotAttachedToTheRootServer()
+    {
+        await SeedAsync("""{"role":"server","startCommand":"node server.js"}""");
+        _detection.Volumes = [Vol(null, "api", "data", "/app/data", "docker-compose.yml")];
+
+        await using var db = NewDb();
+        var result = await NewService(db).EnsureAsync(await LoadAsync(db), "abc123", CancellationToken.None);
+
+        Assert.Empty(await db.Volumes.ToListAsync());
+        Assert.Contains(result.Notes, n => n.Contains("declares a volume for a part DeployAt does not deploy", StringComparison.Ordinal));
+    }
+
+    private static DeclaredVolume Vol(string? unit, string serviceName, string name, string mountPath, string file) =>
+        new(unit, serviceName, name, mountPath, file,
+            [new Evidence(file, $"{name}:{mountPath}", "compose", EvidenceTiers.ExplicitConfig)]);
+
     private static DeclaredDatastore Declared(string name, string engine, string? version, string file) =>
         new(name, engine, version, file, [new Evidence(file, $"{name}: image", "compose", EvidenceTiers.ExplicitConfig)]);
 
@@ -712,6 +1027,8 @@ public class AppModelServiceTests
     {
         public IReadOnlyList<DeclaredProcess>? Processes { get; set; } = [];
         public IReadOnlyList<DeclaredDatastore>? Datastores { get; set; } = [];
+        public IReadOnlyList<DeclaredVolume>? Volumes { get; set; } = [];
+        public DeployAI.Core.Deployments.DeploymentPlanKind? PlanShape { get; set; }
         public string? FailureReason { get; set; }
         public bool Throw { get; set; }
         public bool Inconclusive { get; set; }
@@ -725,7 +1042,8 @@ public class AppModelServiceTests
 
             var result = new DetectionResult(
                 gitRef, 14, [], [], [], [], [], Inconclusive,
-                Inconclusive ? ["a directory listing failed"] : [], Processes: Processes, Datastores: Datastores);
+                Inconclusive ? ["a directory listing failed"] : [], PlanShape: PlanShape, Processes: Processes,
+                Datastores: Datastores, Volumes: Volumes);
             return Task.FromResult(new ProjectDetection(null, result, null, result));
         }
 
