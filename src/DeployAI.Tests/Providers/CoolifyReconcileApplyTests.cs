@@ -75,7 +75,8 @@ public class CoolifyReconcileApplyTests
         string buildPack = "nixpacks",
         int sourceId = 0,
         string baseDirectory = "/apps/api",
-        bool autoDeploy = false) => $$"""
+        bool autoDeploy = false,
+        string dockerfileLocation = "/Dockerfile") => $$"""
         {
           "id": 12,
           "uuid": "tmpl-1",
@@ -85,6 +86,7 @@ public class CoolifyReconcileApplyTests
           "git_branch": "release",
           "build_pack": "{{buildPack}}",
           "base_directory": "{{baseDirectory}}",
+          "dockerfile_location": "{{dockerfileLocation}}",
           "ports_exposes": "3000",
           "start_command": "node server.js",
           "is_auto_deploy_enabled": {{(autoDeploy ? "true" : "false")}},
@@ -199,10 +201,9 @@ public class CoolifyReconcileApplyTests
     }
 
     [Theory]
-    [InlineData("dockerfile", "Dockerfile's own start command")]
     [InlineData("static", "ignores a start command")]
     [InlineData("dockercompose", "run it as a service in your compose file")]
-    public async Task CreateApplication_FromADockerfileStaticOrComposeTemplate_IsRefusedWithoutCreating(string buildPack, string expected)
+    public async Task CreateApplication_FromAStaticOrComposeTemplate_IsRefusedWithoutCreating(string buildPack, string expected)
     {
         var harness = CreateHarness(TemplateJson(buildPack: buildPack));
 
@@ -212,6 +213,89 @@ public class CoolifyReconcileApplyTests
         Assert.Equal(ReconcileActionStatus.Refused, outcome.Status);
         Assert.Contains(expected, outcome.Reason);
         Assert.Null(outcome.CreatedApplicationId);
+        Assert.Empty(harness.Unmatched);
+    }
+
+    [Fact]
+    public async Task CreateApplication_FromADockerfileTemplateOnFourSix_CreatesItThenTargetsTheWorkersStage()
+    {
+        var harness = CreateHarness(TemplateJson(buildPack: "dockerfile", dockerfileLocation: "/docker/Dockerfile.prod"));
+        harness.Get("version", "4.6.0");
+        harness.Capture(HttpMethod.Post, "applications/public", HttpStatusCode.Created, """{ "uuid": "app-worker" }""");
+        harness.Capture(HttpMethod.Patch, "applications/app-worker", HttpStatusCode.OK, """{ "uuid": "app-worker" }""");
+
+        var result = await harness.ApplyAsync(CreateWorker);
+
+        var outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(ReconcileActionStatus.Applied, outcome.Status);
+        Assert.Equal("app-worker", outcome.CreatedApplicationId);
+
+        var body = harness.Body(HttpMethod.Post, "applications/public");
+        Assert.Equal("dockerfile", body.GetProperty("build_pack").GetString());
+        Assert.Equal("/docker/Dockerfile.prod", body.GetProperty("dockerfile_location").GetString());
+        Assert.Equal("/apps/api", body.GetProperty("base_directory").GetString());
+        // Coolify ignores start_command for a Dockerfile app; the stage is what picks the process.
+        Assert.False(body.TryGetProperty("start_command", out _));
+        // Nothing may build before the target is set, or the first build is the web server.
+        Assert.False(body.GetProperty("instant_deploy").GetBoolean());
+        Assert.False(body.TryGetProperty("autogenerate_domain", out _));
+
+        var patch = harness.Body(HttpMethod.Patch, "applications/app-worker");
+        Assert.Equal("deployat-worker-worker", patch.GetProperty("dockerfile_target_build").GetString());
+        Assert.Single(patch.EnumerateObject());
+        Assert.Empty(harness.Unmatched);
+    }
+
+    [Fact]
+    public async Task CreateApplication_FromADockerfileTemplate_WhenTheTargetPatchFails_FailsSayingTheAppWouldBuildTheWebServer()
+    {
+        var harness = CreateHarness(TemplateJson(buildPack: "dockerfile"));
+        harness.Get("version", "4.6.0");
+        harness.Capture(HttpMethod.Post, "applications/public", HttpStatusCode.Created, """{ "uuid": "app-worker" }""");
+        harness.Capture(HttpMethod.Patch, "applications/app-worker", HttpStatusCode.UnprocessableEntity,
+            """{ "message": "Validation failed.", "errors": { "dockerfile_target_build": ["This field is not allowed."] } }""");
+
+        var result = await harness.ApplyAsync(CreateWorker);
+
+        var outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(ReconcileActionStatus.Failed, outcome.Status);
+        Assert.Contains("web server", outcome.Reason);
+        Assert.Contains("dockerfile_target_build", outcome.Reason);
+        Assert.Equal("app-worker", outcome.CreatedApplicationId);
+        Assert.Empty(harness.Unmatched);
+    }
+
+    [Fact]
+    public async Task CreateApplication_FromADockerfileTemplateOnFourFive_IsRefusedWithoutCreating()
+    {
+        var harness = CreateHarness(TemplateJson(buildPack: "dockerfile"));
+        harness.Get("version", "4.5.2");
+
+        var result = await harness.ApplyAsync(CreateWorker);
+
+        var outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(ReconcileActionStatus.Refused, outcome.Status);
+        Assert.Contains("Coolify 4.5.2 cannot build a separate stage", outcome.Reason);
+        Assert.Contains("'worker'", outcome.Reason);
+        Assert.Contains("needs v4.6", outcome.Reason);
+        Assert.Null(outcome.CreatedApplicationId);
+        Assert.Equal(0, harness.Count(HttpMethod.Post, "applications/public"));
+        Assert.Empty(harness.Unmatched);
+    }
+
+    [Fact]
+    public async Task CreateApplication_FromADockerfileTemplate_WhenTheVersionCannotBeRead_FailsWithoutCreating()
+    {
+        var harness = CreateHarness(TemplateJson(buildPack: "dockerfile"));
+        harness.Handler.When(HttpMethod.Get, $"{Api}/version").Respond(HttpStatusCode.InternalServerError);
+
+        var result = await harness.ApplyAsync(CreateWorker);
+
+        var outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(ReconcileActionStatus.Failed, outcome.Status);
+        Assert.Contains("could not tell which Coolify version", outcome.Reason);
+        Assert.Null(outcome.CreatedApplicationId);
+        Assert.Equal(0, harness.Count(HttpMethod.Post, "applications/public"));
         Assert.Empty(harness.Unmatched);
     }
 
@@ -311,6 +395,29 @@ public class CoolifyReconcileApplyTests
         Assert.Equal(ReconcileActionStatus.Unchanged, outcome.Status);
         Assert.Equal("app-existing", outcome.CreatedApplicationId);
         Assert.Equal(new KnownPlacement("proj-1", "env-1"), outcome.CreatedPlacement);
+        Assert.Empty(harness.Unmatched);
+    }
+
+    [Fact]
+    public async Task CreateApplication_ReusingADockerfileWorker_StillSetsItsStageAndStaysUnchanged()
+    {
+        // An app left behind by a create whose target PATCH failed must get its stage on the next
+        // deploy, or it keeps building the web server.
+        var harness = CreateHarness(TemplateJson(buildPack: "dockerfile"), """
+            [{ "uuid": "app-existing", "name": "shop-api-worker", "git_repository": "https://github.com/acme/shop",
+               "git_branch": "release", "environment_id": 7 }]
+            """);
+        harness.Get("version", "4.6.0");
+        harness.Capture(HttpMethod.Patch, "applications/app-existing", HttpStatusCode.OK, """{ "uuid": "app-existing" }""");
+
+        var result = await harness.ApplyAsync(CreateWorker);
+
+        var outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(ReconcileActionStatus.Unchanged, outcome.Status);
+        Assert.Equal("app-existing", outcome.CreatedApplicationId);
+        Assert.Equal(0, harness.Count(HttpMethod.Post, "applications/public"));
+        var patch = harness.Body(HttpMethod.Patch, "applications/app-existing");
+        Assert.Equal("deployat-worker-worker", patch.GetProperty("dockerfile_target_build").GetString());
         Assert.Empty(harness.Unmatched);
     }
 

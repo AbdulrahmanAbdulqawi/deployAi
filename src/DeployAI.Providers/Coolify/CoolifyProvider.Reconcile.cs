@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using DeployAI.Core.AppSpec;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 
@@ -129,7 +130,8 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
 
     /// <summary>
     /// Creates a service's application as a copy of a sibling on the same unit: same repository,
-    /// branch, build pack, directory, port and placement, its own start command, and no domain.
+    /// branch, build pack, directory, port and placement, its own start command, and no domain. A
+    /// Dockerfile app's copy gets its own Dockerfile stage instead of a start command (plan 3.32).
     /// </summary>
     private async Task<ActionOutcome> CreateSiblingApplicationAsync(
         CoolifyApiSupport.CoolifySession session,
@@ -179,13 +181,28 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
         var template = LiveApplicationPayload.From(root);
         var buildPack = LiveApplicationPayload.ReadString(root, "build_pack")?.Trim();
 
-        // Source-confirmed limit (docs/research/coolify-api.md §7 #16): a Dockerfile app runs the
-        // image's own CMD and Coolify ignores start_command for it, so a "worker" copied from one
-        // would silently run a second copy of the web server.
-        if (string.Equals(buildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase))
+        // A Dockerfile app runs the image's own CMD and Coolify ignores start_command for it
+        // (docs/research/coolify-api.md §7 #16), so a worker copied from one used to run a second
+        // copy of the web server, and 3.13 refused it. Since plan 3.31 the generated Dockerfile
+        // carries one stage per process; from v4.6 Coolify can build just that stage
+        // (dockerfile_target_build), which is what gives the worker its own process. An older or
+        // unreadable instance is not guessed at: nothing is created.
+        var isDockerfile = string.Equals(buildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase);
+        if (isDockerfile)
         {
-            return new ActionOutcome(action, ReconcileActionStatus.Refused,
-                "Coolify runs a Dockerfile's own start command and has no way to give this worker a different one, so DeployAt did not create it.");
+            var (version, versionReason) = await ReadInstanceVersionAsync(session, cancellationToken);
+            if (version is null)
+            {
+                // Failed, not Refused: the next deploy asks again.
+                return new ActionOutcome(action, ReconcileActionStatus.Failed,
+                    $"DeployAt could not tell which Coolify version this is ({versionReason}), so it did not ask Coolify to build one stage of the Dockerfile.");
+            }
+
+            if (version < CoolifyVersion.DockerfileTargetBuild)
+            {
+                return new ActionOutcome(action, ReconcileActionStatus.Refused,
+                    $"Coolify {version.ToString(3)} cannot build a separate stage of this app's Dockerfile for the worker '{action.ServiceName.Trim()}' (needs v4.6), so DeployAt did not create it. Update Coolify, or build the app with Nixpacks.");
+            }
         }
 
         if (string.Equals(buildPack, CoolifyBuildPackValues.DockerCompose, StringComparison.OrdinalIgnoreCase))
@@ -240,7 +257,9 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
             GitHubRepoFullName: repository,
             Framework: null,
             RootDirectory: string.IsNullOrWhiteSpace(baseDirectory) || baseDirectory == "/" ? null : baseDirectory,
-            StartCommand: string.IsNullOrWhiteSpace(action.StartCommand) ? null : action.StartCommand.Trim(),
+            DockerfilePath: isDockerfile ? LiveApplicationPayload.ReadString(root, "dockerfile_location")?.Trim() : null,
+            // Coolify ignores a start command for a Dockerfile app; its stage picks the process.
+            StartCommand: isDockerfile || string.IsNullOrWhiteSpace(action.StartCommand) ? null : action.StartCommand.Trim(),
             GitBranch: LiveApplicationPayload.ReadString(root, "git_branch"),
             IsPrivateRepository: isPrivate,
             CoolifyProjectUuid: found.ProjectUuid,
@@ -254,7 +273,24 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
             WithoutDomain: true,
             CoolifyDestinationUuid: template.DestinationUuid);
 
+        // The create carries instant_deploy: false, so nothing builds before the stage is set below.
         var created = await CreateOrReuseApplicationAsync(session, request, cancellationToken, strictReuseCheck: true);
+
+        if (isDockerfile)
+        {
+            // Also for a reused application: one left behind by a create whose PATCH failed is
+            // repaired here rather than kept building the web server.
+            var stage = DockerfileProcessStages.StageName(action.ServiceName);
+            var (ok, reason) = await PatchDockerfileTargetAsync(session, created.Project.Id, stage, cancellationToken);
+            if (!ok)
+            {
+                return new ActionOutcome(action, ReconcileActionStatus.Failed,
+                    $"The application for the worker '{action.ServiceName.Trim()}' exists on Coolify, but Coolify did not take the Dockerfile stage '{stage}' ({reason?.TrimEnd('.')}); until it does, that application would build the web server. The next deploy sets it again.",
+                    CreatedApplicationId: created.Project.Id,
+                    CreatedPlacement: new KnownPlacement(created.ProjectUuid, created.EnvironmentUuid));
+            }
+        }
+
         return new ActionOutcome(
             action,
             created.Reused ? ReconcileActionStatus.Unchanged : ReconcileActionStatus.Applied,
