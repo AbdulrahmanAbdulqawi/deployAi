@@ -102,6 +102,36 @@ public sealed record ReconcilePlan(IReadOnlyList<ReconcileAction> Actions)
     /// <summary>One plain line per action, in order, for the deploy log and the settings page.</summary>
     public IReadOnlyList<string> Describe() => Actions.Select(DescribeAction).ToList();
 
+    /// <summary>
+    /// One plain line for what happened to an action once the plan was applied. An applied action
+    /// is worded as done ("Created 'worker'..."); every other status keeps the action's
+    /// <see cref="Describe"/> line, so a delete still waiting for consent still says so. 3.16 logged
+    /// the plan lines after applying them, so a worker DeployAI had just created read
+    /// "Would create 'worker'...".
+    /// </summary>
+    /// <param name="outcome">The action and what happened to it.</param>
+    public static string DescribeOutcome(ActionOutcome outcome)
+    {
+        ArgumentNullException.ThrowIfNull(outcome);
+        if (outcome.Status != ReconcileActionStatus.Applied)
+        {
+            return DescribeAction(outcome.Action);
+        }
+
+        return outcome.Action switch
+        {
+            ReconcileAction.EnsureEnvironment e =>
+                $"Made sure the environment '{e.Name}' exists.",
+            ReconcileAction.CreateApplication c =>
+                $"Created '{c.ServiceName}' as a {ServiceKindValues.ToValue(c.Kind)} service, built the same way as its sibling."
+                + (c.StartCommand is null ? string.Empty : $" It runs: {c.StartCommand}"),
+            ReconcileAction.ApplyKindSettings a => DescribeAppliedKindSettings(a),
+            ReconcileAction.DeleteApplication d =>
+                $"Removed '{d.ServiceName}' ({d.Reason}), as you approved.",
+            _ => DescribeAction(outcome.Action)
+        };
+    }
+
     private static string DescribeAction(ReconcileAction action) => action switch
     {
         ReconcileAction.EnsureEnvironment e =>
@@ -140,6 +170,30 @@ public sealed record ReconcilePlan(IReadOnlyList<ReconcileAction> Actions)
             ? $"Would keep '{a.ServiceName}' set up as a {kind} service."
             : $"Would set '{a.ServiceName}' up as a {kind} service: {string.Join("; ", parts)}.";
     }
+
+    private static string DescribeAppliedKindSettings(ReconcileAction.ApplyKindSettings a)
+    {
+        var parts = new List<string>();
+        if (a.RemoveDomains)
+        {
+            parts.Add("removed any public address");
+        }
+
+        switch (a.Health)
+        {
+            case KindHealth.Off off:
+                parts.Add($"turned its health check off ({off.Reason})");
+                break;
+            case KindHealth.Command command:
+                parts.Add($"checks its health by running: {command.Text}");
+                break;
+        }
+
+        var kind = ServiceKindValues.ToValue(a.Kind);
+        return parts.Count == 0
+            ? $"Kept '{a.ServiceName}' set up as a {kind} service."
+            : $"Set '{a.ServiceName}' up as a {kind} service: {string.Join("; ", parts)}.";
+    }
 }
 
 /// <summary>
@@ -150,8 +204,9 @@ public interface IProviderReconcileApply
 {
     /// <summary>
     /// Applies every action of <paramref name="plan"/> in order, one outcome per action. A
-    /// <see cref="ReconcileAction.DeleteApplication"/> that requires consent is never applied here;
-    /// it reports <see cref="ReconcileActionStatus.SkippedNeedsConsent"/>. Does not throw for one
+    /// <see cref="ReconcileAction.DeleteApplication"/> whose <c>RequiresConsent</c> is false carries
+    /// the user's approval and is applied; one that still requires consent is never applied here and
+    /// reports <see cref="ReconcileActionStatus.SkippedNeedsConsent"/>. Does not throw for one
     /// action that failed; that action reports <see cref="ReconcileActionStatus.Failed"/> with the reason.
     /// </summary>
     /// <param name="credentials">The connection to authenticate with.</param>

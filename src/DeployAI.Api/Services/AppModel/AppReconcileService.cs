@@ -239,7 +239,7 @@ public sealed class AppReconcileService(
             if (outcome.Status == ReconcileActionStatus.Applied
                 || outcome.Action is ReconcileAction.Note or ReconcileAction.DeleteApplication)
             {
-                lines.Add(new ReconcilePlan([outcome.Action]).Describe()[0]);
+                lines.Add(ReconcilePlan.DescribeOutcome(outcome));
             }
 
             if (OutcomeLine(outcome) is { } line)

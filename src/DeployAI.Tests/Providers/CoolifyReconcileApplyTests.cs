@@ -383,17 +383,116 @@ public class CoolifyReconcileApplyTests
     }
 
     [Fact]
-    public async Task DeleteApplication_SendsNoRequest_AndWaitsForConsent()
+    public async Task DeleteApplication_ThatNeedsConsent_SendsNoRequest_AndWaitsForConsent()
     {
         var harness = new Harness();
 
         var result = await harness.ApplyAsync(
-            new ReconcileAction.DeleteApplication("old-worker", "app-old", "the spec no longer declares it"),
-            new ReconcileAction.DeleteApplication("older", "app-older", "removed", RequiresConsent: false));
+            new ReconcileAction.DeleteApplication("old-worker", "app-old", "the spec no longer declares it"));
 
-        Assert.All(result.Outcomes, outcome => Assert.Equal(ReconcileActionStatus.SkippedNeedsConsent, outcome.Status));
-        Assert.Equal("the spec no longer declares it", result.Outcomes[0].Reason);
+        var outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(ReconcileActionStatus.SkippedNeedsConsent, outcome.Status);
+        Assert.Equal("the spec no longer declares it", outcome.Reason);
         Assert.Empty(harness.Unmatched);
+    }
+
+    private const string ApprovedDeleteQuery =
+        "delete_configurations=true&delete_volumes=false&docker_cleanup=true&delete_connected_networks=false";
+
+    private static (MockHttpMessageHandler Handler, List<string> Sent) DeleteHarness(HttpStatusCode status, string json)
+    {
+        var handler = new MockHttpMessageHandler();
+        var sent = new List<string>();
+        handler.Fallback.Respond(request =>
+        {
+            sent.Add($"UNMATCHED {request.Method} {request.RequestUri}");
+            throw new InvalidOperationException($"Unexpected request {request.Method} {request.RequestUri}");
+        });
+        handler.When(HttpMethod.Delete, $"{Api}/applications/app-old")
+            .WithExactQueryString(ApprovedDeleteQuery)
+            .Respond(request =>
+            {
+                sent.Add($"{request.Method} {request.RequestUri}");
+                return new HttpResponseMessage(status)
+                {
+                    Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+                };
+            });
+        return (handler, sent);
+    }
+
+    private static Task<ReconcileApplyResult> ApplyApprovedDeleteAsync(MockHttpMessageHandler handler) =>
+        new CoolifyProvider(handler.ToHttpClient()).ApplyAsync(
+            Credentials,
+            new ReconcilePlan([new ReconcileAction.DeleteApplication(
+                "old-worker", "app-old", "the spec no longer declares it", RequiresConsent: false)]),
+            CancellationToken.None);
+
+    [Fact]
+    public async Task DeleteApplication_Approved_SendsOneDeleteThatKeepsVolumes_AndIsApplied()
+    {
+        var (handler, sent) = DeleteHarness(HttpStatusCode.OK, """{ "message": "Application deletion request queued." }""");
+
+        var result = await ApplyApprovedDeleteAsync(handler);
+
+        Assert.Equal(ReconcileActionStatus.Applied, Assert.Single(result.Outcomes).Status);
+        var request = Assert.Single(sent);
+        Assert.Equal($"DELETE {Api}/applications/app-old?{ApprovedDeleteQuery}", request);
+        Assert.Contains("delete_volumes=false", request);
+    }
+
+    [Fact]
+    public async Task DeleteApplication_Approved_ThatIsAlreadyGone_IsUnchangedAndSaysSo()
+    {
+        var (handler, sent) = DeleteHarness(HttpStatusCode.NotFound, """{ "message": "Application not found." }""");
+
+        var result = await ApplyApprovedDeleteAsync(handler);
+
+        var outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(ReconcileActionStatus.Unchanged, outcome.Status);
+        Assert.Equal("it was already gone from Coolify", outcome.Reason);
+        Assert.Single(sent);
+    }
+
+    [Fact]
+    public async Task DeleteApplication_Approved_ThatCoolifyRejects_FailsWithCoolifysMessage()
+    {
+        var (handler, sent) = DeleteHarness(HttpStatusCode.InternalServerError, """{ "message": "Server is not reachable." }""");
+
+        var result = await ApplyApprovedDeleteAsync(handler);
+
+        var outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(ReconcileActionStatus.Failed, outcome.Status);
+        Assert.Contains("Server is not reachable.", outcome.Reason);
+        Assert.Single(sent);
+    }
+
+    [Fact]
+    public async Task DeleteApplication_Approved_ThatCoolifyRejectsWithoutABody_FailsNamingTheStatus()
+    {
+        var (handler, _) = DeleteHarness(HttpStatusCode.BadGateway, string.Empty);
+
+        var result = await ApplyApprovedDeleteAsync(handler);
+
+        var outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(ReconcileActionStatus.Failed, outcome.Status);
+        Assert.Equal("Coolify did not remove it (502).", outcome.Reason);
+    }
+
+    [Fact]
+    public async Task DeleteApplication_Approved_WithUnreadableCredentials_FailsWithoutSending()
+    {
+        var (handler, sent) = DeleteHarness(HttpStatusCode.OK, "{}");
+
+        var result = await new CoolifyProvider(handler.ToHttpClient()).ApplyAsync(
+            new ProviderCredentials("not-coolify-credentials"),
+            new ReconcilePlan([new ReconcileAction.DeleteApplication("w", "app-old", "gone", RequiresConsent: false)]),
+            CancellationToken.None);
+
+        var outcome = Assert.Single(result.Outcomes);
+        Assert.Equal(ReconcileActionStatus.Failed, outcome.Status);
+        Assert.False(string.IsNullOrWhiteSpace(outcome.Reason));
+        Assert.Empty(sent);
     }
 
     [Fact]

@@ -72,10 +72,9 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
         {
             case ReconcileAction.Note:
                 return new ActionOutcome(action, ReconcileActionStatus.Unchanged);
-            case ReconcileAction.DeleteApplication delete:
-                // Nothing is deleted on this run, consent or not: removing a running service is the
-                // one step that cannot be undone, and the go-ahead flow that would carry consent to
-                // this call does not exist yet.
+            case ReconcileAction.DeleteApplication { RequiresConsent: true } delete:
+                // Removing a running service is the one step that cannot be undone: without the
+                // user's approval carried on the action itself, nothing is sent.
                 return new ActionOutcome(action, ReconcileActionStatus.SkippedNeedsConsent, delete.Reason);
         }
 
@@ -91,6 +90,7 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
                 ReconcileAction.EnsureEnvironment ensure => await EnsureEnvironmentAsync(session, ensure, cancellationToken),
                 ReconcileAction.CreateApplication create => await CreateSiblingApplicationAsync(session, create, cancellationToken),
                 ReconcileAction.ApplyKindSettings settings => await ApplyKindSettingsAsync(session, settings, cancellationToken),
+                ReconcileAction.DeleteApplication delete => await DeleteApprovedApplicationAsync(session, delete, cancellationToken),
                 _ => new ActionOutcome(action, ReconcileActionStatus.Failed,
                     $"DeployAI does not know how to apply a {action.GetType().Name} on Coolify.")
             };
@@ -350,6 +350,36 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
         return new ActionOutcome(action, ReconcileActionStatus.Failed,
             CoolifyApiSupport.ParseErrorMessage(responseBody)
             ?? $"Coolify answered {(int)response.StatusCode} when asked to change this application's settings.");
+    }
+
+    // Not CoolifyApiSupport.ResourceCleanupQuery, which also deletes volumes and connected
+    // networks: right when DeployAI tears down what it made itself, wrong here. A user may have
+    // attached a volume to a worker by hand in Coolify, and approving "remove this worker" is not
+    // consent to destroy the data on it. Configuration and the container go; volumes and networks stay.
+    private const string ApprovedDeleteQuery =
+        "?delete_configurations=true&delete_volumes=false&docker_cleanup=true&delete_connected_networks=false";
+
+    private async Task<ActionOutcome> DeleteApprovedApplicationAsync(
+        CoolifyApiSupport.CoolifySession session,
+        ReconcileAction.DeleteApplication action,
+        CancellationToken cancellationToken)
+    {
+        using var request = CreateRequest(HttpMethod.Delete, session, $"applications/{action.ApplicationId}{ApprovedDeleteQuery}");
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        if (response.IsSuccessStatusCode)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Applied);
+        }
+
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Unchanged, "it was already gone from Coolify");
+        }
+
+        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        return new ActionOutcome(action, ReconcileActionStatus.Failed,
+            CoolifyApiSupport.ParseErrorMessage(responseBody)
+            ?? $"Coolify did not remove it ({(int)response.StatusCode}).");
     }
 
     private static bool? ReadBool(JsonElement element, string name) =>

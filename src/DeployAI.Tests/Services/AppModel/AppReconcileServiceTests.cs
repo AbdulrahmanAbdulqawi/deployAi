@@ -65,7 +65,9 @@ public class AppReconcileServiceTests
         Assert.True(config.IsDeployableTarget);
 
         Assert.Equal([worker.Id], result.CreatedTargetIds);
-        Assert.Contains(result.LogLines, l => l.Contains("Would create 'worker' as a worker service", StringComparison.Ordinal));
+        // Worded as what happened: the worker exists by now, so the deploy log must not say DeployAt "would" make it.
+        Assert.Contains(result.LogLines, l => l.Contains("Created 'worker' as a worker service", StringComparison.Ordinal));
+        Assert.DoesNotContain(result.LogLines, l => l.Contains("Would create", StringComparison.Ordinal));
 
         // The next deploy reads the instance it made and creates nothing more.
         var second = await fixture.ReconcileAsync();
