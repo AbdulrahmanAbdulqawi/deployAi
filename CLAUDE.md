@@ -394,7 +394,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~Project status is never revalidated against the provider~~ — closed; `IProviderApplicationExistence`
   asks every sweep, and the first live run found a real deleted app (`yemeni-breeze`) that the dashboard
   had been reporting as deployed.
-- No divergence warning, and no migration-chain validation, before a deploy. The migration case is
+- ~~No divergence warning before a deploy~~ — closed in code (plan 5.2, unverified against real GitHub): the deploy is compared with the default branch (and the live commit) and the user is asked before publishing. No migration-chain validation against the database before a deploy. The migration case is
   no longer hypothetical: a developer database here already collides with the committed chain, and
   `Program.cs` calls `Migrate()` with no pre-check, so it fails partway through. DeployAI's own
   committed chain is now guarded in CI (`MigrationChainTests`), and since plan 2.9 a deployed app's

@@ -62,7 +62,9 @@ A project whose Coolify applications have been deleted still shows as deployed a
 links to domains that return 404. The status and URLs come from the last deployment record and
 are never rechecked, so the dashboard can advertise a dead app indefinitely.
 
-## No divergence warning
+## No divergence warning — closed in code (plan 5.2, 2026-12-11)
+
+Since plan 5.2 (`e403388`) every deploy compares the branch with the repository's default branch through GitHub's compare API, and on the default branch with the commit that is live; Publish asks "Publish anyway?" with the ahead/behind sentence and the deploy log opens with it. A comparison that fails says so with the reason. Unverified against real GitHub. The original narrative follows.
 
 DeployAI deploys whatever ref it is pointed at without reporting how that ref relates to the
 user's other branches. See the standing rule "Detect divergence before deploying" in `CLAUDE.md`
