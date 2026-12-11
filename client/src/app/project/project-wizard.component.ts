@@ -365,25 +365,6 @@ export class ProjectWizardComponent implements OnInit {
     ];
   });
 
-  /**
-   * Cosmetic only: the underlying flow is 3 or 5 real steps (`step`/`stepTotal`), each a distinct
-   * decision — this just maps the current one onto a fixed 4-segment progress bar so the wizard
-   * reads as a short, predictable flow. Step routing and detection logic are untouched.
-   */
-  readonly displaySegmentCount = 4;
-
-  displaySegment(): number {
-    const current = this.step();
-    if (this.stepTotal() === 3) {
-      if (current === 1) return 1;
-      if (current === 2) return 2;
-      return 4;
-    }
-    if (current <= 2) return current;
-    if (current <= 4) return 3;
-    return 4;
-  }
-
   currentStepLabel(): string {
     return this.wizardSteps().find(s => s.num === this.step())?.label ?? '';
   }
