@@ -384,9 +384,83 @@ public class RealAppShapeTests
         Assert.False(result.IsInconclusive);
     }
 
+    // ---- Internhub ----------------------------------------------------------------------------
+
+    /// <summary>
+    /// Internhub, the first app deployed onto DeployAt's servers (2026-12-11): the API project names no
+    /// driver itself, the Postgres driver is in the Infrastructure library it references, appsettings.json
+    /// declares no connection string, and Program.cs throws "Set ConnectionStrings__Database." without one.
+    /// The plan offered no database and the deploy crash-looped on that exception.
+    /// </summary>
+    private static RepositorySnapshot Internhub() =>
+        SnapshotFixture.Repo("owner/Internhub")
+            .File("src/frontend/internhub-web/angular.json",
+                """{ "projects": { "internhub-web": { "projectType": "application", "architect": { "build": { "options": { "outputPath": "dist/internhub-web" } } } } } }""")
+            .File("src/frontend/internhub-web/package.json",
+                """{ "dependencies": { "@angular/core": "^20.0.0" }, "devDependencies": { "@angular/cli": "^20.0.0" }, "scripts": { "build": "ng build" } }""")
+            .Path("src/frontend/internhub-web/package-lock.json")
+            .File("src/backend/Internhub.Api/Internhub.Api.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk.Web">
+                  <ItemGroup>
+                    <ProjectReference Include="..\Internhub.Infrastructure\Internhub.Infrastructure.csproj" />
+                  </ItemGroup>
+                </Project>
+                """)
+            .File("src/backend/Internhub.Api/appsettings.json", """{ "Logging": { "LogLevel": { "Default": "Information" } } }""")
+            .File("src/backend/Internhub.Api/Program.cs", """
+                var builder = WebApplication.CreateBuilder(args);
+                var connection = builder.Configuration.GetConnectionString("Database")
+                    ?? throw new InvalidOperationException("Set ConnectionStrings__Database.");
+                var app = builder.Build(); app.Run();
+                """)
+            .File("src/backend/Internhub.Infrastructure/Internhub.Infrastructure.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <ItemGroup>
+                    <ProjectReference Include="../Internhub.Domain/Internhub.Domain.csproj" />
+                    <PackageReference Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.0" />
+                  </ItemGroup>
+                </Project>
+                """)
+            .File("src/backend/Internhub.Domain/Internhub.Domain.csproj", """<Project Sdk="Microsoft.NET.Sdk" />""")
+            .Build();
+
+    [Fact]
+    public async Task Internhub_OffersThePostgresItsReferencedLibraryAsksFor()
+    {
+        var plan = (await PlanAsync(Internhub(), preferCoolify: true)).Plan;
+
+        Assert.Contains(plan.Parts, part => part.Role == "database" && part.DatabaseEngine == "postgres");
+    }
+
+    [Fact]
+    public async Task Internhub_WiresTheConnectionStringNameItsCodeAsksFor()
+    {
+        var snapshot = Internhub();
+        var result = Pipeline.Detect(snapshot, []);
+        var server = DetectionPlanProjector.PlannedServer(result);
+        Assert.NotNull(server);
+
+        var profile = await PlanService(snapshot).DatabaseRequirementForAsync(
+            Token, "owner", "repo", result, snapshot, BoundUnitLayoutSource.LayoutFor(server!), CancellationToken.None);
+
+        Assert.True(profile.RequiresPostgres);
+        Assert.Contains("Database", profile.ConnectionStringKeys);
+    }
+
     private static readonly DetectionPipeline Pipeline = new();
 
     // ---- plumbing -----------------------------------------------------------------------------
+
+    private static DetectionPlanService PlanService(RepositorySnapshot snapshot)
+    {
+        var reader = new Mock<IRepositoryReader>();
+        reader.Setup(r => r.FindAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+                It.IsAny<RepositoryLayout>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((RepositoryFile?)null);
+        return new DetectionPlanService(
+            new SnapshotDetection(snapshot), reader.Object, new DatabaseRequirementDetector(),
+            NullLogger<DetectionPlanService>.Instance);
+    }
 
     private static async Task<DeploymentPlanProjection> PlanAsync(RepositorySnapshot snapshot, bool preferCoolify)
     {

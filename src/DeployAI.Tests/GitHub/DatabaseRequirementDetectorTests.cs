@@ -15,6 +15,26 @@ public class DatabaseRequirementDetectorTests
     /// startup runs migrations, so the plan provisioned nothing and the API would have crash-looped
     /// on an empty connection string. The driver package is unambiguous and is in the repository.
     /// </summary>
+    /// <summary>
+    /// An app that reads its connection string only from code, with no appsettings entry, names it in
+    /// the GetConnectionString call (Internhub's "Database"). Wiring a guessed ConnectionStrings__Default
+    /// beside it leaves the app crash-looping on its own "Set ConnectionStrings__Database."
+    /// </summary>
+    [Fact]
+    public void Detect_ReadsTheConnectionStringNames_TheCodeAsksFor()
+    {
+        const string program = """
+            var connection = builder.Configuration.GetConnectionString("Database")
+                ?? throw new InvalidOperationException("Set ConnectionStrings__Database.");
+            var cache = configuration.GetConnectionString( "Cache" );
+            """;
+
+        var profile = _detector.Detect(null, null, null, null, [program]);
+
+        Assert.Equal(["Database", "Cache"], profile.ConnectionStringKeys);
+        Assert.False(profile.RequiresPostgres);
+    }
+
     [Fact]
     public void Detect_FindsPostgres_FromTheDriverPackage_WhenTheConnectionStringIsEmpty()
     {
