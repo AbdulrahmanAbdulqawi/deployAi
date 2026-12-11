@@ -24,7 +24,7 @@ public class CoolifyBuildNetworkIsolationTests
     private const string Api = InstanceUrl + "/api/v1";
 
     private static readonly ProviderCredentials Shared =
-        new(CoolifyCredentialStorage.Serialize(InstanceUrl, "operator-token", shared: true));
+        new(CoolifyCredentialStorage.Serialize(InstanceUrl, "operator-token", shared: true, destinationUuid: "dest-u1")); // A shared create needs a destination since plan item 6.2.
 
     private static readonly ProviderCredentials Own =
         new(CoolifyCredentialStorage.Serialize(InstanceUrl, "own-token"));

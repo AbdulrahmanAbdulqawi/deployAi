@@ -22,7 +22,8 @@ internal static class CoolifyApiSupport
             payload.InstanceUrl,
             payload.ApiToken,
             payload.Shared,
-            payload.Shared ? payload.Limits : null);
+            payload.Shared ? payload.Limits : null,
+            payload.Shared ? payload.DestinationUuid : null);
     }
 
     /// <summary>
@@ -500,8 +501,43 @@ internal static class CoolifyApiSupport
     /// is reused only when it is provably in the same environment.</param>
     /// <param name="Limits">The container limits of DeployAt's own servers (plan item 6.3); null on any Coolify
     /// the user connected, whose limits DeployAt never touches.</param>
-    internal sealed record CoolifySession(string InstanceUrl, string ApiToken, bool Shared = false, ContainerLimits? Limits = null)
+    /// <param name="DestinationUuid">On a shared Coolify, the user's own destination (plan item 6.2): where a
+    /// resource goes when nothing beside it says otherwise.</param>
+    internal sealed record CoolifySession(
+        string InstanceUrl,
+        string ApiToken,
+        bool Shared = false,
+        ContainerLimits? Limits = null,
+        string? DestinationUuid = null)
     {
+        /// <summary>
+        /// The destination a new resource is created on, or null to let Coolify use the server's default.
+        /// <paramref name="alongside"/> is the destination of the resource it is made beside (the sibling a
+        /// worker or preview copies, the app a database serves), when that is known.
+        /// </summary>
+        /// <remarks>
+        /// On a Coolify the user brought nothing changes: an application names the destination its caller
+        /// gave, and a database names none, as before. On DeployAt's shared Coolify every create names one
+        /// (plan item 6.2). Beside an existing resource it is that resource's, because containers reach each
+        /// other by name only on one network: a database for an app made before 6.2 (still on the network
+        /// every user shares) placed on the user's new network is one the app can never open. Otherwise it
+        /// is the user's own. With neither the create is refused, never sent without one: with a network
+        /// per user the server has several, and Coolify either rejects the create or puts it on the network
+        /// everyone shares.
+        /// </remarks>
+        public string? DestinationFor(string? alongside, bool isDatabase)
+        {
+            var beside = string.IsNullOrWhiteSpace(alongside) ? null : alongside.Trim();
+            if (!Shared)
+            {
+                return isDatabase ? null : beside;
+            }
+
+            return beside ?? DestinationUuid ?? throw new DeployAIException(
+                ProviderDestinationErrorCodes.Missing,
+                "DeployAt could not set up your private network on its servers, so it did not create anything there. Try again in a few minutes.");
+        }
+
         /// <summary>
         /// Whether a resource in <paramref name="resourceEnvironment"/> may be reused for an app in
         /// <paramref name="appEnvironment"/>. On a Coolify the user brought, an environment either side did

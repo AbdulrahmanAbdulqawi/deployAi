@@ -40,6 +40,18 @@ public class ProviderCredential
     /// tenant at once.
     /// </remarks>
     public bool IsPlatform { get; set; }
+
+    /// <summary>
+    /// On a platform connection, the Coolify destination (Docker network) on DeployAt's shared server
+    /// that is this user's alone (plan item 6.2, D-Q): every app and database DeployAt creates for them
+    /// there goes on it. Null on a user's own connection, and until the network was first made.
+    /// </summary>
+    /// <remarks>
+    /// Kept on the connection because it is the one per-user row on the shared Coolify. A cache of what
+    /// Coolify says, re-checked on every deploy: a destination deleted by hand is made again and the new
+    /// id replaces this one.
+    /// </remarks>
+    public string? PlatformDestinationUuid { get; set; }
     public DateTimeOffset? LastValidatedAt { get; set; }
 
     /// <summary>

@@ -1075,6 +1075,10 @@ namespace DeployAI.Data.Migrations
                     b.Property<DateTimeOffset?>("LastValidatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("PlatformDestinationUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("ProviderName")
                         .IsRequired()
                         .HasColumnType("text");

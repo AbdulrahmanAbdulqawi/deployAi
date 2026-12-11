@@ -46,12 +46,29 @@ public static class CoolifyCredentialStorage
     /// user connected never has its limits touched.
     /// </summary>
     public static string Serialize(string instanceUrl, string apiToken, bool shared, ContainerLimits? limits) =>
+        Serialize(instanceUrl, apiToken, shared, limits, destinationUuid: null);
+
+    /// <summary>
+    /// As <see cref="Serialize(string, string, bool)"/>, also naming the destination (private Docker
+    /// network) every resource created through this payload is placed on (plan item 6.2): the user's
+    /// own network on DeployAt's servers.
+    /// </summary>
+    public static string Serialize(string instanceUrl, string apiToken, bool shared, string? destinationUuid) =>
+        Serialize(instanceUrl, apiToken, shared, limits: null, destinationUuid);
+
+    /// <summary>
+    /// The platform payload in full: DeployAt's container limits (6.3) and the user's own destination
+    /// (6.2), both carried so every create read through it applies both.
+    /// </summary>
+    public static string Serialize(
+        string instanceUrl, string apiToken, bool shared, ContainerLimits? limits, string? destinationUuid) =>
         JsonSerializer.Serialize(new StoredCoolifyCredentials
         {
             InstanceUrl = NormalizeInstanceUrl(instanceUrl),
             ApiToken = apiToken.Trim(),
             Shared = shared,
-            Limits = limits
+            Limits = limits,
+            DestinationUuid = string.IsNullOrWhiteSpace(destinationUuid) ? null : destinationUuid.Trim()
         }, JsonOptions);
 
     /// <summary>
@@ -128,5 +145,13 @@ public static class CoolifyCredentialStorage
         [JsonPropertyName("limits")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public ContainerLimits? Limits { get; set; }
+
+        /// <summary>
+        /// The destination new resources go on when nothing beside them says otherwise (plan item 6.2).
+        /// Like <see cref="Shared"/>, written only by the platform resolver; omitted when null.
+        /// </summary>
+        [JsonPropertyName("destinationUuid")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? DestinationUuid { get; set; }
     }
 }

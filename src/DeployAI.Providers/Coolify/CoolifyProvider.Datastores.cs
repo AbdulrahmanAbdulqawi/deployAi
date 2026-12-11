@@ -69,6 +69,7 @@ public sealed partial class CoolifyProvider : IProviderDatastoreProvisioning
             ["instant_deploy"] = true
         };
         CoolifyApiSupport.ApplyContainerLimits(body, session);
+        PlaceDatabase(body, session, application);
 
         // Passwords are left for Coolify to generate: DeployAt reads them back through the
         // database's internal URL and never chooses, sends or logs one.

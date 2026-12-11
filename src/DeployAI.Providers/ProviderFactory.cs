@@ -278,6 +278,8 @@ public static class ProviderDependencyInjection
 
         // The one GitHub App DeployAt's servers build through (plan item 6.7).
         services.AddSingleton<IGithubAppSourceReader>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
+        // Per-user networks on DeployAt's shared servers (plan item 6.2); only Coolify has destinations.
+        services.AddSingleton<IProviderNetworkDestinations>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         services.AddSingleton<IServerAddressProvider>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         services.AddSingleton<IApplicationDomainAssignment>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         // Object storage is a separate capability: registered only as IObjectStorageProvider,

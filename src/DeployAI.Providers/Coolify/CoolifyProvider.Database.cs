@@ -45,6 +45,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
             ["instant_deploy"] = true
         };
         CoolifyApiSupport.ApplyContainerLimits(body, session);
+        PlaceDatabase(body, session, application);
 
         using var request = CreateRequest(HttpMethod.Post, session, "databases/postgresql");
         request.Content = JsonContent.Create(body);
@@ -181,6 +182,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
             ["instant_deploy"] = true
         };
         CoolifyApiSupport.ApplyContainerLimits(body, session);
+        PlaceDatabase(body, session, application);
 
         using var createRequest = CreateRequest(HttpMethod.Post, session, "databases/redis");
         createRequest.Content = JsonContent.Create(body);
@@ -538,6 +540,38 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
         [JsonPropertyName("environment_uuid")]
         public string? EnvironmentUuid { get; set; }
+
+        /// <summary>
+        /// The destination object as Coolify sends it, read as a raw element: its nesting is not confirmed
+        /// on a live instance (the same caveat as <c>LiveApplicationPayload</c>), and a shape this did not
+        /// expect must leave the destination unknown rather than fail the database create.
+        /// </summary>
+        [JsonPropertyName("destination")]
+        public System.Text.Json.JsonElement? Destination { get; set; }
+
+        /// <summary>The destination the app runs on, when Coolify said.</summary>
+        public string? DestinationUuid =>
+            Destination is { ValueKind: System.Text.Json.JsonValueKind.Object } destination &&
+            destination.TryGetProperty("uuid", out var uuid) &&
+            uuid.ValueKind == System.Text.Json.JsonValueKind.String
+                ? uuid.GetString()
+                : null;
+    }
+
+    /// <summary>
+    /// Names the destination a new database goes on: its app's, so the app can reach it by name, on
+    /// DeployAt's servers (plan item 6.2). On a Coolify the user brought the body is left as it was.
+    /// </summary>
+    private static void PlaceDatabase(
+        Dictionary<string, object?> body,
+        CoolifyApiSupport.CoolifySession session,
+        CoolifyApplicationContext application)
+    {
+        var destination = session.DestinationFor(application.DestinationUuid, isDatabase: true);
+        if (destination is not null)
+        {
+            body["destination_uuid"] = destination;
+        }
     }
 
     private sealed class CoolifyDatabaseSummary

@@ -25,7 +25,7 @@ public class CoolifyPlatformContainerLimitsTests
     private static readonly ContainerLimits Limits = new("1", "1g");
 
     private static readonly ProviderCredentials Platform =
-        new(CoolifyCredentialStorage.Serialize(InstanceUrl, "operator-token", shared: true, Limits));
+        new(CoolifyCredentialStorage.Serialize(InstanceUrl, "operator-token", shared: true, Limits, "dest-u1")); // A shared create needs a destination since plan item 6.2.
 
     private static readonly ProviderCredentials Own =
         new(CoolifyCredentialStorage.Serialize(InstanceUrl, "own-token"));

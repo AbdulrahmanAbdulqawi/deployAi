@@ -99,6 +99,54 @@ public class DeploymentJobRunnerCommitPinTests
         Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
     }
 
+    /// <summary>
+    /// Plan item 6.2: every deploy on DeployAt's servers re-ensures the user's own network and puts what
+    /// it found in the deploy log, so an app made before users had networks is named on each deploy
+    /// rather than left quietly on the network every user shares.
+    /// </summary>
+    [Fact]
+    public async Task ADeployOnDeployAtsServers_ChecksTheUsersNetwork_AndWritesWhatItFoundToTheDeployLog()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, platform: true);
+        const string line = "This app still shares a network with other users' apps on DeployAt's servers.";
+        harness.PlatformDestinations
+            .Setup(d => d.CheckOnDeployAsync(It.Is<ProviderCredential>(c => c.IsPlatform), AppUuid, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeployAI.Api.Services.Platform.PlatformNetworkCheck(DeployAI.Api.Services.Platform.PlatformNetworkPlacement.Shared, [line]));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(line, await harness.LogOfAsync(harness.DeploymentTargetId));
+        Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
+    }
+
+    /// <summary>The check is advisory, like every pre-provider step: a failure is logged and the deploy goes on.</summary>
+    [Fact]
+    public async Task ADeployOnDeployAtsServers_WhoseNetworkCheckThrows_StillDeploys()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, platform: true);
+        harness.PlatformDestinations
+            .Setup(d => d.CheckOnDeployAsync(It.IsAny<ProviderCredential>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("boom"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
+    }
+
+    [Fact]
+    public async Task ADeployOnAUsersOwnCoolify_AsksNothingAboutPlatformNetworks()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.PlatformDestinations.Verify(
+            d => d.CheckOnDeployAsync(It.IsAny<ProviderCredential>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task AFailedDeploy_DoesNotPointAnAddressAtIt()
     {
@@ -688,13 +736,26 @@ public class DeploymentJobRunnerCommitPinTests
         }
         public Mock<IServerDockerfileProvisioner> Dockerfiles { get; } = new();
 
+        /// <summary>The every-deploy network check on DeployAt's servers (plan item 6.2); checks nothing unless a test says so.</summary>
+        public Mock<DeployAI.Api.Services.Platform.IPlatformDestinationService> PlatformDestinations { get; } = NoNetworkCheck();
+
+        private static Mock<DeployAI.Api.Services.Platform.IPlatformDestinationService> NoNetworkCheck()
+        {
+            var destinations = new Mock<DeployAI.Api.Services.Platform.IPlatformDestinationService>();
+            destinations
+                .Setup(d => d.CheckOnDeployAsync(It.IsAny<ProviderCredential>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new DeployAI.Api.Services.Platform.PlatformNetworkCheck(DeployAI.Api.Services.Platform.PlatformNetworkPlacement.NotChecked, []));
+            return destinations;
+        }
+
         public static async Task<Harness> CreateAsync(
             FakeCoolify coolify,
             string branch = "main",
             string? commitSha = "abc123",
             bool quietLogs = false,
             Func<Task>? holdFirstDeploy = null,
-            DeployAI.Api.Services.Platform.IPlatformDomainService? platformDomains = null)
+            DeployAI.Api.Services.Platform.IPlatformDomainService? platformDomains = null,
+            bool platform = false)
         {
             var connection = new SqliteConnection("DataSource=:memory:");
             connection.Open();
@@ -725,6 +786,7 @@ public class DeploymentJobRunnerCommitPinTests
                 UserId = userId,
                 ProviderName = ProviderNameValues.Coolify,
                 TokenEncrypted = [1],
+                IsPlatform = platform,
                 CreatedAt = DateTimeOffset.UtcNow
             });
             db.Projects.Add(new Project
@@ -843,7 +905,8 @@ public class DeploymentJobRunnerCommitPinTests
                 harness.ReleaseStatus.Object,
                 time,
                 NullLogger<DeploymentJobRunner>.Instance,
-                platformDomains: platformDomains);
+                platformDomains: platformDomains,
+                platformDestinations: harness.PlatformDestinations.Object);
             harness.Runner = harness._build(db, null, TimeProvider.System, new DeployRunGateOptions());
             harness.DeployTargetId = deployTargetId;
 

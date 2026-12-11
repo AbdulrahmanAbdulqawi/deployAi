@@ -20,7 +20,8 @@ public class CoolifySharedInstanceReuseTests
 {
     private const string InstanceUrl = "https://coolify.deployat.test";
     private static readonly ProviderCredentials Shared =
-        new(CoolifyCredentialStorage.Serialize(InstanceUrl, "operator-token", shared: true));
+        // Carries a destination: since plan item 6.2 a create on a shared Coolify with none is refused.
+        new(CoolifyCredentialStorage.Serialize(InstanceUrl, "operator-token", shared: true, "dest-u1"));
     private static readonly ProviderCredentials Own =
         new(CoolifyCredentialStorage.Serialize(InstanceUrl, "own-token"));
 

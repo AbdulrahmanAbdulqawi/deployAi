@@ -169,6 +169,7 @@ public class DeployAIDbContext : DbContext
                 .HasMaxLength(32)
                 .HasDefaultValue(CredentialKind.Deployment);
             entity.Property(e => e.RememberedServerUuid).HasMaxLength(128);
+            entity.Property(e => e.PlatformDestinationUuid).HasMaxLength(64);
             entity.Property(e => e.RememberedGithubAppUuid).HasMaxLength(128);
             entity.HasOne(e => e.User).WithMany(u => u.ProviderCredentials).HasForeignKey(e => e.UserId);
         });

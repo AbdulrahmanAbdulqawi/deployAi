@@ -615,9 +615,11 @@ public sealed class DeploymentJobRunner
         ILogger<DeploymentJobRunner> logger,
         IBackgroundJobClient? backgroundJobs = null,
         Platform.PlatformSecretRedactor? redactor = null,
-        Platform.IPlatformDomainService? platformDomains = null)
+        Platform.IPlatformDomainService? platformDomains = null,
+        Platform.IPlatformDestinationService? platformDestinations = null)
     {
         _platformDomains = platformDomains;
+        _platformDestinations = platformDestinations;
         _db = db;
         _providerFactory = providerFactory;
         _encryption = encryption;
@@ -660,6 +662,9 @@ public sealed class DeploymentJobRunner
 
     /// <summary>Gives every app on DeployAt's servers its <c>&lt;app&gt;.deployat.com</c> address (6.6); null in tests.</summary>
     private readonly Platform.IPlatformDomainService? _platformDomains;
+
+    /// <summary>Each user's own network on DeployAt's servers, re-checked every deploy (6.2); null in tests that do not ask.</summary>
+    private readonly Platform.IPlatformDestinationService? _platformDestinations;
 
     /// <summary>
     /// How long to wait before reading the container state a second time, to confirm a bad first
@@ -958,6 +963,29 @@ public sealed class DeploymentJobRunner
                 // at all, and the log says which. A worker on Nixpacks keeps its start command.
                 (workerStage, workerUnit) = await ResolveWorkerStageAsync(
                     project, deployTarget, target, deployment, targetConfig, cancellationToken);
+            }
+
+            // Plan item 6.2: on DeployAt's servers every user has their own network. Re-ensured here, before
+            // the token is read so the datastores and storages below are placed on it, on every deploy
+            // rather than only when the user was first set up: a network deleted by hand comes back, and
+            // an app made before users had networks is named in the log instead of left quietly on the
+            // one every user shares. Advisory, like the steps above.
+            if (deployTarget.Credential is { IsPlatform: true } && _platformDestinations is not null)
+            {
+                try
+                {
+                    var network = await _platformDestinations.CheckOnDeployAsync(
+                        deployTarget.Credential, deployTarget.ProviderProjectId, cancellationToken);
+                    foreach (var line in network.Lines)
+                    {
+                        await PersistAndBroadcastLogAsync(
+                            target, deployment.Id, await NextSequenceAsync(target.Id, cancellationToken), line, cancellationToken);
+                    }
+                }
+                catch (Exception networkEx) when (networkEx is not OperationCanceledException)
+                {
+                    _logger.LogWarning(networkEx, "Could not check the platform network for target {TargetId}; continuing.", target.Id);
+                }
             }
 
             var provider = _providerFactory.GetProvider(target.ProviderName);

@@ -51,6 +51,12 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
         public List<string?> Authorizations { get; } = [];
         public int ApplicationsCreated { get; set; }
         public bool CreatedThroughGithubApp { get; set; }
+
+        /// <summary>The networks made on the platform server, by name (plan item 6.2).</summary>
+        public List<string> DestinationsCreated { get; } = [];
+
+        /// <summary>The uuids the next application creates answer with; <c>app-new</c> once empty.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<string> ApplicationUuids { get; } = new();
     }
 
     /// <summary>The user's own GitHub token, as the sign-in stored it; the operator's GitHub App never stands in for it.</summary>
@@ -104,6 +110,32 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
             .Respond("application/json", platformServerListed
                 ? $$"""[{ "uuid": "{{PlatformServer}}", "name": "fsn1-shared" }, { "uuid": "server-dedicated", "name": "someone-elses-box" }]"""
                 : """[{ "uuid": "server-dedicated", "name": "someone-elses-box" }]""");
+        // The platform server's destinations: the default every user used to share, plus whatever the
+        // test run has made (plan item 6.2). Coolify refuses a network name that already exists.
+        h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/servers/{PlatformServer}/destinations").Respond(_ =>
+        {
+            lock (fake.DestinationsCreated)
+            {
+                var made = fake.DestinationsCreated.Select(n => $$"""{ "uuid": "dest-{{n}}", "name": "{{n}}", "network": "{{n}}" }""");
+                return Json(HttpStatusCode.OK, $"[{string.Join(",", made.Prepend("""{ "uuid": "dest-default", "name": "coolify", "network": "coolify" }"""))}]");
+            }
+        });
+        h.When(HttpMethod.Post, $"{OperatorUrl}/api/v1/servers/{PlatformServer}/destinations").Respond(async request =>
+        {
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var network = body.RootElement.GetProperty("network").GetString()!;
+            lock (fake.DestinationsCreated)
+            {
+                if (fake.DestinationsCreated.Contains(network))
+                {
+                    return Json(HttpStatusCode.UnprocessableEntity, """{ "message": "Network already exists." }""");
+                }
+
+                fake.DestinationsCreated.Add(network);
+            }
+
+            return Json(HttpStatusCode.Created, $$"""{ "uuid": "dest-{{network}}" }""");
+        });
         // Coolify's built-in public source, DeployAt's app, and another app the operator keeps for itself.
         h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/github-apps")
             .Respond("application/json", $$"""
@@ -123,7 +155,8 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
             fake.CreatedApplication = body.RootElement.Clone();
             fake.CreatedThroughGithubApp = true;
             fake.ApplicationsCreated++;
-            return Json(HttpStatusCode.Created, """{ "uuid": "app-new" }""");
+            var uuid = fake.ApplicationUuids.TryDequeue(out var next) ? next : "app-new";
+            return Json(HttpStatusCode.Created, $$"""{ "uuid": "{{uuid}}" }""");
         });
         h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/applications")
             .Respond("application/json", """[{ "uuid": "other-app", "name": "someone-elses-shop" }]""");
@@ -133,7 +166,8 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
             using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
             fake.CreatedApplication = body.RootElement.Clone();
             fake.ApplicationsCreated++;
-            return Json(HttpStatusCode.Created, """{ "uuid": "app-new" }""");
+            var uuid = fake.ApplicationUuids.TryDequeue(out var next) ? next : "app-new";
+            return Json(HttpStatusCode.Created, $$"""{ "uuid": "{{uuid}}" }""");
         });
         h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/applications/app-new")
             .Respond("application/json", """{ "uuid": "app-new", "name": "shop" }""");
@@ -428,6 +462,86 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
         Assert.Equal(PlatformErrorCodes.GithubAppNotInstalled, json.RootElement.GetProperty("error").GetProperty("code").GetString());
         Assert.Contains("acme/shop", json.RootElement.GetProperty("error").GetProperty("message").GetString());
         Assert.Equal(0, coolify.ApplicationsCreated);
+    }
+
+    /// <summary>The next application creates answer with these uuids, each readable afterwards.</summary>
+    private static void ExpectApplications(FakeCoolify coolify, params string[] uuids)
+    {
+        foreach (var uuid in uuids)
+        {
+            coolify.ApplicationUuids.Enqueue(uuid);
+            coolify.Handler.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/applications/{uuid}")
+                .Respond("application/json", $$"""{ "uuid": "{{uuid}}", "name": "shop" }""");
+        }
+    }
+
+    private static object ShopRequest(Guid platformId) => new
+    {
+        credentialId = platformId,
+        name = "shop",
+        gitHubRepoFullName = "acme/shop",
+        gitBranch = "main",
+        isPrivateRepository = false,
+        framework = "node",
+        dockerfilePath = "Dockerfile",
+        buildPack = "dockerfile",
+        coolifyProjectName = "shop",
+        role = "server",
+    };
+
+    /// <summary>
+    /// Plan item 6.2 (D-Q) through the real host: the first app a user creates on DeployAt's servers makes
+    /// their own network on the platform server and is created on it, the network is stored on their
+    /// connection, and their next app reuses it rather than making another. Before this every user's app
+    /// joined the one network Coolify gives a server, where it could reach every other user's database.
+    /// </summary>
+    [Fact]
+    public async Task CreatingAnApp_PlacesItOnTheUsersOwnNetwork_MadeOnceAndStoredOnTheirConnection()
+    {
+        var coolify = Coolify();
+        // The class shares one database, where another test's user already owns app-new.
+        ExpectApplications(coolify, $"app-first-{Guid.NewGuid():N}", $"app-second-{Guid.NewGuid():N}");
+        await using var app = Host(coolify);
+        var (client, userId) = await SignedInUserAsync(app);
+        var platformId = await PlatformCredentialIdAsync(client);
+        var network = PlatformDestinationService.NetworkNameFor(userId);
+
+        var first = await client.PostAsJsonAsync("/api/credentials/coolify/projects", ShopRequest(platformId));
+        Assert.True(first.IsSuccessStatusCode, await first.Content.ReadAsStringAsync());
+        var firstBody = Assert.IsType<JsonElement>(coolify.CreatedApplication);
+        var second = await client.PostAsJsonAsync("/api/credentials/coolify/projects", ShopRequest(platformId));
+        Assert.True(second.IsSuccessStatusCode, await second.Content.ReadAsStringAsync());
+
+        Assert.Equal([network], coolify.DestinationsCreated);
+        Assert.Equal($"dest-{network}", firstBody.GetProperty("destination_uuid").GetString());
+        Assert.Equal($"dest-{network}", coolify.CreatedApplication!.Value.GetProperty("destination_uuid").GetString());
+
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+        Assert.Equal($"dest-{network}", (await db.ProviderCredentials.SingleAsync(c => c.Id == platformId)).PlatformDestinationUuid);
+    }
+
+    /// <summary>Two users, two networks: the isolation is per user, not one "platform" network for everyone.</summary>
+    [Fact]
+    public async Task TwoUsers_CreatingOnDeployAtsServers_AreEachPlacedOnTheirOwnNetwork()
+    {
+        var coolify = Coolify();
+        // Each app is recorded as its creator's; one uuid for both would be refused as another tenant's.
+        ExpectApplications(coolify, $"app-alice-{Guid.NewGuid():N}", $"app-bob-{Guid.NewGuid():N}");
+        await using var app = Host(coolify);
+        var (alice, aliceId) = await SignedInUserAsync(app);
+        var (bob, bobId) = await SignedInUserAsync(app);
+
+        var a = await alice.PostAsJsonAsync("/api/credentials/coolify/projects", ShopRequest(await PlatformCredentialIdAsync(alice)));
+        Assert.True(a.IsSuccessStatusCode, await a.Content.ReadAsStringAsync());
+        var aliceDestination = coolify.CreatedApplication!.Value.GetProperty("destination_uuid").GetString();
+        var b = await bob.PostAsJsonAsync("/api/credentials/coolify/projects", ShopRequest(await PlatformCredentialIdAsync(bob)));
+        Assert.True(b.IsSuccessStatusCode, await b.Content.ReadAsStringAsync());
+        var bobDestination = coolify.CreatedApplication!.Value.GetProperty("destination_uuid").GetString();
+
+        Assert.Equal($"dest-{PlatformDestinationService.NetworkNameFor(aliceId)}", aliceDestination);
+        Assert.Equal($"dest-{PlatformDestinationService.NetworkNameFor(bobId)}", bobDestination);
+        Assert.NotEqual(aliceDestination, bobDestination);
     }
 
     /// <summary>

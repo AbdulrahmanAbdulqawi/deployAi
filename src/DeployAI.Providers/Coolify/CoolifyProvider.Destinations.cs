@@ -1,0 +1,179 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using DeployAI.Core.Exceptions;
+using DeployAI.Core.Providers;
+
+namespace DeployAI.Providers.Coolify;
+
+/// <summary>
+/// Destinations (Docker networks) on a Coolify server, for one network per user on DeployAt's shared
+/// server (plan item 6.2). <c>GET/POST /servers/{uuid}/destinations</c> per docs/research/coolify-api.md
+/// §2.8 (v4.2); neither the list's shape nor the create's response is yet confirmed on a live instance,
+/// so both are read tolerantly and an unexpected answer is "could not check", never "there is none".
+/// </summary>
+public sealed partial class CoolifyProvider : IProviderNetworkDestinations
+{
+    public async Task<ProviderDestination> EnsureDestinationAsync(
+        ProviderCredentials credentials,
+        string serverId,
+        string networkName,
+        CancellationToken cancellationToken)
+    {
+        var session = CoolifyApiSupport.ParseSession(credentials);
+        var server = serverId.Trim();
+        var network = networkName.Trim();
+
+        var existing = await FindDestinationAsync(session, server, network, cancellationToken);
+        if (existing is not null)
+        {
+            return new ProviderDestination(existing, network, Created: false);
+        }
+
+        HttpStatusCode status;
+        string body;
+        using (var request = CreateRequest(HttpMethod.Post, session, $"servers/{Uri.EscapeDataString(server)}/destinations"))
+        {
+            // standalone, never swarm: Coolify's Swarm support is deprecated and new teams cannot enable it.
+            request.Content = JsonContent.Create(new Dictionary<string, object?>
+            {
+                ["network"] = network,
+                ["name"] = network,
+                ["type"] = "standalone",
+            });
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            status = response.StatusCode;
+            body = await response.Content.ReadAsStringAsync(cancellationToken);
+        }
+
+        var succeeded = (int)status is >= 200 and <= 299;
+        if (succeeded && ReadUuid(body) is { } created)
+        {
+            return new ProviderDestination(created, network, Created: true);
+        }
+
+        // Coolify refuses a network name that exists. Two first deploys of one user at once both found
+        // none and both asked; the one refused takes the other's rather than failing its deploy. A 2xx
+        // with no uuid is read back the same way.
+        var after = await FindDestinationAsync(session, server, network, cancellationToken);
+        if (after is not null)
+        {
+            return new ProviderDestination(after, network, Created: succeeded);
+        }
+
+        throw new DeployAIException(
+            ProviderDestinationErrorCodes.Unavailable,
+            CoolifyApiSupport.ParseErrorMessage(body) is { } message
+                ? $"Coolify would not make the network {network}: {message}"
+                : $"Coolify answered {(int)status} when asked to make the network {network}.");
+    }
+
+    public async Task<ApplicationDestinationRead> ReadApplicationDestinationAsync(
+        ProviderCredentials credentials,
+        string applicationId,
+        CancellationToken cancellationToken)
+    {
+        var session = CoolifyApiSupport.ParseSession(credentials);
+        HttpStatusCode status;
+        string body;
+        try
+        {
+            using var request = CreateRequest(HttpMethod.Get, session, $"applications/{Uri.EscapeDataString(applicationId.Trim())}");
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            status = response.StatusCode;
+            body = await response.Content.ReadAsStringAsync(cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            return new ApplicationDestinationRead(LiveReadState.CouldNotRead, null, $"Coolify could not be reached ({ex.GetType().Name}).");
+        }
+
+        if (status == HttpStatusCode.NotFound)
+        {
+            return new ApplicationDestinationRead(LiveReadState.NotFound, null, "Coolify has no such application.");
+        }
+
+        if ((int)status is < 200 or > 299)
+        {
+            return new ApplicationDestinationRead(LiveReadState.CouldNotRead, null, $"Coolify answered {(int)status}.");
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return new ApplicationDestinationRead(LiveReadState.CouldNotRead, null, "Coolify described the application in a form DeployAt could not read.");
+            }
+
+            var live = LiveApplicationPayload.From(document.RootElement);
+            return live.DestinationUuid is null
+                ? new ApplicationDestinationRead(LiveReadState.Found, null, "Coolify did not say which network the application is on.", live.ServerUuid)
+                : new ApplicationDestinationRead(LiveReadState.Found, live.DestinationUuid, null, live.ServerUuid);
+        }
+        catch (JsonException)
+        {
+            return new ApplicationDestinationRead(LiveReadState.CouldNotRead, null, "Coolify described the application in a form DeployAt could not read.");
+        }
+    }
+
+    /// <summary>The uuid of the destination on <paramref name="server"/> whose network is <paramref name="network"/>; null when the server lists none. Throws when the list cannot be read.</summary>
+    private async Task<string?> FindDestinationAsync(
+        CoolifyApiSupport.CoolifySession session,
+        string server,
+        string network,
+        CancellationToken cancellationToken)
+    {
+        using var request = CreateRequest(HttpMethod.Get, session, $"servers/{Uri.EscapeDataString(server)}/destinations");
+        using var response = await _httpClient.SendAsync(request, cancellationToken);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        if (!response.IsSuccessStatusCode)
+        {
+            // Not "none": creating on an unread list would make a second network per failed read.
+            throw new DeployAIException(
+                ProviderDestinationErrorCodes.Unavailable,
+                $"Coolify answered {(int)response.StatusCode} when DeployAt read the networks on its server.");
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            foreach (var destination in DestinationObjects(document.RootElement))
+            {
+                if (destination.TryGetProperty("network", out var name) &&
+                    name.ValueKind == JsonValueKind.String &&
+                    string.Equals(name.GetString(), network, StringComparison.Ordinal) &&
+                    destination.TryGetProperty("uuid", out var uuid) &&
+                    uuid.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(uuid.GetString()))
+                {
+                    return uuid.GetString()!.Trim();
+                }
+            }
+
+            return null;
+        }
+        catch (JsonException)
+        {
+            throw new DeployAIException(
+                ProviderDestinationErrorCodes.Unavailable,
+                "Coolify listed the networks on its server in a form DeployAt could not read.");
+        }
+    }
+
+    /// <summary>
+    /// Every destination object in the list: a plain array, or an object holding arrays (Coolify keeps
+    /// standalone and swarm destinations apart, and may answer with both).
+    /// </summary>
+    private static IEnumerable<JsonElement> DestinationObjects(JsonElement root)
+    {
+        var lists = root.ValueKind switch
+        {
+            JsonValueKind.Array => new List<JsonElement> { root },
+            JsonValueKind.Object => root.EnumerateObject().Select(p => p.Value).Where(v => v.ValueKind == JsonValueKind.Array).ToList(),
+            _ => new List<JsonElement>(),
+        };
+
+        return lists.SelectMany(list => list.EnumerateArray()).Where(item => item.ValueKind == JsonValueKind.Object);
+    }
+}

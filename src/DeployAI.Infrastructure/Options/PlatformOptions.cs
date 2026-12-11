@@ -203,6 +203,13 @@ public sealed class PlatformOptions
     /// <summary>The operator credentials in the packed form every Coolify call reads. Only for the credential resolver.</summary>
     public string SerializedCoolifyCredentials() =>
         CoolifyCredentialStorage.Serialize(CoolifyUrl!, CoolifyToken!, shared: true, ContainerLimits);
+
+    /// <summary>
+    /// As <see cref="SerializedCoolifyCredentials()"/> (limits included), placing what is created through
+    /// it on one user's destination (plan item 6.2).
+    /// </summary>
+    public string SerializedCoolifyCredentials(string? destinationUuid) =>
+        CoolifyCredentialStorage.Serialize(CoolifyUrl!, CoolifyToken!, shared: true, ContainerLimits, destinationUuid);
 }
 
 /// <summary>

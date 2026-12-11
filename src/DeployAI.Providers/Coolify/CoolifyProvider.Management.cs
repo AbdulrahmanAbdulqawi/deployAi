@@ -197,6 +197,9 @@ public sealed partial class CoolifyProvider
         CancellationToken cancellationToken,
         bool strictReuseCheck = false)
     {
+        // Decided first: a create on DeployAt's servers with nowhere private to go is refused before it
+        // can make a Coolify project for nothing (plan item 6.2).
+        var destinationUuid = session.DestinationFor(request.CoolifyDestinationUuid, isDatabase: false);
         var projectUuid = await ResolveProjectUuidAsync(session, request, cancellationToken);
         var serverUuid = await ResolveServerUuidAsync(session, request, cancellationToken);
         var environment = await ResolveEnvironmentAsync(session, projectUuid, request, cancellationToken);
@@ -251,9 +254,9 @@ public sealed partial class CoolifyProvider
             body["autogenerate_domain"] = true;
         }
 
-        if (!string.IsNullOrWhiteSpace(request.CoolifyDestinationUuid))
+        if (destinationUuid is not null)
         {
-            body["destination_uuid"] = request.CoolifyDestinationUuid.Trim();
+            body["destination_uuid"] = destinationUuid;
         }
 
         if (isCompose)

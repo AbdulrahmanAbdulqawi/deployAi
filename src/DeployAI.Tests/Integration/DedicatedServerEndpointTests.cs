@@ -46,6 +46,7 @@ public class DedicatedServerEndpointTests : IClassFixture<DeployAIWebApplication
         public List<JsonElement> CreatedApplications { get; } = [];
         public bool DedicatedListed { get; set; }
         public bool DedicatedUsable { get; set; }
+        public List<(string Server, string Network)> Destinations { get; } = [];
     }
 
     private static FakeCoolify Coolify()
@@ -66,6 +67,29 @@ public class DedicatedServerEndpointTests : IClassFixture<DeployAIWebApplication
             .Respond("application/json", """[{ "uuid": "env-1", "name": "production" }]""");
         h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/projects/proj-user")
             .Respond("application/json", """{ "uuid": "proj-user", "name": "x", "environments": [{ "uuid": "env-1", "name": "production" }] }""");
+        // Each user's network (plan item 6.2), made on whichever server their new apps go to.
+        h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/servers/*/destinations").Respond(request =>
+        {
+            var server = request.RequestUri!.Segments[^2].TrimEnd('/');
+            lock (fake.Destinations)
+            {
+                var made = fake.Destinations.Where(d => d.Server == server)
+                    .Select(d => $$"""{ "uuid": "dest-{{server}}-{{d.Network}}", "network": "{{d.Network}}" }""");
+                return Json(HttpStatusCode.OK, $"[{string.Join(",", made)}]");
+            }
+        });
+        h.When(HttpMethod.Post, $"{OperatorUrl}/api/v1/servers/*/destinations").Respond(async request =>
+        {
+            var server = request.RequestUri!.Segments[^2].TrimEnd('/');
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            var network = body.RootElement.GetProperty("network").GetString()!;
+            lock (fake.Destinations)
+            {
+                fake.Destinations.Add((server, network));
+            }
+
+            return Json(HttpStatusCode.Created, $$"""{ "uuid": "dest-{{server}}-{{network}}" }""");
+        });
         h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/servers/{DedicatedServerUuid}").Respond(_ =>
             Json(HttpStatusCode.OK, $$"""{ "uuid": "{{DedicatedServerUuid}}", "is_reachable": {{(fake.DedicatedUsable ? "true" : "false")}}, "is_usable": {{(fake.DedicatedUsable ? "true" : "false")}} }"""));
         h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/servers").Respond(_ => Json(HttpStatusCode.OK, fake.DedicatedListed
@@ -238,7 +262,11 @@ public class DedicatedServerEndpointTests : IClassFixture<DeployAIWebApplication
             role = "server",
         });
         Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
-        return coolify.CreatedApplications[^1].GetProperty("server_uuid").GetString();
+        var created = coolify.CreatedApplications[^1];
+        var server = created.GetProperty("server_uuid").GetString();
+        // Plan item 6.2: on the user's own network on that same server; a destination belongs to one server.
+        Assert.StartsWith($"dest-{server}-deployat-u", created.GetProperty("destination_uuid").GetString());
+        return server;
     }
 
     private static async Task<Guid> PlatformCredentialIdAsync(HttpClient client)

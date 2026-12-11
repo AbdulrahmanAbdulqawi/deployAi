@@ -113,6 +113,7 @@ builder.Services.AddScoped<DeployAI.Api.Services.Platform.IPlatformDomainService
 builder.Services.AddSingleton<DeployAI.Api.Services.Platform.IPlatformStatus, DeployAI.Api.Services.Platform.PlatformStatusService>();
 builder.Services.AddSingleton<DeployAI.Api.Services.Platform.PlatformSecretRedactor>();
 builder.Services.AddScoped<DeployAI.Api.Services.Platform.IPlatformConnectionService, DeployAI.Api.Services.Platform.PlatformConnectionService>();
+builder.Services.AddScoped<DeployAI.Api.Services.Platform.IPlatformDestinationService, DeployAI.Api.Services.Platform.PlatformDestinationService>();
 builder.Services.AddHostedService<DeployAI.Api.Services.Platform.PlatformWriteCheckHostedService>();
 // Dedicated servers (plan item 6.5, D-Q): switched on per user by an operator, built by the job below,
 // and where that user's new platform apps go once Coolify validates them.

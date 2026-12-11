@@ -40,6 +40,8 @@ public sealed class CoolifyManagementController : ControllerBase
     private readonly IGitHubService? _gitHub;
     /// <summary>Where a platform app goes (plan item 6.5); null (tests built before it) is the shared server.</summary>
     private readonly IPlatformPlacement? _placement;
+    /// <summary>Each user's own network on DeployAt's servers (6.2); null (tests that never create there) makes none.</summary>
+    private readonly IPlatformDestinationService? _destinations;
     private readonly ILogger<CoolifyManagementController> _logger;
 
     public CoolifyManagementController(
@@ -53,10 +55,12 @@ public sealed class CoolifyManagementController : ControllerBase
         IPlatformConnectionService platform,
         ILogger<CoolifyManagementController> logger,
         IGitHubService? gitHub = null,
-        IPlatformPlacement? placement = null)
+        IPlatformPlacement? placement = null,
+        IPlatformDestinationService? destinations = null)
     {
         _gitHub = gitHub;
         _placement = placement;
+        _destinations = destinations;
         _detection = detection;
         _tokens = tokens;
         _platform = platform;
@@ -225,11 +229,17 @@ public sealed class CoolifyManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCoolifyCredentialAsync(request.CredentialId, cancellationToken);
-        var token = await _tokens.GetTokenAsync(credential, cancellationToken);
         if (credential.IsPlatform)
         {
             await EnsureUserCanReadRepositoryAsync(request.GitHubRepoFullName, cancellationToken);
             request = await PlaceOnPlatformAsync(credential, request, cancellationToken);
+        }
+
+        // Read after placement: on DeployAt's servers the token carries the user's network, which
+        // placement has just made sure of (plan item 6.2).
+        var token = await _tokens.GetTokenAsync(credential, cancellationToken);
+        if (credential.IsPlatform)
+        {
             await EnsurePlatformGithubAppCanReadAsync(new ProviderCredentials(token), request.GitHubRepoFullName, cancellationToken);
         }
 
@@ -606,6 +616,14 @@ public sealed class CoolifyManagementController : ControllerBase
         CreateCoolifyProjectRequest request,
         CancellationToken cancellationToken)
     {
+        // The user's own network (plan item 6.2, D-Q), checked on every create rather than only the first:
+        // one deleted in Coolify since is made again before anything is placed on it. A failure here
+        // refuses the create; the alternative is an app on the network every user shares.
+        if (_destinations is not null)
+        {
+            await _destinations.EnsureAsync(credential, cancellationToken);
+        }
+
         string? projectUuid = null;
         if (!string.IsNullOrWhiteSpace(request.CoolifyProjectUuid))
         {
