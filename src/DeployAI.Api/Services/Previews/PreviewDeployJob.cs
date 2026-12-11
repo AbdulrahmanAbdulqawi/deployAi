@@ -2,6 +2,7 @@ using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Releases;
 using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Deployments.Generation;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -17,7 +18,8 @@ namespace DeployAI.Api.Services.Previews;
 /// Not the orchestrator: a production deploy regenerates and commits deployment files, wires domains and
 /// CORS, records releases and moves the live pointer, and every one of those would act on the user's real app.
 /// A preview is a copy of each production application in the pull request's own Coolify environment, given
-/// its own <c>pr-&lt;n&gt;-&lt;app&gt;</c> address and production's ordinary settings, deployed at the head commit
+/// its own <c>pr-&lt;n&gt;-&lt;app&gt;</c> address, its own empty datastores (plan item 5.5) and production's ordinary
+/// settings, deployed at the head commit
 /// and recorded as a deployment of the preview environment -- which the query filters keep out of every
 /// production read.
 /// </remarks>
@@ -31,9 +33,32 @@ public sealed class PreviewDeployJob(
     TimeProvider time,
     ILogger<PreviewDeployJob> logger)
 {
-    /// <summary>The deploy-log line of a preview whose app needs a database.</summary>
-    public const string NoDatabaseLine =
-        "This preview has no database yet: it starts without one, and DeployAt did not point it at production's.";
+    /// <summary>The deploy-log line of a preview whose project uses object storage.</summary>
+    public const string NoStorageLine =
+        "Object storage is not created for previews: this preview runs without a bucket, and DeployAt did not point it at production's.";
+
+    /// <summary>The deploy-log line of a preview whose start command carries no migration step DeployAt added.</summary>
+    public const string NoMigrationStepLine =
+        "DeployAt added no migration step to this app's start command. A Dockerfile that migrates as it starts "
+        + "(DeployAt's generated .NET Dockerfile does) still runs its migrations here; an app that migrates some "
+        + "other way starts against an empty database.";
+
+    /// <summary>
+    /// One datastore production has, and what the preview got in its place (plan item 5.5): its own copy of the
+    /// engine, or the reason it has none. <see cref="InternalUrl"/> holds the preview database's password.
+    /// </summary>
+    private sealed record PreviewDatastore(
+        string SpecName,
+        string EngineName,
+        string? Resource,
+        bool Created,
+        string? InternalUrl,
+        string? Absence,
+        DatastoreEngine? Engine)
+    {
+        public override string ToString() =>
+            $"PreviewDatastore {{ {SpecName}, {EngineName}, {Resource}, Created = {Created}, InternalUrl = {(InternalUrl is null ? "null" : "***")}, Absence = {Absence} }}";
+    }
 
     private sealed class PreviewService
     {
@@ -151,18 +176,24 @@ public sealed class PreviewDeployJob(
 
         var gitHubDeploymentId = await reporter.ReportStartedAsync(deployment.Id, cancellationToken);
 
+        // Production's rows only: the query filter keeps the preview's own datastore rows out.
+        var rows = await db.Datastores.Where(d => d.ProjectId == project.Id).ToListAsync(cancellationToken);
+        var datastores = await EnsureDatastoresAsync(environment, number, prepared, productionTargets, rows, previewTargets, now, cancellationToken);
         var resolved = Resolve(environment, headSha, prepared, productionTargets, await db.Services.Where(s => s.ProjectId == project.Id).ToListAsync(cancellationToken),
-            await db.Datastores.Where(d => d.ProjectId == project.Id).ToListAsync(cancellationToken));
+            rows, datastores);
         var moves = prepared
             .Where(s => !string.IsNullOrWhiteSpace(s.ProductionUrl) && !string.IsNullOrWhiteSpace(s.Address))
             .GroupBy(s => s.ProductionUrl!.TrimEnd('/'), StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First().Address!, StringComparer.OrdinalIgnoreCase);
         var userSecrets = UserSecretKeys(project);
-        var needsDatabaseNotice = productionTargets.Any(t => DeployTargetConfig.Parse(t.ConfigJson).IsDatabaseTarget);
+        var notices = new PreviewNotices(
+            productionTargets.Any(t => DeployTargetConfig.Parse(t.ConfigJson).IsDatabaseTarget),
+            productionTargets.Any(t => DeployTargetConfig.Parse(t.ConfigJson).IsStorageTarget),
+            datastores);
 
         foreach (var service in prepared)
         {
-            await DeployAsync(environment, number, headSha, service, resolved, moves, userSecrets, needsDatabaseNotice, cancellationToken);
+            await DeployAsync(environment, number, headSha, service, resolved, moves, userSecrets, notices, cancellationToken);
             await db.SaveChangesAsync(cancellationToken);
         }
 
@@ -267,7 +298,7 @@ public sealed class PreviewDeployJob(
         ResolvedSpec? resolved,
         IReadOnlyDictionary<string, string> moves,
         IReadOnlyCollection<string> userSecrets,
-        bool hasDatabase,
+        PreviewNotices notices,
         CancellationToken cancellationToken)
     {
         var run = service.Run;
@@ -295,7 +326,7 @@ public sealed class PreviewDeployJob(
                 await domains.AssignApplicationDomainAsync(credentials, applicationId, service.Address, null, false, cancellationToken);
             }
 
-            await WriteSettingsAsync(service, resolved, moves, userSecrets, hasDatabase, cancellationToken);
+            await WriteSettingsAsync(service, resolved, moves, userSecrets, notices, cancellationToken);
 
             // Pinned and never released: a preview builds exactly the commit the pull request shows, and
             // the next push pins the next one.
@@ -385,7 +416,7 @@ public sealed class PreviewDeployJob(
         ResolvedSpec? resolved,
         IReadOnlyDictionary<string, string> moves,
         IReadOnlyCollection<string> userSecrets,
-        bool hasDatabase,
+        PreviewNotices notices,
         CancellationToken cancellationToken)
     {
         var management = managementFactory.GetManagement(service.Production.ProviderName);
@@ -406,7 +437,11 @@ public sealed class PreviewDeployJob(
             bindings,
             resolved?.Services.FirstOrDefault(s => s.Name == service.Service?.Name),
             userSecrets,
-            moves));
+            moves,
+            notices.Datastores
+                .Where(d => d is { Engine: not null, InternalUrl: not null })
+                .Select(d => new PreviewDatastoreConnection(new DatastoreSpec(d.SpecName, d.Engine!.Value), d.InternalUrl!))
+                .ToList()));
 
         if (plan.Writes.Count > 0)
         {
@@ -419,16 +454,255 @@ public sealed class PreviewDeployJob(
             Log(service, "Not copied from production, so this preview runs without them: " + string.Join(", ", plan.LeftOut) + ".");
         }
 
-        if (plan.NeedsDatabase || hasDatabase)
+        if (plan.NeedsDatabase || plan.DatabaseKeys.Count > 0 || notices.HasDatabase)
         {
-            Log(service, NoDatabaseLine);
+            foreach (var datastore in notices.Datastores)
+            {
+                Log(service, DatastoreLine(datastore));
+            }
+        }
+
+        if (notices.HasStorage)
+        {
+            Log(service, NoStorageLine);
+        }
+
+        if (plan.DatabaseKeys.Count > 0)
+        {
+            await LogMigrationsAsync(service, cancellationToken);
         }
     }
 
+    private static string DatastoreLine(PreviewDatastore datastore) =>
+        datastore switch
+        {
+            { Resource: { } resource, InternalUrl: not null, Created: true } =>
+                $"This preview has its own empty {datastore.EngineName} database, {resource}; production's data is never copied.",
+            { Resource: { } resource, InternalUrl: not null } =>
+                $"This preview keeps its own {datastore.EngineName} database, {resource}, from its earlier pushes; production's data is never copied.",
+            { Resource: { } resource } =>
+                $"This preview has its own {datastore.EngineName} database, {resource}, but its app was not connected to it this time: {datastore.Absence} "
+                + "DeployAt did not point it at production's, and tries again on the next push.",
+            _ => $"This preview has no {datastore.EngineName} database: {datastore.Absence} "
+                 + "It deploys without one, and DeployAt did not point it at production's."
+        };
+
     /// <summary>
-    /// The app model's references resolved against the preview's own hosts: each service's preview address
-    /// and its copy's network alias. Its datastores are not created for a preview (owner decision D-O), so
-    /// a reference to one stays unresolved and its setting is left out rather than pointed at production's.
+    /// Says whether the copy's migrations run on start, so an empty preview database is never a surprise.
+    /// The copy carries production's start command, so the step 2.5 wrapped into it comes along; a migration
+    /// that runs some other way (by hand, from CI) never reaches the preview, and the line says so.
+    /// </summary>
+    private async Task LogMigrationsAsync(PreviewService service, CancellationToken cancellationToken)
+    {
+        if (service.Provider is not IProviderApplicationStartCommand reader)
+        {
+            Log(service, NoMigrationStepLine);
+            return;
+        }
+
+        ProviderStartCommandRead read;
+        try
+        {
+            read = await reader.GetStartCommandAsync(service.Credentials, service.Copy.ApplicationId, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        {
+            logger.LogInformation(ex, "Preview: could not read the start command of {Application}.", service.Copy.ApplicationId);
+            read = new ProviderStartCommandRead(false, null, $"the read failed ({ex.GetType().Name}).");
+        }
+
+        if (!read.Read)
+        {
+            Log(service, "DeployAt could not read this preview's start command, so it cannot say whether its migrations run "
+                         + "against the preview's database: " + read.Reason);
+        }
+        else if (ReleaseCommandWrapper.IsWrapper(read.StartCommand))
+        {
+            Log(service, "Its migrations run when it starts, against this preview's own database: the copy keeps the "
+                         + "migration step DeployAt added to production's start command.");
+        }
+        else
+        {
+            Log(service, NoMigrationStepLine);
+        }
+    }
+
+    private sealed record PreviewNotices(bool HasDatabase, bool HasStorage, IReadOnlyList<PreviewDatastore> Datastores);
+
+    /// <summary>
+    /// Plan item 5.5 (doc 14 DD-11, owner decision D-O): for each datastore production has, a fresh one of the
+    /// same engine in the preview's own Coolify environment -- empty, never a copy of production's and never
+    /// production's itself. Placed beside one of the preview's copies, so it lands in <c>pr-&lt;n&gt;</c> and goes
+    /// when teardown deletes everything there. Idempotent: the ensure looks the datastore up by its name in
+    /// that environment, so a later push gets the same one. Never throws: a datastore that could not be had
+    /// is returned with the reason, and the preview deploys without it.
+    /// </summary>
+    private async Task<IReadOnlyList<PreviewDatastore>> EnsureDatastoresAsync(
+        DeployEnvironment environment,
+        int number,
+        IReadOnlyList<PreviewService> prepared,
+        IReadOnlyList<DeployTarget> productionTargets,
+        IReadOnlyList<Datastore> rows,
+        List<DeployTarget> previewTargets,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var databases = productionTargets.Where(t => DeployTargetConfig.Parse(t.ConfigJson).IsDatabaseTarget).ToList();
+        if (databases.Count == 0)
+        {
+            return [];
+        }
+
+        var named = ServiceEnvironmentWriter.Datastores(productionTargets, rows).ToDictionary(d => d.Target.Id, d => d.Spec);
+
+        // A server's copy first: it is the one that reads the database. Any copy places it in pr-<n>.
+        var host = prepared.FirstOrDefault(s => DeploymentPartRoles.Is(s.Config.Role, DeploymentPartRoles.Server))
+                   ?? prepared.FirstOrDefault(s => !DeploymentPartRoles.Is(s.Config.Role, DeploymentPartRoles.Website))
+                   ?? prepared[0];
+        var ownRows = await db.Datastores.IgnoreQueryFilters()
+            .Where(d => d.EnvironmentId == environment.Id)
+            .ToListAsync(cancellationToken);
+
+        var results = new List<PreviewDatastore>();
+        foreach (var database in databases)
+        {
+            var engineValue = DeployTargetConfig.Parse(database.ConfigJson).DatabaseEngine;
+            if (!named.TryGetValue(database.Id, out var spec))
+            {
+                var what = string.IsNullOrWhiteSpace(engineValue) ? "unnamed" : engineValue.Trim();
+                results.Add(new PreviewDatastore(what, what, null, false, null,
+                    $"DeployAt cannot create a {what} database for a preview.", null));
+                continue;
+            }
+
+            try
+            {
+                results.Add(await EnsureDatastoreAsync(environment, number, host, database, spec, rows, ownRows, previewTargets, now, cancellationToken));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            {
+                logger.LogWarning(ex, "Preview {EnvironmentId}: could not ensure its {Datastore}.", environment.Id, spec.Name);
+                results.Add(new PreviewDatastore(spec.Name, EngineName(spec.Engine), null, false, null,
+                    $"Coolify did not create it: {ex.Message}", spec.Engine));
+            }
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        return results;
+    }
+
+    private async Task<PreviewDatastore> EnsureDatastoreAsync(
+        DeployEnvironment environment,
+        int number,
+        PreviewService host,
+        DeployTarget production,
+        DatastoreSpec spec,
+        IReadOnlyList<Datastore> rows,
+        List<Datastore> ownRows,
+        List<DeployTarget> previewTargets,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var engineName = EngineName(spec.Engine);
+        if (host.Provider is not IProviderDatastoreProvisioning provisioning)
+        {
+            return new PreviewDatastore(spec.Name, engineName, null, false, null,
+                "this Coolify connection cannot create databases.", spec.Engine);
+        }
+
+        // Named for this preview alone. Coolify's Postgres lookup matches a name in any environment, so a name
+        // production's database (or another project's preview of the same pull request number) could hold
+        // would hand the preview that database; the environment row's id makes it this preview's.
+        var resourceName = $"pr-{number}-{spec.Name}-{environment.Id.ToString("N")[..8]}";
+        var version = rows.FirstOrDefault(r => r.DeployTargetId == production.Id)?.Version;
+        var ensured = await provisioning.EnsureDatastoreAsync(
+            host.Credentials, host.Copy.ApplicationId, spec.Engine, resourceName, version, cancellationToken);
+        if (ensured is null)
+        {
+            return new PreviewDatastore(spec.Name, engineName, null, false, null,
+                "DeployAt could not tell where this preview lives on Coolify.", spec.Engine);
+        }
+
+        // Recorded as the production database is (a database target holding "{uuid}|{environment}", and a
+        // datastore row naming it), but in the preview's environment: the query filters keep both out of every
+        // production read, and teardown finds them by the environment.
+        var providerProjectId = $"{ensured.ServiceId}|{ensured.EnvironmentId}";
+        var rowName = $"pr-{number}:{spec.Name}";
+        var row = ownRows.FirstOrDefault(r => string.Equals(r.Name, rowName, StringComparison.Ordinal));
+        var target = row?.DeployTargetId is { } recorded ? previewTargets.FirstOrDefault(t => t.Id == recorded) : null;
+        var created = target is null || !string.Equals(target.ProviderProjectId, providerProjectId, StringComparison.Ordinal);
+        if (target is null)
+        {
+            target = new DeployTarget
+            {
+                Id = Guid.NewGuid(),
+                ProjectId = production.ProjectId,
+                ProviderName = ProviderNameValues.Coolify,
+                CredentialId = host.Target.CredentialId,
+                EnvironmentId = environment.Id,
+                CreatedAt = now
+            };
+            db.DeployTargets.Add(target);
+            previewTargets.Add(target);
+        }
+
+        target.ProviderProjectId = providerProjectId;
+        target.ConfigJson = DeployTargetConfig.FromDatabaseService(
+            DatastoreEngineValues.ToValue(spec.Engine), ensured.ProjectId, ensured.ServiceName).ToJson();
+        target.CoolifyProjectUuid = host.Target.CoolifyProjectUuid;
+        target.CoolifyEnvironmentUuid = host.Target.CoolifyEnvironmentUuid;
+
+        if (row is null)
+        {
+            row = new Datastore
+            {
+                Id = Guid.NewGuid(),
+                ProjectId = production.ProjectId,
+                EnvironmentId = environment.Id,
+                Name = rowName,
+                Origin = DatastoreOriginValues.Target,
+                CreatedAt = now
+            };
+            db.Datastores.Add(row);
+            ownRows.Add(row);
+        }
+
+        row.Engine = DatastoreEngineValues.ToValue(spec.Engine);
+        row.Version = version;
+        row.DeployTargetId = target.Id;
+        row.UpdatedAt = now;
+
+        // Its connection address, read back as production's is: the password is Coolify's, never chosen,
+        // sent or logged by DeployAt.
+        if (host.Provider is not IProviderAppReconciler reconciler)
+        {
+            return new PreviewDatastore(spec.Name, engineName, ensured.ServiceName, created, null,
+                "DeployAt cannot read its connection address on this Coolify connection.", spec.Engine);
+        }
+
+        var state = await reconciler.ReadLiveStateAsync(host.Credentials, new LiveStateRequest([], [ensured.ServiceId]), cancellationToken);
+        var live = state.Databases.FirstOrDefault(d => d.Id == ensured.ServiceId);
+        return live is { State: LiveReadState.Found, InternalUrl: { Length: > 0 } url }
+            ? new PreviewDatastore(spec.Name, engineName, ensured.ServiceName, created, url, null, spec.Engine)
+            : new PreviewDatastore(spec.Name, engineName, ensured.ServiceName, created, null,
+                $"its connection address could not be read ({(live?.Reason ?? "Coolify did not list it").TrimEnd('.')}).", spec.Engine);
+    }
+
+    private static string EngineName(DatastoreEngine engine) => engine switch
+    {
+        DatastoreEngine.Postgres => "PostgreSQL",
+        DatastoreEngine.Redis => "Redis",
+        DatastoreEngine.MySql => "MySQL",
+        DatastoreEngine.MariaDb => "MariaDB",
+        DatastoreEngine.MongoDb => "MongoDB",
+        _ => engine.ToString()
+    };
+
+    /// <summary>
+    /// The app model's references resolved against the preview's own hosts: each service's preview address,
+    /// its copy's network alias, and the preview's own datastores (plan item 5.5) under production's datastore
+    /// names, so a reference to <c>postgres</c> answers with the preview's database. A datastore the preview
+    /// could not get stays unresolved, and its setting is left out rather than pointed at production's.
     /// </summary>
     private ResolvedSpec? Resolve(
         DeployEnvironment environment,
@@ -436,7 +710,8 @@ public sealed class PreviewDeployJob(
         IReadOnlyList<PreviewService> prepared,
         IReadOnlyList<DeployTarget> productionTargets,
         IReadOnlyList<Service> services,
-        IReadOnlyList<Datastore> rows)
+        IReadOnlyList<Datastore> rows,
+        IReadOnlyList<PreviewDatastore> own)
     {
         try
         {
@@ -471,7 +746,9 @@ public sealed class PreviewDeployJob(
             var spec = new AppSpec(environment.Name, EnvironmentKind.Preview, specs, datastores.Select(d => d.Spec).ToList());
             var live = new LiveFacts(
                 facts,
-                datastores.Select(d => new DatastoreFacts(d.Spec.Name, d.Spec.Engine, FactState.NotCreated, null, "This preview has no database yet")).ToList());
+                datastores.Select(d => own.FirstOrDefault(o => o.SpecName == d.Spec.Name) is { InternalUrl: { } url }
+                    ? new DatastoreFacts(d.Spec.Name, d.Spec.Engine, FactState.Known, url, null)
+                    : new DatastoreFacts(d.Spec.Name, d.Spec.Engine, FactState.NotCreated, null, "this preview has no database of its own")).ToList());
             return ReferenceResolver.Resolve(spec, live, new SystemContext(environment.Name, headSha));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

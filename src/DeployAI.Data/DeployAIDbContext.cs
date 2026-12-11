@@ -283,6 +283,11 @@ public class DeployAIDbContext : DbContext
             entity.HasIndex(e => new { e.ProjectId, e.Name }).IsUnique();
             // How a deploy finds the row for a database target.
             entity.HasIndex(e => new { e.ProjectId, e.DeployTargetId });
+            // A pull request's preview gets its own empty database (plan item 5.5), recorded as a row of the
+            // preview environment. Hidden for the reason preview targets are: the app-model sync, the
+            // datastore ensure and Settings would otherwise bind, provision or list a preview's database as
+            // production's. PreviewDeployJob and the teardown read past the filter.
+            entity.HasQueryFilter(e => e.EnvironmentId == null || e.Environment!.Kind != DeployEnvironment.PreviewKind);
             entity.Property(e => e.Name).IsRequired().HasMaxLength(64);
             entity.Property(e => e.Engine).IsRequired().HasMaxLength(32);
             entity.Property(e => e.Version).HasMaxLength(64);

@@ -113,6 +113,34 @@ public class PreviewTeardownJobTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Teardown_ForgetsThePreviewsOwnDatastores_AndKeepsProductions()
+    {
+        // Plan item 5.5: a preview's database is recorded as a datastore row of the preview environment. Coolify
+        // deletes the database with the environment; a row left behind would name a database that is gone.
+        var project = await SeedProjectAsync();
+        var preview = await SeedPreviewAsync(project, 42, expiresAt: Now.AddHours(-1));
+        await SeedTargetAsync(project, preview, "app-recorded");
+        _db.Datastores.Add(new Datastore
+        {
+            Id = Guid.NewGuid(), ProjectId = project.Project.Id, Name = "postgres", Engine = "postgres", CreatedAt = Now, UpdatedAt = Now
+        });
+        _db.Datastores.Add(new Datastore
+        {
+            Id = Guid.NewGuid(), ProjectId = project.Project.Id, EnvironmentId = preview.Id, Name = "pr-42:postgres", Engine = "postgres",
+            CreatedAt = Now, UpdatedAt = Now
+        });
+        await _db.SaveChangesAsync();
+        _coolify.AddEnvironment(42, "pr-42");
+        _coolify.AddResource("applications", "app-recorded", "web-pr-42", environmentId: 42);
+        _coolify.AddResource("databases", "db-pr-42", "pr-42-postgres", environmentId: 42);
+
+        await NewJob().RunForEnvironmentAsync(preview.Id, CancellationToken.None);
+
+        await using var read = NewContext();
+        Assert.Equal(["postgres"], await read.Datastores.IgnoreQueryFilters().Where(d => d.ProjectId == project.Project.Id).Select(d => d.Name).ToListAsync());
+    }
+
+    [Fact]
     public async Task Teardown_DeletesEverythingListedInTheEnvironment_IncludingWhatDeployAtNeverRecorded()
     {
         var project = await SeedProjectAsync();

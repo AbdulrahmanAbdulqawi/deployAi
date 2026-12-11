@@ -11,28 +11,46 @@ namespace DeployAI.Api.Services.Previews;
 /// <param name="Resolved">Those bindings resolved against the preview's own hosts; null when they could not be resolved.</param>
 /// <param name="UserSecretKeys">Keys the user stored as secret.</param>
 /// <param name="AddressMoves">Each production address of the app and the preview address that replaces it.</param>
+/// <param name="Datastores">
+/// The preview's own datastores (plan item 5.5), each under the name production's datastore has in the app
+/// model, with its connection URL inside the preview's network. Never production's.
+/// </param>
 public sealed record PreviewSettingsInput(
     IReadOnlyList<ProviderEnvVar>? Production,
     IReadOnlyList<EnvBinding> Bindings,
     ResolvedService? Resolved,
     IReadOnlyCollection<string> UserSecretKeys,
-    IReadOnlyDictionary<string, string> AddressMoves);
+    IReadOnlyDictionary<string, string> AddressMoves,
+    IReadOnlyList<PreviewDatastoreConnection>? Datastores = null);
+
+/// <summary>One datastore the preview owns, and how to reach it from inside the preview.</summary>
+/// <param name="Spec">Production's datastore name and the engine, which the preview's copy shares.</param>
+/// <param name="InternalUrl">The connection URL; holds the preview database's password.</param>
+public sealed record PreviewDatastoreConnection(DatastoreSpec Spec, string InternalUrl)
+{
+    /// <summary>Keeps the connection URL (and its password) out of logs and exception text.</summary>
+    public override string ToString() => $"PreviewDatastoreConnection {{ Spec = {Spec}, InternalUrl = *** }}";
+}
 
 /// <summary>What a preview service is given, and what was kept from it.</summary>
 /// <param name="Writes">The settings written to the preview's app, every one in production scope (is_preview false, stated).</param>
 /// <param name="LeftOut">Keys production has that the preview does not get, by name only.</param>
 /// <param name="NeedsDatabase">True when something left out is a database connection.</param>
+/// <param name="DatabaseKeys">Keys written that connect the app to the preview's own datastores.</param>
 public sealed record PreviewSettingsPlan(
     IReadOnlyList<UpsertProviderEnvVarRequest> Writes,
     IReadOnlyList<string> LeftOut,
-    bool NeedsDatabase);
+    bool NeedsDatabase,
+    IReadOnlyList<string> DatabaseKeys);
 
 /// <summary>
 /// Decides a preview service's settings from production's, without production's secrets (doc 14 DD-11).
 /// A preview runs code from a pull request nobody has reviewed yet, so anything that would let it act as
 /// production -- a secret, a database or storage connection -- is left out rather than copied, and named
 /// (never valued) in its deploy log. Ordinary settings are copied, with production's own addresses moved to
-/// the preview's, and settings the app model binds by reference come from the preview's own hosts.
+/// the preview's, and settings the app model binds by reference come from the preview's own hosts. A
+/// database connection is answered by the preview's own empty datastore under the same key (plan item 5.5),
+/// or left out when the preview has none.
 /// </summary>
 public static class PreviewSettings
 {
@@ -76,12 +94,18 @@ public static class PreviewSettings
 
         var writes = new List<UpsertProviderEnvVarRequest>();
         var leftOut = new SortedSet<string>(StringComparer.Ordinal);
+        var databaseKeys = new List<string>();
+        var datastores = input.Datastores ?? [];
 
         var keys = production.Keys.Concat(resolved.Keys).Concat(unresolved).Distinct(StringComparer.Ordinal);
         foreach (var key in keys)
         {
+            // A reference marked secret is a database connection the app model bound (plan item 5.5): it
+            // resolves against the preview's own datastore below. A stored secret or a generated value is
+            // production's, and stays there.
             if (bindings.TryGetValue(key, out var binding) &&
-                (binding.Secret || binding.Source is ValueSource.Secret or ValueSource.Generated))
+                (binding.Source is ValueSource.Secret or ValueSource.Generated ||
+                 binding.Secret && binding.Source != ValueSource.Reference))
             {
                 leftOut.Add(key);
                 continue;
@@ -89,14 +113,21 @@ public static class PreviewSettings
 
             if (resolved.TryGetValue(key, out var value))
             {
-                // Resolved against the preview's own hosts; production's value for the key is never consulted.
-                if (value.Secret)
+                // Resolved against the preview's own hosts and datastores; production's value for the key is
+                // never consulted. A reference only ever yields a secret from a datastore, and the only
+                // datastores the preview's references see are its own, so that secret is the preview's.
+                var ownReference = value.Provenance.StartsWith("reference ", StringComparison.Ordinal);
+                if (value.Secret && !ownReference)
                 {
                     leftOut.Add(key);
                 }
                 else
                 {
                     writes.Add(Write(key, value.Value, value.BuildTime));
+                    if (value.Secret)
+                    {
+                        databaseKeys.Add(key);
+                    }
                 }
 
                 continue;
@@ -105,12 +136,22 @@ public static class PreviewSettings
             if (unresolved.Contains(key) || binding is { Source: ValueSource.Reference })
             {
                 // Production's value answers production's reference: a preview that cannot answer its own
-                // (no database of its own yet) goes without rather than borrowing production's.
+                // (its database could not be created) goes without rather than borrowing production's.
                 leftOut.Add(key);
                 continue;
             }
 
             var live = production[key];
+
+            // A connection production's database link wrote directly, with no reference behind it: the app
+            // reads this key, so the preview's own datastore of the same kind answers it, in the same shape.
+            if (OwnDatastoreValue(key, datastores) is { } own)
+            {
+                writes.Add(Write(key, own, live.IsBuildTime || ProviderEnvVarTypes.IsBuildTime(live.Type)));
+                databaseKeys.Add(key);
+                continue;
+            }
+
             if (IsSecret(live, userSecrets))
             {
                 leftOut.Add(key);
@@ -121,7 +162,27 @@ public static class PreviewSettings
         }
 
         var needsDatabase = leftOut.Any(key => DatabaseClasses.Contains(EnvKeyClassifier.Classify(key)));
-        return new PreviewSettingsPlan(writes, leftOut.ToList(), needsDatabase);
+        return new PreviewSettingsPlan(writes, leftOut.ToList(), needsDatabase, databaseKeys);
+    }
+
+    /// <summary>
+    /// The preview datastore's connection for a database key, by the same key-to-engine rule the app model
+    /// binds with (<see cref="AppSpecBuilder.EngineReading"/>), in the shape the key's class expects; null
+    /// for any other key, or when no preview datastore (or more than one) could answer it.
+    /// </summary>
+    private static string? OwnDatastoreValue(string key, IReadOnlyList<PreviewDatastoreConnection> datastores)
+    {
+        var keyClass = EnvKeyClassifier.Classify(key);
+        if (datastores.Count == 0 || !DatabaseClasses.Contains(keyClass) ||
+            AppSpecBuilder.EngineReading(key, datastores.Select(d => d.Spec).ToList()) is not { } spec)
+        {
+            return null;
+        }
+
+        var url = datastores.First(d => d.Spec == spec).InternalUrl;
+        return keyClass is EnvKeyClass.DotnetConnectionString or EnvKeyClass.RedisConnectionString
+            ? ConnectionStringFormats.ToDotnet(url)
+            : url;
     }
 
     private static UpsertProviderEnvVarRequest Write(string key, string value, bool buildTime) =>

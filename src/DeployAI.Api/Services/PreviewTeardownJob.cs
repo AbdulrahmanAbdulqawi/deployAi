@@ -305,6 +305,12 @@ public sealed class PreviewTeardownJob
             await _db.SoftRemoveTargetAsync(project, target, now, cancellationToken);
         }
 
+        // The preview's own databases (plan item 5.5) went with its Coolify environment; a row kept would
+        // name a database that no longer exists. Their targets above stay, soft-removed, for the history.
+        _db.Datastores.RemoveRange(await _db.Datastores.IgnoreQueryFilters()
+            .Where(d => d.EnvironmentId == environment.Id)
+            .ToListAsync(cancellationToken));
+
         await SaveNoteAsync(environment, note, cancellationToken);
         _logger.LogInformation("Preview environment {EnvironmentId} torn down", environment.Id);
     }

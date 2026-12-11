@@ -4,6 +4,8 @@ using DeployAI.Api.Services.AppModel;
 using DeployAI.Api.Services.Previews;
 using DeployAI.Api.Services.Releases;
 using DeployAI.Core.AppSpec;
+using DeployAI.Core.Deployments.Generation;
+using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -32,6 +34,7 @@ public class PreviewDeployJobTests
     private const string ProductionApi = "http://prod-api.203.0.113.7.sslip.io";
     private const string PreviewWeb = "http://pr-12-web.203.0.113.7.sslip.io";
     private const string PreviewApi = "http://pr-12-api.203.0.113.7.sslip.io";
+    private const string ProductionDatabasePassword = "prod-db-secret";
     private static readonly DateTimeOffset Now = new(2026, 12, 11, 10, 0, 0, TimeSpan.Zero);
 
     [Fact]
@@ -126,25 +129,23 @@ public class PreviewDeployJobTests
         Assert.Equal(PreviewWeb, api["Cors__Origins__0"]);
         Assert.Equal("info", api["LOG_LEVEL"]);
         Assert.False(api.ContainsKey("STRIPE_KEY"));
-        Assert.False(api.ContainsKey("ConnectionStrings__Default"));
         Assert.Equal(PreviewApi, fixture.WritesTo("copy-web")["VITE_API_URL"]);
-        Assert.DoesNotContain(fixture.AllWrites, w => w.Value.Contains("prod-") || w.Value.Contains("sk_live") || w.Value.Contains("Password="));
+        Assert.DoesNotContain(fixture.AllWrites, w => w.Value.Contains("prod-") || w.Value.Contains("sk_live") || w.Value.Contains(ProductionDatabasePassword));
         Assert.Empty(fixture.WritesTo("prod-api"));
         Assert.Empty(fixture.WritesTo("prod-web"));
     }
 
     [Fact]
-    public async Task TheDeployLogSaysThereIsNoDatabaseYet_AndNamesWhatWasLeftOut_NeverItsValue()
+    public async Task TheDeployLogNamesWhatWasLeftOut_NeverItsValue()
     {
         await using var fixture = await Fixture.CreateAsync();
 
         await fixture.RunAsync();
 
         var lines = await fixture.LogLinesAsync("copy-api");
-        Assert.Contains(PreviewDeployJob.NoDatabaseLine, lines);
         var leftOut = Assert.Single(lines, l => l.Contains("STRIPE_KEY"));
-        Assert.Contains("ConnectionStrings__Default", leftOut);
-        Assert.DoesNotContain(lines, l => l.Contains("sk_live") || l.Contains("Password="));
+        Assert.DoesNotContain("ConnectionStrings__Default", leftOut);
+        Assert.DoesNotContain(lines, l => l.Contains("sk_live") || l.Contains("Password=") || l.Contains(ProductionDatabasePassword));
         Assert.Contains("building", await fixture.LogLinesAsync("copy-web"));
     }
 
@@ -158,7 +159,8 @@ public class PreviewDeployJobTests
         await fixture.RunAsync("head-sha-2");
 
         await using var db = fixture.NewContext();
-        Assert.Equal(2, await db.DeployTargets.IgnoreQueryFilters().CountAsync(t => t.EnvironmentId == fixture.PreviewEnvironmentId));
+        // Two application copies and the preview's own database.
+        Assert.Equal(3, await db.DeployTargets.IgnoreQueryFilters().CountAsync(t => t.EnvironmentId == fixture.PreviewEnvironmentId));
         Assert.Equal(2, await db.Deployments.IgnoreQueryFilters().CountAsync(d => d.EnvironmentId == fixture.PreviewEnvironmentId));
     }
 
@@ -191,6 +193,128 @@ public class PreviewDeployJobTests
         var deployment = await db.Deployments.IgnoreQueryFilters().Include(d => d.Targets).SingleAsync(d => d.EnvironmentId == fixture.PreviewEnvironmentId);
         Assert.Equal("partial", deployment.Status);
         Assert.Contains("Build failed", await fixture.LogLinesAsync("copy-api"));
+    }
+
+    [Fact]
+    public async Task APreviewGetsAFreshPostgresInItsOwnEnvironment_WiredUnderTheKeysProductionsAppReads()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+
+        await fixture.RunAsync();
+
+        // Created beside a copy in pr-12, under a name production's database can never answer to.
+        var ensure = Assert.Single(fixture.EnsureCalls);
+        Assert.StartsWith("copy-", ensure.App);
+        Assert.Equal(DatastoreEngine.Postgres, ensure.Engine);
+        Assert.StartsWith("pr-12-", ensure.Name);
+        var resource = Assert.Single(fixture.Created);
+        var url = Fixture.PreviewDatabaseUrl(fixture.CoolifyDatabases[resource], resource);
+
+        // The same keys production's app reads: the reference-bound one in its .NET shape, the directly
+        // linked one as a URL.
+        var api = fixture.WritesTo("copy-api");
+        Assert.Equal(ConnectionStringFormats.ToDotnet(url), api["ConnectionStrings__Default"]);
+        Assert.Equal(url, api["DATABASE_URL"]);
+
+        // Production's database is never read, written to, copied or pointed at.
+        Assert.DoesNotContain("prod-db", fixture.DatabaseReads);
+        Assert.DoesNotContain(fixture.AllWrites, w => w.Value.Contains("prod-db-host") || w.Value.Contains(ProductionDatabasePassword));
+        fixture.Datastores.Verify(d => d.EnsureDatastoreAsync(It.IsAny<ProviderCredentials>(), It.Is<string>(id => id.StartsWith("prod-")),
+            It.IsAny<DatastoreEngine>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+
+        // Every write is the copy's own production scope: is_preview stated false, never a "preview" target.
+        Assert.NotEmpty(fixture.WriteRequests);
+        Assert.All(fixture.WriteRequests, w => Assert.DoesNotContain("preview", w.Request.Targets));
+
+        // Recorded as the preview's, where teardown and Settings can find it, and hidden from production's reads.
+        await using var db = fixture.NewContext();
+        var row = await db.Datastores.IgnoreQueryFilters().SingleAsync(d => d.EnvironmentId == fixture.PreviewEnvironmentId);
+        Assert.Equal("postgres", row.Engine);
+        var target = await db.DeployTargets.IgnoreQueryFilters().SingleAsync(t => t.Id == row.DeployTargetId);
+        Assert.Equal(fixture.PreviewEnvironmentId, target.EnvironmentId);
+        Assert.StartsWith(fixture.CoolifyDatabases[resource] + "|", target.ProviderProjectId);
+        Assert.False(await db.Datastores.AnyAsync(d => d.ProjectId == fixture.ProjectId && d.EnvironmentId == fixture.PreviewEnvironmentId));
+    }
+
+    [Fact]
+    public async Task ASecondPush_KeepsThePreviewsDatabase_AndCreatesNoOther()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.RunAsync();
+
+        await fixture.MoveHeadAsync("head-sha-2");
+        await fixture.RunAsync("head-sha-2");
+
+        Assert.Single(fixture.Created);
+        Assert.Equal(2, fixture.EnsureCalls.Count);
+        Assert.Equal(fixture.EnsureCalls[0].Name, fixture.EnsureCalls[1].Name);
+
+        await using var db = fixture.NewContext();
+        Assert.Equal(1, await db.Datastores.IgnoreQueryFilters().CountAsync(d => d.EnvironmentId == fixture.PreviewEnvironmentId));
+        var lines = await fixture.LogLinesAsync("copy-api");
+        Assert.Contains(lines, l => l.Contains("keeps its own PostgreSQL database") && l.Contains(fixture.Created[0]));
+    }
+
+    [Fact]
+    public async Task TheDeployLogSaysWhichDatabaseThePreviewHas_AndThatItsMigrationsRunOnStart()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+
+        await fixture.RunAsync();
+
+        var lines = await fixture.LogLinesAsync("copy-api");
+        Assert.Contains($"This preview has its own empty PostgreSQL database, {fixture.Created[0]}; production's data is never copied.", lines);
+        Assert.Contains(lines, l => l.Contains("migrations run when it starts"));
+        Assert.DoesNotContain(lines, l => l.Contains("no database yet"));
+    }
+
+    [Fact]
+    public async Task AnAppWhoseMigrationsDoNotRunOnStart_IsToldItsPreviewDatabaseStaysEmpty()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        fixture.StartCommands
+            .Setup(s => s.GetStartCommandAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProviderStartCommandRead(true, "node server.js", null));
+
+        await fixture.RunAsync();
+
+        var lines = await fixture.LogLinesAsync("copy-api");
+        Assert.Contains(lines, l => l.Contains("no migration step") && l.Contains("empty"));
+    }
+
+    [Fact]
+    public async Task ADatastoreDeployAtCannotCreate_IsNamedWithWhy_AndThePreviewStillDeploys()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.AddProductionTargetAsync("prod-cockroach", """{"role":"database","databaseEngine":"cockroachdb"}""");
+        fixture.Datastores
+            .Setup(d => d.EnsureDatastoreAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), DatastoreEngine.Postgres,
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DeployAIException("coolify_api_error", "The server has no room for another database."));
+
+        await fixture.RunAsync();
+
+        await using var db = fixture.NewContext();
+        var deployment = await db.Deployments.IgnoreQueryFilters().SingleAsync(d => d.EnvironmentId == fixture.PreviewEnvironmentId);
+        Assert.Equal("success", deployment.Status);
+        var lines = await fixture.LogLinesAsync("copy-api");
+        Assert.Contains(lines, l => l.Contains("no PostgreSQL database") && l.Contains("The server has no room for another database."));
+        Assert.Contains(lines, l => l.Contains("cockroachdb") && l.Contains("cannot create"));
+        Assert.False(fixture.WritesTo("copy-api").ContainsKey("ConnectionStrings__Default"));
+        Assert.False(fixture.WritesTo("copy-api").ContainsKey("DATABASE_URL"));
+    }
+
+    [Fact]
+    public async Task ObjectStorageIsNotCreatedForAPreview_AndTheLogSaysSo()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        await fixture.AddProductionTargetAsync("prod-bucket", """{"role":"storage"}""");
+
+        await fixture.RunAsync();
+
+        var lines = await fixture.LogLinesAsync("copy-api");
+        Assert.Contains(lines, l => l.Contains("object storage", StringComparison.OrdinalIgnoreCase) && l.Contains("not"));
+        Assert.Single(fixture.Created);
     }
 
     private sealed class Fixture : IAsyncDisposable
@@ -265,7 +389,7 @@ public class PreviewDeployJobTests
                 EnvBindingsJson = StoredBindings.Serialize(
                 [
                     new EnvBinding("Cors__Origins__0", ValueSource.Reference, "${{web.PUBLIC_URL}}", false, false, "test"),
-                    new EnvBinding("ConnectionStrings__Default", ValueSource.Reference, "${{postgres.URL}}", false, true, "test")
+                    new EnvBinding("ConnectionStrings__Default", ValueSource.Reference, "${{postgres.CONNECTION_STRING}}", false, true, "test")
                 ])
             });
             var web = Target("prod-web", """{"role":"website"}""", WebServiceId, production.Id);
@@ -320,7 +444,9 @@ public class PreviewDeployJobTests
                 .ReturnsAsync(
                 [
                     new ProviderEnvVar("1", "Cors__Origins__0", ProductionWeb, ProviderEnvVarTypes.Plain, [], false),
-                    new ProviderEnvVar("2", "ConnectionStrings__Default", "Host=db;Password=p", ProviderEnvVarTypes.Plain, [], false),
+                    new ProviderEnvVar("2", "ConnectionStrings__Default", $"Host=prod-db-host;Password={ProductionDatabasePassword}", ProviderEnvVarTypes.Plain, [], false),
+                    // Not bound by the app model: production's database link wrote it directly.
+                    new ProviderEnvVar("6", "DATABASE_URL", $"postgres://prod:{ProductionDatabasePassword}@prod-db-host:5432/prod", ProviderEnvVarTypes.Plain, [], false),
                     new ProviderEnvVar("3", "STRIPE_KEY", "sk_live_1", ProviderEnvVarTypes.Secret, [], false),
                     new ProviderEnvVar("4", "LOG_LEVEL", "info", ProviderEnvVarTypes.Plain, [], false)
                 ]);
@@ -329,9 +455,66 @@ public class PreviewDeployJobTests
             Management.Setup(m => m.UpsertEnvVarsAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(),
                     It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(), It.IsAny<CancellationToken>()))
                 .Callback<ProviderCredentials, string, IReadOnlyList<UpsertProviderEnvVarRequest>, CancellationToken>((_, app, requests, _) =>
-                    AllWritesWithApp.AddRange(requests.Select(r => (app, r.Key, r.Value))))
+                {
+                    AllWritesWithApp.AddRange(requests.Select(r => (app, r.Key, r.Value)));
+                    WriteRequests.AddRange(requests.Select(r => (app, r)));
+                })
                 .ReturnsAsync([]);
             Reporter.Setup(r => r.ReportStartedAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>())).ReturnsAsync(41L);
+
+            // Coolify's datastores, as the ensure contract describes them: one per name and engine in an
+            // environment, returned rather than created again when it is already there.
+            Datastores = Provider.As<IProviderDatastoreProvisioning>();
+            Datastores
+                .Setup(d => d.EnsureDatastoreAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<DatastoreEngine>(),
+                    It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((ProviderCredentials _, string app, DatastoreEngine engine, string? name, string? _, CancellationToken _) =>
+                {
+                    EnsureCalls.Add((app, engine, name));
+                    var resource = name ?? $"{app}-{DatastoreEngineValues.ToValue(engine)}";
+                    if (!CoolifyDatabases.TryGetValue(resource, out var uuid))
+                    {
+                        uuid = $"db-uuid-{CoolifyDatabases.Count + 1}";
+                        CoolifyDatabases[resource] = uuid;
+                        Created.Add(resource);
+                    }
+
+                    return new ProvisionedDatabaseService(uuid, resource, "proj-1", "env-pr-12");
+                });
+            Provider.As<IProviderAppReconciler>()
+                .Setup(r => r.ReadLiveStateAsync(It.IsAny<ProviderCredentials>(), It.IsAny<LiveStateRequest>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync((ProviderCredentials _, LiveStateRequest request, CancellationToken _) =>
+                {
+                    DatabaseReads.AddRange(request.DatabaseIds);
+                    return new ProviderLiveState(
+                        [],
+                        request.DatabaseIds.Select(id => CoolifyDatabases.FirstOrDefault(d => d.Value == id) is { Key: { } resource }
+                            ? new LiveDatabase(id, DatastoreEngine.Postgres, LiveReadState.Found, null, PreviewDatabaseUrl(id, resource))
+                            : new LiveDatabase(id, null, LiveReadState.NotFound, "not there", null)).ToList());
+                });
+            StartCommands = Provider.As<IProviderApplicationStartCommand>();
+            StartCommands
+                .Setup(s => s.GetStartCommandAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ProviderStartCommandRead(true, ReleaseCommandWrapper.Wrap("npx prisma migrate deploy", "node server.js"), null));
+        }
+
+        public Mock<IProviderDatastoreProvisioning> Datastores { get; private set; } = null!;
+        public Mock<IProviderApplicationStartCommand> StartCommands { get; private set; } = null!;
+        public Dictionary<string, string> CoolifyDatabases { get; } = [];
+        public List<string> Created { get; } = [];
+        public List<(string App, DatastoreEngine Engine, string? Name)> EnsureCalls { get; } = [];
+        public List<string> DatabaseReads { get; } = [];
+        public List<(string App, UpsertProviderEnvVarRequest Request)> WriteRequests { get; } = [];
+
+        public static string PreviewDatabaseUrl(string uuid, string resource) =>
+            $"postgres://{resource.Replace('-', '_')}:preview-pw@{uuid}:5432/{resource.Replace('-', '_')}";
+
+        public async Task AddProductionTargetAsync(string id, string config)
+        {
+            await using var db = NewContext();
+            var production = await db.Environments.SingleAsync(e => e.ProjectId == ProjectId && e.Kind == "production");
+            db.DeployTargets.Add(Target(id, config, null, production.Id));
+            await db.SaveChangesAsync();
         }
 
         private static async IAsyncEnumerable<string> Lines(string line, [EnumeratorCancellation] CancellationToken cancellationToken = default)
