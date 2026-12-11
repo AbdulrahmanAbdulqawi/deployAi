@@ -68,24 +68,53 @@ public sealed partial class CoolifyProvider : IGithubAppSourceReader
             return GithubAppRepositoryAccess.Unknown;
         }
 
-        var repositories = await TryListInstallationRepositoriesAsync(
+        var installation = await TryListInstallationRepositoriesAsync(
             CoolifyApiSupport.ParseSession(credentials), id, cancellationToken);
-        if (repositories is null)
+        if (installation is not { } repositories)
         {
             return GithubAppRepositoryAccess.Unknown;
         }
 
-        return repositories.Any(name => string.Equals(name, repositoryFullName.Trim(), StringComparison.OrdinalIgnoreCase))
-            ? GithubAppRepositoryAccess.CanRead
+        if (repositories.Names.Any(name => string.Equals(name, repositoryFullName.Trim(), StringComparison.OrdinalIgnoreCase)))
+        {
+            return GithubAppRepositoryAccess.CanRead;
+        }
+
+        // One unpaged GET: a page that may have a successor cannot prove absence, and CannotRead
+        // hard-blocks the create. An installation with more repositories than one page would otherwise
+        // be refused for every repository past the first page (review of 6.7, 2026-12-11).
+        return MayBeTruncated(repositories)
+            ? GithubAppRepositoryAccess.Unknown
             : GithubAppRepositoryAccess.CannotRead;
     }
+
+    /// <summary>GitHub's page sizes for installation repositories: 30 by default, 100 at most.</summary>
+    private static readonly int[] GithubRepositoryPageSizes = [30, 100];
+
+    /// <summary>
+    /// Whether a repository listing may be only the first page of a longer one: fewer rows than the
+    /// <c>total_count</c> GitHub reports, or (with no count) exactly a whole number of GitHub pages.
+    /// </summary>
+    private static bool MayBeTruncated(InstallationRepositories listing)
+    {
+        if (listing.TotalCount is { } total)
+        {
+            return listing.Names.Count < total;
+        }
+
+        var count = listing.Names.Count;
+        return count > 0 && GithubRepositoryPageSizes.Any(size => count % size == 0);
+    }
+
+    private readonly record struct InstallationRepositories(IReadOnlyList<string> Names, int? TotalCount);
 
     /// <summary>
     /// The repositories a GitHub App's installation can read, by Coolify's numeric id; null when Coolify
     /// would not say. The shape (<c>{ repositories: [{ full_name }] }</c>) is from Coolify's source, and
-    /// whether it pages past GitHub's first 100 repositories is unverified against a live instance.
+    /// whether it pages past GitHub's first page is unverified against a live instance — hence
+    /// <see cref="MayBeTruncated"/>.
     /// </summary>
-    private async Task<IReadOnlyList<string>?> TryListInstallationRepositoriesAsync(
+    private async Task<InstallationRepositories?> TryListInstallationRepositoriesAsync(
         CoolifyApiSupport.CoolifySession session,
         long githubAppId,
         CancellationToken cancellationToken)
@@ -100,11 +129,17 @@ public sealed partial class CoolifyProvider : IGithubAppSourceReader
             }
 
             var listing = await response.Content.ReadFromJsonAsync<CoolifyGithubAppRepositories>(cancellationToken);
-            return listing?.Repositories?
+            if (listing?.Repositories is not { } rows)
+            {
+                return null;
+            }
+
+            var names = rows
                 .Select(repository => repository.FullName)
                 .Where(name => !string.IsNullOrWhiteSpace(name))
                 .Select(name => name!)
                 .ToList();
+            return new InstallationRepositories(names, listing.TotalCount);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

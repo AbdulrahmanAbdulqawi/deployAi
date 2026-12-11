@@ -1647,6 +1647,10 @@ public sealed partial class CoolifyProvider
     {
         [JsonPropertyName("repositories")]
         public List<CoolifyGithubAppRepository>? Repositories { get; set; }
+
+        /// <summary>GitHub's own count, when Coolify passes it through; unverified that it does.</summary>
+        [JsonPropertyName("total_count")]
+        public int? TotalCount { get; set; }
     }
 
     private sealed class CoolifyGithubAppRepository

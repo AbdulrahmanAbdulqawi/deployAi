@@ -125,4 +125,55 @@ public class CoolifyGithubAppSourceTests
 
         Assert.Equal(GithubAppRepositoryAccess.CannotRead, access);
     }
+
+    private static string RepositoryPage(int count) =>
+        "{ \"repositories\": [" +
+        string.Join(",", Enumerable.Range(1, count).Select(i => $"{{ \"full_name\": \"acme/repo-{i}\" }}")) +
+        "] }";
+
+    /// <summary>
+    /// The installation listing is one unpaged GET; GitHub pages installation repositories at 30 by default
+    /// and 100 at most. A full page that lacks the repository says nothing about page two, and answering
+    /// CannotRead there hard-blocks the create for a repository the installation may well read.
+    /// </summary>
+    [Theory]
+    [InlineData(100)]
+    [InlineData(30)]
+    public async Task AFullPageWithoutTheRepository_IsUnknown_NotCannotRead(int pageSize)
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{Api}/github-apps").Respond("application/json", Listing);
+        handler.When(HttpMethod.Get, $"{Api}/github-apps/7/repositories")
+            .Respond("application/json", RepositoryPage(pageSize));
+
+        var access = await Provider(handler).CanGithubAppReadAsync(Credentials, "gh-deployat", "acme/shop", CancellationToken.None);
+
+        Assert.Equal(GithubAppRepositoryAccess.Unknown, access);
+    }
+
+    [Fact]
+    public async Task AListingShorterThanItsTotalCount_WithoutTheRepository_IsUnknown()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{Api}/github-apps").Respond("application/json", Listing);
+        handler.When(HttpMethod.Get, $"{Api}/github-apps/7/repositories")
+            .Respond("application/json", """{ "total_count": 140, "repositories": [{ "full_name": "acme/other" }] }""");
+
+        var access = await Provider(handler).CanGithubAppReadAsync(Credentials, "gh-deployat", "acme/shop", CancellationToken.None);
+
+        Assert.Equal(GithubAppRepositoryAccess.Unknown, access);
+    }
+
+    [Fact]
+    public async Task AFullPageThatContainsTheRepository_CanStillBeRead()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{Api}/github-apps").Respond("application/json", Listing);
+        handler.When(HttpMethod.Get, $"{Api}/github-apps/7/repositories")
+            .Respond("application/json", RepositoryPage(100));
+
+        var access = await Provider(handler).CanGithubAppReadAsync(Credentials, "gh-deployat", "acme/repo-57", CancellationToken.None);
+
+        Assert.Equal(GithubAppRepositoryAccess.CanRead, access);
+    }
 }
