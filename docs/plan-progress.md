@@ -43,6 +43,10 @@ Owner decisions, 2026-12-10 (later): the goal is the least work for the user, so
 - D-N Where a question has a safe default (new Coolify project named after the app, the only GitHub App that can read the repository, the free address before a domain), DeployAt takes it without asking; it asks only what it cannot know (which server when there are several, once) and the one approval to add files.
 - D-O (2026-12-11, previews): PR previews are opt-in per project (a Settings switch, off by default); a preview gets the free sslip.io address `pr-<n>-<app>.<server-ip>.sslip.io` until the platform domain exists (Phase 6), then `pr-<n>-<app>.<platform-domain>`; it is torn down when its PR closes or merges, or 7 days after its last push (a new push recreates it); its database starts empty with the app's migrations run, never production data.
 - D-P (2026-12-11): a preview whose Coolify project is gone (404 on three hourly teardown runs in a row) is marked removed with a note saying so: nothing is left on Coolify to clean up.
+- D-Q (2026-12-11, Phase 6 tier): everyone shares DeployAt's servers, each user in their own Coolify destination (trusted tier). Dedicated servers are built but switched on per user by the operator by hand; no billing work.
+- D-R (2026-12-11, Phase 6 domain): the platform domain is `deployat.com`; per-app addresses are `<app>.deployat.com`.
+- D-S (2026-12-11, Phase 6 secrets): DeployAt's own Coolify and Hetzner secrets come from environment variables (`Section__Key`), validated at startup, and validation proves writes.
+- D-T (2026-12-11, Phase 6 limits): every container on DeployAt's shared servers gets 1 CPU and 1 GB memory by default.
 
 
 ## Phase 0 — Stop the bleeding — complete (2026-12-08; every item done or blocked-live)
@@ -361,8 +365,17 @@ Found in code: `GitHubWebhookHandler` used to drop any push arriving while a dep
 | 5.7 Expiry, and teardown verified by listing, re-run hourly | blocked-live | `cd37624`, `82d14ec` | Hourly `PreviewTeardownJob` (`30 * * * *`) + `RunForEnvironmentAsync`; deletes everything Coolify lists in `pr-<n>` with volumes, then the environment, and marks removed only when a second listing is empty; leftovers named and retried; read failure = could not check; production/staging never; name guard. Outcome on the environment (migration `AddEnvironmentTeardownNote`). Open: `GET /services` environment_id, `DELETE projects/{p}/environments/{name}` and Coolify's queued deletes unverified live (teardown likely takes two runs); a deleted Coolify project marks the preview removed after three runs in a row (D-P, `82d14ec`); preview Datastore/Volume rows untouched |
 | 5.8 Preview URL `pr-<n>-<app>.<domain>` | blocked-live | `d3215f1` | `pr-<n>-<app>.<server-ip>.sslip.io` over http via `PreviewEnvironments.Address` (the one function Phase 6's platform domain changes); compose domain assigned before deploy or after the first one with a second deploy; shown in Settings and posted as `deployat/preview`. No address when the server IP cannot be read, and the log says so |
 
-## Phase 6 — Platform mode on the Hetzner fleet
-todo
+## Phase 6 — Platform mode on the Hetzner fleet (taken on this branch 2026-12-11 by the owner's instruction; no `phase-6-platform-mode` branch existed)
+| Item | Status | Commit | Notes |
+|---|---|---|---|
+| 6.1 Operator Coolify is the default target: a platform connection whose secrets come from environment variables, checked at startup, validation proves writes | in-progress | — | |
+| 6.2 One Coolify destination per user on the shared servers (trusted tier, D-Q), passed on every create | todo | — | |
+| 6.3 Limits on every platform container (1 CPU, 1 GB, D-T), set on create and every deploy | todo | — | |
+| 6.4 Builds isolated from tenant networks (`include_network_hosts_in_build=false`, Coolify 4.7+) | todo | — | |
+| 6.5 Isolated tier: a dedicated server via `POST /servers/hetzner` with cloud-init, switched on per user by the operator (D-Q) | todo | — | |
+| 6.6 Per-app DNS records on `deployat.com` (D-R), replacing the single wildcard | todo | — | |
+| 6.7 One DeployAt GitHub App as the Coolify source; the one documented operator step | todo | — | |
+| 6.8 The sweep asserts isolation with a real connection attempt between two users' containers | todo | — | |
 
 ## Phase 7 — Own the build
 not started by the loop (owner decision after Phase 4)
