@@ -140,6 +140,34 @@ describe('ProjectWizardComponent env scan coverage', () => {
     expect(component.envScanInconclusive()).toBeFalse();
     expect(component.requiredEnvVars().map(v => v.name)).toEqual(['Jwt__SigningKey']);
   });
+
+  // Found deploying Applyat on DeployAt's servers (2026-12-11): the plan said it would create the
+  // Postgres, and the settings step still refused to deploy until ConnectionStrings__Applyat was
+  // typed in — a connection string for a database that did not exist yet, which no user can know.
+  // The deploy writes that key itself from the database it creates.
+  it('does not ask for a database setting the plan creates the database for', () => {
+    component.databaseRequirements.set({ requiresPostgres: true, requiresRedis: false, connectionStringKeys: [] });
+    component.envSchema.set([
+      { name: 'Jwt__SigningKey', isSecret: true, hasDefault: false, category: 'generic', sources: ['appsettings'] },
+      { name: 'ConnectionStrings__Applyat', isSecret: false, hasDefault: false, category: 'database', sources: ['appsettings'] }
+    ]);
+    fixture.detectChanges();
+
+    expect(component.missingRequiredEnv()).toEqual(['Jwt__SigningKey']);
+    expect(component.requiredEnvVars().map(v => v.name)).toEqual(['Jwt__SigningKey']);
+    expect(text()).toContain('ConnectionStrings__Applyat');
+    expect(text()).toContain('from the database DeployAt creates');
+  });
+
+  it('still asks for a database setting when no database is being created', () => {
+    component.databaseRequirements.set(null);
+    component.envSchema.set([
+      { name: 'ConnectionStrings__Applyat', isSecret: false, hasDefault: false, category: 'database', sources: ['appsettings'] }
+    ]);
+    fixture.detectChanges();
+
+    expect(component.missingRequiredEnv()).toEqual(['ConnectionStrings__Applyat']);
+  });
 });
 
 /**

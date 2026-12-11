@@ -173,6 +173,14 @@
           } @else if (envSchema().length === 0) {
             <p class="wizard__hint">No settings detected — your app should run as-is.</p>
           } @else {
+            @if (databaseFilledEnvVars().length > 0) {
+              <p class="wizard__hint">
+                @for (variable of databaseFilledEnvVars(); track variable.name) {
+                  <code>{{ variable.name }}</code>{{ $last ? '' : ', ' }}
+                }
+                {{ databaseFilledEnvVars().length === 1 ? 'is' : 'are' }} set for you from the database DeployAt creates.
+              </p>
+            }
             @if (requiredEnvVars().length > 0) {
               <p class="u-label-caps">Required</p>
               @for (variable of requiredEnvVars(); track variable.name) {

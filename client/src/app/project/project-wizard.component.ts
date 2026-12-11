@@ -2019,7 +2019,23 @@ export class ProjectWizardComponent implements OnInit {
   envValues: Record<string, string> = {};
 
   requiredEnvVars(): EnvSchemaVar[] {
-    return this.envSchema().filter(v => !v.hasDefault);
+    return this.envSchema().filter(v => !v.hasDefault && !this.isFilledByCreatedDatabase(v));
+  }
+
+  /**
+   * Database settings the deploy writes itself, from the database the plan creates. Asking for them
+   * blocked the deploy on a connection string for a database that did not exist yet (Applyat on
+   * DeployAt's servers, 2026-12-11); the deploy keys them from the scan's connection-string names.
+   */
+  databaseFilledEnvVars(): EnvSchemaVar[] {
+    return this.envSchema().filter(v => !v.hasDefault && this.isFilledByCreatedDatabase(v));
+  }
+
+  private isFilledByCreatedDatabase(variable: EnvSchemaVar): boolean {
+    const database = this.databaseRequirements();
+    return variable.category === 'database'
+      && !!database
+      && (database.requiresPostgres || database.requiresRedis);
   }
 
   optionalEnvVars(): EnvSchemaVar[] {
