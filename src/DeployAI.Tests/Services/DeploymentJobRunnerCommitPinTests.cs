@@ -169,6 +169,90 @@ public class DeploymentJobRunnerCommitPinTests
         Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
     }
 
+    // ---- compose files that leave the user's own network (review of 6.2) ----
+
+    private const string ComposeConfig = """{"role":"server","composeFileLocation":"/docker-compose.yml"}""";
+
+    private const string ComposeOnCoolifysNetwork = """
+        services:
+          web:
+            build: .
+            networks: [shared]
+        networks:
+          shared:
+            external: true
+            name: coolify
+        """;
+
+    private static void ComposeInRepository(Harness harness, string? content) =>
+        harness.GitHub
+            .Setup(g => g.GetFileContentAsync(It.IsAny<string>(), "tester", "demo", "docker-compose.yml", "abc123", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(content);
+
+    /// <summary>
+    /// Coolify attaches a compose app on DeployAt's servers to its user's network, and then deploys the
+    /// file as written: an external <c>coolify</c> or <c>deployat-u…</c> network, or <c>network_mode: host</c>,
+    /// puts the containers where other users' apps and databases are reachable by name. Refused before
+    /// anything is deployed, in words the user can act on, with no "Deploy anyway".
+    /// </summary>
+    [Theory]
+    [InlineData(ComposeOnCoolifysNetwork, "coolify")]
+    [InlineData("services:\n  web:\n    build: .\n    network_mode: host\n", "network_mode: host")]
+    public async Task APlatformComposeDeploy_ThatJoinsANetworkOutsideItsOwn_IsRefusedBeforeAnythingIsDeployed(string compose, string named)
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, platform: true, configJson: ComposeConfig);
+        ComposeInRepository(harness, compose);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal(DeploymentStatuses.Failed, await harness.TargetStatusAsync());
+        var log = string.Join("\n", await harness.LogOfAsync(harness.DeploymentTargetId));
+        Assert.Contains(named, log);
+        Assert.Contains("docker-compose.yml", log);
+        Assert.DoesNotContain(coolify.Requests, r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+    }
+
+    [Fact]
+    public async Task APlatformComposeDeploy_WhoseFileCannotBeRead_IsRefused_NotDeployedUnchecked()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, platform: true, configJson: ComposeConfig);
+        harness.GitHub
+            .Setup(g => g.GetFileContentAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), "docker-compose.yml", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("GitHub is down"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal(DeploymentStatuses.Failed, await harness.TargetStatusAsync());
+        Assert.Contains("could not read", string.Join("\n", await harness.LogOfAsync(harness.DeploymentTargetId)), StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(coolify.Requests, r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+    }
+
+    [Fact]
+    public async Task AComposeDeployOnAUsersOwnCoolify_MayUseAnyNetwork()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, configJson: ComposeConfig);
+        ComposeInRepository(harness, ComposeOnCoolifysNetwork);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(coolify.Requests, r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+    }
+
+    [Fact]
+    public async Task APlatformComposeDeploy_OnItsOwnNetworks_Deploys()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, platform: true, configJson: ComposeConfig);
+        ComposeInRepository(harness, "services:\n  web:\n    build: .\n    networks: [back]\n  db:\n    image: postgres\n    networks: [back]\nnetworks:\n  back: {}\n");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(coolify.Requests, r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+    }
+
     [Fact]
     public async Task ADeployOnAUsersOwnCoolify_AsksNothingAboutPlatformNetworks()
     {
@@ -792,7 +876,8 @@ public class DeploymentJobRunnerCommitPinTests
             bool quietLogs = false,
             Func<Task>? holdFirstDeploy = null,
             DeployAI.Api.Services.Platform.IPlatformDomainService? platformDomains = null,
-            bool platform = false)
+            bool platform = false,
+            string? configJson = null)
         {
             var connection = new SqliteConnection("DataSource=:memory:");
             connection.Open();
@@ -844,7 +929,7 @@ public class DeploymentJobRunnerCommitPinTests
                         ProviderName = ProviderNameValues.Coolify,
                         CredentialId = credentialId,
                         ProviderProjectId = AppUuid,
-                        ConfigJson = """{"role":"server","rootDirectory":"api","framework":"dotnet"}""",
+                        ConfigJson = configJson ?? """{"role":"server","rootDirectory":"api","framework":"dotnet"}""",
                         CreatedAt = DateTimeOffset.UtcNow
                     }
                 ]

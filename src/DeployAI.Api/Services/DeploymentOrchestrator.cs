@@ -1012,6 +1012,20 @@ public sealed class DeploymentJobRunner
                 }
             }
 
+            // Review of 6.2: Coolify puts a compose app on its user's network and then deploys the file as
+            // written, so an external network (coolify, another user's deployat-u…) or a network_mode of host
+            // put the containers where other users' apps and databases answer by name. Not advisory: refused
+            // before anything is deployed, and a file that could not be read is refused too, because
+            // deploying it unchecked is the escape this exists to stop.
+            if (deployTarget.Credential is { IsPlatform: true } && targetConfig.IsComposeTarget)
+            {
+                var refusal = await PlatformComposeNetworkRefusalAsync(project, deployment, targetConfig, cancellationToken);
+                if (refusal is not null)
+                {
+                    throw new PlatformComposeRefusedException(refusal);
+                }
+            }
+
             var provider = _providerFactory.GetProvider(target.ProviderName);
             var token = await _tokens.GetTokenAsync(deployTarget.Credential, cancellationToken);
             var credentials = new ProviderCredentials(token);
@@ -1827,6 +1841,12 @@ public sealed class DeploymentJobRunner
             target.CompletedAt = DateTimeOffset.UtcNow;
             await LogAsync(target, deployment.Id, blocked.Message, cancellationToken);
         }
+        catch (PlatformComposeRefusedException refused)
+        {
+            target.Status = DeploymentStatuses.Failed;
+            target.CompletedAt = DateTimeOffset.UtcNow;
+            await LogAsync(target, deployment.Id, refused.Message, cancellationToken);
+        }
         catch (WorkerNotDeployedException notDeployed)
         {
             // Plan item 3.35: a worker that cannot build its own stage is not deployed, and that ends
@@ -2557,6 +2577,66 @@ public sealed class DeploymentJobRunner
     /// to fail and the user did not choose "Deploy anyway" (owner decision D-I). The message is the deploy
     /// log's line.</summary>
     private sealed class PreflightBlockedException(string message) : Exception(message);
+
+    /// <summary>A compose file on DeployAt's servers that joins a network outside its own (review of 6.2). Never overridable.</summary>
+    private sealed class PlatformComposeRefusedException(string message) : Exception(message);
+
+    /// <summary>
+    /// Why a platform compose deploy must not go ahead, or null when its compose file keeps to networks of
+    /// its own. Reads the file at the commit being deployed, from the same place Coolify reads it.
+    /// </summary>
+    private async Task<string?> PlatformComposeNetworkRefusalAsync(
+        Data.Entities.Project project,
+        Deployment deployment,
+        DeployTargetConfig config,
+        CancellationToken cancellationToken)
+    {
+        var location = config.ComposeFileLocation!.Trim().Trim('/');
+        var root = config.RootDirectory?.Trim().Trim('/');
+        var path = string.IsNullOrEmpty(root) ? location : $"{root}/{location}";
+        var buildRef = deployment.GitCommitSha ?? deployment.Branch;
+        var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+        string? content = null;
+        string? unread = null;
+        if (parts.Length != 2)
+        {
+            unread = "the project's repository is not recorded as owner/name";
+        }
+        else
+        {
+            try
+            {
+                var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
+                content = await _gitHubService.GetFileContentAsync(
+                    _encryption.Decrypt(user.GitHubTokenEncrypted), parts[0], parts[1], path, buildRef, cancellationToken);
+                unread = content is null ? "it is not in the repository at this commit" : null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Could not read {Path} at {Ref} to check its networks.", path, buildRef);
+                unread = $"GitHub did not answer ({ex.GetType().Name})";
+            }
+        }
+
+        var escapes = unread is null ? ComposeFileReader.ReadNetworkEscapes(content) : null;
+        if (unread is not null || escapes!.IsInconclusive)
+        {
+            return $"DeployAt could not read your compose file {path} to check which networks it joins " +
+                   $"({unread ?? escapes!.ParseError}), so it did not deploy it to its servers, where other people's apps also run. " +
+                   "Nothing that is running was changed; publish again to retry.";
+        }
+
+        if (escapes.Escapes.Count == 0)
+        {
+            return null;
+        }
+
+        return $"Your compose file {path} connects to networks outside your app: {string.Join("; ", escapes.Escapes)}. " +
+               "On DeployAt's servers other people's apps run on the same machine, and that would let them reach yours " +
+               "(or yours reach theirs), so DeployAt did not deploy it. Remove those lines (DeployAt connects your " +
+               "services to each other and to your private network itself), then publish again. Nothing that is running was changed.";
+    }
 
     private static string WorkerStageUserOwnedLine(string stage, string name) =>
         $"Your Dockerfile already has its own stage named '{stage}', so DeployAt left it as it is and did not deploy the worker '{name}': "
