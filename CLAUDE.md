@@ -416,8 +416,8 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - `runtime.exceptions` is Coolify-only: Railway and Vercel expose no container output, so those targets
   report skipped rather than a silent pass.
 - `platform.isolation` (plan 6.8) makes a real connection attempt from a platform app's container at another
-  user's running resource, once a day per app, and tells only the operator (`Platform__OperatorEmail`). It
-  should fail until per-user destinations (6.2) land, and none of its Coolify calls is verified live — the
+  user's running resource, once a day per app, and tells only the operator (`Platform__OperatorEmail`). Per-user
+  networks (6.2) are now in, so it should pass; none of its Coolify calls is verified live — the
   on-demand `execute`, execution output, or that a container answers on its bare uuid. Source and canary
   must share a server (else skipped). It runs inside the tenant's own container, so a hostile tenant can
   read the canary's name or forge a pass; an operator-owned canary per tenant network is an open product question.
@@ -446,6 +446,17 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   storage made before `/deploy` is mounted). Open: Coolify volume backups, per-environment preview volumes
   (Phase 5), a volume created with no stored id then removed before the next deploy can orphan, and whether a
   declared volume needs the user's confirmation or is created automatically (product question).
+
+### Platform mode (DeployAt's own servers) — plans 6.1-6.8, [docs/platform-operator-setup.md](docs/platform-operator-setup.md)
+- A user with no Coolify of their own publishes to DeployAt's: one platform connection per user, no stored
+  token, ownership recorded for every app and datastore DeployAt makes there, a Docker network per user,
+  1 CPU / 1 GB per container, builds not handed other users' addresses, `<app>.deployat.com` per app, one
+  DeployAt GitHub App as source, a daily isolation probe, and operator-switched dedicated servers. All of it
+  unverified against a live Coolify. Open: a GitHub App source builds only its one installation's
+  repositories; compose apps get no limits; apps made before 6.2/6.7 keep their old network or source
+  (flagged in the deploy log, not moved); builds still run with `--network host` (Phase 7); the isolation
+  probe runs inside the tenant's own container (an operator canary is the proper fix); a dedicated server
+  cannot be switched off and a deleted user orphans one.
 
 ### Watch paths — plan 3.46
 - A push deploys only the services whose files changed (plus what they reference) and records each skipped one
@@ -488,9 +499,11 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 ### Operator credentials — [docs/gaps/operator-credentials.md](docs/gaps/operator-credentials.md)
 - DeployAI's own provider secrets live in plaintext in a gitignored file, with no store, no validity check and no rotation path — the "nothing pasted" rule is delivered for users' credentials and not for ours.
 - An OAuth *client secret* can never be re-acquired by running the OAuth flow; only a secret store fixes it, not a re-auth.
-- Options bind with no `ValidateOnStart`, so a blank or revoked secret fails at first use inside a feature rather than at boot.
+- Options bind with no `ValidateOnStart`, so a blank or revoked secret fails at first use inside a feature rather than at boot. Closed for the platform settings only (plan 6.1): a partial `Platform__*` set fails boot naming the key.
 - A read-only provider token validates green and says CONNECTED — validation only authenticates,
-  it never proves the writes the credential exists to perform. Cost one failed deploy on 2026-09-22.
+  it never proves the writes the credential exists to perform. Cost one failed deploy on 2026-09-22. Closed for
+  the platform Coolify token only (plan 6.1 creates and deletes a project at startup); the platform DNS credential
+  (6.6) is checked for presence, not writes.
 - DeployAt's GitHub App (platform source, plan 6.7) is registered in Coolify by hand and its uuid
   copied into `Platform__GithubAppUuid` ([platform-operator-setup.md](docs/platform-operator-setup.md));
   and Coolify builds through one installation per source, so a user installing the app on their own

@@ -17,7 +17,15 @@ ones DeployAt could take over are recorded in [gaps/operator-credentials.md](gap
 | `Platform__ServerUuid` | with the other two | The Coolify server every platform app is placed on (trusted tier, D-Q). Users never pick a server. |
 | `Platform__GithubAppUuid` | for the platform to be offered | The Coolify uuid of DeployAt's one GitHub App (plan item 6.7). Every platform app builds through it, whatever a client sends. Unset, the platform is reported `GithubAppNotConfigured` and is not offered; startup does not fail, so the rest of DeployAt keeps serving. |
 | `Platform__GithubAppInstallUrl` | optional, recommended | Where users install that app, e.g. `https://github.com/apps/deployat/installations/new`. Unset, it is derived from the name Coolify lists (`{html_url}/apps/{slug}/installations/new`), which is right only when that name is exactly the app's name on GitHub. |
-| `Platform__Domain` | optional | The platform domain (default `deployat.com`, D-R). Per-app records on it arrive with plan item 6.6. |
+| `Platform__Domain` | optional | The platform domain (default `deployat.com`, D-R). Each platform app gets `<slug>[-api]-<suffix>.<domain>` (plan 6.6). |
+| `Platform__DnsProvider` | with the credentials below | The DNS provider hosting that zone: `cloudflare` or `porkbun`. Unset with no credentials, apps keep their server address and the deploy log says why. |
+| `Platform__DnsCredentials__<field>` | with the provider | That provider's own fields: `token` for Cloudflare; `apiKey` and `secretApiKey` for Porkbun. Only presence is checked at boot, not that they can write. |
+| `Platform__DefaultCpus`, `Platform__DefaultMemory` | optional | Limits for every platform container (default `1` and `1g`, D-T, plan 6.3), in Docker notation; an unreadable value fails startup. |
+| `Platform__OperatorEmail` | optional, recommended | Where the isolation check (plan 6.8) reports a breach. Unset, it is logged and recorded only. |
+| `Platform__OperatorUserIds` | for dedicated servers | Comma-separated DeployAt user ids allowed to switch a dedicated server on (plan 6.5); there is no admin role yet. |
+| `Platform__HetznerCloudTokenUuid`, `Platform__PrivateKeyUuid`, `Platform__DedicatedServerType`, `Platform__DedicatedLocation`, `Platform__DedicatedImageId` | all or none | Coolify objects and Hetzner choices a dedicated server is bought with (plan 6.5). The image is Hetzner's numeric id. |
+| `Platform__DedicatedFirewallIds` | optional | Comma-separated Hetzner firewall ids for dedicated servers. |
+| `FleetVerification__IsolationProbeIntervalHours` | optional | How often each platform app is probed for isolation (default 24). |
 
 The first three are all-or-none: set some and not all, and startup fails naming the missing ones.
 None set means platform mode is off. The values are read from the environment at the moment of use

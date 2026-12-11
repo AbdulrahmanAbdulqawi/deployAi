@@ -126,3 +126,14 @@ gap, recorded rather than absorbed:
 What is no longer manual: whether the configured app exists. `GET /api/platform` reports
 `GithubAppNotConfigured` or `GithubAppNotListed` with the setting to fix, and the platform is not
 offered to users until Coolify lists the app.
+
+## Platform settings (plan 6.1) — partly closed
+
+DeployAt's own Coolify for platform mode is the first operator credential that follows the "nothing
+pasted" rule end to end: `Platform__CoolifyUrl`, `Platform__CoolifyToken` and `Platform__ServerUuid`
+come from environment variables, a partial set fails startup naming the missing key (never the value),
+and a background check proves the token can write by creating and deleting a throwaway Coolify
+project, reporting read-only, rejected and unreachable as different answers. The token is never stored
+in DeployAt's database: each user's platform connection carries none, and `ProviderCredentialTokenService`
+supplies it at use. Still open: the DNS credential for the platform domain (`Platform__DnsCredentials__*`,
+plan 6.6) is checked for presence only, not writes; and the rest of DeployAt's own secrets are unchanged.
