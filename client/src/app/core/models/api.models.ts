@@ -634,6 +634,32 @@ export interface ProjectDetail extends Omit<ProjectSummary, 'latestDeployment' |
   autoDeployPausedAt?: string | null;
   health?: ProjectHealthState | null;
   environmentSync?: EnvironmentSyncState | null;
+  /** The project's environments (plan 5.1), read-only; production today. Absent from an older API. */
+  environments?: ProjectEnvironment[];
+}
+
+export enum EnvironmentKind {
+  Production = 'production',
+  Staging = 'staging',
+  Preview = 'preview'
+}
+
+/** One environment of a project and the Coolify environment it maps to (doc 14 DD-11). */
+export interface ProjectEnvironment {
+  id: string;
+  name: string;
+  kind: EnvironmentKind;
+  state: string;
+  /** The Coolify environment's name; null for a project with no Coolify target. */
+  coolifyEnvironmentName: string | null;
+  /** Null until the project's Coolify apps have recorded one uuid they agree on. */
+  coolifyEnvironmentUuid: string | null;
+  pullRequestNumber: number | null;
+  headBranch: string | null;
+  headSha: string | null;
+  expiresAt: string | null;
+  createdAt: string;
+  updatedAt: string;
 }
 
 export enum ProjectHealthStatus {

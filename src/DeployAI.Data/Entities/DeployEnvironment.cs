@@ -23,7 +23,36 @@ public class DeployEnvironment
     /// <summary>Lifecycle state; <c>active</c> for every environment this phase creates.</summary>
     public string State { get; set; } = "active";
 
+    /// <summary>
+    /// The Coolify environment this one maps to (DD-11: one Coolify environment per environment), by the
+    /// name DeployAt reconciles into, e.g. <c>production</c>. Null for a project with no Coolify target.
+    /// </summary>
+    public string? CoolifyEnvironmentName { get; set; }
+
+    /// <summary>
+    /// The Coolify environment's uuid, once the project's Coolify targets have recorded one and agree on
+    /// it. Null means not recorded (or ambiguous), not "none".
+    /// </summary>
+    public string? CoolifyEnvironmentUuid { get; set; }
+
+    /// <summary>A preview's pull request number; null for production and staging.</summary>
+    public int? PullRequestNumber { get; set; }
+
+    /// <summary>A preview's head branch; null for production and staging.</summary>
+    public string? HeadBranch { get; set; }
+
+    /// <summary>A preview's head commit; null for production and staging.</summary>
+    public string? HeadSha { get; set; }
+
+    /// <summary>When a preview is torn down unless renewed; null for production and staging.</summary>
+    public DateTimeOffset? ExpiresAt { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
+
+    /// <summary>When the environment was removed; null while it exists.</summary>
+    public DateTimeOffset? RemovedAt { get; set; }
 
     public Project Project { get; set; } = null!;
     public ICollection<DeployTarget> DeployTargets { get; set; } = [];

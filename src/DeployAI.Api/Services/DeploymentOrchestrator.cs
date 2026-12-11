@@ -139,7 +139,8 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             CreatedAt = DateTimeOffset.UtcNow,
             GitCommitSha = commitSha,
             GitCommitMessage = commitMessage,
-            PreflightOverride = preflightOverride
+            PreflightOverride = preflightOverride,
+            EnvironmentId = appModel.EnvironmentId
         };
 
         var targetResults = new List<TriggerDeploymentTargetResult>();
@@ -346,7 +347,8 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             Status = DeploymentStatuses.Pending,
             CreatedAt = DateTimeOffset.UtcNow,
             GitCommitSha = commitSha,
-            GitCommitMessage = commitMessage
+            GitCommitMessage = commitMessage,
+            EnvironmentId = appModel.EnvironmentId
         };
 
         var deploymentTarget = new DeploymentTarget

@@ -45,6 +45,12 @@ public class Deployment
     /// </summary>
     public bool PreflightOverride { get; set; }
 
+    /// <summary>
+    /// The environment this deployment deployed to (plan item 5.1). Null for a deployment recorded before
+    /// environments were, or one whose app-model sync failed: both deployed to production.
+    /// </summary>
+    public Guid? EnvironmentId { get; set; }
+
     public Project Project { get; set; } = null!;
     public ICollection<DeploymentTarget> Targets { get; set; } = [];
 }

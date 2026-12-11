@@ -5,12 +5,14 @@ import { ProjectAppServicesPanelComponent } from './project-app-services-panel/p
 import { ProjectRemovalsPanelComponent } from './project-removals-panel/project-removals-panel.component';
 import { ProjectDatastoresPanelComponent } from './project-datastores-panel/project-datastores-panel.component';
 import { ProjectVolumesPanelComponent } from './project-volumes-panel/project-volumes-panel.component';
+import { ProjectEnvironmentsPanelComponent } from './project-environments-panel/project-environments-panel.component';
 
 @Component({
   selector: 'app-project-settings',
   standalone: true,
   imports: [
     ProjectConfigPanelComponent,
+    ProjectEnvironmentsPanelComponent,
     ProjectAppServicesPanelComponent,
     ProjectRemovalsPanelComponent,
     ProjectDatastoresPanelComponent,

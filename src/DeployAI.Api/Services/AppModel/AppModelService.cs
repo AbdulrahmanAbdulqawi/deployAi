@@ -34,6 +34,12 @@ public sealed record AppModelSyncResult(
     /// at, and an empty <see cref="NoLongerDeclared"/> then means "could not look", not "nothing gone".
     /// </summary>
     public bool DeclarationsRead { get; init; }
+
+    /// <summary>
+    /// The production environment this sync ensured; null when the sync failed, and a deployment that
+    /// records null deployed to production all the same.
+    /// </summary>
+    public Guid? EnvironmentId { get; init; }
 }
 
 /// <summary>
@@ -149,10 +155,13 @@ public sealed class AppModelService(
                 Name = ProductionName,
                 Kind = EnvironmentKindValues.Production,
                 State = ActiveState,
-                CreatedAt = now
+                CreatedAt = now,
+                UpdatedAt = now
             };
             db.Environments.Add(production);
         }
+
+        MapToCoolify(production, targets, now);
 
         var services = await db.Services
             .Where(s => s.ProjectId == project.Id)
@@ -228,7 +237,51 @@ public sealed class AppModelService(
         if (db.ChangeTracker.HasChanges())
             await db.SaveChangesAsync(ct);
 
-        return new AppModelSyncResult(created, attached, notes, noLongerDeclared) { DeclarationsRead = declarationsRead };
+        return new AppModelSyncResult(created, attached, notes, noLongerDeclared)
+        {
+            DeclarationsRead = declarationsRead,
+            EnvironmentId = production.Id
+        };
+    }
+
+    /// <summary>
+    /// Records which Coolify environment production maps to (DD-11, plan item 5.1): by name, the one
+    /// the reconcile ensures (<see cref="ProductionName"/>), and by uuid, the one the project's Coolify
+    /// targets have recorded — only when they agree, because two answers recorded as one is a guess.
+    /// </summary>
+    /// <remarks>
+    /// Runs every deploy, so a production the migration made before any target had recorded its
+    /// placement is completed once one has, on the same row. Touches <c>UpdatedAt</c> only when something
+    /// changed, so a deploy with nothing new writes nothing.
+    /// </remarks>
+    private static void MapToCoolify(DeployEnvironment production, IReadOnlyList<DeployTarget> targets, DateTimeOffset now)
+    {
+        var coolify = targets
+            .Where(t => string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (coolify.Count == 0)
+            return;
+
+        var changed = false;
+        if (production.CoolifyEnvironmentName is null)
+        {
+            production.CoolifyEnvironmentName = ProductionName;
+            changed = true;
+        }
+
+        var recorded = coolify
+            .Select(t => t.CoolifyEnvironmentUuid)
+            .Where(uuid => !string.IsNullOrWhiteSpace(uuid))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (recorded.Count == 1 && !string.Equals(production.CoolifyEnvironmentUuid, recorded[0], StringComparison.Ordinal))
+        {
+            production.CoolifyEnvironmentUuid = recorded[0];
+            changed = true;
+        }
+
+        if (changed)
+            production.UpdatedAt = now;
     }
 
     /// <summary>
@@ -715,7 +768,7 @@ public sealed class AppModelService(
                 case Service or DeployEnvironment or Datastore or Volume when entry.State == EntityState.Added:
                     entry.State = EntityState.Detached;
                     break;
-                case Service or Datastore or Volume when entry.State == EntityState.Modified:
+                case Service or DeployEnvironment or Datastore or Volume when entry.State == EntityState.Modified:
                     if (readStoredTargets)
                         await entry.ReloadAsync(ct);
                     else

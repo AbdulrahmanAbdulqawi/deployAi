@@ -235,6 +235,10 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.Name).IsRequired().HasMaxLength(63);
             entity.Property(e => e.Kind).IsRequired().HasMaxLength(32);
             entity.Property(e => e.State).IsRequired().HasMaxLength(32);
+            entity.Property(e => e.CoolifyEnvironmentName).HasMaxLength(255);
+            entity.Property(e => e.CoolifyEnvironmentUuid).HasMaxLength(64);
+            entity.Property(e => e.HeadBranch).HasMaxLength(255);
+            entity.Property(e => e.HeadSha).HasMaxLength(64);
             entity.HasOne(e => e.Project).WithMany(p => p.Environments).HasForeignKey(e => e.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
@@ -341,6 +345,11 @@ public class DeployAIDbContext : DbContext
             entity.HasKey(e => e.Id);
             entity.HasIndex(e => new { e.ProjectId, e.CreatedAt });
             entity.HasOne(e => e.Project).WithMany(p => p.Deployments).HasForeignKey(e => e.ProjectId);
+            // Plan item 5.1. One-directional, and removing an environment keeps its deployments' history:
+            // a null environment reads as production, which is what every deployment before 5.1 was.
+            entity.HasOne<DeployEnvironment>().WithMany().HasForeignKey(e => e.EnvironmentId)
+                .OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(e => e.EnvironmentId);
         });
 
         modelBuilder.Entity<DeploymentTarget>(entity =>

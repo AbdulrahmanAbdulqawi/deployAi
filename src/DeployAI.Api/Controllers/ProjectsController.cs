@@ -928,6 +928,13 @@ public sealed class ProjectsController : ControllerBase
         var project = await _db.Projects
             .Include(p => p.DeployTargets)
             .FirstAsync(p => p.Id == projectId, cancellationToken);
+        // Plan item 5.1: read-only. Production first, then by creation; a removed environment is history.
+        var environments = (await _db.Environments.AsNoTracking()
+                .Where(e => e.ProjectId == projectId && e.RemovedAt == null)
+                .ToListAsync(cancellationToken))
+            .OrderBy(e => e.Kind == EnvironmentKindValues.Production ? 0 : 1)
+            .ThenBy(e => e.CreatedAt)
+            .ToList();
 
         return new
         {
@@ -949,6 +956,21 @@ public sealed class ProjectsController : ControllerBase
                 credentialId = t.CredentialId,
                 providerProjectId = t.ProviderProjectId,
                 config = t.ConfigJson
+            }),
+            environments = environments.Select(e => new
+            {
+                id = e.Id,
+                name = e.Name,
+                kind = e.Kind,
+                state = e.State,
+                coolifyEnvironmentName = e.CoolifyEnvironmentName,
+                coolifyEnvironmentUuid = e.CoolifyEnvironmentUuid,
+                pullRequestNumber = e.PullRequestNumber,
+                headBranch = e.HeadBranch,
+                headSha = e.HeadSha,
+                expiresAt = e.ExpiresAt,
+                createdAt = e.CreatedAt,
+                updatedAt = e.UpdatedAt
             })
         };
     }

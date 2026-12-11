@@ -1027,6 +1027,103 @@ public class AppModelServiceTests
         Assert.Contains(result.Notes, n => n.Contains("declares a volume for a part DeployAt does not deploy", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Plan item 5.1: production is a first-class environment mapped to the Coolify environment its
+    /// targets run in. An old project gets it on its next deploy, exactly once — the second deploy finds
+    /// it and writes nothing.
+    /// </summary>
+    [Fact]
+    public async Task ALegacyCoolifyProject_GetsProductionMappedToItsCoolifyEnvironment_ExactlyOnce()
+    {
+        await SeedAsync(StaticWebsite, Server);
+        await SetCoolifyEnvironmentAsync("env-1", "env-1");
+
+        await using (var first = NewDb())
+        {
+            var result = await NewService(first).EnsureAsync(await LoadAsync(first), "abc123", CancellationToken.None);
+            var created = Assert.Single(await first.Environments.Where(e => e.ProjectId == _projectId).ToListAsync());
+            Assert.Equal(created.Id, result.EnvironmentId);
+        }
+
+        var saves = new SaveCounter();
+        await using (var second = NewDb(saves))
+            await NewService(second).EnsureAsync(await LoadAsync(second), "abc123", CancellationToken.None);
+        Assert.Equal(0, saves.ChangedRows);
+
+        await using var db = NewDb();
+        var production = Assert.Single(await db.Environments.Where(e => e.ProjectId == _projectId).ToListAsync());
+        Assert.Equal(("production", EnvironmentKindValues.Production), (production.Name, production.Kind));
+        Assert.Equal("production", production.CoolifyEnvironmentName);
+        Assert.Equal("env-1", production.CoolifyEnvironmentUuid);
+        Assert.NotEqual(default, production.UpdatedAt);
+        Assert.Null(production.RemovedAt);
+        Assert.Null(production.PullRequestNumber);
+        Assert.Null(production.ExpiresAt);
+    }
+
+    /// <summary>
+    /// The migration's data step leaves production without a Coolify mapping when the project's targets
+    /// had recorded none at the time. Once they have, the next deploy fills it on that same row rather
+    /// than adding another.
+    /// </summary>
+    [Fact]
+    public async Task AProductionWithoutItsCoolifyMapping_IsCompletedOnTheNextDeploy_NotDuplicated()
+    {
+        await SeedAsync(Server);
+        await SetCoolifyEnvironmentAsync("env-9");
+        var existingId = Guid.NewGuid();
+        await using (var seed = NewDb())
+        {
+            seed.Environments.Add(new DeployEnvironment
+            {
+                Id = existingId, ProjectId = _projectId, Name = "production", Kind = EnvironmentKindValues.Production,
+                State = "active", CreatedAt = DateTimeOffset.UtcNow.AddDays(-1), UpdatedAt = DateTimeOffset.UtcNow.AddDays(-1)
+            });
+            await seed.SaveChangesAsync();
+        }
+
+        await using (var sync = NewDb())
+        {
+            var result = await NewService(sync).EnsureAsync(await LoadAsync(sync), "abc123", CancellationToken.None);
+            Assert.Equal(existingId, result.EnvironmentId);
+        }
+
+        await using var db = NewDb();
+        var production = Assert.Single(await db.Environments.Where(e => e.ProjectId == _projectId).ToListAsync());
+        Assert.Equal(existingId, production.Id);
+        Assert.Equal(("production", "env-9"), (production.CoolifyEnvironmentName, production.CoolifyEnvironmentUuid));
+        Assert.True(production.UpdatedAt > production.CreatedAt);
+    }
+
+    /// <summary>
+    /// Two targets placed in different Coolify environments give no single answer; recording either
+    /// would be a guess. The name DeployAt reconciles into is still known.
+    /// </summary>
+    [Fact]
+    public async Task TargetsInDifferentCoolifyEnvironments_LeaveTheUuidUnrecorded()
+    {
+        await SeedAsync(StaticWebsite, Server);
+        await SetCoolifyEnvironmentAsync("env-1", "env-2");
+
+        await using (var sync = NewDb())
+            await NewService(sync).EnsureAsync(await LoadAsync(sync), "abc123", CancellationToken.None);
+
+        await using var db = NewDb();
+        var production = Assert.Single(await db.Environments.Where(e => e.ProjectId == _projectId).ToListAsync());
+        Assert.Equal("production", production.CoolifyEnvironmentName);
+        Assert.Null(production.CoolifyEnvironmentUuid);
+    }
+
+    /// <summary>Sets the seeded targets' recorded Coolify environment, in creation order.</summary>
+    private async Task SetCoolifyEnvironmentAsync(params string?[] uuids)
+    {
+        await using var db = NewDb();
+        var targets = await db.DeployTargets.Where(t => t.ProjectId == _projectId).OrderBy(t => t.CreatedAt).ToListAsync();
+        for (var i = 0; i < uuids.Length && i < targets.Count; i++)
+            targets[i].CoolifyEnvironmentUuid = uuids[i];
+        await db.SaveChangesAsync();
+    }
+
     private static DeclaredVolume Vol(string? unit, string serviceName, string name, string mountPath, string file) =>
         new(unit, serviceName, name, mountPath, file,
             [new Evidence(file, $"{name}:{mountPath}", "compose", EvidenceTiers.ExplicitConfig)]);

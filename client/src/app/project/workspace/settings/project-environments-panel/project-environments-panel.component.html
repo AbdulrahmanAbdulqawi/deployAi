@@ -1,0 +1,17 @@
+@if (environments(); as list) {
+  <section class="environments u-glass-panel">
+    <h2 class="environments__label u-label-caps">Environments</h2>
+    @if (list.length > 0) {
+      <ul class="environments__list">
+        @for (environment of list; track environment.id) {
+          <li class="environment" [attr.data-environment-id]="environment.id">
+            <span class="environment__name">{{ label(environment) }}</span>
+            <span class="environment__meta">{{ coolify(environment) }}</span>
+          </li>
+        }
+      </ul>
+    } @else {
+      <p class="environments__muted">Production is set up on the next deploy.</p>
+    }
+  </section>
+}

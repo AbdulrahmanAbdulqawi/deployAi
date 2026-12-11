@@ -246,7 +246,9 @@ public sealed class ReleaseRollbackService(
             CreatedAt = now,
             StartedAt = now,
             GitCommitSha = commitSha,
-            GitCommitMessage = release.Deployment.GitCommitMessage
+            GitCommitMessage = release.Deployment.GitCommitMessage,
+            // Plan item 5.1: a rollback deploys into the environment the app runs in.
+            EnvironmentId = deployTarget.EnvironmentId ?? release.Deployment.EnvironmentId
         };
         var row = new DeploymentTarget
         {
