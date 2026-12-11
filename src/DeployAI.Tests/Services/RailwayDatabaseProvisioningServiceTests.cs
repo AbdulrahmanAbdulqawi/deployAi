@@ -89,6 +89,29 @@ public class RailwayDatabaseProvisioningServiceTests
     }
 
     [Fact]
+    public async Task DetectRequirements_FindsTheDriverInAReferencedLibrary_AndTheNameTheCodeAsksFor()
+    {
+        // Internhub (2026-12-11): Npgsql is in the Infrastructure library the API references, and the
+        // connection string is named only in Program.cs. The deploy-time scan read only the API's own
+        // project file, so the deploy provisioned nothing and the API crash-looped on
+        // "Set ConnectionStrings__Database."
+        const string api = "src/backend/Internhub.Api";
+        var github = new Mock<IGitHubService>();
+        StubFile(github, api + "/Internhub.Api.csproj",
+            """<Project Sdk="Microsoft.NET.Sdk.Web"><ItemGroup><ProjectReference Include="..\Internhub.Infrastructure\Internhub.Infrastructure.csproj" /></ItemGroup></Project>""");
+        StubFile(github, "src/backend/Internhub.Infrastructure/Internhub.Infrastructure.csproj", NpgsqlCsproj);
+        StubFile(github, api + "/Program.cs",
+            """var c = builder.Configuration.GetConnectionString("Database") ?? throw new InvalidOperationException("Set ConnectionStrings__Database.");""");
+
+        var (service, project, target) = Build(github, serviceDirectory: api,
+            bind: _ => BoundUnit(api, api + "/Internhub.Api.csproj"));
+        var profile = await service.DetectRequirementsAsync(project, target, Branch, CancellationToken.None);
+
+        Assert.True(profile.RequiresPostgres);
+        Assert.Contains("Database", profile.ConnectionStringKeys);
+    }
+
+    [Fact]
     public async Task DetectRequirements_ForAComposeTarget_ReadsTheBoundServerUnit_NotTheWebsite()
     {
         // Picking the server half of a compose target is the source's job now (BoundUnitLayoutSource).

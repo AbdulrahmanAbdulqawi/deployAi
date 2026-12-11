@@ -628,6 +628,26 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             d => d.EnsureFromRepoAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>(), It.IsAny<bool>()), Times.Once);
     }
 
+    /// <summary>
+    /// A compose app's one target carries the website role, and the database ensure ran only for the
+    /// server role -- so the plan told Internhub (2026-12-11) "we'll set that up too" about the Postgres
+    /// its API needs, and no deploy ever created it. The compose target holds the API, so it gets the
+    /// database ensure every deploy, like a server.
+    /// </summary>
+    [Fact]
+    public async Task AComposeDeploy_EnsuresTheDatabaseItsApiNeeds()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            """{"role":"website","framework":"angular","rootDirectory":"web","composeFileLocation":"docker-compose.coolify.yml","composeServerDirectory":"api","composeServerFramework":"dotnet"}""");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Databases.Verify(
+            d => d.EnsureFromRepoAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>(), It.IsAny<bool>()), Times.Once);
+    }
+
     // Plan item 1.26: the static preflight and the "repository changed since you chose this" notice,
     // in the deploy log before Coolify's build log. Advisory: the deploy is queued either way.
 

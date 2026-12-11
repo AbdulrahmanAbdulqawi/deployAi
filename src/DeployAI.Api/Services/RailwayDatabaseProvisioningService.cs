@@ -221,34 +221,38 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
         // string it commits is empty -- the only kind worth committing. TicketHub ships
         // "DefaultConnection": "" and runs migrations at startup; the wizard's classifier read its
         // csproj and offered Postgres, this scan did not, and the deploy provisioned nothing.
-        var projectFile = await ReadProjectFileAsync(gitHubToken, parts[0], parts[1], gitRef, bound, cancellationToken);
+        // Internhub (2026-12-11) went one further: the driver sat in a project the API references and
+        // the connection-string name only in Program.cs, so the plan and this scan now read both.
+        var (projectFiles, sourceFiles) = await ReadDotnetEvidenceAsync(gitHubToken, parts[0], parts[1], gitRef, bound, cancellationToken);
 
         return _databaseRequirementDetector.Detect(
             dockerCompose?.Content,
             appsettings?.Content,
             prismaSchema?.Content,
-            projectFile is null ? null : [projectFile]);
+            projectFiles.Count == 0 ? null : projectFiles,
+            sourceFiles.Count == 0 ? null : sourceFiles);
     }
 
     /// <summary>
-    /// The bound unit's own .csproj, read at the exact path detection named; the resolver's entry
-    /// project when there is no unit. Null for a unit whose manifest is not a .csproj.
+    /// The bound unit's own .csproj, read at the exact path detection named (the resolver's entry
+    /// project when there is no unit), with the projects it references and its entry source files.
+    /// Empty for a unit whose manifest is not a .csproj.
     /// </summary>
-    private async Task<string?> ReadProjectFileAsync(
+    private async Task<(IReadOnlyList<string> ProjectFiles, IReadOnlyList<string> SourceFiles)> ReadDotnetEvidenceAsync(
         string token, string owner, string repo, string gitRef, BoundUnitLayout bound, CancellationToken cancellationToken)
     {
         // The layout's entry project is the unit's manifest, normalised, when a unit is bound, and the
         // resolver's own answer when not -- one path for both sources, shared with the storage scan.
-        var manifest = bound.Layout.EntryProjectPath;
-        if (manifest is null || !manifest.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
+        if (bound.Layout.EntryProjectPath is not { } manifest)
         {
-            return null;
+            return ([], []);
         }
 
         // A root-only search path makes the reader fetch exactly this file, not the nearest file of
         // that name along the unit's directories.
         var exact = bound.Layout with { SearchPath = [string.Empty] };
-        return (await _reader.FindAsync(token, owner, repo, gitRef, exact, manifest, cancellationToken))?.Content;
+        return await DotnetDatabaseEvidence.ReadAsync(manifest, async path =>
+            (await _reader.FindAsync(token, owner, repo, gitRef, exact, path, cancellationToken))?.Content);
     }
 
     public async Task ProvisionAsync(

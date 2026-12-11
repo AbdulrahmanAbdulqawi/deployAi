@@ -1,7 +1,6 @@
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.GitHub;
-using System.Text.RegularExpressions;
 
 namespace DeployAI.Api.Services.Detection;
 
@@ -39,7 +38,7 @@ public interface IDetectionPlanService
 /// wizard's classifier and the deploy each found the database their own way, so the plan could offer
 /// Postgres for an app whose deploy then provisioned none (D16), or the reverse.
 /// </remarks>
-public sealed partial class DetectionPlanService : IDetectionPlanService
+public sealed class DetectionPlanService : IDetectionPlanService
 {
     private readonly IDetectionService _detection;
     private readonly IRepositoryReader _reader;
@@ -120,44 +119,12 @@ public sealed partial class DetectionPlanService : IDetectionPlanService
         var appsettings = await Find("appsettings.json");
         var prismaSchema = await Find("prisma/schema.prisma");
 
-        // D16: a .NET app names its database in its driver package when the connection string it
-        // commits is empty. Detection already read the unit's csproj; only a manifest it could not
-        // read costs a request.
-        var projectFiles = new List<string>();
-        var sourceFiles = new List<string>();
-        if (layout.EntryProjectPath is { } manifest && manifest.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase))
-        {
-            Task<RepositoryFile?> AtPath(string path) =>
-                FindAsync(token, owner, repo, sha, layout with { SearchPath = [string.Empty] }, snapshot, path, ct);
-
-            // The driver is often in a library the API references, not in the API's own project file
-            // (Internhub: Npgsql in Internhub.Infrastructure). Followed a few hops, never outside the repo.
-            var pending = new Queue<string>([manifest]);
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { manifest };
-            while (pending.Count > 0 && projectFiles.Count < MaxProjectFilesRead)
-            {
-                var path = pending.Dequeue();
-                if ((await AtPath(path))?.Content is not { } content)
-                    continue;
-                projectFiles.Add(content);
-                foreach (var reference in ProjectReferences(path, content))
-                {
-                    if (seen.Add(reference))
-                        pending.Enqueue(reference);
-                }
-            }
-
-            // The connection-string name an app reads only from code (GetConnectionString("Database")).
-            var projectDirectory = RepositoryPath.Parent(manifest) ?? RepositoryPath.Root;
-            foreach (var entryFile in EntrySourceFiles)
-            {
-                if (RepositoryPath.Combine(projectDirectory, entryFile) is { } sourcePath
-                    && (await AtPath(sourcePath))?.Content is { } source)
-                {
-                    sourceFiles.Add(source);
-                }
-            }
-        }
+        // D16 and Internhub: a .NET app names its driver in a project it references and its connection
+        // string in code; DotnetDatabaseEvidence reads both, the same way the deploy-time scan does.
+        var (projectFiles, sourceFiles) = layout.EntryProjectPath is { } manifest
+            ? await DotnetDatabaseEvidence.ReadAsync(manifest, async path =>
+                (await FindAsync(token, owner, repo, sha, layout with { SearchPath = [string.Empty] }, snapshot, path, ct))?.Content)
+            : ([], []);
 
         return _databaseRequirementDetector.Detect(
             dockerCompose?.Content,
@@ -166,42 +133,6 @@ public sealed partial class DetectionPlanService : IDetectionPlanService
             projectFiles.Count == 0 ? null : projectFiles,
             sourceFiles.Count == 0 ? null : sourceFiles);
     }
-
-    private const int MaxProjectFilesRead = 8;
-
-    private static readonly string[] EntrySourceFiles = ["Program.cs", "Startup.cs"];
-
-    /// <summary>
-    /// The repository paths of the projects <paramref name="projectPath"/> references, resolved against
-    /// its own directory. A reference that climbs out of the repository is dropped.
-    /// </summary>
-    internal static IEnumerable<string> ProjectReferences(string projectPath, string content)
-    {
-        var directory = RepositoryPath.Parent(projectPath) ?? RepositoryPath.Root;
-        foreach (Match match in ProjectReferenceRegex().Matches(content))
-        {
-            var segments = new List<string>(directory.Split('/', StringSplitOptions.RemoveEmptyEntries));
-            var escaped = false;
-            foreach (var segment in match.Groups["path"].Value.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries))
-            {
-                if (segment == "..")
-                {
-                    if (segments.Count == 0) { escaped = true; break; }
-                    segments.RemoveAt(segments.Count - 1);
-                }
-                else if (segment != ".")
-                {
-                    segments.Add(segment);
-                }
-            }
-
-            if (!escaped && segments.Count > 0)
-                yield return string.Join('/', segments);
-        }
-    }
-
-    [GeneratedRegex("<ProjectReference\\s+Include\\s*=\\s*\"(?<path>[^\"]+\\.csproj)\"", RegexOptions.IgnoreCase)]
-    private static partial Regex ProjectReferenceRegex();
 
     /// <summary>
     /// <see cref="IRepositoryReader.FindAsync"/> answered from the snapshot detection already took, at

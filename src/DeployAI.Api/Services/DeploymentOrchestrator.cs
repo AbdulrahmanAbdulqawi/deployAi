@@ -1098,16 +1098,22 @@ public sealed class DeploymentJobRunner
 
             var coolifyServer = string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(targetConfig.Role, "server", StringComparison.OrdinalIgnoreCase);
-            if (coolifyServer)
+            // A compose app's one target carries the website role but holds the API too, so it is where the
+            // database goes. Gating this block on the server role meant Internhub's plan said "we'll set that
+            // up too" about its Postgres (2026-12-11) and no deploy ever created it.
+            var coolifyCompose = string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
+                targetConfig.IsDeployableTarget && targetConfig.IsComposeTarget;
+            if (coolifyServer || coolifyCompose)
             {
                 // Provisioning runs either way; the fixed list of six connection keys is written only
-                // where references do not set the server's settings.
+                // where references do not set the server's settings. A compose app's references bind only
+                // the keys its compose file passes, so the key its code reads is linked here as well.
                 var databaseNote = await _railwayDatabaseProvisioning.EnsureFromRepoAsync(
                     project,
                     deployTarget,
                     deployment.GitCommitSha ?? deployment.Branch,
                     cancellationToken,
-                    linkVariables: !settingsFromReferences);
+                    linkVariables: !settingsFromReferences || coolifyCompose);
                 await ReportDatabaseScanAsync(target, deployment, databaseNote, cancellationToken);
                 DetachDeployTargetChanges();
                 targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
