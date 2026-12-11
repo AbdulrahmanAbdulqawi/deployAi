@@ -21,15 +21,38 @@ public class PlatformDomainHealthCheckTests
     private const string ServerIp = "203.0.113.10";
 
     private static (DomainHealthCheck Check, Mock<IPlatformDomainService> Platform, ProjectCheckContext Context) Create(
-        DomainSource source, string resolvesTo, PlatformRecordOutcome? rewrite = null)
+        DomainSource source, string resolvesTo, PlatformRecordOutcome? rewrite = null,
+        string? hostnameOverride = null, bool recordedByDeployAt = true)
     {
         var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options);
         var project = new Project { Id = Guid.NewGuid(), UserId = Guid.NewGuid(), Name = "Shop", GitHubRepoFullName = "o/shop" };
         var targetId = Guid.NewGuid();
-        var hostname = source == DomainSource.PlatformSubdomain ? "shop-k3x9q2.deployat.com" : "shop.example.com";
+        var hostname = hostnameOverride ?? (source == DomainSource.PlatformSubdomain ? "shop-k3x9q2.deployat.com" : "shop.example.com");
         db.Projects.Add(project);
+        if (source == DomainSource.PlatformSubdomain)
+        {
+            var credential = new ProviderCredential
+            {
+                Id = Guid.NewGuid(), UserId = project.UserId, ProviderName = "coolify", TokenEncrypted = [], IsPlatform = true
+            };
+            db.ProviderCredentials.Add(credential);
+            db.DeployTargets.Add(new DeployTarget
+            {
+                Id = targetId, ProjectId = project.Id, CredentialId = credential.Id, ProviderName = "coolify",
+                ProviderProjectId = "app-1", ConfigJson = """{"role":"website"}"""
+            });
+            if (recordedByDeployAt)
+            {
+                db.PlatformDnsRecords.Add(new PlatformDnsRecord
+                {
+                    Id = Guid.NewGuid(), DeployTargetId = targetId, UserId = project.UserId,
+                    Label = "shop-k3x9q2", Hostname = "shop-k3x9q2.deployat.com"
+                });
+            }
+        }
+
         db.ProjectDomains.Add(new ProjectDomain
         {
             Id = Guid.NewGuid(), ProjectId = project.Id, DeployTargetId = targetId, Hostname = hostname,
@@ -89,6 +112,24 @@ public class PlatformDomainHealthCheckTests
         var (check, platform, context) = Create(DomainSource.PlatformSubdomain, resolvesTo: ServerIp);
 
         Assert.Equal(VerificationCheckStatus.Passed, DnsCheck(await check.ContributeAsync(context, CancellationToken.None)).Status);
+        platform.Verify(p => p.WriteRecordAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never());
+    }
+
+    /// <summary>
+    /// A name under the platform domain that 6.6 did not record for this target (the old wildcard flow's)
+    /// is not DeployAt's record: "rewriting" it wrote a different hostname, and the check then claimed a
+    /// fix it never made.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnOlderNameUnderThePlatformDomain_IsOnlyReported_NeverRewritten(bool targetHasAnAddress)
+    {
+        var (check, platform, context) = Create(
+            DomainSource.PlatformSubdomain, resolvesTo: "192.0.2.99",
+            hostnameOverride: "shop.deployat.com", recordedByDeployAt: targetHasAnAddress);
+
+        Assert.Equal(VerificationCheckStatus.Failed, DnsCheck(await check.ContributeAsync(context, CancellationToken.None)).Status);
         platform.Verify(p => p.WriteRecordAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never());
     }
 

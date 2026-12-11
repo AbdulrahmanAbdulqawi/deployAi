@@ -163,7 +163,7 @@ public sealed class DomainHealthCheck : IProjectCheckContributor
         // record found wrong or gone is rewritten here rather than only reported: the user can do nothing
         // about it, and a check that only reports would leave it broken until the next deploy. A user's own
         // domain is still only reported -- its zone is theirs.
-        if (domain.Source == DomainSource.PlatformSubdomain && _platformDomains?.IsPlatformHostname(domain.Hostname) == true)
+        if (await Platform.PlatformManagedDomains.IsManagedAsync(_db, _platformDomains, domain, cancellationToken))
         {
             var rewrite = await _platformDomains.WriteRecordAsync(domain.DeployTargetId, cancellationToken);
             if (rewrite.Written)

@@ -403,7 +403,7 @@ public sealed class DomainService : IDomainService
 
         // An app's address on DeployAt's own domain (6.6) is ensured on every deploy, so removing it here would
         // only last until the next one; it goes when the app does, and its record with it.
-        if (IsManagedPlatformDomain(domain))
+        if (await IsManagedPlatformDomainAsync(domain, cancellationToken))
         {
             throw new DeployAIException(
                 "domain_platform_managed",
@@ -495,7 +495,7 @@ public sealed class DomainService : IDomainService
     private async Task<DomainTickResult> ResolveTargetAddressAsync(
         ProjectDomain domain, CancellationToken cancellationToken)
     {
-        if (IsManagedPlatformDomain(domain))
+        if (await IsManagedPlatformDomainAsync(domain, cancellationToken))
         {
             return await ResolvePlatformAddressAsync(domain, cancellationToken);
         }
@@ -563,10 +563,8 @@ public sealed class DomainService : IDomainService
         return new DomainTickResult(domain.Status, true, domain.StatusMessage);
     }
 
-    private bool IsManagedPlatformDomain(ProjectDomain domain) =>
-        _platformDomains is not null &&
-        domain.Source == DomainSource.PlatformSubdomain &&
-        _platformDomains.IsPlatformHostname(domain.Hostname);
+    private Task<bool> IsManagedPlatformDomainAsync(ProjectDomain domain, CancellationToken cancellationToken) =>
+        Platform.PlatformManagedDomains.IsManagedAsync(_db, _platformDomains, domain, cancellationToken);
 
     private async Task<DomainTickResult> CheckDnsAsync(
         ProjectDomain domain, bool deadlinePassed, CancellationToken cancellationToken)
@@ -576,7 +574,7 @@ public sealed class DomainService : IDomainService
         // single attempt left the domain waiting out its deadline for a record DeployAI was
         // supposed to write — on the one path where DeployAI sold the domain and therefore owns
         // the DNS completely. The upsert is idempotent, so a repeat costs one listing call.
-        if (IsManagedPlatformDomain(domain))
+        if (await IsManagedPlatformDomainAsync(domain, cancellationToken))
         {
             // The same rule for DeployAt's own zone (6.6), through the operator's account: until the record
             // stands at the address being checked, every tick writes it again.

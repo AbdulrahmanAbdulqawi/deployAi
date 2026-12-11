@@ -53,7 +53,8 @@ public class DomainServiceTests
         string hostname = Hostname,
         Mock<IDnsZoneProvider>? secondZoneProvider = null,
         Mock<IPlatformDomainService>? platformDomains = null,
-        AppOptions? app = null)
+        AppOptions? app = null,
+        string? platformRecordHostname = null)
     {
         var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -62,7 +63,8 @@ public class DomainServiceTests
         var userId = Guid.NewGuid();
         var credential = new ProviderCredential
         {
-            Id = Guid.NewGuid(), UserId = userId, ProviderName = "coolify", TokenEncrypted = []
+            Id = Guid.NewGuid(), UserId = userId, ProviderName = "coolify", TokenEncrypted = [],
+            IsPlatform = platformRecordHostname is not null
         };
         var project = new Project
         {
@@ -129,6 +131,16 @@ public class DomainServiceTests
         db.Projects.Add(project);
         db.DeployTargets.Add(target);
         db.ProjectDomains.Add(domain);
+        if (platformRecordHostname is not null)
+        {
+            // The address 6.6 gave this target: only a domain with exactly this name is DeployAt's to manage.
+            db.PlatformDnsRecords.Add(new PlatformDnsRecord
+            {
+                Id = Guid.NewGuid(), DeployTargetId = target.Id, UserId = userId,
+                Label = platformRecordHostname.Split('.')[0], Hostname = platformRecordHostname
+            });
+        }
+
         db.SaveChanges();
 
         var dns = new Mock<IDnsResolver>();
@@ -567,7 +579,7 @@ public class DomainServiceTests
         var platform = PlatformDomains();
         var harness = CreateHarness(
             DomainStatus.Pending, expectedAddress: null, source: DomainSource.PlatformSubdomain,
-            hostname: PlatformHost, platformDomains: platform);
+            hostname: PlatformHost, platformRecordHostname: PlatformHost, platformDomains: platform);
 
         await harness.Service.ReconcileOnceAsync(harness.DomainId, CancellationToken.None);
 
@@ -585,7 +597,7 @@ public class DomainServiceTests
         var platform = PlatformDomains(new PlatformRecordOutcome(PlatformHost, null, false, "no address"));
         var harness = CreateHarness(
             DomainStatus.Pending, expectedAddress: null, source: DomainSource.PlatformSubdomain,
-            hostname: PlatformHost, platformDomains: platform);
+            hostname: PlatformHost, platformRecordHostname: PlatformHost, platformDomains: platform);
 
         await harness.Service.ReconcileOnceAsync(harness.DomainId, CancellationToken.None);
 
@@ -600,7 +612,7 @@ public class DomainServiceTests
     {
         var platform = PlatformDomains(writtenAt: false);
         var harness = CreateHarness(
-            DomainStatus.DnsPending, source: DomainSource.PlatformSubdomain, hostname: PlatformHost, platformDomains: platform);
+            DomainStatus.DnsPending, source: DomainSource.PlatformSubdomain, hostname: PlatformHost, platformRecordHostname: PlatformHost, platformDomains: platform);
         harness.Dns
             .Setup(d => d.CheckAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DnsUnanswered());
@@ -615,7 +627,7 @@ public class DomainServiceTests
     {
         var platform = PlatformDomains(writtenAt: true);
         var harness = CreateHarness(
-            DomainStatus.DnsPending, source: DomainSource.PlatformSubdomain, hostname: PlatformHost, platformDomains: platform);
+            DomainStatus.DnsPending, source: DomainSource.PlatformSubdomain, hostname: PlatformHost, platformRecordHostname: PlatformHost, platformDomains: platform);
         harness.Dns
             .Setup(d => d.CheckAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(DnsUnanswered());
@@ -629,13 +641,50 @@ public class DomainServiceTests
     public async Task APlatformDomain_CannotBeRemovedByHand()
     {
         var harness = CreateHarness(
-            DomainStatus.Active, source: DomainSource.PlatformSubdomain, hostname: PlatformHost, platformDomains: PlatformDomains());
+            DomainStatus.Active, source: DomainSource.PlatformSubdomain, hostname: PlatformHost, platformRecordHostname: PlatformHost, platformDomains: PlatformDomains());
 
         var ex = await Assert.ThrowsAsync<DeployAIException>(() => harness.Service.RemoveAsync(
             harness.Db.Projects.First().UserId, harness.DomainId, CancellationToken.None));
 
         Assert.Equal("domain_platform_managed", ex.ErrorCode);
         Assert.NotNull(harness.Db.ProjectDomains.FirstOrDefault(d => d.Id == harness.DomainId));
+    }
+
+    // Names under the platform domain existed before 6.6: the old wildcard flow gave them out with the same
+    // PlatformSubdomain source, possibly on a user's own Coolify. Treating every such name as 6.6's made it
+    // unremovable, sent its Pending tick to write the record of a different hostname (or none), and left it
+    // stuck DnsUnverifiable. Only the exact name 6.6 recorded for the target, on DeployAt's servers, is managed.
+    private const string WildcardHost = "breeze.deployat.com";
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(PlatformHost)]
+    public async Task AnOlderNameUnderThePlatformDomain_IsReconciledAsBefore6_6(string? recordedForTheTarget)
+    {
+        var platform = PlatformDomains();
+        var harness = CreateHarness(
+            DomainStatus.Pending, expectedAddress: null, source: DomainSource.PlatformSubdomain,
+            hostname: WildcardHost, platformRecordHostname: recordedForTheTarget, platformDomains: platform);
+
+        await harness.Service.ReconcileOnceAsync(harness.DomainId, CancellationToken.None);
+
+        platform.Verify(p => p.WriteRecordAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never());
+        Assert.Equal(DomainStatus.DnsPending, harness.Domain.Status);
+        Assert.Equal(ServerIp, harness.Domain.ExpectedAddress);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(PlatformHost)]
+    public async Task AnOlderNameUnderThePlatformDomain_CanStillBeRemoved(string? recordedForTheTarget)
+    {
+        var harness = CreateHarness(
+            DomainStatus.Active, source: DomainSource.PlatformSubdomain, hostname: WildcardHost,
+            platformRecordHostname: recordedForTheTarget, platformDomains: PlatformDomains());
+
+        await harness.Service.RemoveAsync(harness.Db.Projects.First().UserId, harness.DomainId, CancellationToken.None);
+
+        Assert.Null(harness.Db.ProjectDomains.FirstOrDefault(d => d.Id == harness.DomainId));
     }
 
     // The old wildcard suggestion (App__PlatformDomain) on the same zone DeployAt now writes per app would
