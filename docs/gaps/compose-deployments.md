@@ -3,7 +3,7 @@
 **Status:** the shape that keeps recurring — a compose target standing for two roles (website +
 server) in one persisted record, and Coolify's own compose-specific behavior being different
 enough from a single-app deploy that code written for one silently mishandles the other. Two
-instances closed 2026-07-31/08-01 while deploying Mirqab end to end; three still open.
+instances closed 2026-07-31/08-01 while deploying Mirqab end to end; four still open (the fourth, container limits on DeployAt's servers, opened by plan item 6.3).
 
 ## Coolify's proxy labels are managed by Coolify, and DeployAI must not write them
 
@@ -113,6 +113,25 @@ attaches `docker_compose_domains`, but that deploy's own Traefik labels were alr
 before the domain existed; deploy N+1 is the one that actually routes. Verified live against
 Mirqab: deploy 1 attached the domain, deploy 2 came up with Traefik correctly serving the app —
 the site went from a flat 404 to rendering its full Angular login page, all assets 200. (`5967a81`)
+
+## A compose app on DeployAt's servers runs without the container limits
+
+Plan item 6.3 (owner decision D-T) holds every container on DeployAt's shared servers to 1 CPU and
+1 GB of memory, by default (`Platform__DefaultCpus`, `Platform__DefaultMemory`). Coolify writes an
+application's `limits_cpus` and `limits_memory` straight into its container, on create and on
+every deploy's config sync, and DeployAt sends them there and on every database it creates or
+ensures. A compose application is the exception: Coolify takes a compose app's limits from the
+compose file, not from the application (docs/research/coolify-api.md §5 item 5), so the same
+fields on it would read as applied and change nothing. DeployAt therefore sends none for compose,
+and the deploy log says plainly that this app's containers are not limited yet.
+
+This matters only on the shared servers, where one compose stack can starve every other tenant on
+the box. Closing it means DeployAt writes `deploy.resources.limits` (or `cpus` / `mem_limit`) onto
+each built service of the compose file it generates, idempotently, on every deploy — the same
+"DeployAI writes it" kind as the generated Dockerfile. Unverified: whether Coolify keeps a
+compose file's own limits when it rewrites the file with its labels, and whether a user's own
+compose file (which DeployAt does not regenerate) should be refused on the platform or patched
+through a pull request.
 
 ## Non-goals
 

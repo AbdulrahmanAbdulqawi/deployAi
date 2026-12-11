@@ -377,6 +377,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - Coolify's proxy labels freeze a stale port if ever custom-written; DeployAI must never write them.
 - A compose deploy could silently collapse to just its frontend — closed for the silence, open for the manual "set up deployment files" step.
 - Two unfinished implementations of compose generation exist side by side; neither is chosen.
+- A compose app on DeployAt's own servers runs without the 1 CPU / 1 GB limits (plan 6.3): Coolify reads compose limits from the compose file, so DeployAt sends none and the deploy log says so.
 - ~~Connection-string keys declared only in a compose environment block were invisible to detection~~ — closed (`e6e181e`).
 - ~~A compose app never received a domain, so its Traefik route never existed~~ — closed (`5967a81`).
 

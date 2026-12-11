@@ -245,7 +245,7 @@ one-off container, so a task fails while the app is down. They are tracked with 
 | `POST /databases/{mysql,mariadb,mongodb}` | placement as postgresql + `name, image, instant_deploy`; mysql: `mysql_database, mysql_user, mysql_password, mysql_root_password, mysql_conf`; mariadb: `mariadb_database, mariadb_user, mariadb_password, mariadb_root_password, mariadb_conf`; mongodb: `mongo_initdb_database, mongo_initdb_root_username, mongo_initdb_root_password, mongo_conf` (no app-user field) | **DeployAt** (plan 3.27: sends database/user names, leaves passwords to Coolify; field names from the spec, unverified live) |
 | `POST /databases/{keydb,dragonfly,clickhouse,sqlite}` | engine-specific credential and conf fields | unused (sqlite is new on main) |
 | `GET /databases`, `GET /databases/{uuid}` | | **DeployAt** |
-| `PATCH /databases/{uuid}` | all engine fields + `is_public, public_port, public_port_timeout, health_check_*` (databases gained health checks in 2026-05), `limits_*` | unused |
+| `PATCH /databases/{uuid}` | all engine fields + `is_public, public_port, public_port_timeout, health_check_*` (databases gained health checks in 2026-05), `limits_*` | **DeployAt** (plan 6.3: `limits_cpus`/`limits_memory` on DeployAt's own servers, every ensure that finds an existing database; unverified live, and assumed to apply only at the next container start) |
 | `DELETE /databases/{uuid}` | same cleanup flags as applications | **DeployAt** |
 | `POST /databases/{uuid}/{start,stop,restart}`, `GET …/logs` (v4.2) | | unused |
 | `GET/POST /databases/{uuid}/backups`, `PATCH/DELETE …/{backup_uuid}`, `GET …/executions` | scheduled `pg_dump` and similar to local disk or S3 | unused |

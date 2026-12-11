@@ -254,6 +254,11 @@ public sealed class DatastoreProvisioningService(
         row.EnvironmentId ??= target.EnvironmentId;
         if (db.ChangeTracker.HasChanges())
             await db.SaveChangesAsync(ct);
+
+        // Plan item 6.3: on DeployAt's servers the provider created it under the shared limits. Said
+        // with the create, not every deploy: a database that already existed has nothing new to report.
+        if (line is not null && CoolifyCredentialStorage.PlatformLimitsOf(credentials.Token) is { } limits)
+            line += $" On DeployAt's servers it may use at most {limits.Describe()}.";
         return line;
     }
 

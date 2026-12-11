@@ -25,6 +25,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         var existing = await FindExistingPostgresAsync(session, application, postgresDatabaseName, cancellationToken);
         if (existing is not null)
         {
+            await ReassertDatabaseLimitsAsync(session, existing.ServiceId, cancellationToken);
             return existing;
         }
 
@@ -43,6 +44,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
             ["postgres_user"] = databaseName.Replace('-', '_'),
             ["instant_deploy"] = true
         };
+        CoolifyApiSupport.ApplyContainerLimits(body, session);
 
         using var request = CreateRequest(HttpMethod.Post, session, "databases/postgresql");
         request.Content = JsonContent.Create(body);
@@ -108,6 +110,47 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         }
     }
 
+    /// <summary>
+    /// Plan item 6.3: holds a database that already exists on DeployAt's own servers to the container
+    /// limits, because the ensure runs every deploy and a database created before the limits existed is
+    /// otherwise unlimited for good. A no-op on any Coolify the user connected.
+    /// </summary>
+    /// <remarks>
+    /// Advisory: <c>PATCH /databases/{uuid}</c> with <c>limits_*</c> is in Coolify's spec but not yet
+    /// confirmed on a live instance (docs/research/coolify-api.md §2.6), and a refusal must not take a
+    /// working app's database out of a deploy, so a failure is logged and the ensure goes on. Coolify
+    /// writes the limits into the container when it next starts; this does not restart the database.
+    /// </remarks>
+    private async Task ReassertDatabaseLimitsAsync(
+        CoolifyApiSupport.CoolifySession session,
+        string databaseUuid,
+        CancellationToken cancellationToken)
+    {
+        var body = new Dictionary<string, object?>();
+        if (!CoolifyApiSupport.ApplyContainerLimits(body, session))
+        {
+            return;
+        }
+
+        try
+        {
+            using var request = CreateRequest(HttpMethod.Patch, session, $"databases/{databaseUuid}");
+            request.Content = JsonContent.Create(body);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning(
+                    "Coolify refused the container limits for database {DatabaseUuid} ({Status}); it keeps the limits it had.",
+                    databaseUuid,
+                    (int)response.StatusCode);
+            }
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(ex, "Could not send the container limits for database {DatabaseUuid}.", databaseUuid);
+        }
+    }
+
     private async Task<ProvisionedDatabaseService?> EnsureRedisInternalAsync(
         ProviderCredentials credentials,
         string appProviderProjectId,
@@ -123,6 +166,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         var existing = await FindExistingRedisAsync(session, application, cancellationToken);
         if (existing is not null)
         {
+            await ReassertDatabaseLimitsAsync(session, existing.ServiceId, cancellationToken);
             return existing;
         }
 
@@ -136,6 +180,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
             ["name"] = databaseName,
             ["instant_deploy"] = true
         };
+        CoolifyApiSupport.ApplyContainerLimits(body, session);
 
         using var createRequest = CreateRequest(HttpMethod.Post, session, "databases/redis");
         createRequest.Content = JsonContent.Create(body);

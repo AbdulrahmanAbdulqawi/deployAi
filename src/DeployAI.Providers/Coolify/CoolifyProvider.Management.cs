@@ -160,6 +160,11 @@ public sealed partial class CoolifyProvider
         // starting new ones and Coolify ignores this check for it, so writing one there gates nothing.
         CoolifyApiSupport.ApplyHealthCheck(body, request.HealthCheck);
 
+        // Plan item 6.3, on every deploy rather than only at creation, so an app made before the limits
+        // existed is held to them from its next deploy. After the compose return: compose services take
+        // their limits from the compose file, so these fields would read as applied and change nothing.
+        CoolifyApiSupport.ApplyContainerLimits(body, session);
+
         using var patchRequest = CreateRequest(HttpMethod.Patch, session, $"applications/{providerProjectId}");
         patchRequest.Content = JsonContent.Create(body);
         var response = await _httpClient.SendAsync(patchRequest, cancellationToken);
@@ -307,6 +312,9 @@ public sealed partial class CoolifyProvider
             {
                 body["dockerfile_location"] = request.DockerfilePath;
             }
+
+            // Plan item 6.3: on DeployAt's own servers only. Every deploy's config sync sends them again.
+            CoolifyApiSupport.ApplyContainerLimits(body, session);
         }
 
         // Plan item 6.4: on DeployAt's shared Coolify only; a no-op on a Coolify the user connected.

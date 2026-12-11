@@ -33,6 +33,21 @@ public sealed class PlatformOptions
 
     public string Domain { get; set; } = DefaultDomain;
 
+    /// <summary>
+    /// <c>Platform__DefaultCpus</c>: the CPUs every container on the shared servers may use (plan item
+    /// 6.3, D-T), in Docker's notation (<c>"1"</c>, <c>"0.5"</c>). <c>"0"</c> is Coolify's unlimited.
+    /// </summary>
+    public string DefaultCpus { get; set; } = ContainerLimits.DefaultCpus;
+
+    /// <summary>
+    /// <c>Platform__DefaultMemory</c>: the memory every container on the shared servers may use (plan
+    /// item 6.3, D-T), in Docker's notation (<c>"1g"</c>, <c>"512m"</c>). <c>"0"</c> is Coolify's unlimited.
+    /// </summary>
+    public string DefaultMemory { get; set; } = ContainerLimits.DefaultMemory;
+
+    /// <summary>The limits every platform app and database is created with and held to on every deploy.</summary>
+    public ContainerLimits ContainerLimits => new(DefaultCpus.Trim(), DefaultMemory.Trim());
+
     /// <summary>Every key is set. Says nothing about whether the token works; <c>IPlatformStatus</c> answers that.</summary>
     public bool Enabled => MissingKeys().Count == 0 && AnyKeySet;
 
@@ -70,7 +85,7 @@ public sealed class PlatformOptions
 
     /// <summary>The operator credentials in the packed form every Coolify call reads. Only for the credential resolver.</summary>
     public string SerializedCoolifyCredentials() =>
-        CoolifyCredentialStorage.Serialize(CoolifyUrl!, CoolifyToken!, shared: true);
+        CoolifyCredentialStorage.Serialize(CoolifyUrl!, CoolifyToken!, shared: true, ContainerLimits);
 }
 
 /// <summary>
@@ -89,6 +104,21 @@ public sealed class PlatformOptionsValidator : IValidateOptions<PlatformOptions>
                 $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.CoolifyUrl)}, " +
                 $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.CoolifyToken)} and " +
                 $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.ServerUuid)}, or none of them to turn platform mode off.");
+        }
+
+        // Coolify writes both straight into the container's compose (docs/research/coolify-api.md §5),
+        // so a value Docker cannot parse would fail every platform deploy at container start, far from
+        // the setting that caused it. Checked here, where the key can be named.
+        if (!ContainerLimits.IsValidCpus(options.DefaultCpus))
+        {
+            return ValidateOptionsResult.Fail(
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.DefaultCpus)} is not a CPU count Docker reads, such as 1 or 0.5.");
+        }
+
+        if (!ContainerLimits.IsValidMemory(options.DefaultMemory))
+        {
+            return ValidateOptionsResult.Fail(
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.DefaultMemory)} is not a memory size Docker reads, such as 1g or 512m.");
         }
 
         if (options.Enabled)

@@ -1466,7 +1466,8 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             bool withService = false,
             bool realCronSync = false,
             Func<DeployAIDbContext, DeployAI.Api.Services.Releases.IReleaseLedger>? releaseLedger = null,
-            bool sharedCoolify = false)
+            bool sharedCoolify = false,
+            string? coolifyToken = null)
         {
             var connection = new SqliteConnection("DataSource=:memory:");
             connection.Open();
@@ -1575,7 +1576,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
 
             var tokens = new Mock<IProviderCredentialTokenService>();
             tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(CoolifyCredentialStorage.Serialize(InstanceUrl, "coolify-token", sharedCoolify));
+                .ReturnsAsync(coolifyToken ?? CoolifyCredentialStorage.Serialize(InstanceUrl, "coolify-token", sharedCoolify));
 
             var requiredConfiguration = harness.RequiredConfiguration;
             requiredConfiguration

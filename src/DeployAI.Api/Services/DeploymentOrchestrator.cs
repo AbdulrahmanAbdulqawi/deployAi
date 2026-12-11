@@ -1365,6 +1365,14 @@ public sealed class DeploymentJobRunner
                         buildIsolation, credentials, deployTarget, target, deployment, cancellationToken);
                 }
 
+                // Plan item 6.3 (D-T): the sync just held a platform app to the shared servers' limits,
+                // or, for compose, could not. Said every deploy so the user knows the ceiling their app
+                // runs under before an out-of-memory restart makes them guess.
+                if (CoolifyCredentialStorage.PlatformLimitsOf(credentials.Token) is { } limits)
+                {
+                    await LogAsync(target, deployment.Id, PlatformLimitsLine(limits, targetConfig.IsComposeTarget), cancellationToken);
+                }
+
                 // Plan item 4.4: what this release pushed, kept with it so "what changed since the last
                 // release" and "what would going back restore" compare strings. A compose app's settings
                 // are its compose file, which this request does not describe, so it gets no fingerprint.
@@ -4351,6 +4359,16 @@ public sealed class DeploymentJobRunner
 
     private static string ShortSha(string commitSha) =>
         commitSha.Length > 7 ? commitSha[..7] : commitSha;
+
+    /// <summary>
+    /// The deploy-log line for a platform app's container limits (plan item 6.3). A compose app's line
+    /// says it is not limited: Coolify reads a compose app's limits from its compose file, never from
+    /// the application, so claiming the ceiling there would be a confident wrong answer.
+    /// </summary>
+    internal static string PlatformLimitsLine(ContainerLimits limits, bool isCompose) =>
+        isCompose
+            ? $"On DeployAt's servers each app may use at most {limits.Describe()}, but Coolify takes a compose app's limits from its compose file, so this app's containers are not limited yet."
+            : $"On DeployAt's servers this app may use at most {limits.Describe()}; DeployAt sets that again on every deploy.";
 
     private async Task<string?> ResolveGitHubCommitShaAsync(
         Project project,

@@ -55,6 +55,7 @@ public sealed partial class CoolifyProvider : IProviderDatastoreProvisioning
         var existing = await FindExistingDatastoreAsync(session, application, engineValue, name, cancellationToken);
         if (existing is not null)
         {
+            await ReassertDatabaseLimitsAsync(session, existing.ServiceId, cancellationToken);
             return existing;
         }
 
@@ -67,6 +68,7 @@ public sealed partial class CoolifyProvider : IProviderDatastoreProvisioning
             ["name"] = name,
             ["instant_deploy"] = true
         };
+        CoolifyApiSupport.ApplyContainerLimits(body, session);
 
         // Passwords are left for Coolify to generate: DeployAt reads them back through the
         // database's internal URL and never chooses, sends or logs one.

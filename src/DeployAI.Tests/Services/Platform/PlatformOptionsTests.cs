@@ -73,4 +73,59 @@ public class PlatformOptionsTests
         Assert.True(result.Failed);
         Assert.Contains("Platform__CoolifyUrl", result.FailureMessage);
     }
+
+    // Plan item 6.3 (D-T): 1 CPU and 1 GB per container unless the operator says otherwise.
+
+    [Fact]
+    public void TheContainerLimitsDefaultToOneCpuAndOneGigabyte()
+    {
+        var options = new PlatformOptions();
+
+        Assert.Equal("1", options.DefaultCpus);
+        Assert.Equal("1g", options.DefaultMemory);
+    }
+
+    [Fact]
+    public void ThePlatformConnection_CarriesTheConfiguredLimits()
+    {
+        var options = Options("https://coolify.deployat.com", Token, "server-1");
+        options.DefaultCpus = "2";
+        options.DefaultMemory = "2048m";
+
+        var limits = DeployAI.Core.Providers.CoolifyCredentialStorage.PlatformLimitsOf(options.SerializedCoolifyCredentials());
+
+        Assert.Equal(new DeployAI.Core.Providers.ContainerLimits("2", "2048m"), limits);
+    }
+
+    [Theory]
+    [InlineData("one", "1g", "Platform__DefaultCpus")]
+    [InlineData("-1", "1g", "Platform__DefaultCpus")]
+    [InlineData("1", "1 GB", "Platform__DefaultMemory")]
+    [InlineData("1", "", "Platform__DefaultMemory")]
+    public void ALimitDockerCannotRead_FailsStartup_NamingItsKey(string cpus, string memory, string key)
+    {
+        // Coolify writes these straight into the container's compose; a value Docker cannot parse would
+        // fail every platform deploy at container start, far from the setting that caused it.
+        var options = Options("https://coolify.deployat.com", Token, "server-1");
+        options.DefaultCpus = cpus;
+        options.DefaultMemory = memory;
+
+        var result = new PlatformOptionsValidator().Validate(null, options);
+
+        Assert.True(result.Failed);
+        Assert.Contains(key, result.FailureMessage);
+    }
+
+    [Theory]
+    [InlineData("0.5", "512m")]
+    [InlineData("0", "0")]
+    [InlineData("4", "8G")]
+    public void ALimitDockerReads_IsValid(string cpus, string memory)
+    {
+        var options = Options("https://coolify.deployat.com", Token, "server-1");
+        options.DefaultCpus = cpus;
+        options.DefaultMemory = memory;
+
+        Assert.True(new PlatformOptionsValidator().Validate(null, options).Succeeded);
+    }
 }

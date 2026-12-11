@@ -18,7 +18,11 @@ internal static class CoolifyApiSupport
                 "Your Coolify connection is missing the instance URL or API token. Reconnect in settings.");
         }
 
-        return new CoolifySession(payload.InstanceUrl, payload.ApiToken, payload.Shared);
+        return new CoolifySession(
+            payload.InstanceUrl,
+            payload.ApiToken,
+            payload.Shared,
+            payload.Shared ? payload.Limits : null);
     }
 
     /// <summary>
@@ -147,6 +151,31 @@ internal static class CoolifyApiSupport
         body["health_check_timeout"] = HealthCheckTimeoutSeconds;
         body["health_check_retries"] = HealthCheckRetries;
         body["health_check_start_period"] = HealthCheckStartPeriodSeconds;
+    }
+
+    /// <summary>
+    /// Puts DeployAt's container limits (plan item 6.3, D-T) on an application or database create or
+    /// update body, when <paramref name="session"/> is DeployAt's own servers. Coolify's default for both
+    /// is "0", unlimited, so on a box every DeployAt user shares one tenant could starve the rest. On a
+    /// Coolify the user connected the body is left alone: its limits are theirs.
+    /// </summary>
+    /// <remarks>
+    /// Only <c>limits_cpus</c> and <c>limits_memory</c>. Swap, reservation, shares and cpuset stay at
+    /// Coolify's defaults: D-T names a CPU and a memory ceiling and nothing else. No version gate: the
+    /// fields are in every v4 release DeployAt supports (docs/research/coolify-api.md §2.1, Limits row).
+    /// Not for a compose application, whose services take their limits from the compose file.
+    /// </remarks>
+    /// <returns>Whether limits were written.</returns>
+    internal static bool ApplyContainerLimits(IDictionary<string, object?> body, CoolifySession session)
+    {
+        if (session.Limits is not { } limits)
+        {
+            return false;
+        }
+
+        body["limits_cpus"] = limits.Cpus;
+        body["limits_memory"] = limits.Memory;
+        return true;
     }
 
     /// <summary>
@@ -469,7 +498,9 @@ internal static class CoolifyApiSupport
 
     /// <param name="Shared">Several DeployAt users share this Coolify (plan item 6.1): a resource found by name
     /// is reused only when it is provably in the same environment.</param>
-    internal sealed record CoolifySession(string InstanceUrl, string ApiToken, bool Shared = false)
+    /// <param name="Limits">The container limits of DeployAt's own servers (plan item 6.3); null on any Coolify
+    /// the user connected, whose limits DeployAt never touches.</param>
+    internal sealed record CoolifySession(string InstanceUrl, string ApiToken, bool Shared = false, ContainerLimits? Limits = null)
     {
         /// <summary>
         /// Whether a resource in <paramref name="resourceEnvironment"/> may be reused for an app in

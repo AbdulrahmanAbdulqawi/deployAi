@@ -48,6 +48,23 @@ public class DatastoreProvisioningServiceTests
     }
 
     [Fact]
+    public async Task ADatabaseCreatedOnDeployAtsServers_SaysWhatItMayUse()
+    {
+        // Plan item 6.3 (D-T): the provider created it with the limits; the user reads them here.
+        var platformToken = CoolifyCredentialStorage.Serialize(
+            "https://coolify.deployat.test", "operator-token", shared: true, new ContainerLimits("1", "1g"));
+        await using var f = await Fixture.CreateAsync(token: platformToken);
+        await f.AddRowAsync("mysql", DatastoreEngineValues.MySql, requested: true);
+        f.Returns("mysql", new ProvisionedDatabaseService("db-mysql", "mysql", "proj-1", "env-1"));
+
+        var lines = await f.EnsureAsync();
+
+        Assert.Equal(
+            ["Created the MySQL database 'mysql' on Coolify. On DeployAt's servers it may use at most 1 CPU and 1 GB of memory."],
+            lines);
+    }
+
+    [Fact]
     public async Task ASecondRun_MakesNoSecondTarget_AndWritesNoLine()
     {
         await using var f = await Fixture.CreateAsync();
