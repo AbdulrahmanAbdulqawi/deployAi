@@ -42,6 +42,7 @@ Owner decisions, 2026-12-10 (later): the goal is the least work for the user, so
 - D-M Site and API as two Coolify apps (4.17) is not a wizard choice. Detection picks the shape; the only way to change it is "Change how this deploys", and 4.17 is built only behind that.
 - D-N Where a question has a safe default (new Coolify project named after the app, the only GitHub App that can read the repository, the free address before a domain), DeployAt takes it without asking; it asks only what it cannot know (which server when there are several, once) and the one approval to add files.
 - D-O (2026-12-11, previews): PR previews are opt-in per project (a Settings switch, off by default); a preview gets the free sslip.io address `pr-<n>-<app>.<server-ip>.sslip.io` until the platform domain exists (Phase 6), then `pr-<n>-<app>.<platform-domain>`; it is torn down when its PR closes or merges, or 7 days after its last push (a new push recreates it); its database starts empty with the app's migrations run, never production data.
+- D-P (2026-12-11): a preview whose Coolify project is gone (404 on three hourly teardown runs in a row) is marked removed with a note saying so: nothing is left on Coolify to clean up.
 
 
 ## Phase 0 — Stop the bleeding — complete (2026-12-08; every item done or blocked-live)

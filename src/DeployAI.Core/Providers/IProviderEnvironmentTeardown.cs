@@ -21,7 +21,13 @@ public enum ProviderEnvironmentListingOutcome
     EnvironmentAbsent,
 
     /// <summary>A read failed. Says nothing about whether the environment or anything in it is there.</summary>
-    CouldNotCheck
+    CouldNotCheck,
+
+    /// <summary>
+    /// The provider answered that the project holding the environment does not exist. One such answer could be
+    /// a passing fault, so callers count repeats before believing it (owner decision D-P).
+    /// </summary>
+    ProjectAbsent
 }
 
 /// <param name="Detail">Always populated; for <see cref="ProviderEnvironmentListingOutcome.CouldNotCheck"/> it names what got in the way.</param>

@@ -87,6 +87,12 @@ public class DeployEnvironment
     /// <summary>When <see cref="TeardownNote"/> was written.</summary>
     public DateTimeOffset? TeardownAttemptedAt { get; set; }
 
+    /// <summary>
+    /// Consecutive teardown runs on which the provider could not find the preview's whole project (owner
+    /// decision D-P: the third marks the preview removed). Any other answer resets it to zero.
+    /// </summary>
+    public int TeardownProjectMissingRuns { get; set; }
+
     public Project Project { get; set; } = null!;
     public ICollection<DeployTarget> DeployTargets { get; set; } = [];
 }

@@ -34,6 +34,12 @@ public sealed partial class CoolifyProvider : IProviderEnvironmentTeardown
             using (var request = CreateRequest(HttpMethod.Get, session, $"projects/{providerProjectId}/environments"))
             {
                 using var response = await _httpClient.SendAsync(request, cancellationToken);
+                if (response.StatusCode == HttpStatusCode.NotFound)
+                {
+                    return new ProviderEnvironmentListing(ProviderEnvironmentListingOutcome.ProjectAbsent, [],
+                        $"Coolify does not find project {providerProjectId}.");
+                }
+
                 if (!response.IsSuccessStatusCode)
                 {
                     return CouldNotCheck($"Coolify answered {(int)response.StatusCode} when asked for the environments of project {providerProjectId}.");

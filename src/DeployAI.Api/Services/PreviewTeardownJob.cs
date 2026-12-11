@@ -36,6 +36,7 @@ public sealed class PreviewTeardownJob
 {
     internal const string RemovedState = "removed";
     private const int NoteMaxLength = 2000;
+    private const int ProjectMissingRunsBeforeRemoved = 3;
 
     private readonly DeployAIDbContext _db;
     private readonly IProviderFactory _providerFactory;
@@ -149,6 +150,27 @@ public sealed class PreviewTeardownJob
         var projectUuid = placement.CoolifyProjectUuid!;
 
         var before = await teardown.ListEnvironmentResourcesAsync(credentials, projectUuid, environmentName, cancellationToken);
+        if (before.Outcome == ProviderEnvironmentListingOutcome.ProjectAbsent)
+        {
+            // Owner decision D-P: with the whole Coolify project gone there is nothing left to clean up, and
+            // without this the preview was retried every hour forever. One 404 could be a passing fault, so
+            // only the third run in a row is believed.
+            environment.TeardownProjectMissingRuns++;
+            if (environment.TeardownProjectMissingRuns >= ProjectMissingRunsBeforeRemoved)
+            {
+                await MarkRemovedAsync(environment,
+                    $"Removed: the Coolify project holding {environmentName} is gone. {before.Detail} Coolify has not found it on {ProjectMissingRunsBeforeRemoved} runs in a row, so nothing is left on Coolify to clean up.",
+                    cancellationToken);
+                return;
+            }
+
+            await SaveNoteAsync(environment,
+                $"Could not check {environmentName}: {before.Detail} ({environment.TeardownProjectMissingRuns} of {ProjectMissingRunsBeforeRemoved} runs in a row before the preview is marked removed.)",
+                cancellationToken);
+            return;
+        }
+
+        environment.TeardownProjectMissingRuns = 0;
         if (before.Outcome == ProviderEnvironmentListingOutcome.CouldNotCheck)
         {
             await SaveNoteAsync(environment,
@@ -190,6 +212,7 @@ public sealed class PreviewTeardownJob
                 return;
 
             case ProviderEnvironmentListingOutcome.CouldNotCheck:
+            case ProviderEnvironmentListingOutcome.ProjectAbsent:
                 await SaveNoteAsync(environment,
                     $"{did}{problems}Could not check whether anything is left: {after.Detail} Not marked removed; the next hourly run tries again.",
                     cancellationToken);

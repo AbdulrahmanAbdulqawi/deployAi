@@ -272,6 +272,56 @@ public class PreviewTeardownJobTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ACoolifyProjectGoneOnThreeRunsInARow_MarksThePreviewRemoved_NotBefore()
+    {
+        // Owner decision D-P: a 404 on the whole Coolify project means nothing is left to clean up, but one
+        // 404 could be a passing fault, so it takes three hourly runs in a row.
+        var project = await SeedProjectAsync();
+        var preview = await SeedPreviewAsync(project, 40, expiresAt: Now.AddHours(-1));
+        _coolify.ProjectGone = true;
+
+        for (var run = 1; run <= 2; run++)
+        {
+            await NewJob().RunAsync(CancellationToken.None);
+            await using var read = NewContext();
+            var row = await read.Environments.SingleAsync(e => e.Id == preview.Id);
+            Assert.Null(row.RemovedAt);
+            Assert.Contains($"{run} of 3", row.TeardownNote);
+        }
+
+        await NewJob().RunAsync(CancellationToken.None);
+
+        Assert.DoesNotContain(_coolify.Requests, r => r.StartsWith("DELETE"));
+        await using var final = NewContext();
+        var removed = await final.Environments.SingleAsync(e => e.Id == preview.Id);
+        Assert.NotNull(removed.RemovedAt);
+        Assert.Contains("Coolify project", removed.TeardownNote);
+    }
+
+    [Fact]
+    public async Task AnyOtherAnswerBetweenProjectNotFoundRuns_StartsTheCountAgain()
+    {
+        var project = await SeedProjectAsync();
+        var preview = await SeedPreviewAsync(project, 41, expiresAt: Now.AddHours(-1));
+        _coolify.AddEnvironment(41, "pr-41");
+        _coolify.AddResource("databases", "db-41", "stuck-41", environmentId: 41);
+        _coolify.Undeletable.Add("db-41");
+
+        _coolify.ProjectGone = true;
+        await NewJob().RunAsync(CancellationToken.None);
+        await NewJob().RunAsync(CancellationToken.None);
+        _coolify.ProjectGone = false;
+        await NewJob().RunAsync(CancellationToken.None);
+        _coolify.ProjectGone = true;
+        await NewJob().RunAsync(CancellationToken.None);
+
+        await using var read = NewContext();
+        var row = await read.Environments.SingleAsync(e => e.Id == preview.Id);
+        Assert.Null(row.RemovedAt);
+        Assert.Contains("1 of 3", row.TeardownNote);
+    }
+
+    [Fact]
     public async Task RunAsync_OnePreviewFailing_DoesNotStopTheOthers()
     {
         var broken = await SeedProjectAsync();
@@ -414,6 +464,7 @@ public class PreviewTeardownJobTests : IAsyncLifetime
         public HashSet<string> Undeletable { get; } = [];
         public bool FailEnvironmentReads { get; set; }
         public bool FailEnvironmentReadsAfterFirst { get; set; }
+        public bool ProjectGone { get; set; }
 
         public void AddEnvironment(int id, string name) => _environments.Add((id, name));
 
@@ -435,6 +486,11 @@ public class PreviewTeardownJobTests : IAsyncLifetime
                 if (request.Method == HttpMethod.Get && segments is ["projects", CoolifyProjectUuid, "environments"])
                 {
                     _environmentReads++;
+                    if (ProjectGone)
+                    {
+                        return Json(HttpStatusCode.NotFound, """{"message":"Project not found."}""");
+                    }
+
                     if (FailEnvironmentReads || (FailEnvironmentReadsAfterFirst && _environmentReads > 1))
                     {
                         return Json(HttpStatusCode.InternalServerError, """{"message":"Server Error"}""");
