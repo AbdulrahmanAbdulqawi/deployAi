@@ -1143,6 +1143,13 @@ public sealed class DeploymentJobRunner
                 }
 
                 DetachDeployTargetChanges();
+
+                var dotnetServer = string.Equals(coolifyCompose ? targetConfig.ComposeServerFramework : targetConfig.Framework,
+                    "dotnet", StringComparison.OrdinalIgnoreCase);
+                if (dotnetServer)
+                {
+                    await EnsureHostFilteringOpenAsync(target, deployTarget, deployment, credentials, cancellationToken);
+                }
             }
 
             // After the duplicate repair and the database ensure, so the write lands on one record per key
@@ -3751,6 +3758,60 @@ public sealed class DeploymentJobRunner
         // Said once the sync has gone through, not here: "removed" before Coolify accepted it would be
         // a claim the deploy log cannot take back.
         return syncRequest with { ClearStartCommand = true };
+    }
+
+    /// <summary>The line the deploy log carries when DeployAt opens a .NET app's host filtering.</summary>
+    internal const string AllowedHostsOpenedLine =
+        "Set AllowedHosts to * so the app answers at the addresses DeployAt gives it; Coolify's proxy already "
+        + "sends it only requests for its own domains. Set AllowedHosts yourself to narrow it.";
+
+    /// <summary>
+    /// Opens ASP.NET Core's host filtering on a .NET app that has no <c>AllowedHosts</c> setting of its own.
+    /// </summary>
+    /// <remarks>
+    /// Internhub (2026-12-11) commits <c>"AllowedHosts": "localhost"</c>: its API answered every request to
+    /// its sslip.io address with "400 Invalid Hostname", behind a site that loaded and a deploy that said
+    /// success. The address is assigned after the build, so the value cannot be the app's own domains on a
+    /// first deploy; behind Coolify's proxy, which routes only the app's domains to it, "*" admits nothing a
+    /// list of them would refuse. A value already set (the user's, or this one) is left as it is. Advisory:
+    /// a failed write is logged and the deploy goes on.
+    /// </remarks>
+    private async Task EnsureHostFilteringOpenAsync(
+        DeploymentTarget target,
+        DeployTarget deployTarget,
+        Deployment deployment,
+        ProviderCredentials credentials,
+        CancellationToken cancellationToken)
+    {
+        var management = _providerManagementFactory.GetManagement(target.ProviderName);
+        if (management is null || string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId))
+        {
+            return;
+        }
+
+        try
+        {
+            var appId = deployTarget.ProviderProjectId!;
+            var existing = await management.ListEnvVarsAsync(credentials, appId, cancellationToken);
+            if (existing.Any(v => string.Equals(v.Key, "AllowedHosts", StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+
+            await management.UpsertEnvVarAsync(
+                credentials,
+                appId,
+                new UpsertProviderEnvVarRequest("AllowedHosts", "*", ProviderEnvVarTypes.Plain, []),
+                cancellationToken);
+            await LogAsync(target, deployment.Id, AllowedHostsOpenedLine, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not set AllowedHosts for target {TargetId}; continuing.", target.Id);
+            await LogAsync(target, deployment.Id,
+                $"Could not set AllowedHosts ({ex.Message}); if the app limits its hosts it may refuse its own address. The next deploy tries again.",
+                cancellationToken);
+        }
     }
 
     /// <summary>

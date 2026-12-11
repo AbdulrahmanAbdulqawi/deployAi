@@ -648,6 +648,53 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             d => d.EnsureFromRepoAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>(), It.IsAny<bool>()), Times.Once);
     }
 
+    private const string DotnetCompose =
+        """{"role":"website","framework":"angular","rootDirectory":"web","composeFileLocation":"docker-compose.coolify.yml","composeServerDirectory":"api","composeServerFramework":"dotnet"}""";
+
+    /// <summary>
+    /// Internhub (2026-12-11) commits <c>"AllowedHosts": "localhost"</c>, so its API answered every request
+    /// to its real address with "400 Invalid Hostname" while the deploy said success. Behind Coolify's proxy
+    /// only the app's own domains reach it, so DeployAt opens host filtering on every .NET deploy.
+    /// </summary>
+    [Fact]
+    public async Task ADotnetDeploy_OpensHostFiltering_SoItsRealAddressIsNotRefused()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, DotnetCompose);
+        var upserts = ManageEnvVars(harness, []);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var hosts = Assert.Single(upserts, u => u.Key == "AllowedHosts");
+        Assert.Equal("*", hosts.Value);
+        Assert.Contains(await harness.LogLinesAsync(), line => line.StartsWith("Set AllowedHosts to *"));
+    }
+
+    [Fact]
+    public async Task ADotnetDeploy_LeavesAnAllowedHostsTheAppAlreadyHas()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, DotnetCompose);
+        var upserts = ManageEnvVars(harness,
+            [new ProviderEnvVar("env-h", "AllowedHosts", "app.example.com", ProviderEnvVarTypes.Plain, [], false)]);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.DoesNotContain(upserts, u => u.Key == "AllowedHosts");
+    }
+
+    [Fact]
+    public async Task ANodeDeploy_IsNotGivenAllowedHosts()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtAppsApi);
+        var upserts = ManageEnvVars(harness, []);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.DoesNotContain(upserts, u => u.Key == "AllowedHosts");
+    }
+
     // Plan item 1.26: the static preflight and the "repository changed since you chose this" notice,
     // in the deploy log before Coolify's build log. Advisory: the deploy is queued either way.
 

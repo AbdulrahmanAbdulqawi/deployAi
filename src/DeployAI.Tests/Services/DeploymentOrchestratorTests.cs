@@ -1357,7 +1357,7 @@ public class DeploymentOrchestratorTests
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
-        Assert.Equal("PORT", Assert.Single(env.Upserts).Key);
+        Assert.Equal("PORT", Assert.Single(env.Upserts, u => u.Key != "AllowedHosts").Key);
         Assert.Contains(await harness.LogLinesAsync(), l => l ==
             "Port setting: this app's ASPNETCORE_HTTP_PORTS setting is 5000 but DeployAt routes traffic to 8080; "
             + "the app will not be reachable unless they agree.");
@@ -1470,7 +1470,7 @@ public class DeploymentOrchestratorTests
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
-        Assert.Equal("PORT", Assert.Single(env.Upserts).Key);
+        Assert.Equal("PORT", Assert.Single(env.Upserts, u => u.Key != "AllowedHosts").Key);
     }
 
     [Theory]
