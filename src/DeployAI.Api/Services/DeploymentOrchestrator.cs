@@ -1359,6 +1359,12 @@ public sealed class DeploymentJobRunner
                     syncRequest,
                     cancellationToken);
 
+                if (configSync is IProviderBuildNetworkIsolation buildIsolation)
+                {
+                    await EnsureBuildNetworkIsolationAsync(
+                        buildIsolation, credentials, deployTarget, target, deployment, cancellationToken);
+                }
+
                 // Plan item 4.4: what this release pushed, kept with it so "what changed since the last
                 // release" and "what would going back restore" compare strings. A compose app's settings
                 // are its compose file, which this request does not describe, so it gets no fingerprint.
@@ -2668,6 +2674,57 @@ public sealed class DeploymentJobRunner
             _ =>
                 $"Your Dockerfile has no build stage for the worker '{name}', and DeployAt could not offer one as a pull request ({offered.Reason ?? "no reason was given"}), so the worker was not deployed; the next deploy tries again.",
         };
+
+    /// <summary>
+    /// Plan item 6.4: on DeployAt's shared servers, keeps this build from being handed the addresses of
+    /// other users' apps, every deploy, so an app created before the setting existed (or before its Coolify
+    /// reached v4.7) is put right by its next deploy. Says nothing on a Coolify the user connected.
+    /// </summary>
+    /// <remarks>
+    /// Advisory, like the other pre-provider steps: a build that was not isolated still deploys, and the
+    /// log says so in plain words. Whether a platform deploy should instead stop here is an open product
+    /// question (docs/plan-progress.md, 6.4). The line does not claim more than the setting does: Coolify
+    /// still builds on the host's network, so "not handed the addresses" is all it promises.
+    /// </remarks>
+    private async Task EnsureBuildNetworkIsolationAsync(
+        IProviderBuildNetworkIsolation isolation,
+        ProviderCredentials credentials,
+        DeployTarget deployTarget,
+        DeploymentTarget target,
+        Deployment deployment,
+        CancellationToken cancellationToken)
+    {
+        var result = await isolation.EnsureBuildNetworkIsolationAsync(
+            credentials, deployTarget.ProviderProjectId ?? string.Empty, cancellationToken);
+
+        var line = result.Status switch
+        {
+            BuildNetworkIsolationStatus.Applied =>
+                "This app builds on DeployAt's shared servers, so its build is not handed the addresses of other apps there.",
+            BuildNetworkIsolationStatus.Unsupported =>
+                $"This app builds on DeployAt's shared servers, which run Coolify {result.PlatformVersion}; keeping its build from being handed the addresses of other apps there needs v4.7, so this build was not kept from them.",
+            BuildNetworkIsolationStatus.CouldNotCheck =>
+                $"This app builds on DeployAt's shared servers, and DeployAt could not tell which Coolify version they run ({result.Reason}), so this build was not kept from being handed the addresses of other apps there.",
+            BuildNetworkIsolationStatus.Failed =>
+                $"This app builds on DeployAt's shared servers, and DeployAt could not stop its build being handed the addresses of other apps there ({result.Reason}); it builds without that protection this time.",
+            _ => null,
+        };
+
+        if (line is null)
+        {
+            return;
+        }
+
+        if (result.Status != BuildNetworkIsolationStatus.Applied)
+        {
+            // For the operator: the user cannot upgrade DeployAt's Coolify, so this is the line that gets it done.
+            _logger.LogWarning(
+                "Build network isolation was not applied to target {TargetId} on DeployAt's shared Coolify ({Status}, version {Version}): {Reason}",
+                deployTarget.Id, result.Status, result.PlatformVersion ?? "unknown", result.Reason);
+        }
+
+        await LogAsync(target, deployment.Id, line, cancellationToken);
+    }
 
     /// <summary>
     /// Tells Coolify to build the worker's own stage (plan item 3.35). Anything short of applied ends the

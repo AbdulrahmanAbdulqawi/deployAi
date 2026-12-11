@@ -309,6 +309,9 @@ public sealed partial class CoolifyProvider
             }
         }
 
+        // Plan item 6.4: on DeployAt's shared Coolify only; a no-op on a Coolify the user connected.
+        await AddBuildNetworkIsolationToCreateAsync(session, body, cancellationToken);
+
         // Compose apps are created through the same git-backed endpoints as any other; the
         // build pack is what makes them compose. Coolify has no /applications/dockercompose
         // route — verified against a live v4.1.2 instance, which 404s it while answering the

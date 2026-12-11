@@ -1458,13 +1458,15 @@ public class DeploymentJobRunnerBuildConfigSyncTests
 
         /// <param name="deployment">Wraps the real provider for the deploy itself (trigger, log stream,
         /// status); the config sync stays the real provider either way.</param>
+        /// <param name="sharedCoolify">The connection is DeployAt's own Coolify, shared by several users (plan item 6.1).</param>
         public static async Task<Harness> CreateAsync(
             FakeCoolify coolify,
             string targetConfigJson,
             Func<CoolifyProvider, IDeploymentProvider>? deployment = null,
             bool withService = false,
             bool realCronSync = false,
-            Func<DeployAIDbContext, DeployAI.Api.Services.Releases.IReleaseLedger>? releaseLedger = null)
+            Func<DeployAIDbContext, DeployAI.Api.Services.Releases.IReleaseLedger>? releaseLedger = null,
+            bool sharedCoolify = false)
         {
             var connection = new SqliteConnection("DataSource=:memory:");
             connection.Open();
@@ -1573,7 +1575,7 @@ public class DeploymentJobRunnerBuildConfigSyncTests
 
             var tokens = new Mock<IProviderCredentialTokenService>();
             tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(CoolifyCredentialStorage.Serialize(InstanceUrl, "coolify-token"));
+                .ReturnsAsync(CoolifyCredentialStorage.Serialize(InstanceUrl, "coolify-token", sharedCoolify));
 
             var requiredConfiguration = harness.RequiredConfiguration;
             requiredConfiguration

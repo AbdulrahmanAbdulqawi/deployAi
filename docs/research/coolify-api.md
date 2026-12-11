@@ -471,7 +471,9 @@ What the source shows:
    - **Builds run `docker build --network host`** **[src L4979, L5678, L5779]**. A tenant's Dockerfile `RUN` steps
      can reach host-loopback services and anything the host can reach. The builder also gets `--add-host` entries for
      every container on the destination network (`include_network_hosts_in_build`, default true; turn it off per
-     app). The helper container mounts `/var/run/docker.sock`, but user code runs inside BuildKit, not the helper.
+     app). DeployAt turns it off on every platform app, at create and before every deploy, on v4.7+ only (plan
+     6.4). [unverified] that "off" drops every such entry and that a compose build honours it too; either way it
+     removes the list of neighbours, not the host-network route to them. The helper container mounts `/var/run/docker.sock`, but user code runs inside BuildKit, not the helper.
    - `custom_docker_run_options` can add `--cap-add`, `--device`, `--privileged` and `--security-opt`. DeployAt must
      never pass user input into it.
    - `fs_path` storages can bind-mount absolute host paths (needs the deploy ability). DeployAt must never expose this.

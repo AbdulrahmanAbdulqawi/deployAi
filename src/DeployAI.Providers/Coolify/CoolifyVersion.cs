@@ -26,6 +26,13 @@ internal static class CoolifyVersion
     public static readonly Version CancelPreviousDeployments = new(4, 7, 0);
 
     /// <summary>
+    /// The application field <c>include_network_hosts_in_build</c> arrived in v4.7
+    /// (docs/research/coolify-api.md §2.1, from the controller's <c>$allowedFields</c>); an older
+    /// instance answers 422 "This field is not allowed" to it.
+    /// </summary>
+    public static readonly Version BuildNetworkHostsSetting = new(4, 7, 0);
+
+    /// <summary>
     /// Accepts a plain-text body or a JSON string, an optional leading <c>v</c>, and a pre-release
     /// suffix (<c>4.0.0-beta.420</c> reads as 4.0.0).
     /// </summary>
