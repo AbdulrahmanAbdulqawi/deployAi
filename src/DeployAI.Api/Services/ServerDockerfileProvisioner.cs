@@ -73,6 +73,22 @@ public interface IServerDockerfileProvisioner
         IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages = null);
 
     /// <summary>
+    /// <see cref="EnsureDockerfileForUnitAsync"/> for a target whose deployed branch DeployAt may not commit
+    /// to (a compose app): DeployAt's own Dockerfile, when out of date, is offered as a pull request into
+    /// <paramref name="branch"/> (<see cref="DockerfileProvisionOutcome.Proposed"/>), and no new Dockerfile
+    /// is created. A user's Dockerfile is never touched, as there.
+    /// </summary>
+    Task<ServerDockerfileResult?> ProposeDockerfileForUnitAsync(
+        string githubToken,
+        string owner,
+        string repo,
+        string branch,
+        DeployableUnit unit,
+        RepositorySnapshot snapshot,
+        CancellationToken cancellationToken,
+        Action<string>? declined = null);
+
+    /// <summary>
     /// Same idea for a server-rendered frontend, for a different reason: Coolify's Nixpacks build
     /// receives only its own NIXPACKS_*/COOLIFY_* variables, never the app's, so values the
     /// framework inlines at build time (NEXT_PUBLIC_*) never reach the bundle and it keeps the
@@ -190,6 +206,12 @@ public sealed record ServerDockerfileResult(
     /// own, outside DeployAt's section (plan item 4.11): neither present nor missing. DeployAt leaves
     /// that stage alone and skips its worker. Null when the file is DeployAt's or could not be read.</summary>
     public IReadOnlyList<string>? CollidingWorkerStages { get; init; }
+
+    /// <summary>The pull request offering the update, for <see cref="DockerfileProvisionOutcome.Proposed"/>.</summary>
+    public int? PullRequestNumber { get; init; }
+
+    /// <summary>The pull request's page, for <see cref="DockerfileProvisionOutcome.Proposed"/>.</summary>
+    public string? PullRequestUrl { get; init; }
 }
 
 /// <summary>What DeployAt learned about a path the built app answers its health check on.</summary>
@@ -229,7 +251,12 @@ public enum DockerfileProvisionOutcome
     Unchanged,
 
     /// <summary>The Dockerfile is the user's. Nothing was written, and the deploy builds from theirs.</summary>
-    UserOwned
+    UserOwned,
+
+    /// <summary>DeployAt's own file is out of date and may not be committed to the deployed branch (a compose
+    /// app); the update is offered as a pull request, or one already open still offers it. Nothing on the
+    /// deployed branch changed, so this deploy builds the file as it was.</summary>
+    Proposed
 }
 
 /// <summary>
@@ -295,7 +322,7 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         _logger = logger;
     }
 
-    public async Task<ServerDockerfileResult?> EnsureDockerfileForUnitAsync(
+    public Task<ServerDockerfileResult?> EnsureDockerfileForUnitAsync(
         string githubToken,
         string owner,
         string repo,
@@ -306,7 +333,35 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         Action<string>? declined = null,
         string? previousDockerfilePath = null,
         IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null,
-        IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages = null)
+        IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages = null) =>
+        EnsureCoreAsync(githubToken, owner, repo, branch, unit, snapshot, cancellationToken, declined,
+            previousDockerfilePath, otherUnitsDockerfilePaths, workerStages, viaPullRequest: false);
+
+    public Task<ServerDockerfileResult?> ProposeDockerfileForUnitAsync(
+        string githubToken,
+        string owner,
+        string repo,
+        string branch,
+        DeployableUnit unit,
+        RepositorySnapshot snapshot,
+        CancellationToken cancellationToken,
+        Action<string>? declined = null) =>
+        EnsureCoreAsync(githubToken, owner, repo, branch, unit, snapshot, cancellationToken, declined,
+            viaPullRequest: true);
+
+    private async Task<ServerDockerfileResult?> EnsureCoreAsync(
+        string githubToken,
+        string owner,
+        string repo,
+        string branch,
+        DeployableUnit unit,
+        RepositorySnapshot snapshot,
+        CancellationToken cancellationToken,
+        Action<string>? declined = null,
+        string? previousDockerfilePath = null,
+        IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null,
+        IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages = null,
+        bool viaPullRequest = false)
     {
         ArgumentNullException.ThrowIfNull(unit);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -378,7 +433,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             dockerfileLocation: location,
             previousDockerfilePath: previousDockerfilePath,
             otherUnitsDockerfilePaths: otherUnitsDockerfilePaths,
-            workerStages: workerStages);
+            workerStages: workerStages,
+            viaPullRequest: viaPullRequest);
 
         if (result.Outcome == DockerfileProvisionOutcome.UserOwned)
         {
@@ -1036,7 +1092,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         string dockerfileLocation = "Dockerfile",
         string? previousDockerfilePath = null,
         IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null,
-        IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages = null)
+        IReadOnlyList<DockerfileProcessStages.ProcessStage>? workerStages = null,
+        bool viaPullRequest = false)
     {
         var dockerfilePath = string.IsNullOrEmpty(buildDirectory) ? dockerfileLocation : $"{buildDirectory}/{dockerfileLocation}";
         var coolifyLocation = "/" + dockerfileLocation;
@@ -1085,6 +1142,13 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         // from the content, not re-derived, so a collision suffix Apply chose is what the caller sees.
         var newStages = SectionStages(dockerfileContent);
         IReadOnlyList<string>? reportedStages = workerStages is null ? null : newStages;
+
+        if (viaPullRequest)
+        {
+            return await ProposeByPullRequestAsync(
+                githubToken, owner, repo, branch, buildDirectory, dockerfilePath, coolifyLocation, existing,
+                ownership, dockerfileContent, generatedPort, nodeMajor, purpose, reportedStages, cancellationToken);
+        }
 
         var orphan = await FindOrphanedDockerfileAsync(
             githubToken, owner, repo, branch, dockerfilePath, previousDockerfilePath, otherUnitsDockerfilePaths,
@@ -1206,6 +1270,127 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             WorkerStages = reportedStages
         };
     }
+
+    /// <summary>
+    /// DeployAt's Dockerfile, regenerated, offered as one pull request into <paramref name="branch"/> rather
+    /// than committed to it. Only a file DeployAt already wrote is updated: a compose app builds whatever its
+    /// compose file names, and a Dockerfile DeployAt wrote there is the one it builds, where a new one at a
+    /// path of DeployAt's choosing might be built by nothing.
+    /// </summary>
+    /// <remarks>
+    /// Internhub (2026-12-11): a compose app's server Dockerfile was written once, before DeployAt's .NET
+    /// image applied EF migrations, and compose apps were never regenerated -- so its new database stayed
+    /// empty. The deployed branch is not written: a compose build is not pinned to a commit DeployAt chose,
+    /// and the standing rule prefers a pull request. One PR per path, found by its head branch and updated
+    /// in place, so every deploy finds the one the last opened and an unchanged file writes nothing.
+    /// </remarks>
+    private async Task<ServerDockerfileResult> ProposeByPullRequestAsync(
+        string token,
+        string owner,
+        string repo,
+        string branch,
+        string buildDirectory,
+        string dockerfilePath,
+        string coolifyLocation,
+        GitHubFileMetadata? existing,
+        DockerfileOwnership ownership,
+        string dockerfileContent,
+        int generatedPort,
+        int? nodeMajor,
+        string purpose,
+        IReadOnlyList<string>? reportedStages,
+        CancellationToken cancellationToken)
+    {
+        ServerDockerfileResult Unchanged(string? notice = null) =>
+            new(buildDirectory, coolifyLocation, generatedPort, DockerfileProvisionOutcome.Unchanged, nodeMajor, notice)
+            {
+                WorkerStages = reportedStages
+            };
+
+        if (existing is null)
+        {
+            return Unchanged(
+                $"DeployAt has no Dockerfile at {dockerfilePath} to keep up to date; the build uses your compose file as it is.");
+        }
+
+        if (ContentMatches(existing.Content, dockerfileContent))
+        {
+            return Unchanged();
+        }
+
+        var head = GeneratedDeploymentFilePathRules.GeneratedDockerfileBranchPrefix + PathHash(dockerfilePath);
+        if (!GeneratedDeploymentFilePathRules.IsAllowedPullRequestDockerfileWrite(dockerfilePath, head, branch))
+        {
+            return Unchanged($"{dockerfilePath} is not a Dockerfile DeployAt may change by pull request into {branch}.");
+        }
+
+        var changes = DescribeChangedInstructions(existing.Content, dockerfileContent);
+        var subject = ownership == DockerfileOwnership.DeployAtLegacy
+            ? $"Update Dockerfile {purpose} and mark it as generated by DeployAt"
+            : $"Update Dockerfile {purpose} (generated by DeployAt)";
+        var files = new List<(string Path, string Content)> { (dockerfilePath, dockerfileContent) };
+
+        ServerDockerfileResult Proposed(int number, string url) =>
+            new(buildDirectory, coolifyLocation, generatedPort, DockerfileProvisionOutcome.Proposed, nodeMajor)
+            {
+                WorkerStages = reportedStages,
+                PullRequestNumber = number,
+                PullRequestUrl = url
+            };
+
+        var open = await _gitHubService.FindOpenPullRequestAsync(token, owner, repo, branch, head, cancellationToken);
+        if (open is not null && string.Equals(open.Head?.Ref, head, StringComparison.Ordinal))
+        {
+            var onHead = await _gitHubService.GetFileMetadataAsync(token, owner, repo, dockerfilePath, head, cancellationToken);
+            if (onHead is null || !ContentMatches(onHead.Content, dockerfileContent))
+            {
+                var updated = await _gitHubService.CommitChangesAsync(
+                    token, owner, repo, head, subject + changes, files, [], cancellationToken);
+                if (updated is null)
+                {
+                    return Unchanged($"GitHub refused the update to pull request #{open.Number}, so {dockerfilePath} stays as it is.");
+                }
+            }
+
+            return Proposed(open.Number, open.HtmlUrl);
+        }
+
+        var baseSha = await _gitHubService.GetBranchHeadShaAsync(token, owner, repo, branch, cancellationToken);
+        if (string.IsNullOrWhiteSpace(baseSha))
+        {
+            return Unchanged($"The head of {branch} could not be read, so no pull request was opened for {dockerfilePath}.");
+        }
+
+        // A branch left behind by a closed pull request already exists; creating it then fails, and the
+        // commit below still lands on it, since it is DeployAt's own branch.
+        await _gitHubService.CreateBranchAsync(token, owner, repo, head, baseSha, cancellationToken);
+        var commit = await _gitHubService.CommitChangesAsync(
+            token, owner, repo, head, subject + changes, files, [], cancellationToken);
+        if (commit is null)
+        {
+            return Unchanged($"GitHub refused the commit to {head}, so no pull request was opened for {dockerfilePath}.");
+        }
+
+        var pull = await _gitHubService.CreatePullRequestAsync(
+            token, owner, repo,
+            $"Update DeployAt's Dockerfile at {dockerfilePath}",
+            head, branch,
+            $"""
+            DeployAt generated `{dockerfilePath}` and keeps it up to date. Your app deploys as a Docker Compose app,
+            which builds this branch exactly as it is, so DeployAt offers the update here instead of committing it.
+
+            Until this is merged, deploys keep building the file as it was.
+            """ + changes,
+            cancellationToken);
+        return pull is null
+            ? Unchanged($"GitHub would not open the pull request from {head} into {branch}, so {dockerfilePath} stays as it is.")
+            : Proposed(pull.Number, pull.HtmlUrl);
+    }
+
+    /// <summary>The first 8 hex characters of the SHA-256 of a path: one pull-request branch per Dockerfile.</summary>
+    private static string PathHash(string path) =>
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(path)))[..8]
+            .ToLowerInvariant();
 
     /// <summary>
     /// The commit-subject suffix for a changed set of worker stages: <c> with build stage(s) ... for

@@ -73,10 +73,14 @@ internal static class GeneratedDeploymentFilePathRules
     /// <summary>The branch prefix DeployAt opens worker-stage pull requests from (plan item 3.34).</summary>
     internal const string WorkerStagesBranchPrefix = "deployat/worker-stages-";
 
+    /// <summary>The branch prefix DeployAt offers an update to its own Dockerfile from, where it may not
+    /// commit to the deployed branch: a compose app, which builds the repository as it is.</summary>
+    internal const string GeneratedDockerfileBranchPrefix = "deployat/dockerfile-";
+
     /// <summary>
     /// Whether DeployAt may commit a change to the Dockerfile at <paramref name="path"/> on
     /// <paramref name="branch"/> for a pull request into <paramref name="baseBranch"/>: only a
-    /// Dockerfile, only on DeployAt's worker-stages branch, and never on the branch it merges into.
+    /// Dockerfile, only on one of DeployAt's pull-request branches, and never on the branch it merges into.
     /// </summary>
     /// <remarks>
     /// Plan item 3.34. A Dockerfile without the marker is the user's, and DeployAt never commits it to
@@ -90,7 +94,8 @@ internal static class GeneratedDeploymentFilePathRules
         if (string.IsNullOrEmpty(normalized) ||
             string.IsNullOrWhiteSpace(branch) ||
             string.Equals(branch, baseBranch, StringComparison.Ordinal) ||
-            !branch.StartsWith(WorkerStagesBranchPrefix, StringComparison.Ordinal))
+            !(branch.StartsWith(WorkerStagesBranchPrefix, StringComparison.Ordinal) ||
+              branch.StartsWith(GeneratedDockerfileBranchPrefix, StringComparison.Ordinal)))
         {
             return false;
         }

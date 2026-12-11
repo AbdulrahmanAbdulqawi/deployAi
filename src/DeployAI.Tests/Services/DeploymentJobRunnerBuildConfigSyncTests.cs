@@ -670,6 +670,36 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         Assert.Contains(await harness.LogLinesAsync(), line => line.StartsWith("Set AllowedHosts to *"));
     }
 
+    /// <summary>
+    /// Internhub (2026-12-11): a compose app's .NET Dockerfile was never regenerated, so it never gained the
+    /// migration step and its new database stayed empty. Its update is offered by pull request, and the
+    /// deploy log names it; the deployed branch is never committed to.
+    /// </summary>
+    [Fact]
+    public async Task ADotnetComposeDeploy_OffersItsServerDockerfileByPullRequest_AndSaysSo()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, DotnetCompose);
+        BindADotnetUnitAtApi(harness);
+        harness.Dockerfiles
+            .Setup(p => p.ProposeDockerfileForUnitAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>()))
+            .ReturnsAsync(new ServerDockerfileResult("", "/Dockerfile", 8080, DockerfileProvisionOutcome.Proposed)
+            {
+                PullRequestNumber = 3,
+                PullRequestUrl = "https://github.com/o/r/pull/3"
+            });
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Dockerfiles.Verify(p => p.EnsureDockerfileForUnitAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<DeployableUnit>(), It.IsAny<RepositorySnapshot>(), It.IsAny<CancellationToken>(), It.IsAny<Action<string>?>(),
+            It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<IReadOnlyList<DockerfileProcessStages.ProcessStage>?>()), Times.Never);
+        Assert.Contains(await harness.LogLinesAsync(), line => line.Contains("https://github.com/o/r/pull/3"));
+    }
+
     [Fact]
     public async Task ADotnetDeploy_LeavesAnAllowedHostsTheAppAlreadyHas()
     {

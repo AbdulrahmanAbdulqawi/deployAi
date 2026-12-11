@@ -1096,6 +1096,29 @@ public sealed class DeploymentJobRunner
                     cancellationToken);
             }
 
+            // A compose app's .NET server builds from the Dockerfile DeployAt wrote when it was set up, and
+            // compose apps were never regenerated, so Internhub (2026-12-11) kept a file from before the
+            // migration step and its new database stayed empty. Its update is offered by pull request:
+            // a compose build is the branch as it is. Advisory, like every Dockerfile step.
+            if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
+                targetConfig.IsDeployableTarget && targetConfig.IsComposeTarget &&
+                string.Equals(targetConfig.ComposeServerFramework, "dotnet", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    await ProposeComposeServerDockerfileAsync(project, deployTarget, target, deployment, cancellationToken);
+                    DetachDeployTargetChanges();
+                    targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
+                }
+                catch (Exception proposeEx) when (proposeEx is not OperationCanceledException)
+                {
+                    _logger.LogWarning(proposeEx, "Could not offer the compose server's Dockerfile for target {TargetId}; continuing.", target.Id);
+                    await LogAsync(target, deployment.Id,
+                        $"Could not check this app's Dockerfile for updates ({proposeEx.Message}); the build uses it as it is.",
+                        cancellationToken);
+                }
+            }
+
             var coolifyServer = string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(targetConfig.Role, "server", StringComparison.OrdinalIgnoreCase);
             // A compose app's one target carries the website role but holds the API too, so it is where the
@@ -2392,6 +2415,59 @@ public sealed class DeploymentJobRunner
             }
 
             await Task.Delay(_runGateOptions.PollInterval, _time, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Offers the update to DeployAt's Dockerfile for a compose app's .NET server as a pull request, and says
+    /// in the deploy log what it found: a pull request to merge, nothing to do, or why it could not look.
+    /// </summary>
+    private async Task ProposeComposeServerDockerfileAsync(
+        Data.Entities.Project project,
+        DeployTarget deployTarget,
+        DeploymentTarget target,
+        Deployment deployment,
+        CancellationToken cancellationToken)
+    {
+        var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2)
+        {
+            return;
+        }
+
+        var (detection, undecided) = await DetectServerUnitAsync(project, deployTarget, deployment, cancellationToken);
+        if (detection is not { Unit: { } unit, Snapshot: { } snapshot })
+        {
+            if (undecided is not null)
+            {
+                await LogAsync(target, deployment.Id,
+                    $"DeployAt could not check this app's Dockerfile for updates: it could not tell which app the server is ({undecided}).",
+                    cancellationToken);
+            }
+
+            return;
+        }
+
+        var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
+        var githubToken = _encryption.Decrypt(user.GitHubTokenEncrypted);
+
+        string? declined = null;
+        var result = await _serverDockerfileProvisioner.ProposeDockerfileForUnitAsync(
+            githubToken, parts[0], parts[1], deployment.Branch, unit, snapshot, cancellationToken, reason => declined = reason);
+
+        var line = result switch
+        {
+            { Outcome: DockerfileProvisionOutcome.Proposed, PullRequestUrl: { } url } =>
+                $"DeployAt's Dockerfile for this app's server is out of date, and this app builds your branch as it is, so "
+                + $"the update waits in pull request #{result.PullRequestNumber}: {url}. Merge it, then deploy again; until then "
+                + "this deploy builds the Dockerfile as it was.",
+            { Notice: { } notice } => notice,
+            null when declined is not null => $"DeployAt did not check this app's Dockerfile for updates: {declined}.",
+            _ => null
+        };
+        if (line is not null)
+        {
+            await LogAsync(target, deployment.Id, line, cancellationToken);
         }
     }
 

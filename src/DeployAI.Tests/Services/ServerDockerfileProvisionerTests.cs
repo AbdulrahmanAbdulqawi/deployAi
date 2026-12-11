@@ -280,6 +280,98 @@ public class ServerDockerfileProvisionerTests
         Assert.Equal(4000, result.DeclaredPort);
     }
 
+    // Internhub (2026-12-11): a compose app's server Dockerfile predated the migration step and was never
+    // regenerated, so its new database stayed empty. A compose build is the branch as it is, so DeployAt's
+    // update is offered as one pull request rather than committed to the deployed branch.
+
+    private static Task<ServerDockerfileResult?> ProposeApiAsync(Mock<IGitHubService> github)
+    {
+        var (unit, snapshot) = Detected(SnapshotFixture.Repo($"{Owner}/{Repo}")
+            .At(PinnedSha)
+            .File("api/My.Api.csproj", WebCsproj)
+            .Build(), "api");
+        return Create(github).ProposeDockerfileForUnitAsync("token", Owner, Repo, Branch, unit, snapshot, CancellationToken.None);
+    }
+
+    private static void StaleGeneratedDockerfile(Mock<IGitHubService> github) =>
+        github.Setup(g => g.GetFileMetadataAsync(
+                It.IsAny<string>(), Owner, Repo, "api/Dockerfile", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(GeneratedDockerfile.Marker + "\nFROM scratch\n", "sha-1"));
+
+    [Fact]
+    public async Task ProposeDockerfileForUnitAsync_OffersAStaleGeneratedFileAsOnePullRequest_AndNeverCommitsToTheBranch()
+    {
+        var github = SingleProject();
+        StaleGeneratedDockerfile(github);
+        github.Setup(g => g.GetBranchHeadShaAsync(It.IsAny<string>(), Owner, Repo, Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync("base-sha");
+        string? headBranch = null;
+        IReadOnlyList<(string Path, string Content)>? committed = null;
+        github.Setup(g => g.CommitChangesAsync(It.IsAny<string>(), Owner, Repo, It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<IReadOnlyList<(string Path, string Content)>>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+            .Callback((string _, string _, string _, string branch, string _, IReadOnlyList<(string Path, string Content)> files, IReadOnlyList<string> _, CancellationToken _) =>
+                (headBranch, committed) = (branch, files))
+            .ReturnsAsync("pr-commit");
+        github.Setup(g => g.CreatePullRequestAsync(It.IsAny<string>(), Owner, Repo, It.IsAny<string>(), It.IsAny<string>(), Branch,
+                It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubPullRequestResponse(7, "https://github.com/tester/yemenConnect/pull/7"));
+
+        var result = await ProposeApiAsync(github);
+
+        Assert.NotNull(result);
+        Assert.Equal(DockerfileProvisionOutcome.Proposed, result.Outcome);
+        Assert.Equal(7, result.PullRequestNumber);
+        Assert.Null(result.CommitSha);
+        Assert.StartsWith("deployat/dockerfile-", headBranch);
+        var file = Assert.Single(committed!);
+        Assert.Equal("api/Dockerfile", file.Path);
+        Assert.Contains("dotnet publish My.Api.csproj", file.Content);
+        github.Verify(g => g.UpsertFileAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+        github.Verify(g => g.CommitChangesAsync(It.IsAny<string>(), Owner, Repo, Branch, It.IsAny<string>(),
+            It.IsAny<IReadOnlyList<(string Path, string Content)>>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ProposeDockerfileForUnitAsync_AnOpenPullRequestAlreadyCarryingTheFile_WritesNothing()
+    {
+        var github = SingleProject();
+        StaleGeneratedDockerfile(github);
+        var desired = await GenerateOnceAsync(SingleProject());
+        github.Setup(g => g.FindOpenPullRequestAsync(It.IsAny<string>(), Owner, Repo, Branch, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, string _, string _, string _, string head, CancellationToken _) =>
+                Task.FromResult<GitHubOpenPullRequest?>(new GitHubOpenPullRequest(7, "https://example/pull/7", new GitHubPullRequestRef(head))));
+        github.Setup(g => g.GetFileMetadataAsync(It.IsAny<string>(), Owner, Repo, "api/Dockerfile",
+                It.Is<string>(r => r.StartsWith("deployat/dockerfile-")), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubFileMetadata(desired, "sha-head"));
+
+        var result = await ProposeApiAsync(github);
+
+        Assert.Equal(DockerfileProvisionOutcome.Proposed, result!.Outcome);
+        Assert.Equal(7, result.PullRequestNumber);
+        github.Verify(g => g.CommitChangesAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<IReadOnlyList<(string Path, string Content)>>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()), Times.Never);
+        github.Verify(g => g.CreatePullRequestAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task ProposeDockerfileForUnitAsync_CreatesNoDockerfileWhereDeployAtHasNone()
+    {
+        // A compose app builds what its compose file names; a new file at DeployAt's chosen path might be
+        // built by nothing.
+        var github = SingleProject();
+
+        var result = await ProposeApiAsync(github);
+
+        Assert.Equal(DockerfileProvisionOutcome.Unchanged, result!.Outcome);
+        Assert.NotNull(result.Notice);
+        github.Verify(g => g.CreatePullRequestAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        github.Verify(g => g.UpsertFileAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task EnsureDockerfileForUnitAsync_RegeneratesAFileThatCarriesTheMarker()
     {
