@@ -43,6 +43,12 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
     /// <summary>The commit-status context; a re-run of the same commit replaces its status rather than adding one.</summary>
     public const string CommitStatusContext = "deployat/production";
 
+    /// <summary>
+    /// The commit-status context of a pull request's preview (plan item 5.8). Its own, so a preview never
+    /// overwrites what production's status says about the same commit after a merge.
+    /// </summary>
+    public const string PreviewCommitStatusContext = "deployat/preview";
+
     private const string NeverHealthySentence = "The new version never became healthy; the old one is still serving";
     private const string PartialSentence = "Some services did not go live";
     private const string WaitingForYouSentence = "Waiting for you: merge the pull request DeployAt opened, then redeploy";
@@ -75,6 +81,20 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
             if (release is null)
             {
                 return null;
+            }
+
+            if (IsPreview(release.Deployment))
+            {
+                // A transient environment named after the pull request: GitHub shows it on the pull request,
+                // and never lists a preview as the repository's production.
+                return await _gitHub.CreatePreviewDeploymentAsync(
+                    release.Token,
+                    release.Owner,
+                    release.Repo,
+                    release.Sha,
+                    release.Deployment.Environment!.Name,
+                    $"DeployAt is building a preview of {ShortSha(release.Sha)}",
+                    cancellationToken);
             }
 
             var isRollback = IsRollback(release.Deployment);
@@ -137,7 +157,10 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
             var previousUrl = release.Deployment.Status is DeploymentStatuses.Skipped or DeploymentStatuses.WaitingForYou
                 ? await FindPreviousLiveUrlAsync(release.Deployment, cancellationToken)
                 : null;
-            var outcome = DescribeOutcome(release.Deployment, previousUrl);
+            var preview = IsPreview(release.Deployment);
+            var outcome = preview
+                ? DescribePreviewOutcome(release.Deployment)
+                : DescribeOutcome(release.Deployment, previousUrl);
             if (outcome is null)
             {
                 _logger.LogWarning(
@@ -172,7 +195,7 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
                 outcome.CommitState,
                 outcome.LiveUrl ?? logUrl,
                 outcome.Description,
-                CommitStatusContext,
+                preview ? PreviewCommitStatusContext : CommitStatusContext,
                 cancellationToken);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -190,6 +213,7 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
         var deployment = await _db.Deployments
             .AsNoTracking()
             .Include(d => d.Project)
+            .Include(d => d.Environment)
             .Include(d => d.Targets)
             .ThenInclude(t => t.DeployTarget)
             // What this release did, including a run of an app removed since (D-G).
@@ -254,6 +278,30 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
             _logger.LogWarning(ex, "The GitHub token of user {UserId} could not be decrypted.", userId);
             return null;
         }
+    }
+
+    private static bool IsPreview(Deployment deployment) =>
+        deployment.Environment is { Kind: DeployEnvironment.PreviewKind };
+
+    /// <summary>
+    /// How a pull request's preview ended (plan item 5.8). Its address is the preview's own, never production's,
+    /// and nothing of production is said to be "still serving": a preview replaces nothing.
+    /// </summary>
+    private static ReleaseOutcome? DescribePreviewOutcome(Deployment deployment)
+    {
+        var url = deployment.Environment?.PreviewUrl ?? FindLiveUrl(deployment);
+        return deployment.Status switch
+        {
+            DeploymentStatuses.Success => new ReleaseOutcome(
+                "success", "success", url, url is null ? "The preview is live" : $"Preview live at {url}"),
+            DeploymentStatuses.Partial => new ReleaseOutcome(
+                "error", "error", url, "Some services of this preview did not go live"),
+            DeploymentStatuses.Failed => new ReleaseOutcome(
+                "failure", "failure", null, "The preview did not go live; open DeployAt for the build log"),
+            DeploymentStatuses.Cancelled => new ReleaseOutcome(
+                "error", "error", null, "The preview was replaced by a newer push before it finished"),
+            _ => null
+        };
     }
 
     private static bool IsRollback(Deployment deployment) =>

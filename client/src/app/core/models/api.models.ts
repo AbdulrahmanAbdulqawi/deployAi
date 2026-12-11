@@ -634,6 +634,8 @@ export interface ProjectDetail extends Omit<ProjectSummary, 'latestDeployment' |
   autoDeployPausedAt?: string | null;
   /** Plan 5.3: a push deploys only once GitHub's checks for its commit have passed. Off unless the user turned it on. */
   waitForChecksBeforeDeploy?: boolean;
+  /** Plan 5.4: every pull request gets a preview of its own. Off unless the user turned it on. */
+  previewsEnabled?: boolean;
   health?: ProjectHealthState | null;
   environmentSync?: EnvironmentSyncState | null;
   /** The project's environments (plan 5.1), read-only; production today. Absent from an older API. */
@@ -660,6 +662,10 @@ export interface ProjectEnvironment {
   headBranch: string | null;
   headSha: string | null;
   expiresAt: string | null;
+  /** A preview's address (plan 5.8); null until its first deploy assigns one, and for every other kind. */
+  previewUrl?: string | null;
+  /** Why a preview is not built, in plain words (a pull request from a fork); null otherwise. */
+  stateReason?: string | null;
   createdAt: string;
   updatedAt: string;
 }

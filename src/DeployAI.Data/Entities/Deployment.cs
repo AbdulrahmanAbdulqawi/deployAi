@@ -51,6 +51,9 @@ public class Deployment
     /// </summary>
     public Guid? EnvironmentId { get; set; }
 
+    /// <summary>The environment <see cref="EnvironmentId"/> names; null reads as production.</summary>
+    public DeployEnvironment? Environment { get; set; }
+
     public Project Project { get; set; } = null!;
     public ICollection<DeploymentTarget> Targets { get; set; } = [];
 }

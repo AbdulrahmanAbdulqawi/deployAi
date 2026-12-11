@@ -62,6 +62,13 @@
             </span>
             <input type="checkbox" [(ngModel)]="waitForChecksBeforeDeploy" />
           </label>
+          <label class="edit__field edit__field--full edit__toggle" data-previews>
+            <span class="edit__toggle-copy">
+              <span class="u-label-caps">Preview every pull request</span>
+              <span class="edit__toggle-hint u-text-secondary">Each pull request gets its own address to try it at, on your server, without your secrets or your database. It is removed when the pull request closes, or 7 days after its last push.</span>
+            </span>
+            <input type="checkbox" [(ngModel)]="previewsEnabled" />
+          </label>
         </div>
       </div>
     </section>

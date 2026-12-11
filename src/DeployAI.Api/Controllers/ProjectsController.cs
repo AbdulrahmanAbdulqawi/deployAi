@@ -647,6 +647,12 @@ public sealed class ProjectsController : ControllerBase
             await _webhookRegistration.SetAutoDeployAsync(project, request.AutoDeployEnabled.Value, cancellationToken);
         }
 
+        // After auto-deploy: each keeps the shared webhook while the other still needs it.
+        if (request.PreviewsEnabled.HasValue)
+        {
+            await _webhookRegistration.SetPreviewsAsync(project, request.PreviewsEnabled.Value, cancellationToken);
+        }
+
         project.UpdatedAt = DateTimeOffset.UtcNow;
 
         await _db.SaveChangesAsync(cancellationToken);
@@ -954,6 +960,8 @@ public sealed class ProjectsController : ControllerBase
             autoDeployPausedAt = project.AutoDeployPausedAt,
             // Plan item 5.3: a push deploys only once its GitHub checks pass.
             waitForChecksBeforeDeploy = project.WaitForChecksBeforeDeploy,
+            // Plan item 5.4: every pull request gets a preview of its own, when the user turned it on.
+            previewsEnabled = project.PreviewsEnabled,
             health = MapHealth(project.HealthJson),
             environmentSync = MapEnvironmentSync(project.EnvironmentSyncJson),
             targets = project.DeployTargets.Select(t => new
@@ -979,6 +987,9 @@ public sealed class ProjectsController : ControllerBase
                 // Plan item 5.7: what the last teardown attempt did or what is still left.
                 teardownNote = e.TeardownNote,
                 teardownAttemptedAt = e.TeardownAttemptedAt,
+                // Plan item 5.8: where a preview is reached, and why one was not built.
+                previewUrl = e.PreviewUrl,
+                stateReason = e.StateReason,
                 createdAt = e.CreatedAt,
                 updatedAt = e.UpdatedAt
             })
@@ -1170,7 +1181,8 @@ public sealed class ProjectsController : ControllerBase
         List<ProjectTargetRequest>? Targets,
         string? LogoKey = null,
         bool? AutoDeployEnabled = null,
-        bool? WaitForChecksBeforeDeploy = null);
+        bool? WaitForChecksBeforeDeploy = null,
+        bool? PreviewsEnabled = null);
 
     /// <param name="Config">
     /// For an existing target, a partial update merged into its stored config: keys sent overwrite,

@@ -272,6 +272,32 @@ public interface IGitHubService
         CancellationToken cancellationToken);
 
     /// <summary>
+    /// Sets which events an existing repository webhook delivers (PATCH /repos/{owner}/{repo}/hooks/{id}),
+    /// keeping it active. Plan item 5.4: a webhook made for pushes alone must also deliver pull requests once
+    /// the project asks for previews.
+    /// </summary>
+    Task UpdateRepoWebhookEventsAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        long hookId,
+        IReadOnlyList<string> events,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Like <see cref="CreateDeploymentAsync"/>, for a pull-request preview (plan item 5.8): a transient,
+    /// non-production GitHub environment, so GitHub shows it on the pull request and not as the live site.
+    /// </summary>
+    Task<long?> CreatePreviewDeploymentAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string sha,
+        string environment,
+        string description,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// Tells GitHub that <paramref name="sha"/> is being released to <paramref name="environment"/>
     /// (POST /repos/{owner}/{repo}/deployments). Returns the GitHub deployment id, or null when GitHub
     /// refused it or could not be reached; never throws for a refusal, only for cancellation.
@@ -930,7 +956,9 @@ public sealed class GitHubService : IGitHubService
         {
             name = "web",
             active = true,
-            events = new[] { "push" },
+            // pull_request feeds previews (plan 5.4). Asked for on every hook DeployAt creates, so
+            // turning previews on later never depends on a hook made before they existed.
+            events = new[] { "push", "pull_request" },
             config = new
             {
                 url = webhookUrl,
@@ -970,13 +998,52 @@ public sealed class GitHubService : IGitHubService
         response.EnsureSuccessStatusCode();
     }
 
-    public async Task<long?> CreateDeploymentAsync(
+    public async Task UpdateRepoWebhookEventsAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        long hookId,
+        IReadOnlyList<string> events,
+        CancellationToken cancellationToken)
+    {
+        var url = $"https://api.github.com/repos/{owner}/{repo}/hooks/{hookId}";
+        using var request = CreateAuthorizedRequest(HttpMethod.Patch, url, accessToken);
+        request.Content = JsonContent.Create(new { events, active = true });
+        var response = await _httpClient.SendAsync(request, cancellationToken);
+        EnsureGitHubAuthorized(response);
+        response.EnsureSuccessStatusCode();
+    }
+
+    public Task<long?> CreatePreviewDeploymentAsync(
         string accessToken,
         string owner,
         string repo,
         string sha,
         string environment,
         string description,
+        CancellationToken cancellationToken) =>
+        // Transient: GitHub marks the environment inactive once DeployAt reports it gone, instead of
+        // listing every closed pull request's preview among the repository's environments forever.
+        CreateDeploymentAsync(accessToken, owner, repo, sha, environment, description, transient: true, cancellationToken);
+
+    public Task<long?> CreateDeploymentAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string sha,
+        string environment,
+        string description,
+        CancellationToken cancellationToken) =>
+        CreateDeploymentAsync(accessToken, owner, repo, sha, environment, description, transient: false, cancellationToken);
+
+    private async Task<long?> CreateDeploymentAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string sha,
+        string environment,
+        string description,
+        bool transient,
         CancellationToken cancellationToken)
     {
         var url = $"https://api.github.com/repos/{owner}/{repo}/deployments";
@@ -985,7 +1052,7 @@ public sealed class GitHubService : IGitHubService
         // recording a release of exactly this commit, not asking GitHub's permission to make one.
         var payload = new GitHubCreateDeploymentRequest(
             sha, environment, TruncateStatusDescription(description), AutoMerge: false, RequiredContexts: [],
-            TransientEnvironment: false, ProductionEnvironment: true);
+            TransientEnvironment: transient, ProductionEnvironment: !transient);
 
         using var response = await SendReleaseReportAsync(url, accessToken, payload, "deployment", owner, repo, cancellationToken);
         if (response is null)

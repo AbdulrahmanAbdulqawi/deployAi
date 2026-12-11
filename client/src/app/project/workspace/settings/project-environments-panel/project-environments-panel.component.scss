@@ -42,3 +42,13 @@
   font-size: var(--font-size-sm);
   color: var(--text-muted);
 }
+
+.environment__link {
+  font-size: var(--font-size-sm);
+  color: var(--text-link);
+  word-break: break-all;
+}
+
+.environment__reason {
+  flex-basis: 100%;
+}

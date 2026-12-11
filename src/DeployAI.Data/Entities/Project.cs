@@ -29,6 +29,12 @@ public class Project
     /// </summary>
     public bool WaitForChecksBeforeDeploy { get; set; }
 
+    /// <summary>
+    /// Plan item 5.4 (owner decision D-O), the user's opt-in: every pull request on the repository gets a
+    /// preview of its own. Off by default, so a project that never chose it creates nothing for a pull request.
+    /// </summary>
+    public bool PreviewsEnabled { get; set; }
+
     /// <summary>When the rollback paused auto-deploy; null while it is not paused.</summary>
     public DateTimeOffset? AutoDeployPausedAt { get; set; }
 

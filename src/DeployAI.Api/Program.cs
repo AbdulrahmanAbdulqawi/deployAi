@@ -162,6 +162,9 @@ builder.Services.AddScoped<IProjectCheckContributor, ConfigurationCheck>();
 builder.Services.AddSingleton<IProviderCredentialValidationCache, ProviderCredentialValidationCache>();
 builder.Services.AddScoped<IGitHubWebhookRegistrationService, GitHubWebhookRegistrationService>();
 builder.Services.AddScoped<IGitHubWebhookHandler, GitHubWebhookHandler>();
+// Plan items 5.4-5.8: a pull request's preview environment, and the job that deploys it.
+builder.Services.AddScoped<DeployAI.Api.Services.Previews.IPullRequestPreviewHandler, DeployAI.Api.Services.Previews.PullRequestPreviewHandler>();
+builder.Services.AddScoped<DeployAI.Api.Services.Previews.PreviewDeployJob>();
 // A push replaces a deployment of its project that has not started (plan item 4.5, DD-14).
 builder.Services.AddScoped<IDeploymentCoalescer, DeploymentCoalescer>();
 // Plan item 5.3: a push to a project that waits for its GitHub checks is held until they finish.

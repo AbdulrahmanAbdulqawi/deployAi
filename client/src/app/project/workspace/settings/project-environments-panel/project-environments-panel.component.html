@@ -6,7 +6,20 @@
         @for (environment of list; track environment.id) {
           <li class="environment" [attr.data-environment-id]="environment.id">
             <span class="environment__name">{{ label(environment) }}</span>
-            <span class="environment__meta">{{ coolify(environment) }}</span>
+            @if (isPreview(environment)) {
+              @if (environment.stateReason) {
+                <span class="environment__meta environment__reason">{{ environment.stateReason }}</span>
+              } @else if (environment.previewUrl) {
+                <a class="environment__link" [href]="environment.previewUrl" target="_blank" rel="noopener">{{ environment.previewUrl }}</a>
+              } @else {
+                <span class="environment__meta">No address yet; it gets one on its first deploy</span>
+              }
+              @if (expiry(environment); as until) {
+                <span class="environment__meta">{{ until }}</span>
+              }
+            } @else {
+              <span class="environment__meta">{{ coolify(environment) }}</span>
+            }
           </li>
         }
       </ul>

@@ -170,7 +170,7 @@ public class PreviewTeardownJobTests : IAsyncLifetime
         Assert.Equal("active", row.State);
         Assert.Contains("stuck-postgres", row.TeardownNote);
         Assert.Equal(Now, row.TeardownAttemptedAt);
-        Assert.True(await read.DeployTargets.AnyAsync(t => t.Id == target.Id));
+        Assert.Null((await read.DeployTargets.IgnoreQueryFilters().SingleAsync(t => t.Id == target.Id)).RemovedAt);
         Assert.True(_coolify.HasEnvironment("pr-5"));
     }
 

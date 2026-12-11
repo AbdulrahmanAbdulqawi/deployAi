@@ -202,7 +202,13 @@ public class DeployAIDbContext : DbContext
             // - Rows keyed to a target but read without joining it are not hidden by the filter:
             //   SoftRemoveTargetAsync deletes its ProjectDomains (listed and probed hourly otherwise);
             //   TargetConfigManifests stay, read only through a live target.
-            entity.HasQueryFilter(e => e.RemovedAt == null);
+            // A pull request's preview (plan item 5.4) is a copy of each production app in an environment
+            // of its own, recorded as targets of that environment. Hidden here for the same reason as a
+            // removed app: every production reader -- the orchestrator, coalescer, run gate, rollback,
+            // reconcile, the hourly checks, the dashboard -- would otherwise deploy, wire or report a
+            // preview as if it were the app. Only PreviewDeployJob and the teardown read them, past the filter.
+            entity.HasQueryFilter(e => e.RemovedAt == null
+                                       && (e.EnvironmentId == null || e.Environment!.Kind != DeployEnvironment.PreviewKind));
             entity.HasOne(e => e.Project).WithMany(p => p.DeployTargets).HasForeignKey(e => e.ProjectId);
             entity.HasOne(e => e.Credential).WithMany(c => c.DeployTargets).HasForeignKey(e => e.CredentialId);
             // A target outlives its service and environment rows: deleting either unlinks the target
@@ -240,6 +246,8 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.HeadBranch).HasMaxLength(255);
             entity.Property(e => e.HeadSha).HasMaxLength(64);
             entity.Property(e => e.TeardownNote).HasMaxLength(2000);
+            entity.Property(e => e.PreviewUrl).HasMaxLength(2048);
+            entity.Property(e => e.StateReason).HasMaxLength(1024);
             entity.HasOne(e => e.Project).WithMany(p => p.Environments).HasForeignKey(e => e.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
@@ -348,15 +356,21 @@ public class DeployAIDbContext : DbContext
             entity.HasOne(e => e.Project).WithMany(p => p.Deployments).HasForeignKey(e => e.ProjectId);
             // Plan item 5.1. One-directional, and removing an environment keeps its deployments' history:
             // a null environment reads as production, which is what every deployment before 5.1 was.
-            entity.HasOne<DeployEnvironment>().WithMany().HasForeignKey(e => e.EnvironmentId)
+            entity.HasOne(e => e.Environment).WithMany().HasForeignKey(e => e.EnvironmentId)
                 .OnDelete(DeleteBehavior.SetNull);
             entity.HasIndex(e => e.EnvironmentId);
+            // A preview's deployments are not the app's releases: "latest deployment", the push coalescer
+            // and the release history would each take a pull request's build for production's. Read past
+            // the filter where a preview's own run is wanted (PreviewDeployJob, the release status reporter).
+            entity.HasQueryFilter(e => e.EnvironmentId == null || e.Environment!.Kind != DeployEnvironment.PreviewKind);
         });
 
         modelBuilder.Entity<DeploymentTarget>(entity =>
         {
             entity.ToTable("deployment_targets");
             entity.HasKey(e => e.Id);
+            entity.HasQueryFilter(e => e.Deployment.EnvironmentId == null
+                                       || e.Deployment.Environment!.Kind != DeployEnvironment.PreviewKind);
             entity.HasOne(e => e.Deployment).WithMany(d => d.Targets).HasForeignKey(e => e.DeploymentId);
             entity.HasOne(e => e.DeployTarget).WithMany(t => t.DeploymentTargets).HasForeignKey(e => e.DeployTargetId);
             // "The last service release of this target that reached stage X" is the release model's

@@ -11,6 +11,18 @@ namespace DeployAI.Data.Entities;
 /// </remarks>
 public class DeployEnvironment
 {
+    /// <summary>
+    /// The stored <see cref="Kind"/> of a pull-request preview; equal to Core's <c>EnvironmentKindValues.Preview</c>
+    /// (asserted by a test), repeated here because Data does not reference Core and the query filters need it.
+    /// </summary>
+    public const string PreviewKind = "preview";
+
+    /// <summary>The <see cref="State"/> of an environment DeployAt deploys.</summary>
+    public const string ActiveState = "active";
+
+    /// <summary>The <see cref="State"/> of a preview DeployAt will not build; <see cref="StateReason"/> says why.</summary>
+    public const string RefusedState = "refused";
+
     public Guid Id { get; set; }
     public Guid ProjectId { get; set; }
 
@@ -46,6 +58,18 @@ public class DeployEnvironment
 
     /// <summary>When a preview is torn down unless renewed; null for production and staging.</summary>
     public DateTimeOffset? ExpiresAt { get; set; }
+
+    /// <summary>
+    /// Where a preview is reached (plan item 5.8): its browser-facing service's address. Null for production
+    /// and staging, and for a preview that has not been given one yet.
+    /// </summary>
+    public string? PreviewUrl { get; set; }
+
+    /// <summary>
+    /// Why the environment is in its <see cref="State"/>, in plain words, when that needs saying: a preview
+    /// refused for a pull request from a fork, or one that could not be created. Null when nothing needs saying.
+    /// </summary>
+    public string? StateReason { get; set; }
 
     public DateTimeOffset CreatedAt { get; set; }
 

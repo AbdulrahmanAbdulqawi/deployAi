@@ -149,6 +149,10 @@ namespace DeployAI.Data.Migrations
                         .HasMaxLength(63)
                         .HasColumnType("character varying(63)");
 
+                    b.Property<string>("PreviewUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
                     b.Property<Guid>("ProjectId")
                         .HasColumnType("uuid");
 
@@ -162,6 +166,10 @@ namespace DeployAI.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<string>("StateReason")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
 
                     b.Property<DateTimeOffset?>("TeardownAttemptedAt")
                         .HasColumnType("timestamp with time zone");
@@ -542,6 +550,9 @@ namespace DeployAI.Data.Migrations
                     b.Property<string>("Name")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<bool>("PreviewsEnabled")
+                        .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -1402,7 +1413,7 @@ namespace DeployAI.Data.Migrations
 
             modelBuilder.Entity("DeployAI.Data.Entities.Deployment", b =>
                 {
-                    b.HasOne("DeployAI.Data.Entities.DeployEnvironment", null)
+                    b.HasOne("DeployAI.Data.Entities.DeployEnvironment", "Environment")
                         .WithMany()
                         .HasForeignKey("EnvironmentId")
                         .OnDelete(DeleteBehavior.SetNull);
@@ -1412,6 +1423,8 @@ namespace DeployAI.Data.Migrations
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Environment");
 
                     b.Navigation("Project");
                 });

@@ -143,6 +143,8 @@ export class ProjectConfigPanelComponent implements OnInit {
   autoDeployEnabled = false;
   /** Plan 5.3: hold a push until its GitHub checks pass. Only pushes wait; a deploy from here never does. */
   waitForChecksBeforeDeploy = false;
+  /** Plan 5.4: every pull request gets a preview of its own. Off unless the user turns it on (D-O). */
+  previewsEnabled = false;
   private projectId = '';
   private loadedConfigs = new Map<string, TargetConfig>();
 
@@ -239,7 +241,8 @@ export class ProjectConfigPanelComponent implements OnInit {
     if (this.name !== project.name ||
         this.defaultBranch !== project.defaultBranch ||
         this.autoDeployEnabled !== (project.autoDeployEnabled ?? false) ||
-        this.waitForChecksBeforeDeploy !== (project.waitForChecksBeforeDeploy ?? false)) {
+        this.waitForChecksBeforeDeploy !== (project.waitForChecksBeforeDeploy ?? false) ||
+        this.previewsEnabled !== (project.previewsEnabled ?? false)) {
       return true;
     }
 
@@ -261,6 +264,7 @@ export class ProjectConfigPanelComponent implements OnInit {
         this.defaultBranch = project.defaultBranch;
         this.autoDeployEnabled = project.autoDeployEnabled ?? false;
         this.waitForChecksBeforeDeploy = project.waitForChecksBeforeDeploy ?? false;
+        this.previewsEnabled = project.previewsEnabled ?? false;
         const targets: TargetConfig[] = project.targets
           .filter(target => parseTargetConfig(target.config).role !== 'database')
           .map(target => ({
@@ -613,6 +617,7 @@ export class ProjectConfigPanelComponent implements OnInit {
       defaultBranch: this.defaultBranch,
       autoDeployEnabled: this.autoDeployEnabled,
       waitForChecksBeforeDeploy: this.waitForChecksBeforeDeploy,
+      previewsEnabled: this.previewsEnabled,
       targets: savedTargets.map(target => ({
         id: target.id,
         providerName: target.providerName,

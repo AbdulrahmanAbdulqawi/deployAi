@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using DeployAI.Api.Services;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
@@ -126,11 +127,91 @@ public sealed class ProjectEnvironmentsEndpointTests : IClassFixture<DeployAIWeb
         Assert.Equal("production", environment.GetProperty("name").GetString());
     }
 
-    private async Task<(HttpClient Client, Guid UserId)> SeedUserAsync()
+    [Fact]
+    public async Task TheDetail_ListsAPreview_WithItsAddressExpiryAndRefusalReason_AndWhetherPreviewsAreOn()
+    {
+        var (client, userId) = await SeedUserAsync();
+        var projectId = Guid.NewGuid();
+        var expires = new DateTimeOffset(2026, 12, 18, 10, 0, 0, TimeSpan.Zero);
+        using (var scope = _app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+            db.Projects.Add(new Project
+            {
+                Id = projectId, UserId = userId, Name = "App", GitHubRepoFullName = "acme/app", DefaultBranch = "main",
+                PreviewsEnabled = true, CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+            });
+            db.Environments.Add(new DeployEnvironment
+            {
+                Id = Guid.NewGuid(), ProjectId = projectId, Name = "pr-12", Kind = "preview", State = "active", PullRequestNumber = 12,
+                PreviewUrl = "http://pr-12-web.203.0.113.7.sslip.io", ExpiresAt = expires,
+                CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+            });
+            db.Environments.Add(new DeployEnvironment
+            {
+                Id = Guid.NewGuid(), ProjectId = projectId, Name = "pr-13", Kind = "preview", State = "refused", PullRequestNumber = 13,
+                StateReason = "Not previewed: this pull request comes from a fork.", ExpiresAt = expires,
+                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(1), UpdatedAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using var detail = JsonDocument.Parse(await client.GetStringAsync($"/api/projects/{projectId}"));
+        Assert.True(detail.RootElement.GetProperty("previewsEnabled").GetBoolean());
+        var environments = detail.RootElement.GetProperty("environments").EnumerateArray()
+            .ToDictionary(e => e.GetProperty("name").GetString()!);
+        Assert.Equal("http://pr-12-web.203.0.113.7.sslip.io", environments["pr-12"].GetProperty("previewUrl").GetString());
+        Assert.Equal(expires, environments["pr-12"].GetProperty("expiresAt").GetDateTimeOffset());
+        Assert.Equal("Not previewed: this pull request comes from a fork.", environments["pr-13"].GetProperty("stateReason").GetString());
+        Assert.Equal(JsonValueKind.Null, environments["pr-13"].GetProperty("previewUrl").ValueKind);
+    }
+
+    [Fact]
+    public async Task TurningPreviewsOn_GoesThroughTheWebhookRegistration_AndIsKeptWhenNotSent()
+    {
+        var registration = new Mock<IGitHubWebhookRegistrationService>();
+        registration.Setup(r => r.SetPreviewsAsync(It.IsAny<Project>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()))
+            .Callback<Project, bool, CancellationToken>((p, on, _) => p.PreviewsEnabled = on)
+            .Returns(Task.CompletedTask);
+        var app = _app.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        {
+            services.RemoveAll<IGitHubWebhookRegistrationService>();
+            services.AddSingleton(registration.Object);
+        }));
+        var (client, userId) = await SeedUserAsync(app);
+        var projectId = Guid.NewGuid();
+        using (var scope = app.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+            db.Projects.Add(new Project
+            {
+                Id = projectId, UserId = userId, Name = "App", GitHubRepoFullName = "acme/app", DefaultBranch = "main",
+                CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow
+            });
+            await db.SaveChangesAsync();
+        }
+
+        using (var before = JsonDocument.Parse(await client.GetStringAsync($"/api/projects/{projectId}")))
+        {
+            Assert.False(before.RootElement.GetProperty("previewsEnabled").GetBoolean());
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/projects/{projectId}", new { previewsEnabled = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.PutAsJsonAsync($"/api/projects/{projectId}", new { name = "App 2" })).StatusCode);
+
+        registration.Verify(r => r.SetPreviewsAsync(It.Is<Project>(p => p.Id == projectId), true, It.IsAny<CancellationToken>()), Times.Once);
+        using var check = app.Services.CreateScope();
+        var saved = await check.ServiceProvider.GetRequiredService<DeployAIDbContext>().Projects.AsNoTracking().SingleAsync(p => p.Id == projectId);
+        Assert.True(saved.PreviewsEnabled);
+    }
+
+    private Task<(HttpClient Client, Guid UserId)> SeedUserAsync() => SeedUserAsync(_app);
+
+    private static async Task<(HttpClient Client, Guid UserId)> SeedUserAsync(WebApplicationFactory<Program> app)
     {
         var userId = Guid.NewGuid();
         string accessToken;
-        using (var scope = _app.Services.CreateScope())
+        using (var scope = app.Services.CreateScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
             db.Users.Add(new User
@@ -147,7 +228,7 @@ public sealed class ProjectEnvironmentsEndpointTests : IClassFixture<DeployAIWeb
                 .CreateTokenPair(userId, $"user-{userId:N}").AccessToken;
         }
 
-        var client = _app.CreateClient();
+        var client = app.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
         return (client, userId);
     }

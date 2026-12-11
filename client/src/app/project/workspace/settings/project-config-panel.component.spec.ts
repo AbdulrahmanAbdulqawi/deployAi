@@ -141,6 +141,48 @@ describe('ProjectConfigPanelComponent', () => {
     });
   });
 
+  // Plan item 5.4 (owner decision D-O): previews are opt-in per project, off by default.
+  describe('previewing every pull request', () => {
+    function previewsToggle(): HTMLInputElement | null {
+      const root = fixture.nativeElement as HTMLElement;
+      const label = Array.from(root.querySelectorAll('label'))
+        .find(l => l.textContent?.includes('Preview every pull request'));
+      return label?.querySelector('input[type="checkbox"]') ?? null;
+    }
+
+    it('offers the toggle, off for a project that never turned it on', async () => {
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const toggle = previewsToggle();
+      expect(toggle).not.toBeNull();
+      expect(toggle!.checked).toBeFalse();
+    });
+
+    it('shows it on for a project that turned it on', async () => {
+      api.getProject.and.returnValue(of({ ...project, previewsEnabled: true }) as any);
+      fixture = TestBed.createComponent(ProjectConfigPanelComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(previewsToggle()!.checked).toBeTrue();
+    });
+
+    it('sends the choice when the page is saved', async () => {
+      api.updateProject.and.returnValue(of({ ...project, previewsEnabled: true }) as any);
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      previewsToggle()!.click();
+      fixture.detectChanges();
+      component.save();
+
+      expect(api.updateProject).toHaveBeenCalledWith('proj-1', jasmine.objectContaining({ previewsEnabled: true }));
+    });
+  });
+
   // A coolify-fullstack app is two targets on the same provider. The folder pick used to match
   // on provider name alone, so choosing the server's folder moved the website there too, and it
   // set serviceDirectory = rootDirectory, collapsing a root-context build's split.

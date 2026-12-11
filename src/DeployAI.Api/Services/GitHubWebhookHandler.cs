@@ -371,7 +371,7 @@ public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
     private static bool IsTrue(JsonElement root, string property) =>
         root.TryGetProperty(property, out var value) && value.ValueKind == JsonValueKind.True;
 
-    private static bool VerifySignature(string payload, string? signatureHeader, string secret)
+    internal static bool VerifySignature(string payload, string? signatureHeader, string secret)
     {
         if (string.IsNullOrWhiteSpace(signatureHeader) || !signatureHeader.StartsWith("sha256=", StringComparison.OrdinalIgnoreCase))
         {

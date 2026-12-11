@@ -271,10 +271,13 @@ public sealed class PreviewTeardownJob
         environment.State = RemovedState;
 
         // Soft-removed (owner decision D-G): never deployed again, but their runs stay in history.
-        var project = await _db.Projects
-            .Include(p => p.DeployTargets)
-            .FirstAsync(p => p.Id == environment.ProjectId, cancellationToken);
-        foreach (var target in project.DeployTargets.Where(t => t.EnvironmentId == environment.Id).ToList())
+        // Read past the query filter: since plan 5.4 every preview target is hidden from normal reads, so an
+        // Include of the project's targets returned none of them and a torn-down preview kept live targets.
+        var project = await _db.Projects.FirstAsync(p => p.Id == environment.ProjectId, cancellationToken);
+        var previewTargets = await _db.DeployTargets.IgnoreQueryFilters()
+            .Where(t => t.EnvironmentId == environment.Id && t.RemovedAt == null)
+            .ToListAsync(cancellationToken);
+        foreach (var target in previewTargets)
         {
             await _db.SoftRemoveTargetAsync(project, target, now, cancellationToken);
         }

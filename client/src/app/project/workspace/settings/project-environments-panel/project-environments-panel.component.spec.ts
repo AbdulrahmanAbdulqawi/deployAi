@@ -66,6 +66,52 @@ describe('ProjectEnvironmentsPanelComponent', () => {
     expect(text()).toContain('not recorded yet');
   });
 
+  // Plan item 5.8: a pull request's preview is listed with its number, its address and when it goes away.
+  const preview = (overrides: Partial<ProjectEnvironment> = {}): ProjectEnvironment =>
+    production({
+      id: 'env-row-12',
+      name: 'pr-12',
+      kind: EnvironmentKind.Preview,
+      coolifyEnvironmentName: 'pr-12',
+      coolifyEnvironmentUuid: 'env-pr-12',
+      pullRequestNumber: 12,
+      headBranch: 'feature/login',
+      headSha: 'abc1234def',
+      expiresAt: '2026-12-18T10:00:00Z',
+      previewUrl: 'http://pr-12-web.203.0.113.7.sslip.io',
+      stateReason: null,
+      ...overrides
+    });
+
+  it('lists a preview with its pull request, a link to its address, and when it expires', () => {
+    project.set(withEnvironments([production(), preview()]));
+    fixture.detectChanges();
+
+    const row: HTMLElement = fixture.nativeElement.querySelector('[data-environment-id="env-row-12"]');
+    expect(row.textContent).toContain('PR #12');
+    const link = row.querySelector('a') as HTMLAnchorElement;
+    expect(link.href).toContain('pr-12-web.203.0.113.7.sslip.io');
+    expect(link.target).toBe('_blank');
+    expect(row.textContent).toContain('until');
+    expect(row.textContent).toContain('2026');
+  });
+
+  it('says a preview has no address yet rather than leaving it blank', () => {
+    project.set(withEnvironments([preview({ previewUrl: null })]));
+    fixture.detectChanges();
+
+    const row: HTMLElement = fixture.nativeElement.querySelector('[data-environment-id="env-row-12"]');
+    expect(row.querySelector('a')).toBeNull();
+    expect(row.textContent).toContain('first deploy');
+  });
+
+  it('says why a refused preview was not built', () => {
+    project.set(withEnvironments([preview({ state: 'refused', previewUrl: null, stateReason: 'Not previewed: this pull request comes from a fork.' })]));
+    fixture.detectChanges();
+
+    expect(text()).toContain('comes from a fork');
+  });
+
   it('says production is set up on the next deploy when the API lists none', () => {
     project.set(withEnvironments([]));
     fixture.detectChanges();
