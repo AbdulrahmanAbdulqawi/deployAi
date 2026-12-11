@@ -481,6 +481,10 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - Options bind with no `ValidateOnStart`, so a blank or revoked secret fails at first use inside a feature rather than at boot.
 - A read-only provider token validates green and says CONNECTED — validation only authenticates,
   it never proves the writes the credential exists to perform. Cost one failed deploy on 2026-09-22.
+- DeployAt's GitHub App (platform source, plan 6.7) is registered in Coolify by hand and its uuid
+  copied into `Platform__GithubAppUuid` ([platform-operator-setup.md](docs/platform-operator-setup.md));
+  and Coolify builds through one installation per source, so a user installing the app on their own
+  account is not yet enough — per-installation sources via `POST /github-apps` are not built.
 
 ### Hosting parity — [docs/14-hosting-platform-design.md](docs/14-hosting-platform-design.md) (plan), [docs/13-hosting-parity-plan.md](docs/13-hosting-parity-plan.md) (overview)
 - ~~The server Dockerfile provisioner overwrites a user's own Dockerfile on every Coolify deploy~~ —

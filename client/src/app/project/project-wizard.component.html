@@ -17,6 +17,23 @@
     <p class="wizard__error">{{ error() }}</p>
   }
 
+  <!-- DeployAt's servers fetch code through DeployAt's GitHub App (plan item 6.7); asked before anything is created. -->
+  @if (platformGithubAppInstall(); as install) {
+    <div class="wizard__install" [class.wizard__install--blocking]="install.blocking" role="status">
+      @if (install.blocking) {
+        <p>DeployAt's GitHub App isn't installed on <strong>{{ install.repository }}</strong> yet, so DeployAt's servers can't fetch your code. Install it on this repository, then check again.</p>
+      } @else {
+        <p>We couldn't confirm DeployAt's GitHub App can read <strong>{{ install.repository }}</strong>. If the build can't fetch your code, install the app on this repository.</p>
+      }
+      <div class="wizard__install-actions">
+        @if (install.url) {
+          <a class="wizard__link" [href]="install.url" target="_blank" rel="noopener noreferrer">Install DeployAt's GitHub App</a>
+        }
+        <button type="button" class="wizard__link" data-test="platform-github-app-recheck" (click)="loadCoolifyInfrastructure()">I've installed it, check again</button>
+      </div>
+    </div>
+  }
+
   @switch (step()) {
     @case (1) {
       <div class="wizard__panel u-glass-panel">
@@ -717,7 +734,7 @@
                     </select>
                   </label>
                 }
-                @if (selectedRepo()?.private) {
+                @if (selectedRepo()?.private && !usesPlatform()) {
                   @if (coolifyInfrastructure()!.githubApps.length === 0) {
                     <p class="wizard__muted">Private repos need a GitHub App configured in Coolify.</p>
                   } @else {
@@ -814,7 +831,7 @@
                     </select>
                   </label>
                 }
-                @if (selectedRepo()?.private) {
+                @if (selectedRepo()?.private && !usesPlatform()) {
                   @if (coolifyInfrastructure()!.githubApps.length === 0) {
                     <p class="wizard__muted">Private repos need a GitHub App configured in Coolify.</p>
                   } @else {
@@ -945,7 +962,7 @@
                       </select>
                     </label>
                   }
-                  @if (selectedRepo()?.private) {
+                  @if (selectedRepo()?.private && !usesPlatform()) {
                     @if (coolifyInfrastructure()!.githubApps.length === 0) {
                       <p class="wizard__muted">Private repos need a GitHub App configured in Coolify.</p>
                     } @else {

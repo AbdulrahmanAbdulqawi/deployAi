@@ -31,6 +31,7 @@ The core design goal is **extensibility**: adding a new hosting provider should 
 | `gaps/README.md` | Index of `CLAUDE.md`'s Known Gaps — full narrative per gap, one doc per theme |
 | `DEPLOYMENT.md` | Split-origin (Vercel + Railway) frontend/backend env-var wiring |
 | `coolify-smoke-test.md` | Manual smoke-test checklist for validating against a real Coolify instance |
+| `platform-operator-setup.md` | Platform mode (DeployAt's own servers): every `Platform__*` variable and the one manual step, registering DeployAt's GitHub App in Coolify |
 | `deploy-failure-fix.md` | The automated Claude-generated fix flow for a failed publish |
 | `railway-graphql-schema.md` | Maintaining the generated typed Railway GraphQL client |
 | `split-origin-playbook.md` | Split-origin deployment playbook (Angular + Vercel + Railway) |

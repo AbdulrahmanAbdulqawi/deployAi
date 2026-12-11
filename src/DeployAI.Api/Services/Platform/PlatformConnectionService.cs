@@ -17,6 +17,15 @@ public interface IPlatformConnectionService
     string ServerUuid { get; }
 
     /// <summary>
+    /// The Coolify uuid of DeployAt's one GitHub App (plan item 6.7): the source of every platform app,
+    /// whatever the client sent. Empty when unset, in which case the platform is not offered at all.
+    /// </summary>
+    string GithubAppUuid { get; }
+
+    /// <summary>Where a user installs DeployAt's GitHub App on their repositories; null when not known yet.</summary>
+    string? GithubAppInstallUrl { get; }
+
+    /// <summary>
     /// The user's platform connection, created when DeployAt's servers are available and the user has
     /// none yet; an existing one is returned whatever the status, because deploy targets point at it.
     /// Null when there is none and the platform is not available.
@@ -81,6 +90,13 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
     }
 
     public string ServerUuid => _options.ServerUuid?.Trim() ?? string.Empty;
+
+    public string GithubAppUuid => _options.GithubAppUuid?.Trim() ?? string.Empty;
+
+    public string? GithubAppInstallUrl =>
+        string.IsNullOrWhiteSpace(_options.GithubAppInstallUrl)
+            ? _status.Current.GithubAppInstallUrl
+            : _options.GithubAppInstallUrl.Trim();
 
     public async Task<ProviderCredential?> EnsureConnectionAsync(Guid userId, CancellationToken cancellationToken)
     {

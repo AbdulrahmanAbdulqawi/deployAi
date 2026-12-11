@@ -90,3 +90,31 @@ in a way a user's would not — which is precisely how it stays unexamined. The 
 roughly in order of cost: bind the options with `ValidateOnStart` so a blank or malformed secret
 fails at boot; give the credentials a health answer the way deployed apps have one; and move the
 store off plaintext-on-disk so that reading one secret is not reading all of them.
+
+## DeployAt's GitHub App is registered in Coolify by hand, and builds through one installation
+
+Plan item 6.7 (`38520fd`) makes every app on DeployAt's servers build through one operator-owned
+GitHub App, named by `Platform__GithubAppUuid`. Getting that uuid is a manual step, documented in
+[platform-operator-setup.md](../platform-operator-setup.md): register the app from Coolify's Sources
+page (GitHub's manifest flow, a click-through by a signed-in GitHub user), make it public on GitHub,
+install it once, and copy the uuid and install URL into the environment. By the core rule that is a
+gap, recorded rather than absorbed:
+
+- **The registration itself.** Coolify's `POST /github-apps` registers an app that already exists on
+  GitHub; nothing in Coolify's API creates one. DeployAt could run GitHub's manifest flow itself
+  (one operator click, then `POST /security/keys` and `POST /github-apps`), which would remove the
+  uuid copy and the install-URL copy. Not built. Making the app public has no GitHub API at all.
+- **One installation per source.** Coolify's source holds a single `installation_id` (from Coolify's
+  source, unverified live with a second installation), so the platform source reads only the
+  repositories of the installation made at registration. A user who follows the wizard's install link
+  creates an installation of their own that Coolify never uses, and the wizard's check (which asks
+  Coolify) keeps saying "not installed". The fix is DeployAt registering a Coolify source per user
+  installation through `POST /github-apps`, which needs the app's client secret and private key
+  available to DeployAt and the installation id from GitHub's `installation` webhook. Until then the
+  platform works only for repositories inside the operator's installation. Open product question:
+  whether that per-installation registration is wanted, or users should instead be added to an
+  operator-owned installation.
+
+What is no longer manual: whether the configured app exists. `GET /api/platform` reports
+`GithubAppNotConfigured` or `GithubAppNotListed` with the setting to fix, and the platform is not
+offered to users until Coolify lists the app.

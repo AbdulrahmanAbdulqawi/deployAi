@@ -525,7 +525,8 @@ export class ProjectWizardComponent implements OnInit {
 
   /** A private repo deployed to Coolify needs a GitHub App picked so Coolify can read the code. */
   requiresCoolifyGithubApp(): boolean {
-    if (!this.selectedRepo()?.private) {
+    // DeployAt's servers build through DeployAt's own GitHub App (plan item 6.7): nothing to pick.
+    if (!this.selectedRepo()?.private || this.usesPlatform()) {
       return false;
     }
     const kind = this.deploymentPlan()?.planKind;
@@ -1964,6 +1965,25 @@ export class ProjectWizardComponent implements OnInit {
     return this.coolifyCredentials().some(c => c.id === this.selectedCoolifyCredentialId && !!c.isPlatform);
   }
 
+  /**
+   * DeployAt's servers fetch code through DeployAt's one GitHub App (plan item 6.7). When the API says
+   * that app cannot read the repository, the user is told to install it, with the link, before
+   * anything is created: Coolify accepted such an app and its first build failed at clone, in a log
+   * the user could not act on. When the API could not tell, the same link is offered without blocking.
+   */
+  platformGithubAppInstall(): { repository: string; url: string | null; blocking: boolean } | null {
+    const repository = this.selectedRepo()?.fullName;
+    const installed = this.coolifyInfrastructure()?.githubAppInstalled;
+    if (!this.usesPlatform() || !repository || installed === true || installed === undefined) {
+      return null;
+    }
+    return {
+      repository,
+      url: this.coolifyInfrastructure()?.githubAppInstallUrl ?? null,
+      blocking: installed === false
+    };
+  }
+
   /** Where the app lands, in words, while the choice is closed; null until there is one to name. */
   coolifyProjectSummary(): string | null {
     if (this.usesPlatform()) {
@@ -2219,8 +2239,12 @@ export class ProjectWizardComponent implements OnInit {
     if ((this.coolifyInfrastructure()?.servers.length ?? 0) > 1 && !this.selectedCoolifyServerUuid) {
       return 'Choose the server this app runs on.';
     }
+    const install = this.platformGithubAppInstall();
+    if (install?.blocking) {
+      return `Install DeployAt's GitHub App on ${install.repository} so DeployAt's servers can fetch your code, then check again.`;
+    }
     const repo = this.selectedRepo();
-    if (repo?.private && !this.selectedCoolifyGithubAppId) {
+    if (repo?.private && !this.selectedCoolifyGithubAppId && !this.usesPlatform()) {
       const apps = this.coolifyInfrastructure()?.githubApps ?? [];
       if (apps.length === 0) {
         return 'Connect a GitHub App in Coolify to deploy private repositories.';

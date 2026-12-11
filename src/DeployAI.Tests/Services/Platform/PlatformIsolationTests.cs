@@ -23,7 +23,7 @@ public class PlatformIsolationTests
     private const string OperatorToken = "operator-secret-token";
 
     private static PlatformOptions Configured() =>
-        new() { CoolifyUrl = OperatorUrl, CoolifyToken = OperatorToken, ServerUuid = "server-platform" };
+        new() { CoolifyUrl = OperatorUrl, CoolifyToken = OperatorToken, ServerUuid = "server-platform", GithubAppUuid = "gh-deployat" };
 
     private static DeployAIDbContext Db()
     {
@@ -120,13 +120,14 @@ public class PlatformIsolationTests
     public async Task AReadOfTheStatus_DoesNotWaitForTheProbe_AndTheProbeIsNeverGivenTheRequestsToken()
     {
         var never = new TaskCompletionSource<WriteAccessProbeResult>();
+        var probeStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         CancellationToken probeToken = default;
         var probe = new Mock<IProviderWriteAccessProbe>();
         probe.Setup(p => p.ProveWriteAccessAsync(It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()))
-            .Callback((ProviderCredentials _, CancellationToken token) => probeToken = token)
+            .Callback((ProviderCredentials _, CancellationToken token) => { probeToken = token; probeStarted.TrySetResult(); })
             .Returns(never.Task);
         var status = new PlatformStatusService(
-            Options.Create(Configured()), probe.Object, TimeProvider.System, NullLogger<PlatformStatusService>.Instance);
+            Options.Create(Configured()), probe.Object, Mock.Of<IGithubAppSourceReader>(), TimeProvider.System, NullLogger<PlatformStatusService>.Instance);
         await using var db = Db();
 
         using var request = new CancellationTokenSource();
@@ -135,6 +136,9 @@ public class PlatformIsolationTests
 
         Assert.Same(connection, finished);
         Assert.Null(await connection);
+        // The probe runs in the background; since 6.7 it starts after the GitHub App check, so wait for
+        // it to begin rather than racing it.
+        Assert.Same(probeStarted.Task, await Task.WhenAny(probeStarted.Task, Task.Delay(TimeSpan.FromSeconds(5))));
         Assert.Equal(PlatformHealth.Unchecked, status.Snapshot().Health);
         probe.Verify(p => p.ProveWriteAccessAsync(It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()), Times.Once);
         Assert.False(probeToken.CanBeCanceled);

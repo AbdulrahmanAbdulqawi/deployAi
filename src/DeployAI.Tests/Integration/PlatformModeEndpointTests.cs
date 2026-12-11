@@ -50,6 +50,7 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
         public JsonElement? CreatedApplication { get; set; }
         public List<string?> Authorizations { get; } = [];
         public int ApplicationsCreated { get; set; }
+        public bool CreatedThroughGithubApp { get; set; }
     }
 
     /// <summary>The user's own GitHub token, as the sign-in stored it; the operator's GitHub App never stands in for it.</summary>
@@ -66,7 +67,13 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
         return gitHub;
     }
 
-    private static FakeCoolify Coolify(bool readOnly = false, bool platformServerListed = true)
+    /// <summary>DeployAt's one GitHub App as registered in the operator's Coolify (plan item 6.7), and its numeric id there.</summary>
+    private const string PlatformGithubApp = "gh-deployat";
+    private const int PlatformGithubAppId = 7;
+    private const string PlatformGithubAppInstallUrl = "https://github.com/apps/deployat/installations/new";
+
+    /// <param name="installedOn">The repositories the DeployAt GitHub App's installation can read.</param>
+    private static FakeCoolify Coolify(bool readOnly = false, bool platformServerListed = true, string[]? installedOn = null)
     {
         var fake = new FakeCoolify();
         var h = fake.Handler;
@@ -97,8 +104,27 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
             .Respond("application/json", platformServerListed
                 ? $$"""[{ "uuid": "{{PlatformServer}}", "name": "fsn1-shared" }, { "uuid": "server-dedicated", "name": "someone-elses-box" }]"""
                 : """[{ "uuid": "server-dedicated", "name": "someone-elses-box" }]""");
+        // Coolify's built-in public source, DeployAt's app, and another app the operator keeps for itself.
         h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/github-apps")
-            .Respond("application/json", """[{ "uuid": "gh-app-1", "name": "DeployAt" }]""");
+            .Respond("application/json", $$"""
+                [{ "id": 0, "uuid": "public-gh", "name": "Public GitHub", "is_public": true, "html_url": "https://github.com" },
+                 { "id": {{PlatformGithubAppId}}, "uuid": "{{PlatformGithubApp}}", "name": "DeployAt", "is_public": false, "html_url": "https://github.com" },
+                 { "id": 9, "uuid": "gh-operator-own", "name": "Operator internal", "is_public": false, "html_url": "https://github.com" }]
+                """);
+        h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/github-apps/{PlatformGithubAppId}/repositories")
+            .Respond("application/json", JsonSerializer.Serialize(new
+            {
+                repositories = (installedOn ?? ["acme/shop"]).Select(name => new { full_name = name }),
+            }));
+        h.When(HttpMethod.Post, $"{OperatorUrl}/api/v1/applications/private-github-app").Respond(async request =>
+        {
+            fake.Authorizations.Add(request.Headers.Authorization?.ToString());
+            using var body = JsonDocument.Parse(await request.Content!.ReadAsStringAsync());
+            fake.CreatedApplication = body.RootElement.Clone();
+            fake.CreatedThroughGithubApp = true;
+            fake.ApplicationsCreated++;
+            return Json(HttpStatusCode.Created, """{ "uuid": "app-new" }""");
+        });
         h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/applications")
             .Respond("application/json", """[{ "uuid": "other-app", "name": "someone-elses-shop" }]""");
         h.When(HttpMethod.Post, $"{OperatorUrl}/api/v1/applications/public").Respond(async request =>
@@ -116,7 +142,7 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
         return fake;
     }
 
-    private WebApplicationFactory<Program> Host(FakeCoolify coolify, bool configured = true) =>
+    private WebApplicationFactory<Program> Host(FakeCoolify coolify, bool configured = true, string? githubApp = PlatformGithubApp) =>
         _factory.WithWebHostBuilder(b =>
         {
             if (configured)
@@ -124,6 +150,10 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
                 b.UseSetting("Platform:CoolifyUrl", OperatorUrl);
                 b.UseSetting("Platform:CoolifyToken", OperatorToken);
                 b.UseSetting("Platform:ServerUuid", PlatformServer);
+                if (githubApp is not null)
+                {
+                    b.UseSetting("Platform:GithubAppUuid", githubApp);
+                }
             }
 
             b.ConfigureTestServices(services =>
@@ -270,6 +300,8 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
             coolifyProjectName = "shop",
             // A client that sends a server of its own choosing is overruled: the server is fixed.
             coolifyServerUuid = "server-dedicated",
+            // And so is a GitHub App (plan item 6.7): the source is DeployAt's one app, never the operator's others.
+            coolifyGithubAppUuid = "gh-operator-own",
             role = "server",
         });
         var raw = await response.Content.ReadAsStringAsync();
@@ -278,6 +310,9 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
         Assert.DoesNotContain(OperatorToken, raw);
         var created = Assert.IsType<JsonElement>(coolify.CreatedApplication);
         Assert.Equal(PlatformServer, created.GetProperty("server_uuid").GetString());
+        // A public repository builds through DeployAt's app too: one source for every app on the platform.
+        Assert.True(coolify.CreatedThroughGithubApp);
+        Assert.Equal(PlatformGithubApp, created.GetProperty("github_app_uuid").GetString());
         Assert.Equal("proj-user", created.GetProperty("project_uuid").GetString());
         Assert.All(coolify.Authorizations, header => Assert.Equal($"Bearer {OperatorToken}", header));
 
@@ -288,6 +323,111 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
         using var scope = app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
         Assert.True(await db.PlatformApplications.AnyAsync(a => a.UserId == userId && a.ApplicationUuid == "app-new"));
+        // Nothing the client sent is remembered as this user's choice: there is no choice on the platform.
+        Assert.Null((await db.ProviderCredentials.AsNoTracking().SingleAsync(c => c.Id == platformId)).RememberedGithubAppUuid);
+    }
+
+    /// <summary>
+    /// Plan item 6.7: with no GitHub App named, DeployAt's servers can build nothing, so they are not
+    /// offered, and the status says which setting the operator has not set — not "connected".
+    /// </summary>
+    [Fact]
+    public async Task WithNoGithubAppConfigured_DeployAtsServersAreNotOffered_AndTheStatusSaysWhy()
+    {
+        await using var app = Host(Coolify(), githubApp: null);
+        var (client, _) = await SignedInUserAsync(app);
+
+        using var credentials = await client.GetFromJsonAsync<JsonDocument>("/api/credentials");
+        using var status = await client.GetFromJsonAsync<JsonDocument>("/api/platform");
+
+        Assert.Empty(credentials!.RootElement.GetProperty("credentials").EnumerateArray());
+        Assert.False(status!.RootElement.GetProperty("available").GetBoolean());
+        Assert.Equal(nameof(PlatformHealth.GithubAppNotConfigured), status.RootElement.GetProperty("status").GetString());
+        Assert.Contains("Platform__GithubAppUuid", status.RootElement.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task WithAGithubAppCoolifyDoesNotList_DeployAtsServersAreNotOffered_AndTheStatusSaysWhy()
+    {
+        await using var app = Host(Coolify(), githubApp: "gh-mistyped");
+        var (client, _) = await SignedInUserAsync(app);
+
+        using var status = await client.GetFromJsonAsync<JsonDocument>("/api/platform");
+        var raw = status!.RootElement.GetRawText();
+
+        Assert.False(status.RootElement.GetProperty("available").GetBoolean());
+        Assert.Equal(nameof(PlatformHealth.GithubAppNotListed), status.RootElement.GetProperty("status").GetString());
+        Assert.Contains("Platform__GithubAppUuid", status.RootElement.GetProperty("reason").GetString());
+        Assert.DoesNotContain(OperatorUrl, raw);
+        Assert.DoesNotContain(OperatorToken, raw);
+    }
+
+    /// <summary>
+    /// The wizard's infrastructure step on the platform: no GitHub App to pick (not the operator's other
+    /// apps either), and whether DeployAt's app can read this repository, with where to install it.
+    /// </summary>
+    [Fact]
+    public async Task TheInfrastructureStep_OffersNoGithubAppChoice_AndSaysTheAppIsNotInstalledOnTheRepository()
+    {
+        await using var app = Host(Coolify(installedOn: ["acme/other"]));
+        var (client, _) = await SignedInUserAsync(app);
+        var platformId = await PlatformCredentialIdAsync(client);
+
+        var response = await client.GetAsync($"/api/credentials/{platformId}/coolify/infrastructure?repository=acme/shop");
+        var raw = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(raw);
+        Assert.Empty(json.RootElement.GetProperty("githubApps").EnumerateArray());
+        Assert.False(json.RootElement.GetProperty("githubAppInstalled").GetBoolean());
+        Assert.Equal(PlatformGithubAppInstallUrl, json.RootElement.GetProperty("githubAppInstallUrl").GetString());
+        Assert.DoesNotContain("Operator internal", raw);
+    }
+
+    [Fact]
+    public async Task TheInfrastructureStep_SaysTheAppIsInstalled_WhenItsInstallationReadsTheRepository()
+    {
+        await using var app = Host(Coolify(installedOn: ["acme/shop"]));
+        var (client, _) = await SignedInUserAsync(app);
+        var platformId = await PlatformCredentialIdAsync(client);
+
+        using var json = await client.GetFromJsonAsync<JsonDocument>(
+            $"/api/credentials/{platformId}/coolify/infrastructure?repository=acme/shop");
+
+        Assert.True(json!.RootElement.GetProperty("githubAppInstalled").GetBoolean());
+    }
+
+    /// <summary>
+    /// The failure this replaces: Coolify accepted the app, and the first build failed at clone, in a
+    /// log a non-technical user cannot read. The create is refused before anything is made, with a
+    /// sentence that says what to do.
+    /// </summary>
+    [Fact]
+    public async Task CreatingAnApp_WhereDeployAtsGithubAppIsNotInstalled_IsRefused_BeforeAnythingIsCreated()
+    {
+        var coolify = Coolify(installedOn: ["acme/other"]);
+        await using var app = Host(coolify);
+        var (client, _) = await SignedInUserAsync(app);
+        var platformId = await PlatformCredentialIdAsync(client);
+
+        var response = await client.PostAsJsonAsync("/api/credentials/coolify/projects", new
+        {
+            credentialId = platformId,
+            name = "shop",
+            gitHubRepoFullName = "acme/shop",
+            gitBranch = "main",
+            isPrivateRepository = true,
+            framework = "node",
+            dockerfilePath = "Dockerfile",
+            buildPack = "dockerfile",
+            role = "server",
+        });
+        using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+        Assert.Equal(PlatformErrorCodes.GithubAppNotInstalled, json.RootElement.GetProperty("error").GetProperty("code").GetString());
+        Assert.Contains("acme/shop", json.RootElement.GetProperty("error").GetProperty("message").GetString());
+        Assert.Equal(0, coolify.ApplicationsCreated);
     }
 
     /// <summary>

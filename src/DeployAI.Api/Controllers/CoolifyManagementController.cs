@@ -105,18 +105,29 @@ public sealed class CoolifyManagementController : ControllerBase
                 throw new DeployAIException(PlatformErrorCodes.Unavailable, "DeployAt's servers are not available right now. Your app is safe; try again later.");
             }
 
+            // Plan item 6.7: every platform app builds through DeployAt's one GitHub App, so there is no
+            // app to pick (and the operator's other apps are not the user's to see). What the wizard needs
+            // instead is whether that app can read this repository, and where to install it when not.
+            var access = string.IsNullOrWhiteSpace(repository)
+                ? GithubAppRepositoryAccess.Unknown
+                : await _coolifyProvider.CanGithubAppReadAsync(
+                    providerCredentials, _platform.GithubAppUuid, repository.Trim(), cancellationToken);
+
             return Ok(new
             {
                 projects = Array.Empty<CoolifyInfrastructureResource>(),
                 servers = new[] { server with { Name = PlatformConnectionService.ConnectionLabel } },
-                githubApps = infrastructure.GithubApps,
+                githubApps = Array.Empty<CoolifyInfrastructureResource>(),
                 defaultServerId = placement.ServerUuid,
-                defaultGithubAppId = CoolifyDefaultChoices.GithubApp(
-                    infrastructure.GithubApps,
-                    infrastructure.GithubApps.Count > 1 && !string.IsNullOrWhiteSpace(repository)
-                        ? await _coolifyProvider.ListGithubAppsThatCanReadAsync(providerCredentials, repository.Trim(), cancellationToken)
-                        : null,
-                    credential.RememberedGithubAppUuid)
+                defaultGithubAppId = (string?)null,
+                // true, false, or null for "could not look", which the wizard says rather than blocks on.
+                githubAppInstalled = access switch
+                {
+                    GithubAppRepositoryAccess.CanRead => true,
+                    GithubAppRepositoryAccess.CannotRead => (bool?)false,
+                    _ => null,
+                },
+                githubAppInstallUrl = _platform.GithubAppInstallUrl,
             });
         }
 
@@ -219,6 +230,7 @@ public sealed class CoolifyManagementController : ControllerBase
         {
             await EnsureUserCanReadRepositoryAsync(request.GitHubRepoFullName, cancellationToken);
             request = await PlaceOnPlatformAsync(credential, request, cancellationToken);
+            await EnsurePlatformGithubAppCanReadAsync(new ProviderCredentials(token), request.GitHubRepoFullName, cancellationToken);
         }
 
         if (string.IsNullOrWhiteSpace(request.Role))
@@ -315,13 +327,14 @@ public sealed class CoolifyManagementController : ControllerBase
         }
 
         var remembered = false;
-        if (!string.IsNullOrWhiteSpace(request.CoolifyServerUuid))
+        // On DeployAt's servers nothing was chosen: the server and the GitHub App are the operator's.
+        if (!credential.IsPlatform && !string.IsNullOrWhiteSpace(request.CoolifyServerUuid))
         {
             credential.RememberedServerUuid = request.CoolifyServerUuid.Trim();
             remembered = true;
         }
 
-        if (!string.IsNullOrWhiteSpace(request.CoolifyGithubAppUuid))
+        if (!credential.IsPlatform && !string.IsNullOrWhiteSpace(request.CoolifyGithubAppUuid))
         {
             credential.RememberedGithubAppUuid = request.CoolifyGithubAppUuid.Trim();
             remembered = true;
@@ -606,6 +619,14 @@ public sealed class CoolifyManagementController : ControllerBase
                 : throw new DeployAIException(PlatformErrorCodes.NotFound, "We couldn't find that project on DeployAt's servers.");
         }
 
+        var githubApp = _platform.GithubAppUuid;
+        if (string.IsNullOrEmpty(githubApp))
+        {
+            // The status keeps the platform from being offered without one; a request that reaches here
+            // anyway must not fall back to "the only app" on a Coolify the operator also uses.
+            throw new DeployAIException(PlatformErrorCodes.Unavailable, "DeployAt's servers are not available right now. Your app is safe; try again later.");
+        }
+
         return request with
         {
             CoolifyServerUuid = (await PlacementAsync(credential.UserId, cancellationToken)).ServerUuid,
@@ -613,6 +634,11 @@ public sealed class CoolifyManagementController : ControllerBase
             CoolifyProjectName = projectUuid is null
                 ? _platform.ScopedProjectName(credential.UserId, request.CoolifyProjectName, request.Name)
                 : null,
+            // Plan item 6.7: one source for every platform app, whatever the client sent. A public
+            // repository builds through it too, so pushes reach DeployAt the same way for every app;
+            // IsPrivateRepository only chooses Coolify's create endpoint.
+            CoolifyGithubAppUuid = githubApp,
+            IsPrivateRepository = true,
         };
     }
 
@@ -625,6 +651,35 @@ public sealed class CoolifyManagementController : ControllerBase
         _placement is null
             ? new PlatformPlacement(_platform.ServerUuid, false)
             : await _placement.PlaceAsync(userId, cancellationToken);
+
+    /// <summary>
+    /// Refuses a platform create whose repository DeployAt's GitHub App is not installed on. Coolify
+    /// accepts such an app and its first build fails at clone, in a log a non-technical user cannot act
+    /// on; here the user is told to install the app. "Could not look" goes ahead, logged: Coolify's
+    /// repository listing is unverified live, and blocking on it would stop every platform create.
+    /// </summary>
+    private async Task EnsurePlatformGithubAppCanReadAsync(
+        ProviderCredentials operatorCredentials,
+        string repositoryFullName,
+        CancellationToken cancellationToken)
+    {
+        var access = await _coolifyProvider.CanGithubAppReadAsync(
+            operatorCredentials, _platform.GithubAppUuid, repositoryFullName.Trim(), cancellationToken);
+        if (access is GithubAppRepositoryAccess.CannotRead)
+        {
+            throw new DeployAIException(
+                PlatformErrorCodes.GithubAppNotInstalled,
+                $"DeployAt's GitHub App is not installed on {repositoryFullName.Trim()}, so DeployAt's servers can't fetch your code. " +
+                "Install it on this repository, then try again.");
+        }
+
+        if (access is GithubAppRepositoryAccess.Unknown)
+        {
+            _logger.LogWarning(
+                "Could not tell whether DeployAt's GitHub App can read {Repository}; creating it on DeployAt's servers anyway.",
+                repositoryFullName);
+        }
+    }
 
     /// <summary>
     /// Inventory and environment listings read the whole Coolify. On DeployAt's servers that is every

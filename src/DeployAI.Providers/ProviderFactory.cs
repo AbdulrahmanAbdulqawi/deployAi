@@ -275,6 +275,9 @@ public static class ProviderDependencyInjection
         services.AddSingleton<IProviderWriteAccessProbe>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         // Dedicated servers (plan item 6.5) are bought through the operator's Coolify, never a Hetzner client of our own.
         services.AddSingleton<IDedicatedServerProvisioning>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
+
+        // The one GitHub App DeployAt's servers build through (plan item 6.7).
+        services.AddSingleton<IGithubAppSourceReader>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         services.AddSingleton<IServerAddressProvider>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         services.AddSingleton<IApplicationDomainAssignment>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         // Object storage is a separate capability: registered only as IObjectStorageProvider,

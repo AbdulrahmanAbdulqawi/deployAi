@@ -1,0 +1,218 @@
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using DeployAI.Core.Providers;
+
+namespace DeployAI.Providers.Coolify;
+
+/// <summary>
+/// The GitHub App a Coolify builds a repository through (plan item 6.7). On DeployAt's servers there is
+/// one, named by the operator; this is how DeployAt asks whether Coolify still has it, and whether its
+/// installation can read the repository about to be created, before Coolify's clone finds out.
+/// </summary>
+public sealed partial class CoolifyProvider : IGithubAppSourceReader
+{
+    public async Task<GithubAppSourceResult> FindGithubAppAsync(
+        ProviderCredentials credentials,
+        string uuid,
+        CancellationToken cancellationToken)
+    {
+        var listing = await TryListGithubAppSourcesAsync(credentials, cancellationToken);
+        if (listing.Apps is null)
+        {
+            return new GithubAppSourceResult(GithubAppSourceLookup.Unreadable, null, listing.Failure!);
+        }
+
+        var app = listing.Apps.FirstOrDefault(a => string.Equals(a.Uuid, uuid.Trim(), StringComparison.Ordinal));
+        if (app is null)
+        {
+            return new GithubAppSourceResult(GithubAppSourceLookup.NotListed, null, "Coolify lists no GitHub App with that uuid.");
+        }
+
+        if (IsBuiltInPublicSource(app))
+        {
+            // It has no installation, so it can never read a private repository and Coolify answers 500
+            // when asked for its repositories (docs/research/coolify-api.md).
+            return new GithubAppSourceResult(GithubAppSourceLookup.NotListed, null,
+                "That uuid is Coolify's built-in Public GitHub source, which has no GitHub App installation to build through.");
+        }
+
+        return new GithubAppSourceResult(
+            GithubAppSourceLookup.Listed,
+            new GithubAppSource(app.Uuid!, app.Name, InstallUrlFor(app)),
+            $"Coolify lists the GitHub App {app.Name ?? app.Uuid}.");
+    }
+
+    public async Task<GithubAppRepositoryAccess> CanGithubAppReadAsync(
+        ProviderCredentials credentials,
+        string uuid,
+        string repositoryFullName,
+        CancellationToken cancellationToken)
+    {
+        var listing = await TryListGithubAppSourcesAsync(credentials, cancellationToken);
+        if (listing.Apps is null)
+        {
+            return GithubAppRepositoryAccess.Unknown;
+        }
+
+        var app = listing.Apps.FirstOrDefault(a => string.Equals(a.Uuid, uuid.Trim(), StringComparison.Ordinal));
+        if (app is null || IsBuiltInPublicSource(app))
+        {
+            // Listed in full and absent, or a source with no installation: Coolify cannot clone through it.
+            return GithubAppRepositoryAccess.CannotRead;
+        }
+
+        if (app.Id is not { } id)
+        {
+            return GithubAppRepositoryAccess.Unknown;
+        }
+
+        var repositories = await TryListInstallationRepositoriesAsync(
+            CoolifyApiSupport.ParseSession(credentials), id, cancellationToken);
+        if (repositories is null)
+        {
+            return GithubAppRepositoryAccess.Unknown;
+        }
+
+        return repositories.Any(name => string.Equals(name, repositoryFullName.Trim(), StringComparison.OrdinalIgnoreCase))
+            ? GithubAppRepositoryAccess.CanRead
+            : GithubAppRepositoryAccess.CannotRead;
+    }
+
+    /// <summary>
+    /// The repositories a GitHub App's installation can read, by Coolify's numeric id; null when Coolify
+    /// would not say. The shape (<c>{ repositories: [{ full_name }] }</c>) is from Coolify's source, and
+    /// whether it pages past GitHub's first 100 repositories is unverified against a live instance.
+    /// </summary>
+    private async Task<IReadOnlyList<string>?> TryListInstallationRepositoriesAsync(
+        CoolifyApiSupport.CoolifySession session,
+        long githubAppId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var request = CreateRequest(HttpMethod.Get, session, $"github-apps/{githubAppId}/repositories");
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var listing = await response.Content.ReadFromJsonAsync<CoolifyGithubAppRepositories>(cancellationToken);
+            return listing?.Repositories?
+                .Select(repository => repository.FullName)
+                .Where(name => !string.IsNullOrWhiteSpace(name))
+                .Select(name => name!)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<(IReadOnlyList<CoolifyGithubAppSourceRow>? Apps, string? Failure)> TryListGithubAppSourcesAsync(
+        ProviderCredentials credentials,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var session = CoolifyApiSupport.ParseSession(credentials);
+            using var request = CreateRequest(HttpMethod.Get, session, "github-apps");
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return (null, $"Coolify would not list its GitHub Apps ({(int)response.StatusCode}).");
+            }
+
+            var apps = await response.Content.ReadFromJsonAsync<List<CoolifyGithubAppSourceRow>>(cancellationToken);
+            return apps is null
+                ? (null, "Coolify answered the GitHub App listing with nothing.")
+                : (apps.Where(app => !string.IsNullOrWhiteSpace(app.Uuid)).ToList(), null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Only the type: an HttpRequestException's message names the host.
+            return (null, $"Coolify's GitHub App listing could not be read ({ex.GetType().Name}).");
+        }
+    }
+
+    private static bool IsBuiltInPublicSource(CoolifyGithubAppSourceRow app) => app.IsPublic == true || app.Id == 0;
+
+    /// <summary>
+    /// Where GitHub serves the app's install page: <c>{html_url}/apps/{slug}/installations/new</c> on
+    /// github.com, <c>/github-apps/</c> on GitHub Enterprise. The slug is GitHub's for the name
+    /// (lower case, every run of other characters one hyphen), which is right only while Coolify's name
+    /// is the name the app has on GitHub; <c>Platform__GithubAppInstallUrl</c> overrides it.
+    /// </summary>
+    internal static string? InstallUrlFor(CoolifyGithubAppSourceRow app)
+    {
+        var slug = Slug(app.Name);
+        if (slug.Length == 0)
+        {
+            return null;
+        }
+
+        var host = string.IsNullOrWhiteSpace(app.HtmlUrl) ? "https://github.com" : app.HtmlUrl.Trim().TrimEnd('/');
+        if (!Uri.TryCreate(host, UriKind.Absolute, out var hostUri) || hostUri.Scheme != Uri.UriSchemeHttps)
+        {
+            return null;
+        }
+
+        var path = string.Equals(hostUri.Host, "github.com", StringComparison.OrdinalIgnoreCase) ? "apps" : "github-apps";
+        return $"{host}/{path}/{slug}/installations/new";
+    }
+
+    private static string Slug(string? name)
+    {
+        var builder = new StringBuilder();
+        var pendingHyphen = false;
+        foreach (var character in (name ?? string.Empty).Trim().ToLowerInvariant())
+        {
+            if (character is >= 'a' and <= 'z' or >= '0' and <= '9')
+            {
+                if (pendingHyphen && builder.Length > 0)
+                {
+                    builder.Append('-');
+                }
+
+                builder.Append(character);
+                pendingHyphen = false;
+            }
+            else
+            {
+                pendingHyphen = true;
+            }
+        }
+
+        return builder.ToString();
+    }
+
+    /// <summary>A GitHub App as <c>GET /github-apps</c> lists it; <c>name</c> and <c>html_url</c> are unverified live.</summary>
+    internal sealed class CoolifyGithubAppSourceRow
+    {
+        [JsonPropertyName("uuid")]
+        public string? Uuid { get; set; }
+
+        [JsonPropertyName("id")]
+        public JsonElement RawId { get; set; }
+
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
+
+        [JsonPropertyName("html_url")]
+        public string? HtmlUrl { get; set; }
+
+        [JsonPropertyName("is_public")]
+        public bool? IsPublic { get; set; }
+
+        [JsonIgnore]
+        public long? Id => RawId.ValueKind switch
+        {
+            JsonValueKind.Number when RawId.TryGetInt64(out var number) => number,
+            JsonValueKind.String when long.TryParse(RawId.GetString(), out var parsed) => parsed,
+            _ => null,
+        };
+    }
+}

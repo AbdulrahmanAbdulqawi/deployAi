@@ -122,6 +122,21 @@ public sealed class PlatformOptions
     internal static IEnumerable<string> SplitList(string? value) =>
         (value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
+    /// <summary>
+    /// The Coolify uuid of DeployAt's one GitHub App (plan item 6.7): the source every app on DeployAt's
+    /// servers builds through, whatever a client sends. Registering that app in Coolify is the one
+    /// operator step (docs/platform-operator-setup.md). Unset, DeployAt's servers are reported unavailable
+    /// rather than failing startup, so the rest of DeployAt keeps serving while the operator sets it.
+    /// </summary>
+    public string? GithubAppUuid { get; set; }
+
+    /// <summary>
+    /// Where a user installs that app on their repositories, e.g.
+    /// <c>https://github.com/apps/deployat/installations/new</c>. Optional: derived from the name Coolify
+    /// lists when unset, which is right only when that name is the app's name on GitHub.
+    /// </summary>
+    public string? GithubAppInstallUrl { get; set; }
+
     /// <summary>Every key is set. Says nothing about whether the token works; <c>IPlatformStatus</c> answers that.</summary>
     public bool Enabled => MissingKeys().Count == 0 && AnyKeySet;
 

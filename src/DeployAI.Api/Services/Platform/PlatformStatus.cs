@@ -26,11 +26,28 @@ public enum PlatformHealth
     Rejected = 4,
 
     /// <summary>Coolify could not be asked. Says nothing about the token.</summary>
-    Unreachable = 5
+    Unreachable = 5,
+
+    /// <summary>
+    /// <c>Platform__GithubAppUuid</c> is not set: there is no GitHub App for DeployAt's servers to build
+    /// through (plan item 6.7), so nothing can be built there whatever the token can do.
+    /// </summary>
+    GithubAppNotConfigured = 6,
+
+    /// <summary>The operator Coolify lists no usable GitHub App with the uuid in <c>Platform__GithubAppUuid</c>.</summary>
+    GithubAppNotListed = 7
 }
 
 /// <param name="Message">An operator-facing sentence. Never carries the URL or the token.</param>
-public sealed record PlatformStatusReport(PlatformHealth Health, DateTimeOffset? CheckedAt, string Message)
+/// <param name="GithubAppInstallUrl">
+/// Where a user installs DeployAt's GitHub App on their repositories (plan item 6.7): the operator's
+/// <c>Platform__GithubAppInstallUrl</c>, else derived from the app Coolify lists. Null until a check found the app.
+/// </param>
+public sealed record PlatformStatusReport(
+    PlatformHealth Health,
+    DateTimeOffset? CheckedAt,
+    string Message,
+    string? GithubAppInstallUrl = null)
 {
     /// <summary>Only a proven write makes DeployAt's servers something to offer.</summary>
     public bool IsAvailable => Health is PlatformHealth.Healthy;
@@ -80,6 +97,12 @@ public static class PlatformErrorCodes
     /// which build through the operator's GitHub App (404).
     /// </summary>
     public const string RepositoryNotReadable = "platform_repository_not_readable";
+
+    /// <summary>
+    /// DeployAt's GitHub App is not installed on the repository, so DeployAt's servers could not fetch
+    /// the code to build it (plan item 6.7, 409: the user can fix it by installing the app).
+    /// </summary>
+    public const string GithubAppNotInstalled = "platform_github_app_not_installed";
 }
 
 /// <summary>
@@ -98,6 +121,7 @@ public sealed class PlatformStatusService : IPlatformStatus
 
     private readonly PlatformOptions _options;
     private readonly IProviderWriteAccessProbe _probe;
+    private readonly IGithubAppSourceReader _githubApps;
     private readonly TimeProvider _clock;
     private readonly ILogger<PlatformStatusService> _logger;
     private readonly object _gate = new();
@@ -107,11 +131,13 @@ public sealed class PlatformStatusService : IPlatformStatus
     public PlatformStatusService(
         IOptions<PlatformOptions> options,
         IProviderWriteAccessProbe probe,
+        IGithubAppSourceReader githubApps,
         TimeProvider clock,
         ILogger<PlatformStatusService> logger)
     {
         _options = options.Value;
         _probe = probe;
+        _githubApps = githubApps;
         _clock = clock;
         _logger = logger;
         _current = _options.Enabled
@@ -172,11 +198,43 @@ public sealed class PlatformStatusService : IPlatformStatus
 
     private async Task<PlatformStatusReport> ProbeAsync()
     {
+        var report = await AskAsync();
+        Volatile.Write(ref _current, report);
+
+        if (report.IsAvailable)
+        {
+            _logger.LogInformation("DeployAt's own Coolify proved a write and lists its GitHub App: {Detail}", report.Message);
+        }
+        else
+        {
+            _logger.LogWarning(
+                "DeployAt's own servers are not offered to users ({Health}): {Detail}", report.Health, report.Message);
+        }
+
+        return report;
+    }
+
+    /// <summary>
+    /// A write, then the GitHub App every platform app builds through (plan item 6.7). The app comes
+    /// second, so a token that cannot write is still reported as that and not as a missing app.
+    /// </summary>
+    private async Task<PlatformStatusReport> AskAsync()
+    {
+        var githubAppUuid = _options.GithubAppUuid?.Trim();
+        if (string.IsNullOrEmpty(githubAppUuid))
+        {
+            // Asked before Coolify is: no write, however healthy, makes a platform with no build source usable.
+            return new PlatformStatusReport(PlatformHealth.GithubAppNotConfigured, _clock.GetUtcNow(),
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.GithubAppUuid)} is not set, so DeployAt's servers " +
+                "have no GitHub App to fetch code through. Register DeployAt's GitHub App in the operator Coolify and set " +
+                "its uuid (docs/platform-operator-setup.md).");
+        }
+
+        var credentials = new ProviderCredentials(_options.SerializedCoolifyCredentials());
         WriteAccessProbeResult result;
         try
         {
-            result = await _probe.ProveWriteAccessAsync(
-                new ProviderCredentials(_options.SerializedCoolifyCredentials()), CancellationToken.None);
+            result = await _probe.ProveWriteAccessAsync(credentials, CancellationToken.None);
         }
         catch (Exception ex)
         {
@@ -192,21 +250,38 @@ public sealed class PlatformStatusService : IPlatformStatus
             WriteAccessOutcome.Rejected => PlatformHealth.Rejected,
             _ => PlatformHealth.Unreachable,
         };
-        var report = new PlatformStatusReport(health, _clock.GetUtcNow(), result.Detail);
-        Volatile.Write(ref _current, report);
-
-        if (report.IsAvailable)
+        if (health is not PlatformHealth.Healthy)
         {
-            _logger.LogInformation("DeployAt's own Coolify proved a write: {Detail}", result.Detail);
-        }
-        else
-        {
-            _logger.LogWarning(
-                "DeployAt's own servers are not offered to users ({Health}): {Detail}", health, result.Detail);
+            return new PlatformStatusReport(health, _clock.GetUtcNow(), result.Detail);
         }
 
-        return report;
+        GithubAppSourceResult app;
+        try
+        {
+            app = await _githubApps.FindGithubAppAsync(credentials, githubAppUuid, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            app = new GithubAppSourceResult(GithubAppSourceLookup.Unreadable, null,
+                $"The GitHub App check failed before Coolify answered ({ex.GetType().Name}).");
+        }
+
+        return app.Lookup switch
+        {
+            GithubAppSourceLookup.Listed => new PlatformStatusReport(
+                PlatformHealth.Healthy, _clock.GetUtcNow(), $"{result.Detail} {app.Detail}",
+                InstallUrl(app.App)),
+            GithubAppSourceLookup.NotListed => new PlatformStatusReport(
+                PlatformHealth.GithubAppNotListed, _clock.GetUtcNow(),
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.GithubAppUuid)} names no usable GitHub App on the " +
+                $"operator Coolify: {app.Detail} Check the uuid against Coolify's Sources page (docs/platform-operator-setup.md)."),
+            // Could not look is Coolify being unreachable, never "the app is missing".
+            _ => new PlatformStatusReport(PlatformHealth.Unreachable, _clock.GetUtcNow(), app.Detail),
+        };
     }
+
+    private string? InstallUrl(GithubAppSource? app) =>
+        string.IsNullOrWhiteSpace(_options.GithubAppInstallUrl) ? app?.InstallUrl : _options.GithubAppInstallUrl.Trim();
 }
 
 /// <summary>

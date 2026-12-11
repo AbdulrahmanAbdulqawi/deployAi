@@ -587,6 +587,13 @@ export interface CoolifyInfrastructure {
   defaultServerId?: string | null;
   /** The GitHub App taken without asking: remembered, the only one that reads the repository, or the only one. */
   defaultGithubAppId?: string | null;
+  /**
+   * DeployAt's servers only (plan item 6.7): whether DeployAt's GitHub App can read the repository.
+   * null means it could not be told, which is said but does not block.
+   */
+  githubAppInstalled?: boolean | null;
+  /** DeployAt's servers only: where the user installs DeployAt's GitHub App on their repositories. */
+  githubAppInstallUrl?: string | null;
 }
 
 export enum CoolifyBuildPack {

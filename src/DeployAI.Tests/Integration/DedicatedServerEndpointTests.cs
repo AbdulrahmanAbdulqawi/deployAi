@@ -78,9 +78,11 @@ public class DedicatedServerEndpointTests : IClassFixture<DeployAIWebApplication
             return Json(HttpStatusCode.Created, $$"""{ "uuid": "{{DedicatedServerUuid}}" }""");
         });
         h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/github-apps")
-            .Respond("application/json", """[{ "uuid": "gh-app-1", "name": "DeployAt" }]""");
+            .Respond("application/json", """[{ "id": 7, "uuid": "gh-app-1", "name": "DeployAt", "is_public": false, "html_url": "https://github.com" }]""");
+        h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/github-apps/7/repositories")
+            .Respond("application/json", """{ "repositories": [{ "full_name": "acme/shop" }] }""");
         h.When(HttpMethod.Get, $"{OperatorUrl}/api/v1/applications").Respond("application/json", "[]");
-        h.When(HttpMethod.Post, $"{OperatorUrl}/api/v1/applications/public").Respond(async request =>
+        h.When(HttpMethod.Post, $"{OperatorUrl}/api/v1/applications/private-github-app").Respond(async request =>
         {
             fake.CreatedApplications.Add(JsonDocument.Parse(await request.Content!.ReadAsStringAsync()).RootElement.Clone());
             return Json(HttpStatusCode.Created, $$"""{ "uuid": "app-{{fake.CreatedApplications.Count}}" }""");
@@ -97,6 +99,7 @@ public class DedicatedServerEndpointTests : IClassFixture<DeployAIWebApplication
             b.UseSetting("Platform:CoolifyToken", OperatorToken);
             b.UseSetting("Platform:ServerUuid", SharedServer);
             b.UseSetting("Platform:OperatorUserIds", OperatorId.ToString());
+            b.UseSetting("Platform:GithubAppUuid", "gh-app-1");
             if (dedicatedConfigured)
             {
                 b.UseSetting("Platform:HetznerCloudTokenUuid", "cloud-token-1");

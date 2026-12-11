@@ -36,12 +36,33 @@ public class PlatformStatusServiceTests
             Lines.Add(formatter(state, exception) + (exception?.ToString() ?? string.Empty));
     }
 
+    private const string PlatformGithubApp = "gh-deployat";
+    private const string DerivedInstallUrl = "https://github.com/apps/deployat/installations/new";
+
     private static PlatformOptions Configured() =>
-        new() { CoolifyUrl = "https://coolify.deployat.com", CoolifyToken = OperatorToken, ServerUuid = "server-1" };
+        new()
+        {
+            CoolifyUrl = "https://coolify.deployat.com", CoolifyToken = OperatorToken, ServerUuid = "server-1",
+            GithubAppUuid = PlatformGithubApp,
+        };
+
+    private static GithubAppSourceResult Listed() =>
+        new(GithubAppSourceLookup.Listed, new GithubAppSource(PlatformGithubApp, "DeployAt", DerivedInstallUrl), "listed");
 
     private static (PlatformStatusService Service, Mock<IProviderWriteAccessProbe> Probe, ManualClock Clock, CapturingLogger<PlatformStatusService> Log) Create(
-        PlatformOptions options, WriteAccessProbeResult? answer = null, Exception? throws = null)
+        PlatformOptions options, WriteAccessProbeResult? answer = null, Exception? throws = null, GithubAppSourceResult? githubApp = null)
     {
+        var (service, probe, _, clock, log) = CreateWithApps(options, answer, throws, githubApp);
+        return (service, probe, clock, log);
+    }
+
+    private static (PlatformStatusService Service, Mock<IProviderWriteAccessProbe> Probe, Mock<IGithubAppSourceReader> Apps, ManualClock Clock, CapturingLogger<PlatformStatusService> Log) CreateWithApps(
+        PlatformOptions options, WriteAccessProbeResult? answer = null, Exception? throws = null, GithubAppSourceResult? githubApp = null)
+    {
+        var apps = new Mock<IGithubAppSourceReader>();
+        apps.Setup(a => a.FindGithubAppAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(githubApp ?? Listed());
+
         var probe = new Mock<IProviderWriteAccessProbe>();
         var setup = probe.Setup(p => p.ProveWriteAccessAsync(It.IsAny<ProviderCredentials>(), It.IsAny<CancellationToken>()));
         if (throws is not null)
@@ -55,7 +76,81 @@ public class PlatformStatusServiceTests
 
         var clock = new ManualClock(new DateTimeOffset(2026, 12, 11, 9, 0, 0, TimeSpan.Zero));
         var log = new CapturingLogger<PlatformStatusService>();
-        return (new PlatformStatusService(Options.Create(options), probe.Object, clock, log), probe, clock, log);
+        return (new PlatformStatusService(Options.Create(options), probe.Object, apps.Object, clock, log), probe, apps, clock, log);
+    }
+
+    /// <summary>
+    /// Plan item 6.7: every app on DeployAt's servers builds through one GitHub App. With none named, a
+    /// proven write still builds nothing, so the servers are not offered and the operator is told which
+    /// setting to set — not a generic "unavailable" that sends them to read the token again.
+    /// </summary>
+    [Fact]
+    public async Task WithNoGithubAppUuid_IsUnavailable_AndNamesTheSettingToSet()
+    {
+        var options = Configured();
+        options.GithubAppUuid = "  ";
+        var (service, _, apps, _, _) = CreateWithApps(options);
+
+        var report = await service.EnsureCheckedAsync(CancellationToken.None);
+
+        Assert.Equal(PlatformHealth.GithubAppNotConfigured, report.Health);
+        Assert.False(report.IsAvailable);
+        Assert.Contains("Platform__GithubAppUuid", report.Message);
+        Assert.Contains("docs/platform-operator-setup.md", report.Message);
+        apps.VerifyNoOtherCalls();
+    }
+
+    /// <summary>A uuid Coolify does not list — mistyped, or the app was removed from Coolify — fails every build at clone.</summary>
+    [Fact]
+    public async Task AGithubAppCoolifyDoesNotList_IsUnavailable_AndSaysSo()
+    {
+        var (service, _, apps, _, _) = CreateWithApps(Configured(),
+            githubApp: new GithubAppSourceResult(GithubAppSourceLookup.NotListed, null, "Coolify lists no GitHub App with that uuid."));
+
+        var report = await service.EnsureCheckedAsync(CancellationToken.None);
+
+        Assert.Equal(PlatformHealth.GithubAppNotListed, report.Health);
+        Assert.False(report.IsAvailable);
+        Assert.Contains("Platform__GithubAppUuid", report.Message);
+        apps.Verify(a => a.FindGithubAppAsync(
+            It.Is<ProviderCredentials>(c => CoolifyCredentialStorage.TryParse(c.Token)!.ApiToken == OperatorToken),
+            PlatformGithubApp, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>Could not list the apps is Coolify being unreachable, not the app being missing.</summary>
+    [Fact]
+    public async Task AGithubAppListingCoolifyWillNotGive_IsUnreachable_NotNotListed()
+    {
+        var (service, _, _, _, _) = CreateWithApps(Configured(),
+            githubApp: new GithubAppSourceResult(GithubAppSourceLookup.Unreadable, null, "Coolify would not list its GitHub Apps (500)."));
+
+        var report = await service.EnsureCheckedAsync(CancellationToken.None);
+
+        Assert.Equal(PlatformHealth.Unreachable, report.Health);
+    }
+
+    [Fact]
+    public async Task AListedGithubApp_IsHealthy_AndCarriesWhereUsersInstallIt()
+    {
+        var (service, _, _, _, _) = CreateWithApps(Configured());
+
+        var report = await service.EnsureCheckedAsync(CancellationToken.None);
+
+        Assert.Equal(PlatformHealth.Healthy, report.Health);
+        Assert.Equal(DerivedInstallUrl, report.GithubAppInstallUrl);
+    }
+
+    /// <summary>The operator's own install URL wins: Coolify's name for the app need not be its name on GitHub.</summary>
+    [Fact]
+    public async Task TheOperatorsInstallUrl_WinsOverTheDerivedOne()
+    {
+        var options = Configured();
+        options.GithubAppInstallUrl = "https://github.com/apps/deployat-builds/installations/new";
+        var (service, _, _, _, _) = CreateWithApps(options);
+
+        var report = await service.EnsureCheckedAsync(CancellationToken.None);
+
+        Assert.Equal("https://github.com/apps/deployat-builds/installations/new", report.GithubAppInstallUrl);
     }
 
     [Fact]

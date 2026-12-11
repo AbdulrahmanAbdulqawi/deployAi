@@ -26,7 +26,8 @@ public sealed class PlatformController : ControllerBase
 
     /// <summary>
     /// The last write check, re-run in the background when stale (a request never waits on Coolify): <c>Healthy</c>, <c>ReadOnly</c>, <c>Rejected</c>,
-    /// <c>Unreachable</c>, <c>Unchecked</c> or <c>NotConfigured</c>. Only <c>Healthy</c> is available.
+    /// <c>Unreachable</c>, <c>Unchecked</c>, <c>NotConfigured</c>, <c>GithubAppNotConfigured</c> or
+    /// <c>GithubAppNotListed</c>, with the reason in a sentence. Only <c>Healthy</c> is available.
     /// </summary>
     [HttpGet]
     public IActionResult Get()
@@ -36,8 +37,12 @@ public sealed class PlatformController : ControllerBase
         {
             available = report.IsAvailable,
             status = report.Health,
+            // Written never to carry the URL or the token (PlatformStatusReport.Message).
+            reason = report.Message,
             checkedAt = report.CheckedAt,
             domain = _options.Enabled ? _options.Domain : null,
+            // Where a user installs DeployAt's GitHub App (plan item 6.7).
+            githubAppInstallUrl = report.GithubAppInstallUrl,
         });
     }
 }

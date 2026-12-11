@@ -31,13 +31,18 @@ describe('ProjectWizardComponent on DeployAt servers', () => {
     id: 'own', providerName: ProviderName.Coolify, label: 'Mine', isValid: true, instanceUrl: 'https://mine.example.com'
   };
 
-  async function create(credentials: CredentialSummary[]): Promise<void> {
+  const installUrl = 'https://github.com/apps/deployat/installations/new';
+
+  async function create(
+    credentials: CredentialSummary[],
+    githubApp: { githubAppInstalled?: boolean | null; githubAppInstallUrl?: string | null } = {}
+  ): Promise<void> {
     api = {
       listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
       getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials })),
       listCoolifyInfrastructure: jasmine.createSpy('listCoolifyInfrastructure').and.returnValue(of({
         projects: [], servers: [{ id: 'server-platform', name: "DeployAt's servers" }], githubApps: [],
-        defaultServerId: 'server-platform'
+        defaultServerId: 'server-platform', ...githubApp
       })),
       listCoolifyProjectEnvironments: jasmine.createSpy('listCoolifyProjectEnvironments')
         .and.returnValue(of({ environments: [] })),
@@ -83,5 +88,69 @@ describe('ProjectWizardComponent on DeployAt servers', () => {
     expect(component.selectedCoolifyServerUuid).toBe('server-platform');
     expect(component.coolifyProjectSummary()).toBe("Runs on DeployAt's servers");
     expect(component.coolifyCreateBlockedReason()).toBeNull();
+  });
+
+  /*
+   * Plan item 6.7: on DeployAt's servers every app builds through DeployAt's one GitHub App, so a
+   * private repository raises no "which GitHub App" question; whether that app is installed on the
+   * repository is the only thing the user may have to act on.
+   */
+  it('asks no GitHub App question for a private repository on DeployAt servers', async () => {
+    await create([platform], { githubAppInstalled: true, githubAppInstallUrl: installUrl });
+    component.selectRepo({ fullName: 'acme/shop', private: true, defaultBranch: 'main' } as never);
+
+    component.loadCoolifyInfrastructure();
+
+    expect(component.requiresCoolifyGithubApp()).toBeFalse();
+    expect(component.coolifyCreateBlockedReason()).toBeNull();
+    expect(component.platformGithubAppInstall()).toBeNull();
+  });
+
+  it('tells the user to install DeployAt GitHub App on the repository, with a link, and blocks creating', async () => {
+    await create([platform], { githubAppInstalled: false, githubAppInstallUrl: installUrl });
+    component.selectRepo({ fullName: 'acme/shop', private: true, defaultBranch: 'main' } as never);
+
+    component.loadCoolifyInfrastructure();
+    fixture.detectChanges();
+
+    expect(component.coolifyCreateBlockedReason()).toContain('acme/shop');
+    expect(component.coolifyCreateBlockedReason()).toContain('Install');
+    const link = fixture.nativeElement.querySelector(`a[href="${installUrl}"]`) as HTMLAnchorElement | null;
+    expect(link).withContext('install link').not.toBeNull();
+    expect(link!.textContent).toContain('Install');
+  });
+
+  it('checks again when the user says they installed it', async () => {
+    await create([platform], { githubAppInstalled: false, githubAppInstallUrl: installUrl });
+    component.selectRepo({ fullName: 'acme/shop', private: false, defaultBranch: 'main' } as never);
+    component.loadCoolifyInfrastructure();
+    fixture.detectChanges();
+    const before = api.listCoolifyInfrastructure.calls.count();
+
+    (fixture.nativeElement.querySelector('[data-test="platform-github-app-recheck"]') as HTMLButtonElement).click();
+
+    expect(api.listCoolifyInfrastructure.calls.count()).toBe(before + 1);
+  });
+
+  it('says it could not confirm the app can read the repository, without blocking, when that could not be told', async () => {
+    await create([platform], { githubAppInstalled: null, githubAppInstallUrl: installUrl });
+    component.selectRepo({ fullName: 'acme/shop', private: true, defaultBranch: 'main' } as never);
+
+    component.loadCoolifyInfrastructure();
+    fixture.detectChanges();
+
+    expect(component.coolifyCreateBlockedReason()).toBeNull();
+    expect(component.platformGithubAppInstall()?.blocking).toBeFalse();
+    expect(fixture.nativeElement.querySelector(`a[href="${installUrl}"]`)).not.toBeNull();
+  });
+
+  it('leaves the user\'s own Coolify GitHub App question as it was', async () => {
+    await create([own], { githubAppInstalled: false, githubAppInstallUrl: installUrl });
+    component.selectRepo({ fullName: 'acme/shop', private: true, defaultBranch: 'main' } as never);
+
+    component.loadCoolifyInfrastructure();
+
+    expect(component.platformGithubAppInstall()).toBeNull();
+    expect(component.coolifyCreateBlockedReason()).toBe('Connect a GitHub App in Coolify to deploy private repositories.');
   });
 });

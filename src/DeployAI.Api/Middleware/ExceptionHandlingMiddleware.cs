@@ -39,6 +39,8 @@ public sealed class ExceptionHandlingMiddleware
                 Services.Platform.PlatformErrorCodes.NotSupported => (int)HttpStatusCode.BadRequest,
                 // Not 403: a repository the user cannot read must not be confirmed to exist.
                 Services.Platform.PlatformErrorCodes.RepositoryNotReadable => (int)HttpStatusCode.NotFound,
+                // The user can fix it by installing DeployAt's GitHub App (plan item 6.7).
+                Services.Platform.PlatformErrorCodes.GithubAppNotInstalled => (int)HttpStatusCode.Conflict,
                 // Spec overrides (plan item 1.24). A choice the repository could not be read for is
                 // not the caller's mistake; it is refused because its fingerprint would be of nothing.
                 "unit_not_found" or "override_not_found" => (int)HttpStatusCode.NotFound,
