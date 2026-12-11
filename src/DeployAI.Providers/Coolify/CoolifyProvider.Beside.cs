@@ -87,6 +87,9 @@ public sealed partial class CoolifyProvider : IProviderApplicationBeside
         }
 
         var (isPrivate, githubAppUuid) = await ReadGithubAppSourceAsync(session, root, cancellationToken);
+        var serverUuid = existing.ServerUuid ?? LiveApplicationPayload.ReadString(root, "server_uuid");
+        var destination = await DestinationBesideAsync(
+            session, existing.DestinationUuid, existing.DestinationId, serverUuid, "the API's application", cancellationToken);
 
         var created = await CreateOrReuseApplicationAsync(
             session,
@@ -99,12 +102,12 @@ public sealed partial class CoolifyProvider : IProviderApplicationBeside
                 GitBranch: LiveApplicationPayload.ReadString(root, "git_branch"),
                 IsPrivateRepository: isPrivate,
                 CoolifyProjectUuid: found.ProjectUuid,
-                CoolifyServerUuid: existing.ServerUuid,
+                CoolifyServerUuid: serverUuid,
                 // ResolveEnvironmentAsync matches a uuid as well as a name; the uuid cannot collide.
                 CoolifyEnvironmentName: found.EnvironmentUuid,
                 CoolifyGithubAppUuid: githubAppUuid,
                 AutoDeployEnabled: ReadBool(root, "is_auto_deploy_enabled") ?? false,
-                CoolifyDestinationUuid: existing.DestinationUuid),
+                CoolifyDestinationUuid: destination),
             cancellationToken,
             strictReuseCheck: true);
 
@@ -113,8 +116,8 @@ public sealed partial class CoolifyProvider : IProviderApplicationBeside
             created.Reused,
             created.ProjectUuid,
             created.EnvironmentUuid,
-            existing.ServerUuid,
-            existing.DestinationUuid);
+            serverUuid,
+            destination);
     }
 
     private static JsonDocument? ParseApplicationJson(string body)

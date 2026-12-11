@@ -117,6 +117,74 @@ public sealed partial class CoolifyProvider : IProviderNetworkDestinations
         }
     }
 
+    /// <summary>
+    /// The destination of the existing resource a new one is created beside, on DeployAt's shared Coolify:
+    /// the nested <c>destination.uuid</c> when Coolify sent it, else its <c>destination_id</c> looked up in
+    /// <c>GET servers/{uuid}/destinations</c> of the server it runs on.
+    /// Refuses the create when neither answers. On a Coolify the user brought it returns <paramref name="knownUuid"/> unchanged.
+    /// </summary>
+    /// <remarks>
+    /// The nesting is unverified live. When it was missing, the create fell back to the user's own network,
+    /// and for an app made before 6.2 (still on <c>coolify</c>) that put its new database, worker or preview
+    /// copy where the app can never reach it by name: the app breaks, silently (review of 6.2).
+    /// </remarks>
+    private async Task<string?> DestinationBesideAsync(
+        CoolifyApiSupport.CoolifySession session,
+        string? knownUuid,
+        long? destinationId,
+        string? serverUuid,
+        string what,
+        CancellationToken cancellationToken)
+    {
+        if (!session.Shared || !string.IsNullOrWhiteSpace(knownUuid))
+        {
+            return string.IsNullOrWhiteSpace(knownUuid) ? null : knownUuid.Trim();
+        }
+
+        if (destinationId is { } id && !string.IsNullOrWhiteSpace(serverUuid))
+        {
+            try
+            {
+                using var request = CreateRequest(HttpMethod.Get, session, $"servers/{Uri.EscapeDataString(serverUuid.Trim())}/destinations");
+                using var response = await _httpClient.SendAsync(request, cancellationToken);
+                if (response.IsSuccessStatusCode)
+                {
+                    using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+                    foreach (var destination in DestinationObjects(document.RootElement))
+                    {
+                        if (ReadLong(destination, "id") == id &&
+                            destination.TryGetProperty("uuid", out var uuid) &&
+                            uuid.ValueKind == JsonValueKind.String &&
+                            !string.IsNullOrWhiteSpace(uuid.GetString()))
+                        {
+                            return uuid.GetString()!.Trim();
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or JsonException ||
+                                       (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+            {
+                // Falls through to the refusal: could not look is not "use the user's own network".
+            }
+        }
+
+        throw new DeployAIException(
+            ProviderDestinationErrorCodes.SiblingUnknown,
+            $"DeployAt could not tell which private network your app is on, so it did not create {what}: anywhere else, " +
+            "your app could not reach it. Nothing was changed; try again in a few minutes.");
+    }
+
+    private static long? ReadLong(JsonElement item, string property) =>
+        item.TryGetProperty(property, out var value)
+            ? value.ValueKind switch
+            {
+                JsonValueKind.Number when value.TryGetInt64(out var number) => number,
+                JsonValueKind.String when long.TryParse(value.GetString(), out var parsed) => parsed,
+                _ => null,
+            }
+            : null;
+
     /// <summary>The uuid of the destination on <paramref name="server"/> whose network is <paramref name="network"/>; null when the server lists none. Throws when the list cannot be read.</summary>
     private async Task<string?> FindDestinationAsync(
         CoolifyApiSupport.CoolifySession session,

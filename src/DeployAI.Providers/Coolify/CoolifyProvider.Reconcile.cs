@@ -250,6 +250,18 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
         }
 
         var (isPrivate, githubAppUuid) = await ReadGithubAppSourceAsync(session, root, cancellationToken);
+        var serverUuid = template.ServerUuid ?? LiveApplicationPayload.ReadString(root, "server_uuid");
+        string? destination;
+        try
+        {
+            destination = await DestinationBesideAsync(
+                session, template.DestinationUuid, template.DestinationId, serverUuid, "this service", cancellationToken);
+        }
+        catch (DeployAIException ex) when (ex.ErrorCode == ProviderDestinationErrorCodes.SiblingUnknown)
+        {
+            return new ActionOutcome(action, ReconcileActionStatus.Failed, ex.Message);
+        }
+
         var baseDirectory = LiveApplicationPayload.ReadString(root, "base_directory")?.Trim();
 
         var request = new CreateProviderProjectRequest(
@@ -263,7 +275,7 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
             GitBranch: LiveApplicationPayload.ReadString(root, "git_branch"),
             IsPrivateRepository: isPrivate,
             CoolifyProjectUuid: found.ProjectUuid,
-            CoolifyServerUuid: template.ServerUuid,
+            CoolifyServerUuid: serverUuid,
             // ResolveEnvironmentAsync matches a uuid as well as a name; the uuid cannot collide.
             CoolifyEnvironmentName: found.EnvironmentUuid,
             CoolifyGithubAppUuid: githubAppUuid,
@@ -271,7 +283,7 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
             ExposedPort: LiveApplicationPayload.ReadString(root, "ports_exposes"),
             AutoDeployEnabled: ReadBool(root, "is_auto_deploy_enabled") ?? false,
             WithoutDomain: true,
-            CoolifyDestinationUuid: template.DestinationUuid);
+            CoolifyDestinationUuid: destination);
 
         // The create carries instant_deploy: false, so nothing builds before the stage is set below.
         var created = await CreateOrReuseApplicationAsync(session, request, cancellationToken, strictReuseCheck: true);
@@ -677,7 +689,8 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
         int? Port,
         int? EnvironmentId,
         string? DestinationUuid,
-        string? ServerUuid)
+        string? ServerUuid,
+        long? DestinationId = null)
     {
         public static LiveApplicationPayload From(JsonElement root)
         {
@@ -700,7 +713,10 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
                 FirstPort(ReadString(root, "ports_exposes")),
                 ReadInt(root, "environment_id"),
                 destinationUuid,
-                serverUuid);
+                serverUuid,
+                // The flat id Coolify keeps beside the nested object; resolved against the server's destinations
+                // when the nesting is absent (review of 6.2).
+                ReadDestinationId(root));
         }
 
         /// <summary>
@@ -753,6 +769,13 @@ public sealed partial class CoolifyProvider : IProviderAppReconciler, IProviderR
                     _ => null
                 }
                 : null;
+
+        /// <summary>The app's <c>destination_id</c>, or the nested <c>destination.id</c>; null when neither is sent.</summary>
+        internal static long? ReadDestinationId(JsonElement root) =>
+            ReadInt(root, "destination_id") ??
+            (root.TryGetProperty("destination", out var destination) && destination.ValueKind == JsonValueKind.Object
+                ? ReadInt(destination, "id")
+                : null);
 
         internal static int? ReadInt(JsonElement element, string name)
         {

@@ -37,7 +37,8 @@ public class CoolifySharedInstanceReuseTests
               "server_uuid": "server-1",
               "environment_id": 6,
               "environment_name": "production",
-              "environment_uuid": "env-mine"
+              "environment_uuid": "env-mine",
+              "destination": { "uuid": "dest-u1" }
             }
             """);
         handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/databases")

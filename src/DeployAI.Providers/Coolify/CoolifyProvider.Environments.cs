@@ -92,6 +92,9 @@ public sealed partial class CoolifyProvider : IProviderEnvironments
         var environment = await EnsureCoolifyEnvironmentAsync(
             session, projectUuid, request.EnvironmentName.Trim().ToLowerInvariant(), cancellationToken);
         var (isPrivate, githubAppUuid) = await ReadGithubAppSourceAsync(session, root, cancellationToken);
+        var serverUuid = source.ServerUuid ?? LiveApplicationPayload.ReadString(root, "server_uuid");
+        var destination = await DestinationBesideAsync(
+            session, source.DestinationUuid, source.DestinationId, serverUuid, "the preview's copy", cancellationToken);
 
         var buildPack = LiveApplicationPayload.ReadString(root, "build_pack");
         var baseDirectory = LiveApplicationPayload.ReadString(root, "base_directory");
@@ -110,7 +113,7 @@ public sealed partial class CoolifyProvider : IProviderEnvironments
                 GitBranch: request.GitBranch,
                 IsPrivateRepository: isPrivate,
                 CoolifyProjectUuid: projectUuid,
-                CoolifyServerUuid: source.ServerUuid,
+                CoolifyServerUuid: serverUuid,
                 // ResolveEnvironmentAsync matches a uuid as well as a name; the uuid cannot collide.
                 CoolifyEnvironmentName: environment.Uuid,
                 CoolifyGithubAppUuid: githubAppUuid,
@@ -123,7 +126,7 @@ public sealed partial class CoolifyProvider : IProviderEnvironments
                 // The preview's address is its own pr-<n>-<app> name, assigned by DeployAt before the
                 // deploy; a generated sslip.io hostname would be a second, unannounced address.
                 WithoutDomain: true,
-                CoolifyDestinationUuid: source.DestinationUuid),
+                CoolifyDestinationUuid: destination),
             cancellationToken,
             strictReuseCheck: true);
 
@@ -133,8 +136,8 @@ public sealed partial class CoolifyProvider : IProviderEnvironments
             !string.IsNullOrWhiteSpace(buildPack) && CoolifyApiSupport.IsComposeBuildPack(buildPack),
             created.ProjectUuid,
             created.EnvironmentUuid,
-            source.ServerUuid,
-            source.DestinationUuid);
+            serverUuid,
+            destination);
     }
 
     /// <summary>

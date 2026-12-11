@@ -164,4 +164,53 @@ public class CoolifyApplicationBesideTests
         Assert.Contains("no longer exists", ex.Message, StringComparison.Ordinal);
         Assert.Empty(harness.Bodies);
     }
+
+    // ---- On DeployAt's shared Coolify (review of 6.2) ----
+
+    private static readonly ProviderCredentials Platform =
+        new(CoolifyCredentialStorage.Serialize(InstanceUrl, "operator-token", shared: true, "dest-user"));
+
+    /// <summary>The compose app as Coolify may send it: the flat destination id, no nested object.</summary>
+    private static string FlatDestinationAppJson()
+    {
+        using var document = JsonDocument.Parse(ComposeAppJson());
+        var fields = document.RootElement.EnumerateObject()
+            .Where(p => p.Name != "destination")
+            .ToDictionary(p => p.Name, p => (object?)p.Value.Clone());
+        fields["server_uuid"] = "server-1";
+        fields["destination_id"] = 1;
+        return JsonSerializer.Serialize(fields);
+    }
+
+    /// <summary>
+    /// An app made before 6.2 runs on <c>coolify</c>. Without the nested destination the API used to go on
+    /// the user's own network, where the site can never reach it by name; the flat id is resolved instead.
+    /// </summary>
+    [Fact]
+    public async Task OnTheSharedCoolify_AnAppWithOnlyADestinationId_GetsItsApiOnThatDestination()
+    {
+        var harness = new Harness(FlatDestinationAppJson());
+        harness.Get("servers/server-1/destinations", """[{ "id": 1, "uuid": "dest-coolify", "network": "coolify" }]""");
+        harness.Capture(HttpMethod.Post, "applications/public", HttpStatusCode.Created, """{ "uuid": "api-1" }""");
+
+        var created = await new CoolifyProvider(harness.Handler.ToHttpClient())
+            .CreateBesideAsync(Platform, "compose-1", ApiRequest, CancellationToken.None);
+
+        Assert.Equal("dest-coolify", created.DestinationUuid);
+        Assert.Equal("dest-coolify", harness.Body(HttpMethod.Post, "applications/public").GetProperty("destination_uuid").GetString());
+    }
+
+    [Fact]
+    public async Task OnTheSharedCoolify_AnAppWhoseNetworkCannotBeTold_GetsNoApi_RatherThanOneOnTheUsersNetwork()
+    {
+        var harness = new Harness(FlatDestinationAppJson());
+        harness.Handler.When(HttpMethod.Get, $"{Api}/servers/server-1/destinations").Respond(HttpStatusCode.BadGateway);
+        harness.Capture(HttpMethod.Post, "applications/public", HttpStatusCode.Created, """{ "uuid": "api-1" }""");
+
+        var ex = await Assert.ThrowsAsync<DeployAIException>(() => new CoolifyProvider(harness.Handler.ToHttpClient())
+            .CreateBesideAsync(Platform, "compose-1", ApiRequest, CancellationToken.None));
+
+        Assert.Equal(ProviderDestinationErrorCodes.SiblingUnknown, ex.ErrorCode);
+        Assert.Empty(harness.Bodies["POST applications/public"]);
+    }
 }

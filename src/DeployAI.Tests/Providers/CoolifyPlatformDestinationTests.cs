@@ -282,17 +282,42 @@ public class CoolifyPlatformDestinationTests
         DatastoreEngine.Postgres, DatastoreEngine.Redis, DatastoreEngine.MySql, DatastoreEngine.MariaDb, DatastoreEngine.MongoDb,
     };
 
+    /// <summary>
+    /// An app made before 6.2 runs on <c>coolify</c>. When Coolify did not nest its destination, the create
+    /// used to fall back to the user's own network, where the app can never reach the database by name
+    /// (review of 6.2). Its flat <c>destination_id</c> is looked up on its server instead.
+    /// </summary>
     [Theory]
     [MemberData(nameof(Engines))]
-    public async Task OnTheSharedCoolify_ADatastore_IsCreatedOnTheUsersDestination(DatastoreEngine engine)
+    public async Task OnTheSharedCoolify_ADatastore_ForAnAppWithOnlyADestinationId_GoesOnThatDestination(DatastoreEngine engine)
     {
         var bodies = new List<JsonElement>();
-        var handler = DatabaseFixture(applicationDestination: "", (_, b) => bodies.Add(b));
+        var handler = DatabaseFixture(""", "destination_id": 7""", (_, b) => bodies.Add(b));
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/servers/server-1/destinations").Respond("application/json", """
+            [ { "id": 3, "uuid": "dest-u1", "network": "deployat-u0123456789ab" },
+              { "id": 7, "uuid": "dest-default", "network": "coolify" } ]
+            """);
 
         await new CoolifyProvider(handler.ToHttpClient())
             .EnsureDatastoreAsync(SharedOn("dest-u1"), "app-api", engine, null, null, CancellationToken.None);
 
-        Assert.Equal("dest-u1", Destination(Assert.Single(bodies)));
+        Assert.Equal("dest-default", Destination(Assert.Single(bodies)));
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(""", "destination_id": 7""")]
+    public async Task OnTheSharedCoolify_ADatastore_ForAnAppWhoseNetworkCannotBeTold_IsRefused_NeverPutOnTheUsersNetwork(string applicationDestination)
+    {
+        var bodies = new List<JsonElement>();
+        var handler = DatabaseFixture(applicationDestination, (_, b) => bodies.Add(b));
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/servers/server-1/destinations").Respond(HttpStatusCode.InternalServerError);
+
+        var ex = await Assert.ThrowsAsync<DeployAIException>(() => new CoolifyProvider(handler.ToHttpClient())
+            .EnsureDatastoreAsync(SharedOn("dest-u1"), "app-api", DatastoreEngine.Postgres, null, null, CancellationToken.None));
+
+        Assert.Equal(ProviderDestinationErrorCodes.SiblingUnknown, ex.ErrorCode);
+        Assert.Empty(bodies);
     }
 
     /// <summary>
@@ -319,7 +344,7 @@ public class CoolifyPlatformDestinationTests
     public async Task OnTheSharedCoolify_ADatastore_GetsBothTheLimitsAndTheUsersDestination(DatastoreEngine engine)
     {
         var bodies = new List<JsonElement>();
-        var handler = DatabaseFixture(applicationDestination: "", (_, b) => bodies.Add(b));
+        var handler = DatabaseFixture(""", "destination": { "uuid": "dest-u1" }""", (_, b) => bodies.Add(b));
         var platform = new ProviderCredentials(CoolifyCredentialStorage.Serialize(
             InstanceUrl, "operator-token", shared: true, new ContainerLimits("1", "1g"), "dest-u1"));
 
@@ -329,19 +354,6 @@ public class CoolifyPlatformDestinationTests
         var body = Assert.Single(bodies);
         Assert.Equal("dest-u1", Destination(body));
         Assert.Equal("1g", body.GetProperty("limits_memory").GetString());
-    }
-
-    [Fact]
-    public async Task OnTheSharedCoolify_ADatastoreWithNowhereToGo_IsRefused_BeforeCoolifyIsAsked()
-    {
-        var bodies = new List<JsonElement>();
-        var handler = DatabaseFixture(applicationDestination: "", (_, b) => bodies.Add(b));
-
-        var ex = await Assert.ThrowsAsync<DeployAIException>(() => new CoolifyProvider(handler.ToHttpClient())
-            .EnsureDatastoreAsync(SharedOn(null), "app-api", DatastoreEngine.Postgres, null, null, CancellationToken.None));
-
-        Assert.Equal(ProviderDestinationErrorCodes.Missing, ex.ErrorCode);
-        Assert.Empty(bodies);
     }
 
     [Theory]

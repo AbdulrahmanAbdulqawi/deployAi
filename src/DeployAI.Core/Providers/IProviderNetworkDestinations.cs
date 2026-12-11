@@ -30,6 +30,12 @@ public static class ProviderDestinationErrorCodes
 
     /// <summary>The server's destinations could not be read, or the provider refused to make one.</summary>
     public const string Unavailable = "provider_destination_unavailable";
+
+    /// <summary>
+    /// A resource was to be created beside an existing one on a shared Coolify, and which network that one
+    /// is on could not be told, so nothing was created rather than placed where the two cannot reach each other.
+    /// </summary>
+    public const string SiblingUnknown = "platform_destination_sibling_unknown";
 }
 
 /// <summary>

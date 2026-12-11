@@ -45,7 +45,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
             ["instant_deploy"] = true
         };
         CoolifyApiSupport.ApplyContainerLimits(body, session);
-        PlaceDatabase(body, session, application);
+        await PlaceDatabaseAsync(body, session, application, cancellationToken);
 
         using var request = CreateRequest(HttpMethod.Post, session, "databases/postgresql");
         request.Content = JsonContent.Create(body);
@@ -187,7 +187,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
             ["instant_deploy"] = true
         };
         CoolifyApiSupport.ApplyContainerLimits(body, session);
-        PlaceDatabase(body, session, application);
+        await PlaceDatabaseAsync(body, session, application, cancellationToken);
 
         using var createRequest = CreateRequest(HttpMethod.Post, session, "databases/redis");
         createRequest.Content = JsonContent.Create(body);
@@ -561,18 +561,32 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
             uuid.ValueKind == System.Text.Json.JsonValueKind.String
                 ? uuid.GetString()
                 : null;
+
+        /// <summary>The flat <c>destination_id</c>, read when the nested object is missing (review of 6.2).</summary>
+        [JsonPropertyName("destination_id")]
+        public System.Text.Json.JsonElement? DestinationIdRaw { get; set; }
+
+        public long? DestinationId =>
+            DestinationIdRaw is { ValueKind: System.Text.Json.JsonValueKind.Number } raw && raw.TryGetInt64(out var id) ? id
+            : DestinationIdRaw is { ValueKind: System.Text.Json.JsonValueKind.String } text && long.TryParse(text.GetString(), out var parsed) ? parsed
+            : Destination is { ValueKind: System.Text.Json.JsonValueKind.Object } nested && nested.TryGetProperty("id", out var nestedId) &&
+              nestedId.ValueKind == System.Text.Json.JsonValueKind.Number && nestedId.TryGetInt64(out var n) ? n
+            : null;
     }
 
     /// <summary>
     /// Names the destination a new database goes on: its app's, so the app can reach it by name, on
     /// DeployAt's servers (plan item 6.2). On a Coolify the user brought the body is left as it was.
     /// </summary>
-    private static void PlaceDatabase(
+    private async Task PlaceDatabaseAsync(
         Dictionary<string, object?> body,
         CoolifyApiSupport.CoolifySession session,
-        CoolifyApplicationContext application)
+        CoolifyApplicationContext application,
+        CancellationToken cancellationToken)
     {
-        var destination = session.DestinationFor(application.DestinationUuid, isDatabase: true);
+        var beside = await DestinationBesideAsync(
+            session, application.DestinationUuid, application.DestinationId, application.ServerUuid, "the database", cancellationToken);
+        var destination = session.DestinationFor(beside, isDatabase: true);
         if (destination is not null)
         {
             body["destination_uuid"] = destination;
