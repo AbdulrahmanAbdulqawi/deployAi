@@ -48,6 +48,13 @@ public sealed class PlatformOptions
     /// <summary>The limits every platform app and database is created with and held to on every deploy.</summary>
     public ContainerLimits ContainerLimits => new(DefaultCpus.Trim(), DefaultMemory.Trim());
 
+    /// <summary>
+    /// Where alerts meant for DeployAt's operator go — today, the isolation check finding one user's app
+    /// can reach another's (plan item 6.8). Optional and not one of the all-or-none keys: unset, the alert
+    /// is logged and recorded in the check's history, and no user is ever emailed in its place.
+    /// </summary>
+    public string? OperatorEmail { get; set; }
+
     /// <summary>Every key is set. Says nothing about whether the token works; <c>IPlatformStatus</c> answers that.</summary>
     public bool Enabled => MissingKeys().Count == 0 && AnyKeySet;
 

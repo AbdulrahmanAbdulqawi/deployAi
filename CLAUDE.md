@@ -415,6 +415,10 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   TLS failure and a broken app are the same answer to them. Everything above it now distinguishes the two.
 - `runtime.exceptions` is Coolify-only: Railway and Vercel expose no container output, so those targets
   report skipped rather than a silent pass.
+- `platform.isolation` (plan 6.8) makes a real connection attempt from a platform app's container at another
+  user's running resource, once a day per app, and tells only the operator (`Platform__OperatorEmail`). It
+  should fail until per-user destinations (6.2) land, and none of its Coolify calls is verified live — the
+  on-demand `execute`, execution output, or that a container answers on its bare uuid.
 - One provider error costs a whole family of checks. `DeploymentVerificationService` throws rather than
   degrading, so an unauthorized Vercel token collapsed all eight live-URL checks on two projects into a
   single `contributor.live_urls` inconclusive row. Isolated and recorded, but far coarser than it needs

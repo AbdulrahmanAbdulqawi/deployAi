@@ -1,4 +1,5 @@
 using System.Text;
+using DeployAI.Api.Services.Platform;
 using DeployAI.Core.Deployments;
 using DeployAI.Data;
 using DeployAI.Infrastructure.Email;
@@ -42,17 +43,24 @@ public sealed class FleetHealthNotificationService : IFleetHealthNotificationSer
 {
     private readonly DeployAIDbContext _db;
     private readonly IEmailSender _emailSender;
+    private readonly IPlatformOperatorAlerts _operatorAlerts;
+
+    /// <summary>Checks whose changes are the operator's news, never the user's.</summary>
+    private static readonly HashSet<string> OperatorOnlyChecks =
+        new(StringComparer.Ordinal) { Checks.PlatformIsolationCheck.CheckId };
     private readonly AppOptions _appOptions;
     private readonly ILogger<FleetHealthNotificationService> _logger;
 
     public FleetHealthNotificationService(
         DeployAIDbContext db,
         IEmailSender emailSender,
+        IPlatformOperatorAlerts operatorAlerts,
         IOptions<AppOptions> appOptions,
         ILogger<FleetHealthNotificationService> logger)
     {
         _db = db;
         _emailSender = emailSender;
+        _operatorAlerts = operatorAlerts;
         _appOptions = appOptions.Value;
         _logger = logger;
     }
@@ -62,6 +70,15 @@ public sealed class FleetHealthNotificationService : IFleetHealthNotificationSer
         IReadOnlyList<CheckTransition> transitions,
         CancellationToken cancellationToken)
     {
+        // A finding about DeployAt's own platform goes to its operator and never to the user whose app ran
+        // the probe: it is not theirs to fix, and its detail names another user's resource (plan item 6.8).
+        var forOperator = transitions.Where(t => OperatorOnlyChecks.Contains(t.CheckId)).ToList();
+        if (forOperator.Count > 0)
+        {
+            await _operatorAlerts.AlertAsync(projectId, forOperator, cancellationToken);
+            transitions = transitions.Where(t => !OperatorOnlyChecks.Contains(t.CheckId)).ToList();
+        }
+
         if (transitions.Count == 0)
         {
             return;

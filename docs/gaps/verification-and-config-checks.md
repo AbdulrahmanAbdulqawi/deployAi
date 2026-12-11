@@ -150,6 +150,36 @@ It is the same argument as the divergence warning below, arrived at from the oth
 what is deployed is behind what you have; here, what is deployed is the only thing that *can* be
 deployed, and nobody has said so.
 
+## Platform isolation is asserted, unverified live (plan 6.8, 2026-12-11)
+
+On DeployAt's shared Coolify every tenant's app sits on Coolify's default `coolify` network until
+per-user destinations (6.2) exist, and even then the separation rests on Docker's bridge isolation:
+the research found no Coolify firewall rules (docs/research/coolify-api.md §5, open question 3). No
+API answers "are these two apart", so the sweep now asks with a connection attempt.
+
+`PlatformIsolationCheck` picks a running database or app of another user from
+`platform_applications`, and runs a short-lived scheduled task in this user's app that tries a TCP
+connection to it — plus the same attempt at `coolify-proxy`, which every destination network
+contains, as a positive control. Connected is `failed`; not resolved or not reached is `passed` only
+when the control connected; everything that kept the attempt from meaning something is
+`inconclusive` with the reason, scrubbed of the other resource's name. The finding goes to
+`Platform__OperatorEmail` and never to the user, with the detail carried in a field nothing persists.
+Each app is probed in one fixed hour per day.
+
+What is not known until a live run:
+- whether `POST …/scheduled-tasks/{uuid}/execute` exists on the operator's Coolify (4.3+), whether an
+  execution's `message` carries the command's stdout, and what status words a finished run reports;
+- whether Coolify's `use_shell` wrapping leaves the command intact (it is written with no single quotes
+  for that reason);
+- whether an application answers on its bare uuid (Coolify may name it `uuid-<timestamp>`; databases do
+  answer on the uuid per `StartPostgresql`), and whether `coolify-proxy` resolves from a per-user network.
+
+Known limits: the attempt is by name, so two networks that DNS keeps apart but IP does not would
+pass; a canary that resolves but refuses counts as passed; the probe writes and deletes a task in the
+user's own app. A task left by a failed delete is removed by the next probe, and on a server app also
+by the next deploy's cron sync (it owns the `deployat-` prefix) — which would then log "Removed cron
+job 'isolation-probe'" to the user, a wording nobody has tailored for this case.
+
 ## Nothing requires a change to arrive with tests
 
 CI runs the suite but does not fail a PR that adds behaviour without covering it, so the testing

@@ -163,6 +163,7 @@ builder.Services.AddScoped<IProjectSweepRunner, ProjectSweepRunner>();
 builder.Services.AddScoped<IProjectVerificationService, ProjectVerificationService>();
 builder.Services.AddScoped<IProjectVerificationRecorder, ProjectVerificationRecorder>();
 builder.Services.AddScoped<IFleetHealthNotificationService, FleetHealthNotificationService>();
+builder.Services.AddScoped<DeployAI.Api.Services.Platform.IPlatformOperatorAlerts, DeployAI.Api.Services.Platform.PlatformOperatorAlerts>();
 // Each contributor is one family of checks. Adding a kind of check is a registration here, not an
 // edit to a method that every other check also lives in.
 builder.Services.AddScoped<IProjectCheckContributor, DeploymentUrlChecks>();
@@ -171,6 +172,8 @@ builder.Services.AddScoped<IProjectCheckContributor, ProviderConnectionCheck>();
 builder.Services.AddScoped<IProjectCheckContributor, RuntimeExceptionVerificationCheck>();
 builder.Services.AddScoped<IProjectCheckContributor, DomainHealthCheck>();
 builder.Services.AddScoped<IProjectCheckContributor, ConfigurationCheck>();
+// Plan item 6.8: a real connection attempt between two users' containers on DeployAt's shared server.
+builder.Services.AddScoped<IProjectCheckContributor, PlatformIsolationCheck>();
 // Singleton: the point of the cache is to be shared across the sweep's per-project scopes.
 builder.Services.AddSingleton<IProviderCredentialValidationCache, ProviderCredentialValidationCache>();
 builder.Services.AddScoped<IGitHubWebhookRegistrationService, GitHubWebhookRegistrationService>();
