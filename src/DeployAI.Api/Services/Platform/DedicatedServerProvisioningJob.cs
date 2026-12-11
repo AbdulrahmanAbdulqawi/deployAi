@@ -18,7 +18,8 @@ namespace DeployAI.Api.Services.Platform;
 /// <para>
 /// The create is billable, so every path that could buy a second server is closed: the server's name is
 /// fixed per user and looked up before any create; a lookup that could not look creates nothing; a create
-/// with no verdict is never retried blind, only looked up again; the uuid is saved the moment Coolify
+/// with no verdict stops for the operator (Failed), since the VM may exist at Hetzner where the lookup cannot
+/// see it, and is retried only when the operator switches it on again; the uuid is saved the moment Coolify
 /// names it; and runs never overlap (<see cref="DisableConcurrentExecutionAttribute"/> on the one method
 /// both the schedule and the switch-on enqueue).
 /// </para>
@@ -184,7 +185,13 @@ public sealed class DedicatedServerProvisioningJob
                 Fail(server, created.Detail);
                 return false;
             default:
-                Note(server, created.Detail);
+                // No verdict: a 5xx or a lost answer can come after Hetzner made the VM and before Coolify
+                // recorded it. The name lookup asks only Coolify, so it cannot find that VM, and the next run
+                // would buy a second one (review of 6.5). Stopped for the operator instead; switching it on
+                // again is the explicit retry, after Hetzner has been checked.
+                Fail(server,
+                    $"{created.Detail} A server named {server.ServerName} may now exist at Hetzner without Coolify knowing it. " +
+                    "Check Hetzner's console for it (delete it, or add it to Coolify), then switch it on again to retry.");
                 return false;
         }
     }

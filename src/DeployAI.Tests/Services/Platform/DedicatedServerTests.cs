@@ -236,20 +236,47 @@ public class DedicatedServerTests
         Assert.Contains("server_type", row.FailureReason);
     }
 
+    /// <summary>
+    /// A 5xx or a lost answer from <c>POST servers/hetzner</c> can come after Hetzner made the VM and before
+    /// Coolify recorded it. The name lookup only asks Coolify, so it cannot find that orphan, and the next
+    /// run used to buy a second server (review of 6.5). An ambiguous create now stops for the operator, who
+    /// checks Hetzner and retries by switching it on again.
+    /// </summary>
     [Fact]
-    public async Task ACreateWithNoVerdict_StaysRequested_SoTheNextRunLooksBeforeCreatingAgain()
+    public async Task ACreateWithNoVerdict_StopsForTheOperator_AndTheNextRunCreatesNothing()
     {
         await using var db = Db();
         var user = await UserAsync(db);
         await Service(db).SwitchOnAsync(user, Operator, CancellationToken.None);
-        var coolify = Coolify(create: new DedicatedServerCreateResult(DedicatedServerCreateOutcome.Unreachable, null, "timed out"));
+        var coolify = Coolify(create: new DedicatedServerCreateResult(DedicatedServerCreateOutcome.Unreachable, null, "Coolify answered 502"));
 
+        await Job(db, coolify).RunAsync(CancellationToken.None);
         await Job(db, coolify).RunAsync(CancellationToken.None);
 
         var row = await RowAsync(db, user);
-        Assert.Equal(DedicatedServerState.Requested, row.State);
-        Assert.Null(row.FailureReason);
-        Assert.Contains("timed out", row.LastNote);
+        Assert.Equal(DedicatedServerState.Failed, row.State);
+        Assert.Contains("502", row.FailureReason);
+        Assert.Contains(row.ServerName, row.FailureReason);
+        Assert.Contains("Hetzner", row.FailureReason);
+        coolify.Verify(s => s.CreateHetznerServerAsync(It.IsAny<ProviderCredentials>(), It.IsAny<DedicatedServerRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AfterAnAmbiguousCreate_SwitchingOnAgain_IsTheOperatorsExplicitRetry()
+    {
+        await using var db = Db();
+        var user = await UserAsync(db);
+        await Service(db).SwitchOnAsync(user, Operator, CancellationToken.None);
+        await Job(db, Coolify(create: new DedicatedServerCreateResult(DedicatedServerCreateOutcome.Unreachable, null, "timed out")))
+            .RunAsync(CancellationToken.None);
+
+        await Service(db).SwitchOnAsync(user, Operator, CancellationToken.None);
+        var coolify = Coolify();
+        await Job(db, coolify).RunAsync(CancellationToken.None);
+
+        var row = await RowAsync(db, user);
+        Assert.Equal(DedicatedServerState.Provisioning, row.State);
+        coolify.Verify(s => s.FindServerByNameAsync(It.IsAny<ProviderCredentials>(), row.ServerName, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Fact]
