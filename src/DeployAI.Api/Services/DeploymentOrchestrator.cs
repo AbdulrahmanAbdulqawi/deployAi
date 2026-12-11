@@ -2435,16 +2435,32 @@ public sealed class DeploymentJobRunner
             return;
         }
 
-        var (detection, undecided) = await DetectServerUnitAsync(project, deployTarget, deployment, cancellationToken);
-        if (detection is not { Unit: { } unit, Snapshot: { } snapshot })
+        // The server half, not the target's own binding: a compose target binds to its website (the
+        // folder that faces the browser), and Internhub's first try here found that Angular unit and
+        // nothing to regenerate. DetectAsync, so the server-half binding is never stored on the target.
+        var gitRef = deployment.GitCommitSha ?? deployment.Branch;
+        var detection = await _detection.DetectAsync(project, gitRef, cancellationToken);
+        if (detection.Result is null || detection.Snapshot is null)
         {
-            if (undecided is not null)
-            {
-                await LogAsync(target, deployment.Id,
-                    $"DeployAt could not check this app's Dockerfile for updates: it could not tell which app the server is ({undecided}).",
-                    cancellationToken);
-            }
+            await LogAsync(target, deployment.Id,
+                $"DeployAt could not check this app's Dockerfile for updates: {detection.FailureReason ?? $"the repository could not be read at {gitRef}"}.",
+                cancellationToken);
+            return;
+        }
 
+        var (unit, undecided) = DetectionUnitBinding.Bind(
+            BoundUnitLayoutSource.ServerBinding(DeployTargetConfig.Parse(deployTarget.ConfigJson)), detection.Result);
+        var snapshot = detection.Snapshot;
+        if (unit is null)
+        {
+            await LogAsync(target, deployment.Id,
+                $"DeployAt could not check this app's Dockerfile for updates: it could not tell which app the server is ({undecided}).",
+                cancellationToken);
+            return;
+        }
+
+        if (!DotnetUnitBuild.IsDotnetManifest(unit.ManifestPath))
+        {
             return;
         }
 

@@ -680,7 +680,15 @@ public class DeploymentJobRunnerBuildConfigSyncTests
     {
         var coolify = new FakeCoolify(deploymentStatus: "finished");
         await using var harness = await Harness.CreateAsync(coolify, DotnetCompose);
-        BindADotnetUnitAtApi(harness);
+        // As live: the compose target itself binds to its website half; detection also found the API at
+        // the compose server directory, which is the unit whose Dockerfile this is about.
+        var detected = DotnetUnitAtApi();
+        harness.Detection
+            .Setup(d => d.DetectForTargetAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new TargetDetection(detected.Snapshot, detected.Result, null, "the website half", false));
+        harness.Detection
+            .Setup(d => d.DetectAsync(It.IsAny<Project>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProjectDetection(detected.Snapshot, detected.Result, null));
         harness.Dockerfiles
             .Setup(p => p.ProposeDockerfileForUnitAsync(
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
