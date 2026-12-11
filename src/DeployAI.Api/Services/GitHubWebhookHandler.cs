@@ -137,6 +137,13 @@ public sealed class GitHubWebhookHandler : IGitHubWebhookHandler
                     continue;
                 }
 
+                // Plan item 5.3: the user asked not to deploy a commit whose checks have not passed. The run
+                // is created now (held), so a newer push still supersedes it as 4.5 does any pending one.
+                if (project.WaitForChecksBeforeDeploy)
+                {
+                    scope = scope with { WaitForChecks = true };
+                }
+
                 var triggered = await _deploymentOrchestrator.TriggerAsync(
                     project.Id,
                     project.UserId,

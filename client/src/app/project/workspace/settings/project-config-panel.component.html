@@ -55,6 +55,13 @@
             </span>
             <input type="checkbox" [(ngModel)]="autoDeployEnabled" />
           </label>
+          <label class="edit__field edit__field--full edit__toggle" data-wait-for-checks>
+            <span class="edit__toggle-copy">
+              <span class="u-label-caps">Wait for my GitHub checks to pass before deploying</span>
+              <span class="edit__toggle-hint u-text-secondary">A push is published only once its tests and other checks on GitHub pass. Deploying from here never waits.</span>
+            </span>
+            <input type="checkbox" [(ngModel)]="waitForChecksBeforeDeploy" />
+          </label>
         </div>
       </div>
     </section>

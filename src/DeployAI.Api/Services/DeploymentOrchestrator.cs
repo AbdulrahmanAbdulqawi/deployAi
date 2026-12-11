@@ -202,27 +202,27 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             .Where(s => s.ProjectId == project.Id)
             .ToListAsync(cancellationToken);
         var (orderedTargetIds, brokenCycles) = OrderRun(deployment, project, enqueuedTargetIds, services);
+        // Plan item 5.3: keyed off the scope, never the project setting, so only a push waits; a deploy
+        // from the UI is the user saying "now".
+        var waitForChecks = scope?.WaitForChecks == true;
+        string[] waiting = waitForChecks ? [CommitChecksGateJob.WaitingLine(commitSha)] : [];
         var nextSequence = AddAppModelNotes(
             orderedTargetIds[0],
-            [.. BranchLine(branchWarning), .. shapeRepairs, .. scope?.Notes ?? [], .. appModel.Notes, .. reconcile.LogLines]);
+            [.. BranchLine(branchWarning), .. shapeRepairs, .. scope?.Notes ?? [], .. appModel.Notes, .. reconcile.LogLines, .. waiting]);
         AddBrokenCycleLines(orderedTargetIds[0], brokenCycles, nextSequence);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
 
-        string? parentJobId = null;
-        foreach (var deploymentTargetId in orderedTargetIds)
+        if (waitForChecks)
         {
-            if (parentJobId is null)
-            {
-                parentJobId = _backgroundJobs.Enqueue<DeploymentJobRunner>(
-                    runner => runner.RunAsync(deploymentTargetId, CancellationToken.None));
-            }
-            else
-            {
-                parentJobId = _backgroundJobs.ContinueJobWith<DeploymentJobRunner>(
-                    parentJobId,
-                    runner => runner.RunAsync(deploymentTargetId, CancellationToken.None));
-            }
+            var deploymentId = deployment.Id;
+            _backgroundJobs.Schedule<CommitChecksGateJob>(
+                gate => gate.RunAsync(deploymentId, 0, CancellationToken.None),
+                CommitChecksGateJob.FirstCheckAfter);
+        }
+        else
+        {
+            EnqueueRun(_backgroundJobs, orderedTargetIds);
         }
 
         return new TriggerDeploymentResult(deployment.Id, deployment.Status, targetResults, branchWarning);
@@ -501,6 +501,24 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         return blocking.Length == 0
             ? $"Deployment files are missing or invalid. {setup}"
             : $"This deployment needs {string.Join(", ", blocking)}. {setup}";
+    }
+
+    /// <summary>
+    /// Queues one <see cref="DeploymentJobRunner"/> job per target, each continuing the one before, so the
+    /// run deploys in <paramref name="orderedTargetIds"/> order.
+    /// </summary>
+    internal static void EnqueueRun(IBackgroundJobClient backgroundJobs, IReadOnlyList<Guid> orderedTargetIds)
+    {
+        string? parentJobId = null;
+        foreach (var deploymentTargetId in orderedTargetIds)
+        {
+            parentJobId = parentJobId is null
+                ? backgroundJobs.Enqueue<DeploymentJobRunner>(
+                    runner => runner.RunAsync(deploymentTargetId, CancellationToken.None))
+                : backgroundJobs.ContinueJobWith<DeploymentJobRunner>(
+                    parentJobId,
+                    runner => runner.RunAsync(deploymentTargetId, CancellationToken.None));
+        }
     }
 
     /// <summary>The run's deployment target ids in deploy order (plan item 3.10, <see cref="DeployOrder"/>).</summary>

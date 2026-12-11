@@ -23,6 +23,12 @@ public class Project
     /// </summary>
     public bool AutoDeployPausedByRollback { get; set; }
 
+    /// <summary>
+    /// Plan item 5.3, the user's opt-in: a push waits for GitHub's checks on its commit to pass before it
+    /// deploys. Off by default, so a project that never chose it deploys every push as before.
+    /// </summary>
+    public bool WaitForChecksBeforeDeploy { get; set; }
+
     /// <summary>When the rollback paused auto-deploy; null while it is not paused.</summary>
     public DateTimeOffset? AutoDeployPausedAt { get; set; }
 

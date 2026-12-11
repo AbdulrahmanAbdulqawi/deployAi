@@ -98,6 +98,49 @@ describe('ProjectConfigPanelComponent', () => {
     expect(component.message()).toBe('Nope');
   });
 
+  // Plan item 5.3: an opt-in, off unless the project says otherwise, saved with the rest of the page.
+  describe('waiting for GitHub checks before deploying', () => {
+    function checksToggle(): HTMLInputElement | null {
+      const root = fixture.nativeElement as HTMLElement;
+      const label = Array.from(root.querySelectorAll('label'))
+        .find(l => l.textContent?.includes('Wait for my GitHub checks to pass before deploying'));
+      return label?.querySelector('input[type="checkbox"]') ?? null;
+    }
+
+    it('offers the toggle, off for a project that never turned it on', async () => {
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const toggle = checksToggle();
+      expect(toggle).not.toBeNull();
+      expect(toggle!.checked).toBeFalse();
+    });
+
+    it('shows it on for a project that turned it on', async () => {
+      api.getProject.and.returnValue(of({ ...project, waitForChecksBeforeDeploy: true }) as any);
+      fixture = TestBed.createComponent(ProjectConfigPanelComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      expect(checksToggle()!.checked).toBeTrue();
+    });
+
+    it('sends the choice when the page is saved', async () => {
+      api.updateProject.and.returnValue(of({ ...project, waitForChecksBeforeDeploy: true }) as any);
+      await fixture.whenStable();
+      fixture.detectChanges();
+
+      const toggle = checksToggle()!;
+      toggle.click();
+      fixture.detectChanges();
+      component.save();
+
+      expect(api.updateProject).toHaveBeenCalledWith('proj-1', jasmine.objectContaining({ waitForChecksBeforeDeploy: true }));
+    });
+  });
+
   // A coolify-fullstack app is two targets on the same provider. The folder pick used to match
   // on provider name alone, so choosing the server's folder moved the website there too, and it
   // set serviceDirectory = rootDirectory, collapsing a root-context build's split.

@@ -637,6 +637,11 @@ public sealed class ProjectsController : ControllerBase
             }
         }
 
+        if (request.WaitForChecksBeforeDeploy.HasValue)
+        {
+            project.WaitForChecksBeforeDeploy = request.WaitForChecksBeforeDeploy.Value;
+        }
+
         if (request.AutoDeployEnabled.HasValue)
         {
             await _webhookRegistration.SetAutoDeployAsync(project, request.AutoDeployEnabled.Value, cancellationToken);
@@ -947,6 +952,8 @@ public sealed class ProjectsController : ControllerBase
             // Plan item 4.7: a rollback holds pushes until the user resumes; the screen has to say so.
             autoDeployPausedByRollback = project.AutoDeployPausedByRollback,
             autoDeployPausedAt = project.AutoDeployPausedAt,
+            // Plan item 5.3: a push deploys only once its GitHub checks pass.
+            waitForChecksBeforeDeploy = project.WaitForChecksBeforeDeploy,
             health = MapHealth(project.HealthJson),
             environmentSync = MapEnvironmentSync(project.EnvironmentSyncJson),
             targets = project.DeployTargets.Select(t => new
@@ -1159,7 +1166,8 @@ public sealed class ProjectsController : ControllerBase
         string? DefaultBranch,
         List<ProjectTargetRequest>? Targets,
         string? LogoKey = null,
-        bool? AutoDeployEnabled = null);
+        bool? AutoDeployEnabled = null,
+        bool? WaitForChecksBeforeDeploy = null);
 
     /// <param name="Config">
     /// For an existing target, a partial update merged into its stored config: keys sent overwrite,

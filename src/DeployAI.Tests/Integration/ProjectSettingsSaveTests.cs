@@ -147,6 +147,33 @@ public class ProjectSettingsSaveTests : IClassFixture<DeployAIWebApplicationFact
         Assert.Equal("app.example.com", saved.CustomDomain);
     }
 
+    // Plan item 5.3: "Wait for my GitHub checks to pass before deploying" is a saved, per-project choice,
+    // off until the user turns it on, and left alone by a save that does not mention it.
+    [Fact]
+    public async Task WaitingForGitHubChecks_IsOffByDefault_SavedWhenSent_AndKeptWhenNotSent()
+    {
+        var (client, projectId, _) = await SeedProjectAsync(ComposeWebsiteConfig);
+
+        using (var before = await client.GetFromJsonAsync<System.Text.Json.JsonDocument>($"/api/projects/{projectId}"))
+        {
+            Assert.False(before!.RootElement.GetProperty("waitForChecksBeforeDeploy").GetBoolean());
+        }
+
+        var on = await client.PutAsJsonAsync($"/api/projects/{projectId}", new { waitForChecksBeforeDeploy = true });
+        Assert.Equal(HttpStatusCode.OK, on.StatusCode);
+        using (var saved = await on.Content.ReadFromJsonAsync<System.Text.Json.JsonDocument>())
+        {
+            Assert.True(saved!.RootElement.GetProperty("waitForChecksBeforeDeploy").GetBoolean());
+        }
+
+        var rename = await client.PutAsJsonAsync($"/api/projects/{projectId}", new { name = "Renamed" });
+        Assert.Equal(HttpStatusCode.OK, rename.StatusCode);
+
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
+        Assert.True((await db.Projects.AsNoTracking().SingleAsync(p => p.Id == projectId)).WaitForChecksBeforeDeploy);
+    }
+
     private async Task<(HttpClient Client, Guid ProjectId, DeployTarget Target)> SeedProjectAsync(string configJson)
     {
         var userId = Guid.NewGuid();

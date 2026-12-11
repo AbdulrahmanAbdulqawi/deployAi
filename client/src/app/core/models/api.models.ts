@@ -632,6 +632,8 @@ export interface ProjectDetail extends Omit<ProjectSummary, 'latestDeployment' |
   autoDeployPausedByRollback?: boolean;
   /** When the hold began; null when not held. */
   autoDeployPausedAt?: string | null;
+  /** Plan 5.3: a push deploys only once GitHub's checks for its commit have passed. Off unless the user turned it on. */
+  waitForChecksBeforeDeploy?: boolean;
   health?: ProjectHealthState | null;
   environmentSync?: EnvironmentSyncState | null;
   /** The project's environments (plan 5.1), read-only; production today. Absent from an older API. */

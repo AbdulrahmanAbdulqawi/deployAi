@@ -163,6 +163,8 @@ builder.Services.AddScoped<IGitHubWebhookRegistrationService, GitHubWebhookRegis
 builder.Services.AddScoped<IGitHubWebhookHandler, GitHubWebhookHandler>();
 // A push replaces a deployment of its project that has not started (plan item 4.5, DD-14).
 builder.Services.AddScoped<IDeploymentCoalescer, DeploymentCoalescer>();
+// Plan item 5.3: a push to a project that waits for its GitHub checks is held until they finish.
+builder.Services.AddScoped<DeployAI.Api.Services.Releases.CommitChecksGateJob>();
 builder.Services.AddScoped<IDeploymentNotificationService, DeploymentNotificationService>();
 builder.Services.AddScoped<IDeploymentRestoreService, DeploymentRestoreService>();
 builder.Services.AddSingleton<IProviderHealthService, ProviderHealthService>();

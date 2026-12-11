@@ -17,6 +17,12 @@ public sealed record DeployScope(
     IReadOnlyDictionary<Guid, string> SkipReasons,
     IReadOnlyList<string> Notes)
 {
+    /// <summary>
+    /// Plan item 5.3: hold the run until GitHub's checks for its commit have finished, instead of starting it.
+    /// Set only for a push to a project that asked to wait for its checks; a deploy from the UI never waits.
+    /// </summary>
+    public bool WaitForChecks { get; init; }
+
     /// <summary>Every target deploys; <paramref name="note"/> says why nothing was skipped.</summary>
     public static DeployScope All(string note) =>
         new([], new Dictionary<Guid, string>(), [note]);

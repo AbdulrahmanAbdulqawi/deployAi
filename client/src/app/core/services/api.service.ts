@@ -435,6 +435,7 @@ export class ApiService {
       defaultBranch?: string;
       logoKey?: string | null;
       autoDeployEnabled?: boolean;
+      waitForChecksBeforeDeploy?: boolean;
       /**
        * For an existing target (sent with its `id`), `config` is a partial update merged into the
        * stored config: keys left out are kept, a key sent as null or '' is cleared, role is ignored.

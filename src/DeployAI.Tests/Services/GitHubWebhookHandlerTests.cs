@@ -251,6 +251,54 @@ public class GitHubWebhookHandlerTests
         Assert.DoesNotContain(await fresh.Deployments.Select(d => d.Status).ToListAsync(), s => s == DeploymentStatuses.Cancelled);
     }
 
+    // Plan item 5.3: a project that asked to wait for its GitHub checks has its push held, not started.
+    [Fact]
+    public async Task WithWaitForChecksOn_APushIsTriggeredHeldUntilItsChecksFinish()
+    {
+        await using var fixture = await Fixture.CreateAsync(waitForChecks: true);
+
+        await fixture.PushAsync(Push(commits: [Commit(modified: ["client/src/app.ts"])]));
+
+        fixture.Orchestrator.Verify(o => o.TriggerAsync(
+            fixture.ProjectId, fixture.UserId, "main",
+            It.Is<DeployScope>(s => s.WaitForChecks && s.DeployTargetIds.Contains(fixture.WebsiteTargetId)),
+            DeploymentTriggeredBy.Webhook, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task WithWaitForChecksOff_APushIsTriggeredAsBefore_WithoutWaiting()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+
+        await fixture.PushAsync(Push(commits: [Commit(modified: ["client/src/app.ts"])]));
+
+        fixture.Orchestrator.Verify(o => o.TriggerAsync(
+            fixture.ProjectId, fixture.UserId, "main",
+            It.Is<DeployScope>(s => !s.WaitForChecks),
+            DeploymentTriggeredBy.Webhook, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task WithWaitForChecksOn_ANewerPushReplacesTheOneStillWaiting_AndAlsoWaits()
+    {
+        // The waiting push is a pending deployment, so a newer push supersedes it exactly as plan 4.5
+        // supersedes any deployment that has not started, and carries the services it would have deployed.
+        await using var fixture = await Fixture.CreateAsync(waitForChecks: true);
+        var waiting = await fixture.AddDeploymentAsync(DeploymentStatuses.Pending);
+
+        await fixture.PushAsync(Push(commits: [Commit(modified: ["docs/setup.md"])]));
+
+        fixture.Orchestrator.Verify(o => o.TriggerAsync(
+            fixture.ProjectId, fixture.UserId, "main",
+            It.Is<DeployScope>(s =>
+                s.WaitForChecks &&
+                s.DeployTargetIds.Contains(fixture.ServerTargetId) &&
+                s.DeployTargetIds.Contains(fixture.WebsiteTargetId)),
+            DeploymentTriggeredBy.Webhook, It.IsAny<CancellationToken>()), Times.Once);
+        await using var fresh = fixture.NewContext();
+        Assert.Equal(DeploymentStatuses.Cancelled, (await fresh.Deployments.SingleAsync(d => d.Id == waiting)).Status);
+    }
+
     internal static object Commit(string[]? added = null, string[]? modified = null, string[]? removed = null) => new
     {
         id = Guid.NewGuid().ToString("N"),
@@ -301,7 +349,7 @@ public class GitHubWebhookHandlerTests
         public Guid ServerTargetId { get; } = Guid.NewGuid();
         public Guid WebsiteTargetId { get; } = Guid.NewGuid();
 
-        public static async Task<Fixture> CreateAsync(bool serverEverDeployed = true)
+        public static async Task<Fixture> CreateAsync(bool serverEverDeployed = true, bool waitForChecks = false)
         {
             // SQLite rather than the in-memory provider: superseding a pending deployment is a
             // conditional UPDATE, which the in-memory provider cannot run.
@@ -309,7 +357,7 @@ public class GitHubWebhookHandlerTests
             await connection.OpenAsync();
             var fixture = new Fixture(connection);
             await fixture.Db.Database.EnsureCreatedAsync();
-            await fixture.SeedAsync(serverEverDeployed);
+            await fixture.SeedAsync(serverEverDeployed, waitForChecks);
             fixture.Orchestrator
                 .Setup(o => o.TriggerAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<DeployScope?>(),
                     It.IsAny<DeploymentTriggeredBy>(), It.IsAny<CancellationToken>()))
@@ -364,7 +412,7 @@ public class GitHubWebhookHandlerTests
                 It.IsAny<CancellationToken>(), It.IsAny<DeploymentTriggeredBy>()), Times.Never);
         }
 
-        private async Task SeedAsync(bool serverEverDeployed)
+        private async Task SeedAsync(bool serverEverDeployed, bool waitForChecks)
         {
             var now = DateTimeOffset.UtcNow;
             var api = new Service { Id = Guid.NewGuid(), ProjectId = ProjectId, Name = "api", Kind = "web", UnitPath = "api" };
@@ -379,7 +427,7 @@ public class GitHubWebhookHandlerTests
             Db.Projects.Add(new Project
             {
                 Id = ProjectId, UserId = UserId, Name = "Demo", GitHubRepoFullName = "tester/demo", DefaultBranch = "main",
-                AutoDeployEnabled = true, CreatedAt = now, UpdatedAt = now,
+                AutoDeployEnabled = true, WaitForChecksBeforeDeploy = waitForChecks, CreatedAt = now, UpdatedAt = now,
                 DeployTargets =
                 [
                     new DeployTarget { Id = ServerTargetId, ProjectId = ProjectId, ServiceId = api.Id, ProviderName = "coolify", CredentialId = credentialId, ProviderProjectId = "api", ConfigJson = """{"role":"server"}""", CreatedAt = now },

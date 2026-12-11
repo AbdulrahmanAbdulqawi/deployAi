@@ -329,7 +329,43 @@ public interface IGitHubService
         string description,
         string context,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reads every check GitHub holds for <paramref name="sha"/>: the combined commit status
+    /// (GET /repos/{owner}/{repo}/commits/{sha}/status) and the check runs
+    /// (GET /repos/{owner}/{repo}/commits/{sha}/check-runs). Null when either could not be read, so
+    /// "no checks" and "could not look" stay different answers; never throws for a refusal.
+    /// </summary>
+    Task<GitHubCommitChecks?> GetCommitChecksAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string sha,
+        CancellationToken cancellationToken);
 }
+
+/// <summary>What GitHub reports about one commit's checks: legacy commit statuses and check runs.</summary>
+public sealed record GitHubCommitChecks(
+    IReadOnlyList<GitHubCommitStatusEntry> Statuses,
+    IReadOnlyList<GitHubCheckRunEntry> CheckRuns);
+
+/// <summary>One commit status: its context (the name a CI gives it) and state (pending, success, failure, error).</summary>
+public sealed record GitHubCommitStatusEntry(
+    [property: JsonPropertyName("context")] string Context,
+    [property: JsonPropertyName("state")] string State);
+
+/// <summary>One check run: its name, status (queued, in_progress, completed, ...) and, once completed, its conclusion.</summary>
+public sealed record GitHubCheckRunEntry(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("status")] string Status,
+    [property: JsonPropertyName("conclusion")] string? Conclusion);
+
+internal sealed record GitHubCombinedStatusResponse(
+    [property: JsonPropertyName("statuses")] List<GitHubCommitStatusEntry>? Statuses);
+
+internal sealed record GitHubCheckRunsResponse(
+    [property: JsonPropertyName("total_count")] int TotalCount,
+    [property: JsonPropertyName("check_runs")] List<GitHubCheckRunEntry>? CheckRuns);
 
 public sealed class GitHubService : IGitHubService
 {
@@ -1003,6 +1039,62 @@ public sealed class GitHubService : IGitHubService
         var payload = new GitHubCommitStatusRequest(state, targetUrl, TruncateStatusDescription(description), context);
         using var response = await SendReleaseReportAsync(url, accessToken, payload, "commit status", owner, repo, cancellationToken);
         return response is not null;
+    }
+
+    public async Task<GitHubCommitChecks?> GetCommitChecksAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string sha,
+        CancellationToken cancellationToken)
+    {
+        var commit = $"https://api.github.com/repos/{owner}/{repo}/commits/{Uri.EscapeDataString(sha)}";
+        var combined = await ReadChecksPartAsync<GitHubCombinedStatusResponse>(
+            $"{commit}/status", accessToken, owner, repo, cancellationToken);
+        if (combined is null)
+        {
+            return null;
+        }
+
+        // One page of 100: a commit with more check runs than that is not a case DeployAt has met; the
+        // first page still holds any failure GitHub sorts first, and a missed one means a deploy, not a hang.
+        var runs = await ReadChecksPartAsync<GitHubCheckRunsResponse>(
+            $"{commit}/check-runs?per_page=100", accessToken, owner, repo, cancellationToken);
+        if (runs is null)
+        {
+            return null;
+        }
+
+        return new GitHubCommitChecks(combined.Statuses ?? [], runs.CheckRuns ?? []);
+    }
+
+    /// <summary>
+    /// One GET of a commit's checks; null when GitHub refused, could not be reached, or answered with
+    /// something unreadable. Only the caller's own cancellation is rethrown.
+    /// </summary>
+    private async Task<T?> ReadChecksPartAsync<T>(
+        string url, string accessToken, string owner, string repo, CancellationToken cancellationToken)
+        where T : class
+    {
+        try
+        {
+            using var request = CreateAuthorizedRequest(HttpMethod.Get, url, accessToken);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning(
+                    "GitHub refused to list the checks of a commit on {Owner}/{Repo} with {Status}.", owner, repo, (int)response.StatusCode);
+                return null;
+            }
+
+            return await response.Content.ReadFromJsonAsync<T>(cancellationToken);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or NotSupportedException or InvalidOperationException
+                                   || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            _logger.LogWarning(ex, "Could not read the checks of a commit on {Owner}/{Repo}.", owner, repo);
+            return null;
+        }
     }
 
     /// <summary>

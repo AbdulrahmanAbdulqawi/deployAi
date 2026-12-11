@@ -1,5 +1,6 @@
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.AppModel;
+using DeployAI.Api.Services.Releases;
 using DeployAI.Core.Deployments;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
@@ -60,6 +61,43 @@ public class DeploymentOrchestratorScopeTests
         Assert.Contains("GitHub did not list the changed files.", lines);
         Assert.DoesNotContain(await fixture.Db.DeploymentTargets.Where(t => t.DeploymentId == result.DeploymentId).ToListAsync(),
             t => t.Status == DeploymentStatuses.Skipped);
+    }
+
+    // Plan item 5.3: a push that waits for its checks becomes a pending deployment that runs nothing
+    // until the checks gate says so; the first log says what it is waiting for.
+    [Fact]
+    public async Task AScopeThatWaitsForChecks_StartsNoDeploy_AndSchedulesTheChecksGate()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var scope = DeployScope.All("note") with { WaitForChecks = true };
+
+        var result = await fixture.Orchestrator.TriggerAsync(
+            fixture.ProjectId, fixture.UserId, "main", scope, DeploymentTriggeredBy.Webhook, CancellationToken.None);
+
+        Assert.DoesNotContain(fixture.Created, c => c.Job.Type == typeof(DeploymentJobRunner));
+        var gate = Assert.Single(fixture.Created, c => c.Job.Type == typeof(CommitChecksGateJob));
+        Assert.Equal(result.DeploymentId, (Guid)gate.Job.Args[0]);
+        Assert.Equal(0, (int)gate.Job.Args[1]);
+        Assert.IsType<ScheduledState>(gate.State);
+        var deployment = await fixture.Db.Deployments.Include(d => d.Targets).SingleAsync(d => d.Id == result.DeploymentId);
+        Assert.Equal(DeploymentStatuses.Pending, deployment.Status);
+        Assert.All(deployment.Targets, t => Assert.Equal(DeploymentStatuses.Pending, t.Status));
+        Assert.Contains("Waiting for your GitHub checks on abc123 to finish before deploying.",
+            await fixture.Db.DeploymentLogs.Select(l => l.Line).ToListAsync());
+    }
+
+    [Fact]
+    public async Task ADeployFromTheUI_IsNeverHeldForChecks_EvenWhenTheProjectWaitsForThem()
+    {
+        await using var fixture = await Fixture.CreateAsync();
+        var project = await fixture.Db.Projects.SingleAsync(p => p.Id == fixture.ProjectId);
+        project.WaitForChecksBeforeDeploy = true;
+        await fixture.Db.SaveChangesAsync();
+
+        await fixture.Orchestrator.TriggerAsync(fixture.ProjectId, fixture.UserId, "main", CancellationToken.None);
+
+        Assert.Equal(2, fixture.Enqueued.Count);
+        Assert.DoesNotContain(fixture.Created, c => c.Job.Type == typeof(CommitChecksGateJob));
     }
 
     [Fact]
@@ -183,6 +221,7 @@ public class DeploymentOrchestratorScopeTests
         public DeploymentOrchestrator Orchestrator { get; private set; } = null!;
         public Mock<IDeploymentReadinessService> Readiness { get; } = new();
         public List<Guid> Enqueued { get; } = [];
+        public List<(Job Job, IState State)> Created { get; } = [];
         public Guid UserId { get; } = Guid.NewGuid();
         public Guid ProjectId { get; } = Guid.NewGuid();
         public Guid ServerTargetId { get; } = Guid.NewGuid();
@@ -214,7 +253,14 @@ public class DeploymentOrchestratorScopeTests
                 .ReturnsAsync(new DeploymentReadinessResult(true, "abc123", false, [], []));
             var jobs = new Mock<IBackgroundJobClient>();
             jobs.Setup(x => x.Create(It.IsAny<Job>(), It.IsAny<IState>()))
-                .Callback<Job, IState>((job, _) => fixture.Enqueued.Add((Guid)job.Args[0]))
+                .Callback<Job, IState>((job, state) =>
+                {
+                    fixture.Created.Add((job, state));
+                    if (job.Type == typeof(DeploymentJobRunner))
+                    {
+                        fixture.Enqueued.Add((Guid)job.Args[0]);
+                    }
+                })
                 .Returns("job-id");
             var encryption = new Mock<IEncryptionService>();
             encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("token");
