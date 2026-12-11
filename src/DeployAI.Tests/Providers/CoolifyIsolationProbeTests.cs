@@ -45,6 +45,27 @@ public class CoolifyIsolationProbeTests
         Assert.Equal(new IsolationCanary("db-1", 5432), read.Canary);
     }
 
+    /// <summary>
+    /// The server a resource runs on, so the check aims only at a resource beside the source (review of
+    /// 6.8 with 6.5). Read from <c>destination.server.uuid</c>, the nesting the live app read already
+    /// relies on and equally unverified; absent, the server stays unknown rather than guessed.
+    /// </summary>
+    [Fact]
+    public async Task ACanary_CarriesTheServerCoolifyNamesForIt()
+    {
+        var fake = new Fake();
+        fake.Get($"{Api}/databases/db-1", HttpStatusCode.OK,
+            """{"uuid":"db-1","status":"running:healthy","database_type":"standalone-postgresql","destination":{"uuid":"d-1","server":{"uuid":"srv-shared"}}}""");
+        fake.Get($"{Api}/databases/db-2", HttpStatusCode.OK,
+            """{"uuid":"db-2","status":"running:healthy","database_type":"standalone-postgresql"}""");
+
+        var named = await fake.Provider.ReadCanaryAsync(Credentials, "db-1", CancellationToken.None);
+        var unnamed = await fake.Provider.ReadCanaryAsync(Credentials, "db-2", CancellationToken.None);
+
+        Assert.Equal("srv-shared", named.ServerUuid);
+        Assert.Null(unnamed.ServerUuid);
+    }
+
     [Fact]
     public async Task ARedisDatabase_IsAimedAtPort6379()
     {

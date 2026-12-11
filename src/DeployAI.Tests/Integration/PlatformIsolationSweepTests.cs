@@ -111,6 +111,7 @@ public class PlatformIsolationSweepTests
                 ProviderName = "coolify",
                 CredentialId = credential.Id,
                 ProviderProjectId = "app-mine",
+                CoolifyServerUuid = "srv-shared",
                 ConfigJson = """{"role":"server"}"""
             });
             db.PlatformApplications.AddRange(
@@ -125,7 +126,7 @@ public class PlatformIsolationSweepTests
             var probe = new Mock<IProviderIsolationProbe>();
             probe.Setup(p => p.ReadCanaryAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((ProviderCredentials _, string id, CancellationToken _) =>
-                    new IsolationCanaryRead(LiveReadState.Found, null, new IsolationCanary(id, 5432)));
+                    new IsolationCanaryRead(LiveReadState.Found, null, new IsolationCanary(id, 5432), "srv-shared"));
             probe.Setup(p => p.ProbeAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<IsolationCanary>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => Outcome);
             var factory = new Mock<IProviderFactory>();

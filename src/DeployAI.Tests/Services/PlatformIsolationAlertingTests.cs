@@ -112,6 +112,30 @@ public class PlatformIsolationAlertingTests
         email.VerifyNoOtherCalls();
     }
 
+    /// <summary>
+    /// When the isolation contributor throws, the sweep records <c>contributor.isolation</c> in its place.
+    /// That row is about DeployAt's shared server too, so it goes where the isolation check goes, never
+    /// to the user whose app happened to be sampled.
+    /// </summary>
+    [Fact]
+    public async Task TheIsolationContributorsFallbackRow_IsOperatorOnlyToo()
+    {
+        await using var db = NewDb();
+        var projectId = await SeedProjectAsync(db, userEmail: "me@example.com");
+        var email = new Mock<IEmailSender>();
+        var fallback = new CheckTransition(
+            ProjectVerificationService.ContributorCheckId(PlatformIsolationCheck.ContributorName),
+            "isolation", VerificationCheckStatus.Inconclusive,
+            "DeployAt could not run the isolation checks this time (InvalidOperationException).",
+            CheckNotification.WentBlind);
+
+        await Notifications(db, email.Object, OperatorAddress).NotifyAsync(
+            projectId, [fallback], CancellationToken.None);
+
+        email.Verify(e => e.SendAsync("me@example.com", It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     // ---- helpers -------------------------------------------------------------------------------
 
     private static CheckTransition IsolationTransition() => new(

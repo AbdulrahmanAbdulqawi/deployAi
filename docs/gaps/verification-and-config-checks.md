@@ -180,6 +180,21 @@ user's own app. A task left by a failed delete is removed by the next probe, and
 by the next deploy's cron sync (it owns the `deployat-` prefix) — which would then log "Removed cron
 job 'isolation-probe'" to the user, a wording nobody has tailored for this case.
 
+Since the review of 6.8 (2026-12-11) the source and the canary must be on the same Coolify server: the
+source's recorded `DeployTarget.CoolifyServerUuid`, and the canary's `destination.server.uuid` from
+Coolify (unverified nesting; absent means not used). A resource recorded as another server's deploy
+target is never read. No same-server canary — every app on a dedicated server (6.5), or Coolify not
+naming the canary's server — is `skipped` with the reason, not a pass. A source with no recorded server
+is `inconclusive`. A throw in the contributor is recorded as `contributor.isolation`, which is now
+operator-only like `platform.isolation`. A project with no platform app keeps its `skipped` row, the
+convention `runtime.exceptions` follows.
+
+**Trust model — a recorded product question, not built.** The probe runs inside the tenant's own
+container. A hostile tenant can read the canary's name from the task command (another tenant's
+resource uuid) and can print the marker line to forge a pass. The check catches accidental breakage of
+the separation, not a tenant lying about it. The proper fix is an operator-owned canary container on
+each tenant's network, probed from somewhere no tenant controls; whether to build that is open.
+
 ## Nothing requires a change to arrive with tests
 
 CI runs the suite but does not fail a PR that adds behaviour without covering it, so the testing

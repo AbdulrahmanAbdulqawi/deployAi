@@ -418,7 +418,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - `platform.isolation` (plan 6.8) makes a real connection attempt from a platform app's container at another
   user's running resource, once a day per app, and tells only the operator (`Platform__OperatorEmail`). It
   should fail until per-user destinations (6.2) land, and none of its Coolify calls is verified live — the
-  on-demand `execute`, execution output, or that a container answers on its bare uuid.
+  on-demand `execute`, execution output, or that a container answers on its bare uuid. Source and canary
+  must share a server (else skipped). It runs inside the tenant's own container, so a hostile tenant can
+  read the canary's name or forge a pass; an operator-owned canary per tenant network is an open product question.
 - One provider error costs a whole family of checks. `DeploymentVerificationService` throws rather than
   degrading, so an unauthorized Vercel token collapsed all eight live-URL checks on two projects into a
   single `contributor.live_urls` inconclusive row. Isolated and recorded, but far coarser than it needs

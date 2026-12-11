@@ -45,9 +45,15 @@ public sealed class FleetHealthNotificationService : IFleetHealthNotificationSer
     private readonly IEmailSender _emailSender;
     private readonly IPlatformOperatorAlerts _operatorAlerts;
 
-    /// <summary>Checks whose changes are the operator's news, never the user's.</summary>
-    private static readonly HashSet<string> OperatorOnlyChecks =
-        new(StringComparer.Ordinal) { Checks.PlatformIsolationCheck.CheckId };
+    /// <summary>
+    /// Checks whose changes are the operator's news, never the user's. The isolation contributor's
+    /// fallback row (recorded when it throws) is about DeployAt's server too, so it routes the same way.
+    /// </summary>
+    private static readonly HashSet<string> OperatorOnlyChecks = new(StringComparer.Ordinal)
+    {
+        Checks.PlatformIsolationCheck.CheckId,
+        ProjectVerificationService.ContributorCheckId(Checks.PlatformIsolationCheck.ContributorName),
+    };
     private readonly AppOptions _appOptions;
     private readonly ILogger<FleetHealthNotificationService> _logger;
 

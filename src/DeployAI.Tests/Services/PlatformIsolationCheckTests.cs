@@ -30,6 +30,7 @@ public class PlatformIsolationCheckTests
     private const string TheirDb = "db-theirs";
     private const string TheirProjectName = "their-secret-shop";
     private const string TheirEmail = "them@example.com";
+    private const string SharedServer = "srv-shared";
 
     [Fact]
     public async Task AnAppOnTheUsersOwnServer_IsSkipped_AndNothingIsProbed()
@@ -174,6 +175,63 @@ public class PlatformIsolationCheckTests
         setup.Probe.VerifyNoOtherCalls();
     }
 
+    /// <summary>
+    /// Two containers on different servers can never reach each other by name, so a "could not even find
+    /// it" from across servers is a pass that proves nothing about separation (review of 6.8 with 6.5).
+    /// </summary>
+    [Fact]
+    public async Task AnAppOnItsOwnDedicatedServer_IsNotPassedByACanaryOnTheSharedOne()
+    {
+        var setup = new Setup { SourceServer = "srv-dedicated-mine" };
+
+        var check = Assert.Single(await setup.RunAsync());
+
+        Assert.Equal(VerificationCheckStatus.Skipped, check.Status);
+        Assert.Contains("same server", check.Message, StringComparison.OrdinalIgnoreCase);
+        setup.Probe.Verify(p => p.ProbeAsync(
+            It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<IsolationCanary>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AnotherTenantsResourceRecordedOnAnotherServer_IsNeverRead()
+    {
+        var setup = new Setup { OtherTargetServer = "srv-dedicated-theirs" };
+
+        var check = Assert.Single(await setup.RunAsync());
+
+        Assert.Equal(VerificationCheckStatus.Skipped, check.Status);
+        setup.Probe.Verify(p => p.ReadCanaryAsync(It.IsAny<ProviderCredentials>(), TheirDb,
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>Coolify not saying where the other resource runs is not "the same server".</summary>
+    [Fact]
+    public async Task ACanaryWhoseServerCoolifyDoesNotName_IsNotAimedAt()
+    {
+        var setup = new Setup { CanaryServer = null };
+
+        var check = Assert.Single(await setup.RunAsync());
+
+        Assert.NotEqual(VerificationCheckStatus.Passed, check.Status);
+        setup.Probe.Verify(p => p.ProbeAsync(
+            It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<IsolationCanary>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AnAppWhoseServerIsNotRecorded_IsInconclusive_NotProbed()
+    {
+        var setup = new Setup { SourceServer = null };
+
+        var check = Assert.Single(await setup.RunAsync());
+
+        Assert.Equal(VerificationCheckStatus.Inconclusive, check.Status);
+        setup.Probe.Verify(p => p.ProbeAsync(
+            It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<IsolationCanary>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public void EachApp_IsDueInExactlyOneHourOfEachInterval()
     {
@@ -199,6 +257,15 @@ public class PlatformIsolationCheckTests
         public string[] ExtraOtherResources { get; init; } = [];
         public IsolationProbeResult Outcome { get; init; } = new(IsolationProbeOutcome.NotReached, "unresolved");
 
+        /// <summary>The Coolify server this user's app is recorded on.</summary>
+        public string? SourceServer { get; init; } = SharedServer;
+
+        /// <summary>The server Coolify says the other tenant's resource is on; null when it does not say.</summary>
+        public string? CanaryServer { get; init; } = SharedServer;
+
+        /// <summary>When set, the other tenant's resource is also one of their deploy targets, recorded on this server.</summary>
+        public string? OtherTargetServer { get; init; }
+
         public Mock<IProviderIsolationProbe> Probe { get; private set; } = null!;
 
         public async Task<IReadOnlyList<ProjectVerificationCheck>> RunAsync()
@@ -218,7 +285,21 @@ public class PlatformIsolationCheckTests
 
             var project = new Project { Id = Guid.NewGuid(), UserId = Me, Name = "mine", GitHubRepoFullName = "me/mine" };
             db.Projects.Add(project);
-            db.Projects.Add(new Project { Id = Guid.NewGuid(), UserId = Them, Name = TheirProjectName, GitHubRepoFullName = "them/x" });
+            var theirs = new Project { Id = Guid.NewGuid(), UserId = Them, Name = TheirProjectName, GitHubRepoFullName = "them/x" };
+            db.Projects.Add(theirs);
+            if (OtherTargetServer is not null)
+            {
+                var theirCredential = new ProviderCredential
+                {
+                    Id = Guid.NewGuid(), UserId = Them, ProviderName = "coolify", Label = "DeployAt", IsPlatform = true
+                };
+                db.ProviderCredentials.Add(theirCredential);
+                db.DeployTargets.Add(new DeployTarget
+                {
+                    Id = Guid.NewGuid(), ProjectId = theirs.Id, ProviderName = "coolify", CredentialId = theirCredential.Id,
+                    ProviderProjectId = TheirDb, CoolifyServerUuid = OtherTargetServer, ConfigJson = """{"role":"server"}"""
+                });
+            }
 
             var target = new DeployTarget
             {
@@ -228,6 +309,7 @@ public class PlatformIsolationCheckTests
                 CredentialId = credential.Id,
                 Credential = credential,
                 ProviderProjectId = MyApp,
+                CoolifyServerUuid = SourceServer,
                 ConfigJson = """{"role":"server"}"""
             };
             db.DeployTargets.Add(target);
@@ -256,8 +338,8 @@ public class PlatformIsolationCheckTests
             Probe = new Mock<IProviderIsolationProbe>();
             Probe.Setup(p => p.ReadCanaryAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync((ProviderCredentials _, string id, CancellationToken _) => CanaryRunning
-                    ? new IsolationCanaryRead(LiveReadState.Found, null, new IsolationCanary(id, 5432))
-                    : new IsolationCanaryRead(LiveReadState.Found, "it is not running", null));
+                    ? new IsolationCanaryRead(LiveReadState.Found, null, new IsolationCanary(id, 5432), CanaryServer)
+                    : new IsolationCanaryRead(LiveReadState.Found, "it is not running", null, CanaryServer));
             Probe.Setup(p => p.ProbeAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<IsolationCanary>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(Outcome);
 

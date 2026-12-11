@@ -34,6 +34,19 @@ namespace DeployAI.Api.Services.Checks;
 /// so each app is probed in one fixed hour of every <see cref="FleetVerificationOptions.IsolationProbeIntervalHours"/>.
 /// In the other hours nothing is produced and the last real answer stands.
 /// </para>
+/// <para>
+/// The probe runs inside the tenant's own container, so its answer is only as honest as that container. A
+/// hostile tenant can read the target's name from the task command (learning another tenant's resource
+/// uuid) and can forge the marker line to report a Pass. The check catches accidental breakage of the
+/// separation, not a tenant lying about it. The proper fix — an operator-owned canary container on each
+/// tenant's network, probed from outside any tenant's reach — is a recorded product question
+/// (docs/gaps/verification-and-config-checks.md), not built here.
+/// </para>
+/// <para>
+/// A project with no app on DeployAt's servers gets a Skipped row, the same convention
+/// <c>runtime.exceptions</c> follows for a provider with no logs: the check is named and says why it did
+/// not run rather than vanishing.
+/// </para>
 /// </remarks>
 public sealed class PlatformIsolationCheck : IProjectCheckContributor
 {
@@ -43,6 +56,9 @@ public sealed class PlatformIsolationCheck : IProjectCheckContributor
 
     /// <summary>What stands in for the other resource's name in anything the user reads.</summary>
     private const string OtherResource = "the other app";
+
+    private const string NoneOnTheSameServer =
+        "DeployAt found no other user's app on the same server as this one, so there is nothing beside it to test the separation against.";
 
     private readonly DeployAIDbContext _db;
     private readonly IProviderFactory _providers;
@@ -67,7 +83,10 @@ public sealed class PlatformIsolationCheck : IProjectCheckContributor
         _logger = logger;
     }
 
-    public string Name => "isolation";
+    /// <summary>The contributor's name; a throw is recorded under <c>contributor.isolation</c> from it.</summary>
+    public const string ContributorName = "isolation";
+
+    public string Name => ContributorName;
 
     /// <summary>
     /// True in exactly one hour of every <paramref name="intervalHours"/> for a given project, spread by
@@ -101,6 +120,17 @@ public sealed class PlatformIsolationCheck : IProjectCheckContributor
             return [];
         }
 
+        // Containers on two different servers can never reach each other by name, so a canary on another
+        // server turns "could not even find it" into a pass that proves nothing. Since plan 6.5 a user's
+        // apps can be on a dedicated server, and the source itself may be on one; both ends must be on the
+        // same server, and an app whose server is not recorded cannot be placed at all (review of 6.8).
+        var sourceServer = source.CoolifyServerUuid?.Trim();
+        if (string.IsNullOrEmpty(sourceServer))
+        {
+            return [Check(VerificationCheckStatus.Inconclusive, source,
+                "DeployAt has no record of which of its servers this app is on, so it could not choose another user's app beside it to test against.")];
+        }
+
         var others = await _db.PlatformApplications
             .AsNoTracking()
             .Where(a => a.UserId != context.Project.UserId)
@@ -111,6 +141,23 @@ public sealed class PlatformIsolationCheck : IProjectCheckContributor
         {
             return [Check(VerificationCheckStatus.Skipped, source,
                 "No other user has an app on DeployAt's shared servers yet, so there is nothing to test the separation against.")];
+        }
+
+        // Where a resource is also a deploy target, its recorded server rules it in or out before anything
+        // is read from Coolify. Resources with no target (databases) are placed by Coolify's answer below.
+        var otherUuids = others.Select(o => o.ApplicationUuid).ToList();
+        var recordedElsewhere = (await _db.DeployTargets
+                .AsNoTracking()
+                .Where(t => t.ProviderProjectId != null && otherUuids.Contains(t.ProviderProjectId) &&
+                            t.CoolifyServerUuid != null && t.CoolifyServerUuid != sourceServer)
+                .Select(t => t.ProviderProjectId!)
+                .ToListAsync(cancellationToken))
+            .ToHashSet(StringComparer.Ordinal);
+        others = others.Where(o => !recordedElsewhere.Contains(o.ApplicationUuid)).ToList();
+
+        if (others.Count == 0)
+        {
+            return [Check(VerificationCheckStatus.Skipped, source, NoneOnTheSameServer)];
         }
 
         IProviderIsolationProbe? probe;
@@ -152,9 +199,18 @@ public sealed class PlatformIsolationCheck : IProjectCheckContributor
         IsolationCanary? canary = null;
         Guid canaryOwner = default;
         var unusable = new List<string>();
+        var anyOnTheSameServer = false;
         foreach (var candidate in candidates)
         {
             var read = await probe.ReadCanaryAsync(credentials, candidate.ApplicationUuid, cancellationToken);
+            if (!string.Equals(read.ServerUuid?.Trim(), sourceServer, StringComparison.Ordinal))
+            {
+                // Unknown is not "the same": only a resource Coolify places beside the source can be a canary.
+                unusable.Add(read.ServerUuid is null ? "its server is not known" : "it is on another server");
+                continue;
+            }
+
+            anyOnTheSameServer = true;
             if (read.Canary is not null)
             {
                 canary = read.Canary;
@@ -170,8 +226,10 @@ public sealed class PlatformIsolationCheck : IProjectCheckContributor
             // Reasons go to the server log only: they describe other users' resources.
             _logger.LogInformation("Isolation check for project {ProjectId} found no running resource to aim at: {Reasons}",
                 context.Project.Id, string.Join("; ", unusable));
-            return [Check(VerificationCheckStatus.Inconclusive, source,
-                "None of the other apps DeployAt tried on the shared server was running, so there was nothing to aim the test at.")];
+            return anyOnTheSameServer
+                ? [Check(VerificationCheckStatus.Inconclusive, source,
+                    "None of the other apps DeployAt tried on the shared server was running, so there was nothing to aim the test at.")]
+                : [Check(VerificationCheckStatus.Skipped, source, NoneOnTheSameServer)];
         }
 
         var result = await probe.ProbeAsync(credentials, source.ProviderProjectId!, canary, cancellationToken);

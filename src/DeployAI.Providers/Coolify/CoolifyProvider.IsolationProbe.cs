@@ -352,16 +352,28 @@ public sealed partial class CoolifyProvider : IProviderIsolationProbe
     /// </summary>
     private static IsolationCanaryRead CanaryFrom(string uuid, JsonElement resource, int? port, string kind)
     {
+        var server = ServerOf(resource);
         var status = ReadTaskString(resource, "status") ?? string.Empty;
         if (!status.StartsWith("running", StringComparison.OrdinalIgnoreCase))
         {
-            return new IsolationCanaryRead(LiveReadState.Found, $"the {kind} is not running", null);
+            return new IsolationCanaryRead(LiveReadState.Found, $"the {kind} is not running", null, server);
         }
 
         return port is null
-            ? new IsolationCanaryRead(LiveReadState.Found, $"the {kind}'s port is not known", null)
-            : new IsolationCanaryRead(LiveReadState.Found, null, new IsolationCanary(uuid, port.Value));
+            ? new IsolationCanaryRead(LiveReadState.Found, $"the {kind}'s port is not known", null, server)
+            : new IsolationCanaryRead(LiveReadState.Found, null, new IsolationCanary(uuid, port.Value), server);
     }
+
+    /// <summary>
+    /// <c>destination.server.uuid</c>, the same (live-unverified) nesting the application read uses; null
+    /// when absent, never filled from a server list.
+    /// </summary>
+    private static string? ServerOf(JsonElement resource) =>
+        resource.ValueKind == JsonValueKind.Object &&
+        resource.TryGetProperty("destination", out var destination) && destination.ValueKind == JsonValueKind.Object &&
+        destination.TryGetProperty("server", out var server) && server.ValueKind == JsonValueKind.Object
+            ? ReadTaskString(server, "uuid")
+            : null;
 
     private static int? DatabasePort(string? databaseType) => databaseType?.ToLowerInvariant() switch
     {

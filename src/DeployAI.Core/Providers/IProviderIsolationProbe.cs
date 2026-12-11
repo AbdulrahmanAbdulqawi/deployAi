@@ -10,7 +10,7 @@ public sealed record IsolationCanary(string Host, int Port);
 /// resource exists but cannot serve as one (it is not running, or its port is unknown), with
 /// <see cref="Reason"/> saying which.
 /// </summary>
-public sealed record IsolationCanaryRead(LiveReadState State, string? Reason, IsolationCanary? Canary);
+public sealed record IsolationCanaryRead(LiveReadState State, string? Reason, IsolationCanary? Canary, string? ServerUuid = null);
 
 /// <summary>What one real connection attempt between two tenants' containers found.</summary>
 public enum IsolationProbeOutcome
