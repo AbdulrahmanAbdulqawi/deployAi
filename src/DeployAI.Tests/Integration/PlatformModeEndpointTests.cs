@@ -432,6 +432,29 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
     }
 
     /// <summary>
+    /// The operator's GitHub App is installed on other users' repositories too, so answering
+    /// <c>githubAppInstalled</c> for any name the caller types turned it into an existence oracle for
+    /// private repositories the caller cannot see. A repository the user's own GitHub token cannot read
+    /// gets the same "could not look" answer, whether or not the App is installed on it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheInfrastructureStep_SaysNothingAboutARepositoryTheUserCannotRead(bool installedOnTheVictim)
+    {
+        await using var app = Host(Coolify(installedOn: installedOnTheVictim ? ["victim/private"] : ["acme/shop"]));
+        var (client, _) = await SignedInUserAsync(app);
+        var platformId = await PlatformCredentialIdAsync(client);
+
+        var response = await client.GetAsync($"/api/credentials/{platformId}/coolify/infrastructure?repository=victim/private");
+        var raw = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var json = JsonDocument.Parse(raw);
+        Assert.Equal(JsonValueKind.Null, json.RootElement.GetProperty("githubAppInstalled").ValueKind);
+    }
+
+    /// <summary>
     /// The failure this replaces: Coolify accepted the app, and the first build failed at clone, in a
     /// log a non-technical user cannot read. The create is refused before anything is made, with a
     /// sentence that says what to do.

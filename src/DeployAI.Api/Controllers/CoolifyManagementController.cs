@@ -112,7 +112,12 @@ public sealed class CoolifyManagementController : ControllerBase
             // Plan item 6.7: every platform app builds through DeployAt's one GitHub App, so there is no
             // app to pick (and the operator's other apps are not the user's to see). What the wizard needs
             // instead is whether that app can read this repository, and where to install it when not.
+            // The operator's App is installed on other users' repositories too, so the answer is given only
+            // for a repository the user's own token reads; otherwise true/false would say whether someone
+            // else's private repository exists. Not readable gets the same null as "could not look", and
+            // the create path refuses it with its own message.
             var access = string.IsNullOrWhiteSpace(repository)
+                    || !await UserCanReadRepositoryAsync(repository, cancellationToken)
                 ? GithubAppRepositoryAccess.Unknown
                 : await _coolifyProvider.CanGithubAppReadAsync(
                     providerCredentials, _platform.GithubAppUuid, repository.Trim(), cancellationToken);
@@ -583,6 +588,20 @@ public sealed class CoolifyManagementController : ControllerBase
     /// </summary>
     private async Task EnsureUserCanReadRepositoryAsync(string? repositoryFullName, CancellationToken cancellationToken)
     {
+        if (!await UserCanReadRepositoryAsync(repositoryFullName, cancellationToken))
+        {
+            throw new DeployAIException(
+                PlatformErrorCodes.RepositoryNotReadable,
+                "We couldn't find that repository on your GitHub account. Check it is yours, or that you have access, and try again.");
+        }
+    }
+
+    /// <summary>
+    /// Whether the current user's own GitHub token reads <paramref name="repositoryFullName"/>; false for
+    /// "could not look" too, since the operator's App reads it either way.
+    /// </summary>
+    private async Task<bool> UserCanReadRepositoryAsync(string? repositoryFullName, CancellationToken cancellationToken)
+    {
         var parts = (repositoryFullName ?? string.Empty).Trim().Split('/', StringSplitOptions.RemoveEmptyEntries);
         var token = await ResolveGitHubTokenAsync(cancellationToken);
         GitHubRepo? repository = null;
@@ -599,12 +618,7 @@ public sealed class CoolifyManagementController : ControllerBase
             }
         }
 
-        if (repository is null)
-        {
-            throw new DeployAIException(
-                PlatformErrorCodes.RepositoryNotReadable,
-                "We couldn't find that repository on your GitHub account. Check it is yours, or that you have access, and try again.");
-        }
+        return repository is not null;
     }
 
     /// <summary>
