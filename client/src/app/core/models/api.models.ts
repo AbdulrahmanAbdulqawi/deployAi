@@ -1083,6 +1083,24 @@ export interface PublishResult {
   filesToFix: MissingDeploymentFile[];
   message?: string | null;
   pullRequestUrl?: string | null;
+  /** What the branch comparison said (plan item 5.2); also the first line of the deploy log. */
+  branchWarning?: string | null;
+}
+
+/** Which answer the branch comparison before a deploy gave (plan item 5.2). */
+export enum BranchDivergenceKind {
+  None = 'None',
+  Diverged = 'Diverged',
+  BehindLive = 'BehindLive',
+  CouldNotCompare = 'CouldNotCompare'
+}
+
+/** The branch comparison asked before Publish; `warning` is null only when there is nothing to say. */
+export interface BranchCheck {
+  kind: BranchDivergenceKind;
+  warning: string | null;
+  aheadBy: number;
+  behindBy: number;
 }
 
 export interface DeploymentReadinessResult {

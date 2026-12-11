@@ -22,6 +22,7 @@ public class PublishServiceTests
     private readonly Mock<IDeploymentOrchestrator> _orchestrator = new();
     private readonly Mock<IDeploymentReadinessService> _readiness = new();
     private readonly Mock<IDeploymentSetupService> _setup = new();
+    private readonly Mock<IBranchDivergenceCheck> _divergence = new();
     private Guid _userId;
     private Guid _projectId;
 
@@ -134,8 +135,58 @@ public class PublishServiceTests
         Assert.Empty(result.FilesToFix);
     }
 
+    private const string Warning =
+        "The branch you're deploying, feature-x, is 5 commits ahead and 22 commits behind main, your repository's default branch.";
+
+    /// <summary>
+    /// Plan item 5.2: a deploy of a branch that has drifted from the default branch says so. The orchestrator
+    /// compares as it writes the deploy log; Publish passes that same sentence back rather than asking GitHub twice.
+    /// </summary>
+    [Fact]
+    public async Task AStartedPublish_CarriesTheBranchWarning_TheDeployLogOpensWith()
+    {
+        await using var db = await SeedAsync();
+        _orchestrator.Setup(Trigger()).ReturnsAsync(new TriggerDeploymentResult(Guid.NewGuid(), "pending", [], Warning));
+
+        var result = await Service(db).PublishAsync(_projectId, _userId, approveSetupFiles: false, CancellationToken.None);
+
+        Assert.Equal(PublishStatus.Started, result.Status);
+        Assert.Equal(Warning, result.BranchWarning);
+        _divergence.Verify(d => d.CheckProjectAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task APublishWaitingForApproval_CarriesTheBranchWarning_SoTheApprovalShowsIt()
+    {
+        await using var db = await SeedAsync();
+        _orchestrator.Setup(Trigger()).ThrowsAsync(NotReady());
+        _readiness.Setup(r => r.ScanProjectAsync(_projectId, "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(NotReadyResult(new MissingDeploymentFile(ComposeFile, "missing", DeploymentFileSeverity.Blocking)));
+        _divergence.Setup(d => d.CheckProjectAsync(_projectId, _userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BranchDivergence(BranchDivergenceKind.Diverged, Warning, 5, 22));
+
+        var result = await Service(db).PublishAsync(_projectId, _userId, approveSetupFiles: false, CancellationToken.None);
+
+        Assert.Equal(PublishStatus.NeedsApproval, result.Status);
+        Assert.Equal(Warning, result.BranchWarning);
+    }
+
+    [Fact]
+    public async Task CheckBranch_AnswersTheComparison_AndDeploysNothing()
+    {
+        await using var db = await SeedAsync();
+        var couldNot = BranchDivergence.CouldNotCompare("feature-x", "main", "GitHub could not be reached");
+        _divergence.Setup(d => d.CheckProjectAsync(_projectId, _userId, It.IsAny<CancellationToken>())).ReturnsAsync(couldNot);
+
+        var result = await Service(db).CheckBranchAsync(_projectId, _userId, CancellationToken.None);
+
+        Assert.Equal(couldNot, result);
+        _orchestrator.VerifyNoOtherCalls();
+    }
+
     private PublishService Service(DeployAIDbContext db) =>
-        new(db, _orchestrator.Object, _readiness.Object, _setup.Object, new DeploymentTemplateResolver(new DeploymentTemplateCatalog()));
+        new(db, _orchestrator.Object, _readiness.Object, _setup.Object, new DeploymentTemplateResolver(new DeploymentTemplateCatalog()),
+            _divergence.Object);
 
     private System.Linq.Expressions.Expression<Func<IDeploymentOrchestrator, Task<TriggerDeploymentResult>>> Trigger() =>
         o => o.TriggerAsync(_projectId, _userId, "main", It.IsAny<CancellationToken>(), It.IsAny<DeploymentTriggeredBy>());

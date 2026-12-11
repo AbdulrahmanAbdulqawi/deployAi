@@ -81,6 +81,7 @@ import {
   SpecOverrideField,
   SpecOverrideList,
   PublishResult,
+  BranchCheck,
   RestoreTargetStatus
 } from '../models/api.models';
 
@@ -628,6 +629,11 @@ export class ApiService {
   /** Removes one choice, so the field goes back to what detection finds. */
   deleteSpecOverride(projectId: string, unitPath: string, field: SpecOverrideField) {
     return this.http.delete<void>(`/api/projects/${projectId}/spec-overrides`, { params: { unitPath, field } });
+  }
+
+  /** What the branch comparison says before Publish (plan item 5.2); read-only, deploys nothing. */
+  checkPublishBranch(projectId: string) {
+    return this.http.get<BranchCheck>(`/api/projects/${projectId}/publish/branch-check`);
   }
 
   /** Publish in one step (plan item 4.21): deploys, or names the files DeployAt adds after one approval. */

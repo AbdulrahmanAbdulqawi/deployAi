@@ -36,6 +36,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
     private readonly IAppModelService _appModel;
     private readonly IAppReconcileService _appReconcile;
     private readonly IProjectShapeService? _shapes;
+    private readonly IBranchDivergenceCheck? _divergence;
 
     public DeploymentOrchestrator(
         DeployAIDbContext db,
@@ -45,9 +46,11 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         IEncryptionService encryption,
         IAppModelService appModel,
         IAppReconcileService appReconcile,
-        IProjectShapeService? shapes = null)
+        IProjectShapeService? shapes = null,
+        IBranchDivergenceCheck? divergence = null)
     {
         _shapes = shapes;
+        _divergence = divergence;
         _db = db;
         _backgroundJobs = backgroundJobs;
         _readinessService = readinessService;
@@ -122,6 +125,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             commitMessage = commit?.Commit.Message;
         }
 
+        var branchWarning = await CheckBranchAsync(project.Id, gitHubToken, repoParts, branch, cancellationToken);
         var appModel = await _appModel.EnsureAsync(project, commitSha ?? branch, cancellationToken);
 
         // Plan item 3.16: before the run's targets are made, so an instance created now (a worker the user
@@ -200,7 +204,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         var (orderedTargetIds, brokenCycles) = OrderRun(deployment, project, enqueuedTargetIds, services);
         var nextSequence = AddAppModelNotes(
             orderedTargetIds[0],
-            [.. shapeRepairs, .. scope?.Notes ?? [], .. appModel.Notes, .. reconcile.LogLines]);
+            [.. BranchLine(branchWarning), .. shapeRepairs, .. scope?.Notes ?? [], .. appModel.Notes, .. reconcile.LogLines]);
         AddBrokenCycleLines(orderedTargetIds[0], brokenCycles, nextSequence);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
@@ -221,7 +225,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             }
         }
 
-        return new TriggerDeploymentResult(deployment.Id, deployment.Status, targetResults);
+        return new TriggerDeploymentResult(deployment.Id, deployment.Status, targetResults, branchWarning);
     }
 
     public async Task<Guid> RecordSkippedAsync(
@@ -336,6 +340,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
             commitMessage = commit?.Commit.Message;
         }
 
+        var branchWarning = await CheckBranchAsync(project.Id, gitHubToken, repoParts, branch, cancellationToken);
         var appModel = await _appModel.EnsureAsync(project, commitSha ?? branch, cancellationToken);
 
         var deployment = new Deployment
@@ -362,7 +367,7 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         };
 
         deployment.Targets.Add(deploymentTarget);
-        AddAppModelNotes(deploymentTarget.Id, [.. shapeRepairs, .. appModel.Notes]);
+        AddAppModelNotes(deploymentTarget.Id, [.. BranchLine(branchWarning), .. shapeRepairs, .. appModel.Notes]);
         _db.Deployments.Add(deployment);
         await _db.SaveChangesAsync(cancellationToken);
 
@@ -372,7 +377,8 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
         return new TriggerDeploymentResult(
             deployment.Id,
             deployment.Status,
-            [new TriggerDeploymentTargetResult(deployTarget.ProviderName, DeploymentStatuses.Pending)]);
+            [new TriggerDeploymentTargetResult(deployTarget.ProviderName, DeploymentStatuses.Pending)],
+            branchWarning);
     }
 
     /// <summary>
@@ -397,6 +403,41 @@ public sealed class DeploymentOrchestrator : IDeploymentOrchestrator
 
         return lines;
     }
+
+    /// <summary>
+    /// Plan item 5.2, standing rule "detect divergence before deploying": what the branch comparison says, for
+    /// the first line of the deploy log, whatever started the deploy. A warning only, and advisory like every
+    /// pre-provider step: a check that throws becomes "could not compare", never a failed deploy — and never
+    /// silence, which would read as "up to date".
+    /// </summary>
+    private async Task<string?> CheckBranchAsync(
+        Guid projectId, string gitHubToken, string[] repoParts, string branch, CancellationToken cancellationToken)
+    {
+        if (_divergence is null)
+        {
+            return null;
+        }
+
+        if (repoParts.Length != 2)
+        {
+            return BranchDivergence.CouldNotCompare(
+                branch, BranchDivergence.UnknownDefaultBranch, "this app is not linked to a GitHub repository").Warning;
+        }
+
+        try
+        {
+            var divergence = await _divergence.CheckAsync(projectId, gitHubToken, repoParts[0], repoParts[1], branch, cancellationToken);
+            return divergence?.Warning;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return BranchDivergence.CouldNotCompare(
+                branch, BranchDivergence.UnknownDefaultBranch, "DeployAt hit an error while comparing them").Warning;
+        }
+    }
+
+    private static IEnumerable<string> BranchLine(string? branchWarning) =>
+        branchWarning is null ? [] : [branchWarning];
 
     private int AddAppModelNotes(Guid deploymentTargetId, IReadOnlyList<string> notes)
     {

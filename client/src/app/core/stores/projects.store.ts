@@ -1,6 +1,6 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { ApiService } from '../services/api.service';
-import { PublishResult, PublishStatus, ProjectSummary } from '../models/api.models';
+import { BranchCheck, BranchDivergenceKind, PublishResult, PublishStatus, ProjectSummary } from '../models/api.models';
 import { ToastService } from '../../shared/ui/toast/toast.service';
 import { ConfirmService } from '../../shared/ui/confirm/confirm.service';
 import { Router } from '@angular/router';
@@ -103,6 +103,10 @@ export class ProjectsStore {
    * Shared by Publish and the wizard's first deploy so both ask the same single question.
    */
   async publishWithApproval(projectId: string): Promise<PublishResult | null> {
+    if (!(await this.confirmBranch(projectId))) {
+      return null;
+    }
+
     const result = await firstValueFrom(this.api.publish(projectId, false));
     if (result.status !== PublishStatus.NeedsApproval) {
       return result;
@@ -116,6 +120,35 @@ export class ProjectsStore {
       confirmLabel: 'Add files and publish'
     });
     return approved ? firstValueFrom(this.api.publish(projectId, true)) : null;
+  }
+
+  /**
+   * Plan item 5.2, standing rule "detect divergence before deploying": before anything is deployed, the user
+   * reads how far the branch is from the default branch (or that it is behind what is live, or that DeployAt
+   * could not compare) and chooses to go ahead. A warning, never a block. If the check itself cannot be asked,
+   * publishing goes on: the deploy log still opens with the comparison.
+   */
+  private async confirmBranch(projectId: string): Promise<boolean> {
+    let check: BranchCheck;
+    try {
+      check = await firstValueFrom(this.api.checkPublishBranch(projectId));
+    } catch {
+      return true;
+    }
+
+    if (!check?.warning) {
+      return true;
+    }
+
+    return this.confirm.ask({
+      title: check.kind === BranchDivergenceKind.CouldNotCompare
+        ? 'DeployAt could not check this branch'
+        : check.kind === BranchDivergenceKind.BehindLive
+          ? 'This would publish an older version'
+          : 'This is not your default branch',
+      message: check.warning,
+      confirmLabel: 'Publish anyway'
+    });
   }
 
   private markPublishing(projectId: string): void {

@@ -148,6 +148,20 @@ internal sealed record GitHubCommitStatusRequest(
     [property: JsonPropertyName("description")] string Description,
     [property: JsonPropertyName("context")] string Context);
 
+/// <summary>
+/// One compare answer: how far <c>head</c> is ahead of and behind <c>base</c>, or, when GitHub could not answer,
+/// why — so a caller can never mistake "could not compare" for "up to date".
+/// </summary>
+public sealed record GitHubCompareResult(bool Compared, int AheadBy, int BehindBy, string? Status, string? FailureReason)
+{
+    public static GitHubCompareResult Failed(string reason) => new(false, 0, 0, null, reason);
+}
+
+internal sealed record GitHubComparePayload(
+    [property: JsonPropertyName("status")] string? Status,
+    [property: JsonPropertyName("ahead_by")] int? AheadBy,
+    [property: JsonPropertyName("behind_by")] int? BehindBy);
+
 public sealed record GitHubCommitDetails(
     [property: JsonPropertyName("message")] string Message);
 
@@ -284,6 +298,21 @@ public interface IGitHubService
         string? environmentUrl,
         string? logUrl,
         string description,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Compares <paramref name="headRef"/> with <paramref name="baseRef"/>
+    /// (GET /repos/{owner}/{repo}/compare/{base}...{head}): how many commits head has that base does not
+    /// (<c>ahead_by</c>) and the reverse (<c>behind_by</c>). A refusal, a missing ref or an unreachable GitHub
+    /// comes back as <see cref="GitHubCompareResult.Compared"/> false with the reason in plain words; never
+    /// throws except for cancellation.
+    /// </summary>
+    Task<GitHubCompareResult> CompareCommitsAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string baseRef,
+        string headRef,
         CancellationToken cancellationToken);
 
     /// <summary>
@@ -784,6 +813,54 @@ public sealed class GitHubService : IGitHubService
 
         EnsureGitHubSuccess(response);
         return await response.Content.ReadFromJsonAsync<GitHubCommitInfo>(cancellationToken);
+    }
+
+    public async Task<GitHubCompareResult> CompareCommitsAsync(
+        string accessToken,
+        string owner,
+        string repo,
+        string baseRef,
+        string headRef,
+        CancellationToken cancellationToken)
+    {
+        // per_page=1: only the two counts are read, and they cover the whole range whatever the page size;
+        // without it GitHub sends up to 250 commits with their file patches.
+        var url =
+            $"https://api.github.com/repos/{owner}/{repo}/compare/{Uri.EscapeDataString(baseRef.Trim())}...{Uri.EscapeDataString(headRef.Trim())}?per_page=1";
+        try
+        {
+            using var request = CreateAuthorizedRequest(HttpMethod.Get, url, accessToken);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogInformation(
+                    "GitHub compare {Base}...{Head} on {Owner}/{Repo} answered {Status}", baseRef, headRef, owner, repo, (int)response.StatusCode);
+                return GitHubCompareResult.Failed(response.StatusCode switch
+                {
+                    HttpStatusCode.NotFound => "GitHub could not find one of them (the branch may have been deleted)",
+                    HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => "GitHub refused DeployAt access to this repository",
+                    _ => $"GitHub answered {(int)response.StatusCode}"
+                });
+            }
+
+            var payload = await response.Content.ReadFromJsonAsync<GitHubComparePayload>(cancellationToken);
+            return payload?.AheadBy is { } ahead && payload.BehindBy is { } behind
+                ? new GitHubCompareResult(true, ahead, behind, payload.Status, null)
+                : GitHubCompareResult.Failed("GitHub's answer did not say how far apart they are");
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogInformation(ex, "GitHub compare {Base}...{Head} on {Owner}/{Repo} could not be sent", baseRef, headRef, owner, repo);
+            return GitHubCompareResult.Failed("GitHub could not be reached");
+        }
+        catch (JsonException)
+        {
+            return GitHubCompareResult.Failed("GitHub's answer did not say how far apart they are");
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return GitHubCompareResult.Failed("GitHub did not answer in time");
+        }
     }
 
     public async Task<Stream> DownloadRepositoryZipballAsync(

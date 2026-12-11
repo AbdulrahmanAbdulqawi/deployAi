@@ -52,6 +52,59 @@ public class PublishEndpointTests : IClassFixture<DeployAIWebApplicationFactory>
         Assert.Equal("docker-compose.coolify.yml", body.RootElement.GetProperty("filesToAdd")[0].GetString());
     }
 
+    [Fact]
+    public void TheBranchDivergenceCheckIsRegistered_AndReachesTheOrchestrator()
+    {
+        using var scope = _factory.Services.CreateScope();
+        Assert.IsType<BranchDivergenceCheck>(scope.ServiceProvider.GetRequiredService<IBranchDivergenceCheck>());
+        var orchestrator = scope.ServiceProvider.GetRequiredService<IDeploymentOrchestrator>();
+        var field = typeof(DeploymentOrchestrator).GetField("_divergence", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        Assert.NotNull(field?.GetValue(orchestrator));
+    }
+
+    /// <summary>Plan item 5.2: the confirm step asks before Publish, and reads the kind and the sentence off the wire.</summary>
+    [Fact]
+    public async Task BranchCheck_SendsTheKindAsAString_AndTheSentence()
+    {
+        var (userId, projectId) = await SeedAsync();
+        var publish = new Mock<IPublishService>();
+        publish
+            .Setup(p => p.CheckBranchAsync(projectId, userId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(BranchDivergence.CouldNotCompare("feature-x", "main", "GitHub could not be reached"));
+        using var app = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+            services.AddScoped(_ => publish.Object)));
+        var client = app.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token(userId));
+
+        var response = await client.GetAsync($"/api/projects/{projectId}/publish/branch-check");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("CouldNotCompare", body.RootElement.GetProperty("kind").GetString());
+        Assert.Equal(
+            "DeployAt could not compare feature-x with main: GitHub could not be reached.",
+            body.RootElement.GetProperty("warning").GetString());
+    }
+
+    [Fact]
+    public async Task APublishThatStarted_SendsTheBranchWarning()
+    {
+        var (userId, projectId) = await SeedAsync();
+        var publish = new Mock<IPublishService>();
+        publish
+            .Setup(p => p.PublishAsync(projectId, userId, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PublishResult(PublishStatus.Started, Guid.NewGuid(), [], [], BranchWarning: "feature-x is behind main."));
+        using var app = _factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+            services.AddScoped(_ => publish.Object)));
+        var client = app.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", Token(userId));
+
+        var response = await client.PostAsJsonAsync($"/api/projects/{projectId}/publish", new { approveSetupFiles = false });
+
+        using var body = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        Assert.Equal("feature-x is behind main.", body.RootElement.GetProperty("branchWarning").GetString());
+    }
+
     private string Token(Guid userId)
     {
         using var scope = _factory.Services.CreateScope();

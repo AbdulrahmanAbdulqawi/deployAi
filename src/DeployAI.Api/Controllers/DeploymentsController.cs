@@ -55,6 +55,15 @@ public sealed class DeploymentsController : ControllerBase
         Ok(await _publish.PublishAsync(projectId, RequireUserId(), request.ApproveSetupFiles, cancellationToken));
 
     /// <summary>
+    /// What publishing this project now would deploy, compared with the repository's default branch, or with
+    /// the version live now when it is the default branch (plan item 5.2). Asked before Publish, so the user
+    /// reads it in the confirm step; deploys nothing. "Could not compare" is an answer, never an error.
+    /// </summary>
+    [HttpGet("projects/{projectId:guid}/publish/branch-check")]
+    public async Task<ActionResult<BranchDivergence>> CheckPublishBranch(Guid projectId, CancellationToken cancellationToken) =>
+        Ok(await _publish.CheckBranchAsync(projectId, RequireUserId(), cancellationToken));
+
+    /// <summary>
     /// Triggers a deployment of every deploy target on a project. Returns immediately (202) with
     /// the deployment's initial status - the actual deploy runs asynchronously in the background.
     /// </summary>

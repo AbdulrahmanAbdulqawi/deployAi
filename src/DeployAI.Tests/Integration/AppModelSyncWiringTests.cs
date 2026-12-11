@@ -45,8 +45,12 @@ public sealed class AppModelSyncWiringTests : IClassFixture<DeployAIWebApplicati
             .Setup(r => r.ScanProjectAsync(It.IsAny<Guid>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new DeploymentReadinessResult(true, "abc123", false, [], []));
         var gitHub = new Mock<IGitHubService>();
+        // Deploying the default branch with nothing live leaves the branch comparison (plan 5.2) nothing to
+        // say, so the app-model note stays the deploy log's first line.
+        gitHub.Setup(g => g.GetRepositoryAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string owner, string repo, CancellationToken _) => new GitHubRepo($"{owner}/{repo}", "main", false));
 
-        _app = factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+        _app =factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
         {
             services.RemoveAll<IDetectionService>();
             services.AddScoped<IDetectionService, WorkerDeclaringDetection>();

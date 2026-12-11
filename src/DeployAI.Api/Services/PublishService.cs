@@ -15,6 +15,12 @@ public interface IPublishService
     /// <paramref name="approveSetupFiles"/>, opens (or reuses) the setup pull request, merges it and deploys.
     /// </summary>
     Task<PublishResult> PublishAsync(Guid projectId, Guid userId, bool approveSetupFiles, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// What the branch comparison says about publishing this project now (plan item 5.2), asked before Publish so
+    /// the user reads it in the confirm step. Read-only: deploys nothing.
+    /// </summary>
+    Task<BranchDivergence> CheckBranchAsync(Guid projectId, Guid userId, CancellationToken cancellationToken);
 }
 
 /// <inheritdoc cref="IPublishService"/>
@@ -30,7 +36,8 @@ internal sealed class PublishService(
     IDeploymentOrchestrator orchestrator,
     IDeploymentReadinessService readiness,
     IDeploymentSetupService setup,
-    DeploymentTemplateResolver templates) : IPublishService
+    DeploymentTemplateResolver templates,
+    IBranchDivergenceCheck? divergence = null) : IPublishService
 {
     public async Task<PublishResult> PublishAsync(Guid projectId, Guid userId, bool approveSetupFiles, CancellationToken cancellationToken)
     {
@@ -45,7 +52,7 @@ internal sealed class PublishService(
         var started = await TryTriggerAsync(projectId, userId, branch, cancellationToken);
         if (started is not null)
         {
-            return new PublishResult(PublishStatus.Started, started.DeploymentId, [], []);
+            return new PublishResult(PublishStatus.Started, started.DeploymentId, [], [], BranchWarning: started.BranchWarning);
         }
 
         var scan = await readiness.ScanProjectAsync(projectId, branch, cancellationToken);
@@ -73,14 +80,16 @@ internal sealed class PublishService(
         {
             return new PublishResult(
                 PublishStatus.Blocked, null, filesToAdd, filesToFix,
-                DeploymentOrchestrator.BuildNotReadyMessage(scan with { MissingFiles = filesToFix }));
+                DeploymentOrchestrator.BuildNotReadyMessage(scan with { MissingFiles = filesToFix }),
+                BranchWarning: await BranchWarningAsync(projectId, userId, cancellationToken));
         }
 
         if (!approveSetupFiles)
         {
             return new PublishResult(
                 PublishStatus.NeedsApproval, null, filesToAdd, [],
-                "DeployAt needs to add these files to your repository before it can publish.");
+                "DeployAt needs to add these files to your repository before it can publish.",
+                BranchWarning: await BranchWarningAsync(projectId, userId, cancellationToken));
         }
 
         var repo = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
@@ -98,8 +107,21 @@ internal sealed class PublishService(
         await setup.MergeSetupPullRequestAsync(userId, repo[0], repo[1], number, projectId, cancellationToken);
 
         var deployment = await orchestrator.TriggerAsync(projectId, userId, branch, cancellationToken);
-        return new PublishResult(PublishStatus.Started, deployment.DeploymentId, filesToAdd, [], PullRequestUrl: url);
+        return new PublishResult(
+            PublishStatus.Started, deployment.DeploymentId, filesToAdd, [], PullRequestUrl: url, BranchWarning: deployment.BranchWarning);
     }
+
+    public async Task<BranchDivergence> CheckBranchAsync(Guid projectId, Guid userId, CancellationToken cancellationToken) =>
+        divergence is null
+            ? BranchDivergence.None
+            : await divergence.CheckProjectAsync(projectId, userId, cancellationToken) ?? BranchDivergence.None;
+
+    /// <summary>
+    /// The branch sentence for a Publish that did not start a deploy, so the approval the user is asked for
+    /// shows it too. A started deploy carries the orchestrator's own, which is also its first log line.
+    /// </summary>
+    private async Task<string?> BranchWarningAsync(Guid projectId, Guid userId, CancellationToken cancellationToken) =>
+        (await CheckBranchAsync(projectId, userId, cancellationToken)).Warning;
 
     private async Task<(int Number, string Url)> OpenSetupAsync(
         Guid userId, string owner, string repo, string branch, IReadOnlyList<DeploymentPlanPart> parts, Guid projectId, CancellationToken cancellationToken)
