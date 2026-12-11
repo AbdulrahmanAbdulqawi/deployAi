@@ -54,11 +54,12 @@ public sealed partial class CoolifyProvider : IProviderNetworkDestinations
 
         // Coolify refuses a network name that exists. Two first deploys of one user at once both found
         // none and both asked; the one refused takes the other's rather than failing its deploy. A 2xx
-        // with no uuid is read back the same way.
+        // with no uuid is read back the same way. Either way it is adopted by name, not proven made by this
+        // call, so Created is false (review of 6.2).
         var after = await FindDestinationAsync(session, server, network, cancellationToken);
         if (after is not null)
         {
-            return new ProviderDestination(after, network, Created: succeeded);
+            return new ProviderDestination(after, network, Created: false);
         }
 
         throw new DeployAIException(

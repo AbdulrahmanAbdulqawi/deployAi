@@ -115,6 +115,28 @@ public class CoolifyPlatformDestinationTests
         Assert.Equal(new ProviderDestination("dest-u1", Network, Created: false), destination);
     }
 
+    /// <summary>
+    /// A network found by name after the create is adopted, not proven made by this call: a 2xx with no
+    /// uuid can be the answer to a racing create of the same user's, so Created stays false (review of 6.2).
+    /// </summary>
+    [Fact]
+    public async Task Ensure_WhoseCreateNamedNoUuid_AdoptsTheNetworkFoundByName_AsNotCreated()
+    {
+        var handler = new MockHttpMessageHandler();
+        var reads = 0;
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/servers/{Server}/destinations").Respond(_ =>
+            Json(HttpStatusCode.OK, ++reads == 1
+                ? "[]"
+                : $$"""[{ "uuid": "dest-u1", "name": "{{Network}}", "network": "{{Network}}" }]"""));
+        handler.When(HttpMethod.Post, $"{InstanceUrl}/api/v1/servers/{Server}/destinations")
+            .Respond(HttpStatusCode.Created, "application/json", "{}");
+
+        var destination = await new CoolifyProvider(handler.ToHttpClient())
+            .EnsureDestinationAsync(SharedOn(null), Server, Network, CancellationToken.None);
+
+        Assert.Equal(new ProviderDestination("dest-u1", Network, Created: false), destination);
+    }
+
     /// <summary>"Could not look" is not "there is none": creating on an unread list would make a second network per failed read.</summary>
     [Fact]
     public async Task Ensure_WhenTheServersDestinationsCannotBeRead_Throws_AndCreatesNothing()

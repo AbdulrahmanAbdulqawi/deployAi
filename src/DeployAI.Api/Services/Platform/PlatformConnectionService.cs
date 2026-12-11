@@ -184,7 +184,7 @@ public sealed class PlatformConnectionService : IPlatformConnectionService
         // project "shop" would otherwise land in one project, side by side, and the second would be
         // told the first one's app was "already there" by the provider's reuse check.
         var name = string.IsNullOrWhiteSpace(requested) ? fallback : requested.Trim();
-        var suffix = $"-u{userId.ToString("N")[..12]}";
+        var suffix = $"-u{PlatformUserTag.For(userId)}";
         // Capped before the suffix, never through it: a cut suffix would let two users' names meet.
         var room = MaxProjectNameLength - suffix.Length;
         return (name.Length > room ? name[..room].TrimEnd() : name) + suffix;

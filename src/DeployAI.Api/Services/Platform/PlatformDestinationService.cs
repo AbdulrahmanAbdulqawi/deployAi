@@ -59,7 +59,7 @@ public interface IPlatformDestinationService
 public sealed class PlatformDestinationService : IPlatformDestinationService
 {
     /// <summary>The user's network name: the same 12 hex characters their Coolify project names end in.</summary>
-    public static string NetworkNameFor(Guid userId) => $"deployat-u{userId.ToString("N")[..12]}";
+    public static string NetworkNameFor(Guid userId) => $"deployat-u{PlatformUserTag.For(userId)}";
 
     private readonly DeployAIDbContext _db;
     private readonly IProviderNetworkDestinations _destinations;

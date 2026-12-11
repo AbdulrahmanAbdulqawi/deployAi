@@ -49,7 +49,7 @@ public sealed class DedicatedServerService : IDedicatedServerService, IPlatformP
     }
 
     /// <summary>The name a user's server is created under: fixed per user, so a lost create can be found again.</summary>
-    public static string ServerNameFor(Guid userId) => "deployat-" + userId.ToString("N")[..12];
+    public static string ServerNameFor(Guid userId) => "deployat-" + PlatformUserTag.For(userId);
 
     public async Task<DedicatedServer> SwitchOnAsync(Guid userId, Guid operatorId, CancellationToken cancellationToken)
     {
