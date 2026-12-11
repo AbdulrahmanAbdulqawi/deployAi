@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using System.Text.Json;
 
 namespace DeployAI.Core.Deployments;
@@ -50,6 +51,14 @@ public sealed class ProjectHealthState
     public int InconclusiveChecks { get; set; }
 
     public int SkippedChecks { get; set; }
+
+    /// <summary>
+    /// The checks that apply to this app: everything but the skipped ones. The summary sentence counts
+    /// these, so anything shown beside it must too; sending <see cref="TotalChecks"/> put "3 of 4" and
+    /// "3 of 5" one line apart on the same banner (2026-12-11).
+    /// </summary>
+    [JsonIgnore]
+    public int ApplicableChecks => Math.Max(0, TotalChecks - SkippedChecks);
 
     /// <summary>The verification run this was rolled up from, so the detail is one query away.</summary>
     public Guid? RunId { get; set; }

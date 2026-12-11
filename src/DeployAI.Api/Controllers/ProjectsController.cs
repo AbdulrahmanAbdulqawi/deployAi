@@ -686,7 +686,7 @@ public sealed class ProjectsController : ControllerBase
             lastCheckedAt = health.LastCheckedAt,
             status = health.Status.ToString().ToLowerInvariant(),
             passedChecks = health.PassedChecks,
-            totalChecks = health.TotalChecks,
+            totalChecks = health.ApplicableChecks,
             summary = health.Summary,
             deploymentId = health.DeploymentId
         });
@@ -1009,7 +1009,7 @@ public sealed class ProjectsController : ControllerBase
             lastCheckedAt = health.LastCheckedAt,
             status = health.Status.ToString().ToLowerInvariant(),
             passedChecks = health.PassedChecks,
-            totalChecks = health.TotalChecks,
+            totalChecks = health.ApplicableChecks,
             summary = health.Summary,
             deploymentId = health.DeploymentId
         };
