@@ -88,6 +88,79 @@ public sealed partial class CoolifyProvider : IGithubAppSourceReader
             : GithubAppRepositoryAccess.CannotRead;
     }
 
+    public Task<ApplicationSourceRead> ReadApplicationSourceAsync(
+        ProviderCredentials credentials,
+        string applicationUuid,
+        string githubAppUuid,
+        CancellationToken cancellationToken) =>
+        ReadApplicationSourceCoreAsync(credentials, applicationUuid, githubAppUuid, cancellationToken);
+
+    /// <remarks>
+    /// Coolify's <c>PATCH /applications/{uuid}</c> takes no <c>github_app_uuid</c> (it only picks the create
+    /// endpoint), so an app made on another source cannot be moved through the API; this only reads which
+    /// source it has, from Laravel's morph columns <c>source_type</c>/<c>source_id</c> (unverified live).
+    /// </remarks>
+    private async Task<ApplicationSourceRead> ReadApplicationSourceCoreAsync(
+        ProviderCredentials credentials,
+        string applicationUuid,
+        string githubAppUuid,
+        CancellationToken cancellationToken)
+    {
+        var listing = await TryListGithubAppSourcesAsync(credentials, cancellationToken);
+        if (listing.Apps is null)
+        {
+            return new ApplicationSourceRead(ApplicationSourceMatch.Unknown, listing.Failure!);
+        }
+
+        var wanted = listing.Apps.FirstOrDefault(a => string.Equals(a.Uuid, githubAppUuid.Trim(), StringComparison.Ordinal));
+
+        JsonElement body;
+        try
+        {
+            var (status, read) = await ReadResourceAsync(
+                CoolifyApiSupport.ParseSession(credentials), $"applications/{applicationUuid.Trim()}", cancellationToken);
+            if (status != System.Net.HttpStatusCode.OK || read is not { } element || element.ValueKind != JsonValueKind.Object)
+            {
+                return new ApplicationSourceRead(ApplicationSourceMatch.Unknown, $"Coolify answered {(int)status} when asked for the app.");
+            }
+
+            body = element;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return new ApplicationSourceRead(ApplicationSourceMatch.Unknown, $"Coolify could not be asked for the app ({ex.GetType().Name}).");
+        }
+
+        var sourceType = ReadTaskString(body, "source_type");
+        long? sourceId = body.TryGetProperty("source_id", out var rawId) ? rawId.ValueKind switch
+        {
+            JsonValueKind.Number when rawId.TryGetInt64(out var number) => number,
+            JsonValueKind.String when long.TryParse(rawId.GetString(), out var parsed) => parsed,
+            _ => null,
+        } : null;
+
+        if (string.IsNullOrWhiteSpace(sourceType) || sourceId is null)
+        {
+            return new ApplicationSourceRead(ApplicationSourceMatch.Unknown, "Coolify did not say which source the app builds from.");
+        }
+
+        if (!sourceType.EndsWith("GithubApp", StringComparison.Ordinal))
+        {
+            return new ApplicationSourceRead(ApplicationSourceMatch.Elsewhere, "a source that is not a GitHub App");
+        }
+
+        if (wanted?.Id is { } wantedId && wantedId == sourceId && !IsBuiltInPublicSource(wanted))
+        {
+            return new ApplicationSourceRead(ApplicationSourceMatch.ThatApp, $"the GitHub App {wanted.Name ?? wanted.Uuid}");
+        }
+
+        var actual = listing.Apps.FirstOrDefault(a => a.Id == sourceId);
+        var name = actual is not null && IsBuiltInPublicSource(actual) || sourceId == 0
+            ? "Coolify's Public GitHub source"
+            : actual?.Name is { Length: > 0 } other ? $"the GitHub App \"{other}\"" : "another GitHub App";
+        return new ApplicationSourceRead(ApplicationSourceMatch.Elsewhere, name);
+    }
+
     /// <summary>GitHub's page sizes for installation repositories: 30 by default, 100 at most.</summary>
     private static readonly int[] GithubRepositoryPageSizes = [30, 100];
 

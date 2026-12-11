@@ -616,10 +616,12 @@ public sealed class DeploymentJobRunner
         IBackgroundJobClient? backgroundJobs = null,
         Platform.PlatformSecretRedactor? redactor = null,
         Platform.IPlatformDomainService? platformDomains = null,
-        Platform.IPlatformDestinationService? platformDestinations = null)
+        Platform.IPlatformDestinationService? platformDestinations = null,
+        Platform.IPlatformGithubSourceCheck? platformGithubSource = null)
     {
         _platformDomains = platformDomains;
         _platformDestinations = platformDestinations;
+        _platformGithubSource = platformGithubSource;
         _db = db;
         _providerFactory = providerFactory;
         _encryption = encryption;
@@ -665,6 +667,7 @@ public sealed class DeploymentJobRunner
 
     /// <summary>Each user's own network on DeployAt's servers, re-checked every deploy (6.2); null in tests that do not ask.</summary>
     private readonly Platform.IPlatformDestinationService? _platformDestinations;
+    private readonly Platform.IPlatformGithubSourceCheck? _platformGithubSource;
 
     /// <summary>
     /// How long to wait before reading the container state a second time, to confirm a bad first
@@ -985,6 +988,27 @@ public sealed class DeploymentJobRunner
                 catch (Exception networkEx) when (networkEx is not OperationCanceledException)
                 {
                     _logger.LogWarning(networkEx, "Could not check the platform network for target {TargetId}; continuing.", target.Id);
+                }
+            }
+
+            // Plan item 6.7 forces DeployAt's GitHub App only at create, and Coolify's PATCH cannot change an
+            // app's source, so an app made on the platform before 6.7 still builds from its old source. Said in
+            // the deploy log every deploy rather than left quiet (review of 6.7). Advisory.
+            if (deployTarget.Credential is { IsPlatform: true } && _platformGithubSource is not null)
+            {
+                try
+                {
+                    var sourceLine = await _platformGithubSource.CheckOnDeployAsync(
+                        deployTarget.Credential, deployTarget.ProviderProjectId, cancellationToken);
+                    if (sourceLine is not null)
+                    {
+                        await PersistAndBroadcastLogAsync(
+                            target, deployment.Id, await NextSequenceAsync(target.Id, cancellationToken), sourceLine, cancellationToken);
+                    }
+                }
+                catch (Exception sourceEx) when (sourceEx is not OperationCanceledException)
+                {
+                    _logger.LogWarning(sourceEx, "Could not check the GitHub source of target {TargetId}; continuing.", target.Id);
                 }
             }
 

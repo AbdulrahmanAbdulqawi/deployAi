@@ -135,6 +135,40 @@ public class DeploymentJobRunnerCommitPinTests
         Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
     }
 
+    /// <summary>
+    /// Review of 6.7: an app made on DeployAt's servers before every app was forced onto DeployAt's GitHub
+    /// App keeps its old source, and Coolify's PATCH cannot change it. Each deploy says so in the log.
+    /// </summary>
+    [Fact]
+    public async Task ADeployOnDeployAtsServers_SaysWhenTheAppStillBuildsFromAnOldSource()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, platform: true);
+        const string line = "This app was set up before DeployAt built every app through its own GitHub App, and it is still built from Coolify's Public GitHub source.";
+        harness.PlatformGithubSource
+            .Setup(s => s.CheckOnDeployAsync(It.Is<ProviderCredential>(c => c.IsPlatform), AppUuid, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(line);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(line, await harness.LogOfAsync(harness.DeploymentTargetId));
+        Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
+    }
+
+    [Fact]
+    public async Task ADeployOnDeployAtsServers_WhoseSourceCheckThrows_StillDeploys()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, platform: true);
+        harness.PlatformGithubSource
+            .Setup(s => s.CheckOnDeployAsync(It.IsAny<ProviderCredential>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("boom"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
+    }
+
     [Fact]
     public async Task ADeployOnAUsersOwnCoolify_AsksNothingAboutPlatformNetworks()
     {
@@ -739,6 +773,9 @@ public class DeploymentJobRunnerCommitPinTests
         /// <summary>The every-deploy network check on DeployAt's servers (plan item 6.2); checks nothing unless a test says so.</summary>
         public Mock<DeployAI.Api.Services.Platform.IPlatformDestinationService> PlatformDestinations { get; } = NoNetworkCheck();
 
+        /// <summary>The every-deploy GitHub source check on DeployAt's servers (review of 6.7); says nothing unless a test says so.</summary>
+        public Mock<DeployAI.Api.Services.Platform.IPlatformGithubSourceCheck> PlatformGithubSource { get; } = new();
+
         private static Mock<DeployAI.Api.Services.Platform.IPlatformDestinationService> NoNetworkCheck()
         {
             var destinations = new Mock<DeployAI.Api.Services.Platform.IPlatformDestinationService>();
@@ -906,7 +943,8 @@ public class DeploymentJobRunnerCommitPinTests
                 time,
                 NullLogger<DeploymentJobRunner>.Instance,
                 platformDomains: platformDomains,
-                platformDestinations: harness.PlatformDestinations.Object);
+                platformDestinations: harness.PlatformDestinations.Object,
+                platformGithubSource: harness.PlatformGithubSource.Object);
             harness.Runner = harness._build(db, null, TimeProvider.System, new DeployRunGateOptions());
             harness.DeployTargetId = deployTargetId;
 

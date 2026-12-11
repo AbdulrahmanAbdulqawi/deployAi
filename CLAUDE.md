@@ -491,7 +491,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - DeployAt's GitHub App (platform source, plan 6.7) is registered in Coolify by hand and its uuid
   copied into `Platform__GithubAppUuid` ([platform-operator-setup.md](docs/platform-operator-setup.md));
   and Coolify builds through one installation per source, so a user installing the app on their own
-  account is not yet enough — per-installation sources via `POST /github-apps` are not built.
+  account is not yet enough — per-installation sources via `POST /github-apps` are not built. Apps made
+  on the platform before 6.7 keep their old source (Coolify's PATCH has no source field); each deploy
+  log names it, nothing moves it.
 
 ### Hosting parity — [docs/14-hosting-platform-design.md](docs/14-hosting-platform-design.md) (plan), [docs/13-hosting-parity-plan.md](docs/13-hosting-parity-plan.md) (overview)
 - ~~The server Dockerfile provisioner overwrites a user's own Dockerfile on every Coolify deploy~~ —

@@ -114,6 +114,14 @@ gap, recorded rather than absorbed:
   platform works only for repositories inside the operator's installation. Open product question:
   whether that per-installation registration is wanted, or users should instead be added to an
   operator-owned installation.
+- **Apps made before 6.7 keep their old source.** The source is forced only at create
+  (`POST /applications/private-github-app`). Coolify's `PATCH /applications/{uuid}` takes no
+  `github_app_uuid` or source field (docs/research/coolify-api.md §2.1; unverified whether the
+  controller accepts one anyway), so DeployAt cannot move an existing app. Since the review of 6.7
+  (2026-12-11) every platform deploy reads the app's `source_type`/`source_id` (unverified live) and the
+  deploy log names the old source ("still built from Coolify's Public GitHub source"), or says it could
+  not check. Closing it needs either a live-verified PATCH field, or re-creating the app on the new source
+  (a new uuid, so env, domains and storages would have to move with it).
 
 What is no longer manual: whether the configured app exists. `GET /api/platform` reports
 `GithubAppNotConfigured` or `GithubAppNotListed` with the setting to fix, and the platform is not

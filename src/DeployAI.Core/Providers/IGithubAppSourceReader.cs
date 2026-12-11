@@ -41,6 +41,25 @@ public enum GithubAppRepositoryAccess
     CannotRead = 2
 }
 
+/// <summary>Which source an existing application builds from, compared with one GitHub App.</summary>
+public enum ApplicationSourceMatch
+{
+    /// <summary>The provider did not say which source the application uses. Says nothing about it.</summary>
+    Unknown = 0,
+
+    /// <summary>The application builds through that GitHub App.</summary>
+    ThatApp = 1,
+
+    /// <summary>The application builds from another source, named in the read's detail.</summary>
+    Elsewhere = 2
+}
+
+/// <param name="Source">
+/// For <see cref="ApplicationSourceMatch.Elsewhere"/>, a user-readable name of the source it builds from
+/// (for example "Coolify's Public GitHub source"); otherwise why the answer is what it is.
+/// </param>
+public sealed record ApplicationSourceRead(ApplicationSourceMatch Match, string Source);
+
 /// <summary>
 /// Reads the GitHub App a provider builds a repository through (plan item 6.7): whether it is there,
 /// where it is installed from, and whether its installation can read a given repository.
@@ -66,5 +85,17 @@ public interface IGithubAppSourceReader
         ProviderCredentials credentials,
         string uuid,
         string repositoryFullName,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Whether an existing application builds through the GitHub App <paramref name="githubAppUuid"/>.
+    /// Apps created before every platform app was forced onto one source (6.7) keep whatever source they
+    /// were made with. "Could not tell" is <see cref="ApplicationSourceMatch.Unknown"/>. Never throws for a
+    /// provider answer.
+    /// </summary>
+    Task<ApplicationSourceRead> ReadApplicationSourceAsync(
+        ProviderCredentials credentials,
+        string applicationUuid,
+        string githubAppUuid,
         CancellationToken cancellationToken);
 }

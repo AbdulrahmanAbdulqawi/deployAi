@@ -126,6 +126,50 @@ public class CoolifyGithubAppSourceTests
         Assert.Equal(GithubAppRepositoryAccess.CannotRead, access);
     }
 
+    // ---- review of 6.7: apps created before the forced source keep their old one ----------------
+    // Coolify's PATCH /applications/{uuid} does not list github_app_uuid (docs/research/coolify-api.md
+    // §2.1: it is a discriminator of the private-github-app create endpoint), so DeployAt cannot move an
+    // app; it reads source_type / source_id (Laravel's morph columns, unverified live) and says so.
+
+    [Fact]
+    public async Task AnAppBuiltThroughTheGithubApp_IsThatApp()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{Api}/github-apps").Respond("application/json", Listing);
+        handler.When(HttpMethod.Get, $"{Api}/applications/app-1")
+            .Respond("application/json", """{ "uuid": "app-1", "source_type": "App\\Models\\GithubApp", "source_id": 7 }""");
+
+        var read = await Provider(handler).ReadApplicationSourceAsync(Credentials, "app-1", "gh-deployat", CancellationToken.None);
+
+        Assert.Equal(ApplicationSourceMatch.ThatApp, read.Match);
+    }
+
+    [Fact]
+    public async Task AnAppOnThePublicSource_IsElsewhere_AndNamesIt()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{Api}/github-apps").Respond("application/json", Listing);
+        handler.When(HttpMethod.Get, $"{Api}/applications/app-1")
+            .Respond("application/json", """{ "uuid": "app-1", "source_type": "App\\Models\\GithubApp", "source_id": 0 }""");
+
+        var read = await Provider(handler).ReadApplicationSourceAsync(Credentials, "app-1", "gh-deployat", CancellationToken.None);
+
+        Assert.Equal(ApplicationSourceMatch.Elsewhere, read.Match);
+        Assert.Contains("Public GitHub", read.Source);
+    }
+
+    [Fact]
+    public async Task AnAppWhoseSourceCoolifyDoesNotSay_IsUnknown()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{Api}/github-apps").Respond("application/json", Listing);
+        handler.When(HttpMethod.Get, $"{Api}/applications/app-1").Respond("application/json", """{ "uuid": "app-1" }""");
+
+        var read = await Provider(handler).ReadApplicationSourceAsync(Credentials, "app-1", "gh-deployat", CancellationToken.None);
+
+        Assert.Equal(ApplicationSourceMatch.Unknown, read.Match);
+    }
+
     private static string RepositoryPage(int count) =>
         "{ \"repositories\": [" +
         string.Join(",", Enumerable.Range(1, count).Select(i => $"{{ \"full_name\": \"acme/repo-{i}\" }}")) +
