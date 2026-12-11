@@ -305,6 +305,56 @@ public class CoolifyPlatformContainerLimitsTests
         Assert.Equal(1, handler.GetMatchCount(patch));
     }
 
+    /// <summary>
+    /// HttpClient's own timeout surfaces as a TaskCanceledException that is not the caller's token. Only an
+    /// HttpRequestException was caught, so a slow PATCH escaped and failed an ensure whose database was
+    /// already there (review of 6.3).
+    /// </summary>
+    [Fact]
+    public async Task ALimitsPatchThatTimesOut_DoesNotFailTheEnsure()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/applications/app-api")
+            .Respond(HttpStatusCode.OK, "application/json", """
+            { "uuid": "app-api", "name": "shop", "project_uuid": "proj-mine", "server_uuid": "server-1",
+              "environment_id": 6, "environment_name": "production", "environment_uuid": "env-mine" }
+            """);
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/databases")
+            .Respond(HttpStatusCode.OK, "application/json",
+                """[{ "uuid": "db-mine", "name": "shop-postgres", "database_type": "standalone-postgresql", "environment_id": 6 }]""");
+        handler.When(HttpMethod.Patch, $"{InstanceUrl}/api/v1/databases/db-mine")
+            .Throw(new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout.",
+                new TimeoutException()));
+
+        var result = await new CoolifyProvider(handler.ToHttpClient()).EnsurePostgresAsync(Platform, "app-api", null, CancellationToken.None);
+
+        Assert.Equal("db-mine", result!.ServiceId);
+    }
+
+    [Fact]
+    public async Task TheCallersCancellation_StillCancelsTheEnsure()
+    {
+        using var cancel = new CancellationTokenSource();
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/applications/app-api")
+            .Respond(HttpStatusCode.OK, "application/json", """
+            { "uuid": "app-api", "name": "shop", "project_uuid": "proj-mine", "server_uuid": "server-1",
+              "environment_id": 6, "environment_name": "production", "environment_uuid": "env-mine" }
+            """);
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/databases")
+            .Respond(HttpStatusCode.OK, "application/json",
+                """[{ "uuid": "db-mine", "name": "shop-postgres", "database_type": "standalone-postgresql", "environment_id": 6 }]""");
+        handler.When(HttpMethod.Patch, $"{InstanceUrl}/api/v1/databases/db-mine")
+            .Respond(_ =>
+            {
+                cancel.Cancel();
+                throw new TaskCanceledException("cancelled", null, cancel.Token);
+            });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            new CoolifyProvider(handler.ToHttpClient()).EnsurePostgresAsync(Platform, "app-api", null, cancel.Token));
+    }
+
     private static void AssertNoLimitsFields(JsonElement body) =>
         Assert.DoesNotContain(body.EnumerateObject(), property => property.Name.StartsWith("limits_", StringComparison.Ordinal));
 

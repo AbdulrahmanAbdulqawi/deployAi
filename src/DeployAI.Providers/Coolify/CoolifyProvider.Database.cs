@@ -146,8 +146,13 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
                     (int)response.StatusCode);
             }
         }
-        catch (HttpRequestException ex)
+        catch (Exception ex) when (
+            ex is HttpRequestException ||
+            (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
         {
+            // HttpClient's own timeout is a TaskCanceledException that is not the caller's token; it escaped
+            // the HttpRequestException catch and failed an ensure whose database was already there. Advisory,
+            // like a refusal: the caller's own cancellation still propagates.
             _logger.LogWarning(ex, "Could not send the container limits for database {DatabaseUuid}.", databaseUuid);
         }
     }
