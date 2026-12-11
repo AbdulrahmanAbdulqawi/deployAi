@@ -97,6 +97,19 @@ builder.Services.AddScoped<IDetectionPlanService, DetectionPlanService>();
 builder.Services.AddSingleton<IOAuthStateStore, InMemoryOAuthStateStore>();
 builder.Services.AddScoped<ICurrentUserService, CurrentUserService>();
 builder.Services.AddScoped<IProviderCredentialTokenService, ProviderCredentialTokenService>();
+
+// DeployAt's own Coolify (plan item 6.1, D-S): from Platform__* environment variables, all or none.
+// ValidateOnStart because options here used to bind unvalidated, and a blank secret then failed at first
+// use inside a feature instead of at boot (docs/gaps/operator-credentials.md). The write check runs in
+// the background: an unreachable Coolify must not keep the rest of DeployAt from starting.
+builder.Services.AddOptions<PlatformOptions>()
+    .Bind(builder.Configuration.GetSection(PlatformOptions.SectionName))
+    .ValidateOnStart();
+builder.Services.AddSingleton<IValidateOptions<PlatformOptions>, PlatformOptionsValidator>();
+builder.Services.AddSingleton<DeployAI.Api.Services.Platform.IPlatformStatus, DeployAI.Api.Services.Platform.PlatformStatusService>();
+builder.Services.AddSingleton<DeployAI.Api.Services.Platform.PlatformSecretRedactor>();
+builder.Services.AddScoped<DeployAI.Api.Services.Platform.IPlatformConnectionService, DeployAI.Api.Services.Platform.PlatformConnectionService>();
+builder.Services.AddHostedService<DeployAI.Api.Services.Platform.PlatformWriteCheckHostedService>();
 builder.Services.AddScoped<IFrontendEnvironmentWiringService, FrontendEnvironmentWiringService>();
 builder.Services.AddScoped<IServerDockerfileProvisioner, ServerDockerfileProvisioner>();
 builder.Services.AddScoped<ISsrWebsiteBuildProvisioner, SsrWebsiteBuildProvisioner>();

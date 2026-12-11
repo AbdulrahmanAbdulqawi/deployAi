@@ -112,7 +112,7 @@ public class EnvironmentDeleteKeepsPreviewTwinTests
             factory.Object,
             encryption.Object,
             Mock.Of<IProviderRuntimeLogsFactory>(),
-            Mock.Of<IProviderCredentialTokenService>(),
+            new DeployAI.Tests.Services.DecryptingCredentialTokens(encryption.Object),
             new MissingConfigurationDetector(),
             NullLogger<ProjectEnvironmentController>.Instance);
 

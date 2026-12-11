@@ -127,6 +127,8 @@ public class CoolifyManagementControllerCreateTests
             encryption,
             provisioner.Object,
             detectionService.Object,
+            new DeployAI.Tests.Services.DecryptingCredentialTokens(encryption),
+            Mock.Of<DeployAI.Api.Services.Platform.IPlatformConnectionService>(),
             NullLogger<CoolifyManagementController>.Instance);
 
         return new Harness

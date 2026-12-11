@@ -180,6 +180,8 @@ public sealed class ProjectShapeService(
             db.DeployTargets.Add(api);
         }
 
+        // On DeployAt's servers the API app is this user's from here on (plan item 6.1).
+        await Platform.PlatformOwnership.RecordIfPlatformAsync(db, site.CredentialId, created.ApplicationId, cancellationToken);
         api.RemovedAt = null;
         api.ConfigJson = apiConfig.ToJson();
         api.CoolifyProjectUuid = created.ProjectUuid ?? site.CoolifyProjectUuid;

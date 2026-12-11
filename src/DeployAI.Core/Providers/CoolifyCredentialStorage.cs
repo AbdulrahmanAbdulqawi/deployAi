@@ -28,6 +28,18 @@ public static class CoolifyCredentialStorage
             ApiToken = apiToken.Trim()
         }, JsonOptions);
 
+    /// <summary>
+    /// As <see cref="Serialize(string, string)"/>, marking a Coolify shared by several DeployAt users
+    /// (DeployAt's own servers, plan item 6.1), where a resource found by name may be another tenant's.
+    /// </summary>
+    public static string Serialize(string instanceUrl, string apiToken, bool shared) =>
+        JsonSerializer.Serialize(new StoredCoolifyCredentials
+        {
+            InstanceUrl = NormalizeInstanceUrl(instanceUrl),
+            ApiToken = apiToken.Trim(),
+            Shared = shared
+        }, JsonOptions);
+
     /// <summary>Parses a stored token string back into instance URL + API token, or null if it isn't a valid Coolify payload.</summary>
     public static StoredCoolifyCredentials? TryParse(string token)
     {
@@ -76,5 +88,13 @@ public static class CoolifyCredentialStorage
 
         [JsonPropertyName("apiToken")]
         public string ApiToken { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Several DeployAt users share this Coolify. Never stored in a user's row: only the platform
+        /// resolver writes it, from configuration. Omitted when false, so every stored payload is unchanged.
+        /// </summary>
+        [JsonPropertyName("shared")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Shared { get; set; }
     }
 }

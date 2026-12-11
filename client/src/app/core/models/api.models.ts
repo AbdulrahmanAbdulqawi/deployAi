@@ -24,6 +24,11 @@ export interface CredentialSummary {
   isValid: boolean;
   lastValidatedAt?: string;
   instanceUrl?: string;
+  /**
+   * DeployAt's own servers rather than a Coolify the user connected (plan item 6.1). Listed after the
+   * user's own connections, so it is the default only for a user with none. Carries no instance URL.
+   */
+  isPlatform?: boolean;
 }
 
 export interface GitHubRepo {

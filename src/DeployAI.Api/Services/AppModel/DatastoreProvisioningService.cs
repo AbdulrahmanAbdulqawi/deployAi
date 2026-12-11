@@ -209,6 +209,9 @@ public sealed class DatastoreProvisioningService(
 
         // (e) Matched by the row's own link, then by the resource it resolves to; never by engine alone.
         var providerProjectId = $"{result.ServiceId}|{result.EnvironmentId}";
+        // On DeployAt's servers the database is this user's from here on (plan item 6.1), recorded as
+        // the target binds it, so a later Settings save of the target passes the ownership check.
+        await Platform.PlatformOwnership.RecordIfPlatformAsync(db, server.CredentialId, providerProjectId, ct);
         var configJson = DeployTargetConfig.FromDatabaseService(DatastoreEngineValues.ToValue(engine), result.ProjectId, result.ServiceName).ToJson();
         var target = linked ?? targets.FirstOrDefault(t =>
             string.Equals(t.ProviderProjectId, providerProjectId, StringComparison.Ordinal) &&

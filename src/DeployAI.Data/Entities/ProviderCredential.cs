@@ -27,6 +27,19 @@ public class ProviderCredential
     public byte[] TokenEncrypted { get; set; } = Array.Empty<byte>();
     public string Label { get; set; } = "Default";
     public bool IsValid { get; set; }
+
+    /// <summary>
+    /// A connection to DeployAt's own Coolify (plan item 6.1) rather than one the user brought. Carries
+    /// no secret: <see cref="TokenEncrypted"/> stays empty, and the operator's URL and token are read
+    /// from configuration by <c>IProviderCredentialTokenService</c> at the moment of use.
+    /// </summary>
+    /// <remarks>
+    /// A row rather than a special id so a deploy target still points at a credential like every other
+    /// target, and the deploy path needs no second branch. The operator token is never stored here: a
+    /// copy per user would be a copy per user to rotate, and one database read would expose every
+    /// tenant at once.
+    /// </remarks>
+    public bool IsPlatform { get; set; }
     public DateTimeOffset? LastValidatedAt { get; set; }
 
     /// <summary>

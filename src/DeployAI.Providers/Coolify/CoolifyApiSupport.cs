@@ -18,7 +18,7 @@ internal static class CoolifyApiSupport
                 "Your Coolify connection is missing the instance URL or API token. Reconnect in settings.");
         }
 
-        return new CoolifySession(payload.InstanceUrl, payload.ApiToken);
+        return new CoolifySession(payload.InstanceUrl, payload.ApiToken, payload.Shared);
     }
 
     /// <summary>
@@ -467,5 +467,19 @@ internal static class CoolifyApiSupport
             : "3000";
     }
 
-    internal sealed record CoolifySession(string InstanceUrl, string ApiToken);
+    /// <param name="Shared">Several DeployAt users share this Coolify (plan item 6.1): a resource found by name
+    /// is reused only when it is provably in the same environment.</param>
+    internal sealed record CoolifySession(string InstanceUrl, string ApiToken, bool Shared = false)
+    {
+        /// <summary>
+        /// Whether a resource in <paramref name="resourceEnvironment"/> may be reused for an app in
+        /// <paramref name="appEnvironment"/>. On a Coolify the user brought, an environment either side did
+        /// not report cannot rule it out. On a shared one it must: matching by name alone handed tenant B
+        /// tenant A's database.
+        /// </summary>
+        public bool MayReuseAcross(int? resourceEnvironment, int? appEnvironment) =>
+            Shared
+                ? resourceEnvironment is not null && resourceEnvironment == appEnvironment
+                : resourceEnvironment is null || appEnvironment is null || resourceEnvironment == appEnvironment;
+    }
 }

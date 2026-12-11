@@ -59,7 +59,7 @@ public class CredentialsControllerCoolifyTests
         currentUser.Setup(u => u.UserId).Returns(userId);
 
         var tokens = new Mock<IProviderCredentialTokenService>();
-        var controller = new CredentialsController(db, currentUser.Object, factory.Object, encryption.Object, tokens.Object);
+        var controller = new CredentialsController(db, currentUser.Object, factory.Object, encryption.Object, new DecryptingCredentialTokens(encryption.Object), Mock.Of<DeployAI.Api.Services.Platform.IPlatformConnectionService>());
 
         var result = await controller.Create(
             new CredentialsController.CreateCredentialRequest(
@@ -115,7 +115,7 @@ public class CredentialsControllerCoolifyTests
         currentUser.Setup(u => u.UserId).Returns(userId);
         var tokens = new Mock<IProviderCredentialTokenService>();
 
-        var controller = new CredentialsController(db, currentUser.Object, factory.Object, encryption.Object, tokens.Object);
+        var controller = new CredentialsController(db, currentUser.Object, factory.Object, encryption.Object, new DecryptingCredentialTokens(encryption.Object), Mock.Of<DeployAI.Api.Services.Platform.IPlatformConnectionService>());
         var result = await controller.List(CancellationToken.None);
 
         var ok = Assert.IsType<Microsoft.AspNetCore.Mvc.OkObjectResult>(result);

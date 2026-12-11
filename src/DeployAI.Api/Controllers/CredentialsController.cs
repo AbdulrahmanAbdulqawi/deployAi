@@ -1,4 +1,5 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Platform;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
@@ -24,42 +25,68 @@ public sealed class CredentialsController : ControllerBase
     private readonly IProviderFactory _providerFactory;
     private readonly IEncryptionService _encryption;
     private readonly IProviderCredentialTokenService _tokens;
+    private readonly IPlatformConnectionService _platform;
 
     public CredentialsController(
         DeployAIDbContext db,
         ICurrentUserService currentUser,
         IProviderFactory providerFactory,
         IEncryptionService encryption,
-        IProviderCredentialTokenService tokens)
+        IProviderCredentialTokenService tokens,
+        IPlatformConnectionService platform)
     {
         _db = db;
         _currentUser = currentUser;
         _providerFactory = providerFactory;
         _encryption = encryption;
         _tokens = tokens;
+        _platform = platform;
     }
 
-    /// <summary>Lists the current user's stored provider connections.</summary>
+    /// <summary>
+    /// Lists the current user's stored provider connections, with DeployAt's own servers among them
+    /// when platform mode is on and its token has proven a write (plan item 6.1).
+    /// </summary>
+    /// <remarks>
+    /// The platform connection comes after every Coolify the user brought, so the wizard's first-Coolify
+    /// default stays the user's own and is DeployAt's servers only for a user with none. It is listed
+    /// while DeployAt's servers are unavailable only if an app already uses it, then as not valid.
+    /// </remarks>
     [HttpGet]
     public async Task<IActionResult> List(CancellationToken cancellationToken)
     {
         var userId = RequireUserId();
+        var platform = await _platform.EnsureConnectionAsync(userId, cancellationToken);
+
         // Deployment credentials only — this list feeds deploy-target pickers, so
         // object-storage connections must not appear here (see StorageController).
         var stored = await _db.ProviderCredentials
             .Where(c => c.UserId == userId && c.Kind == CredentialKind.Deployment)
-            .OrderBy(c => c.ProviderName)
             .ToListAsync(cancellationToken);
 
-        var credentials = stored.Select(c => new
+        var platformInUse = platform is not null && !platform.IsValid &&
+            await _db.DeployTargets.AnyAsync(t => t.CredentialId == platform.Id, cancellationToken);
+        var listed = stored
+            .Where(c => !c.IsPlatform || (platform is not null && c.Id == platform.Id && (platform.IsValid || platformInUse)))
+            .OrderBy(c => c.ProviderName, StringComparer.Ordinal)
+            .ThenBy(c => c.IsPlatform)
+            .ToList();
+
+        var credentials = new List<object>(listed.Count);
+        foreach (var c in listed)
         {
-            id = c.Id,
-            providerName = c.ProviderName,
-            label = c.Label,
-            isValid = c.IsValid,
-            lastValidatedAt = c.LastValidatedAt,
-            instanceUrl = TryGetCoolifyInstanceUrl(c)
-        }).ToList();
+            credentials.Add(new
+            {
+                id = c.Id,
+                providerName = c.ProviderName,
+                label = c.IsPlatform ? PlatformConnectionService.ConnectionLabel : c.Label,
+                isValid = c.IsValid,
+                lastValidatedAt = c.LastValidatedAt,
+                // Never the operator's URL: a platform connection is DeployAt's servers, nothing more.
+                instanceUrl = c.IsPlatform ? null : await TryGetCoolifyInstanceUrlAsync(c, cancellationToken),
+                isPlatform = c.IsPlatform
+            });
+        }
 
         return Ok(new { credentials });
     }
@@ -110,10 +137,18 @@ public sealed class CredentialsController : ControllerBase
 
         if (string.Equals(provider.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
         {
+            // The platform connection's label: a token saved under it would overwrite nothing (that row
+            // stores no token) and then be shown as DeployAt's servers.
+            if (PlatformConnectionService.IsReservedLabel(label))
+            {
+                throw new DeployAIException("label_reserved", $"\"{PlatformConnectionService.ConnectionLabel}\" is DeployAt's own connection. Pick another name.");
+            }
+
             var existingCoolify = await _db.ProviderCredentials
                 .FirstOrDefaultAsync(
                     c => c.UserId == userId &&
                          c.ProviderName == ProviderNameValues.Coolify &&
+                         !c.IsPlatform &&
                          c.Label == label,
                     cancellationToken);
             if (existingCoolify is not null)
@@ -129,7 +164,7 @@ public sealed class CredentialsController : ControllerBase
                     label = existingCoolify.Label,
                     isValid = existingCoolify.IsValid,
                     lastValidatedAt = existingCoolify.LastValidatedAt,
-                    instanceUrl = TryGetCoolifyInstanceUrl(existingCoolify)
+                    instanceUrl = await TryGetCoolifyInstanceUrlAsync(existingCoolify, cancellationToken)
                 });
             }
         }
@@ -156,7 +191,7 @@ public sealed class CredentialsController : ControllerBase
             label = credential.Label,
             isValid = credential.IsValid,
             lastValidatedAt = credential.LastValidatedAt,
-            instanceUrl = TryGetCoolifyInstanceUrl(credential)
+            instanceUrl = await TryGetCoolifyInstanceUrlAsync(credential, cancellationToken)
         });
     }
 
@@ -201,6 +236,14 @@ public sealed class CredentialsController : ControllerBase
         var provider = _providerFactory.GetProvider(credential.ProviderName);
         var token = await _tokens.GetTokenAsync(credential, cancellationToken);
         var projects = await provider.ListProjectsAsync(new ProviderCredentials(token), cancellationToken);
+        if (credential.IsPlatform)
+        {
+            // The operator token lists every tenant's applications; this user sees the ones DeployAt
+            // created for them.
+            var owned = await _platform.OwnedApplicationsAsync(userId, cancellationToken);
+            projects = projects.Where(p => owned.Contains(p.Id)).ToList();
+        }
+
         return Ok(new { projects });
     }
 
@@ -219,19 +262,20 @@ public sealed class CredentialsController : ControllerBase
         return CoolifyCredentialStorage.Serialize(request.InstanceUrl, request.Token);
     }
 
-    private string? TryGetCoolifyInstanceUrl(ProviderCredential credential)
+    private async Task<string?> TryGetCoolifyInstanceUrlAsync(ProviderCredential credential, CancellationToken cancellationToken)
     {
-        if (!string.Equals(credential.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
+        if (credential.IsPlatform ||
+            !string.Equals(credential.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
 
         try
         {
-            var decrypted = _encryption.Decrypt(credential.TokenEncrypted);
-            return CoolifyCredentialStorage.TryParse(decrypted)?.InstanceUrl;
+            var token = await _tokens.GetTokenAsync(credential, cancellationToken);
+            return CoolifyCredentialStorage.TryParse(token ?? string.Empty)?.InstanceUrl;
         }
-        catch
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return null;
         }

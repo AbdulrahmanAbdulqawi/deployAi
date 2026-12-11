@@ -44,6 +44,7 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
     private readonly IProviderManagementFactory _managementFactory;
     private readonly IEncryptionService _encryption;
     private readonly IObjectStorageVerifier _verifier;
+    private readonly IProviderCredentialTokenService _tokens;
     private readonly ILogger<ObjectStorageProvisioningService> _logger;
 
     public ObjectStorageProvisioningService(
@@ -52,8 +53,10 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
         IProviderManagementFactory managementFactory,
         IEncryptionService encryption,
         IObjectStorageVerifier verifier,
+        IProviderCredentialTokenService tokens,
         ILogger<ObjectStorageProvisioningService> logger)
     {
+        _tokens = tokens;
         _db = db;
         _storageFactory = storageFactory;
         _managementFactory = managementFactory;
@@ -133,7 +136,7 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
                 "storage_provider_unavailable",
                 $"No storage provider is registered for {connectionCredential.ProviderName}.");
 
-        var storageCredentials = new ProviderCredentials(_encryption.Decrypt(connectionCredential.TokenEncrypted));
+        var storageCredentials = new ProviderCredentials(await _tokens.GetTokenAsync(connectionCredential, cancellationToken));
         var payload = StorageCredentialStorage.TryParse(storageCredentials.Token)
             ?? throw new DeployAIException(
                 "storage_credentials_invalid",
@@ -236,7 +239,13 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
                 "unsupported_provider",
                 $"{serverTarget.ProviderName} can't have environment variables set from here.");
 
+        // The server's own connection first: with DeployAt's servers beside a Coolify the user brought
+        // (plan item 6.1), the first Coolify connection is a guess at which one holds the app.
         var credential = await _db.ProviderCredentials
+            .FirstOrDefaultAsync(
+                c => c.Id == serverTarget.CredentialId && c.UserId == userId && c.Kind == CredentialKind.Deployment,
+                cancellationToken)
+            ?? await _db.ProviderCredentials
             .FirstOrDefaultAsync(
                 c => c.UserId == userId &&
                      c.ProviderName == serverTarget.ProviderName &&
@@ -246,7 +255,7 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
                 "credential_missing",
                 $"Connect {serverTarget.ProviderName} before provisioning storage.");
 
-        var providerCredentials = new ProviderCredentials(_encryption.Decrypt(credential.TokenEncrypted));
+        var providerCredentials = new ProviderCredentials(await _tokens.GetTokenAsync(credential, cancellationToken));
         var assignments = ObjectStorageEnvironmentWiring.BuildAssignments(serverConfig.Framework, connection);
         // One write for the whole set (plan item 3.48). The per-key loop was a round trip per key on
         // every provisioning, and a failure partway through left the app holding half its storage

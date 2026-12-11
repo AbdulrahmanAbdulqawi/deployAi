@@ -506,6 +506,33 @@ namespace DeployAI.Data.Migrations
                     b.ToTable("notification_preferences", (string)null);
                 });
 
+            modelBuilder.Entity("DeployAI.Data.Entities.PlatformApplication", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ApplicationUuid")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ApplicationUuid")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("platform_applications", (string)null);
+                });
+
             modelBuilder.Entity("DeployAI.Data.Entities.Project", b =>
                 {
                     b.Property<Guid>("Id")
@@ -919,6 +946,9 @@ namespace DeployAI.Data.Migrations
 
                     b.Property<DateTimeOffset?>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("IsPlatform")
+                        .HasColumnType("boolean");
 
                     b.Property<bool>("IsValid")
                         .HasColumnType("boolean");
@@ -1478,6 +1508,17 @@ namespace DeployAI.Data.Migrations
                     b.HasOne("DeployAI.Data.Entities.User", "User")
                         .WithOne()
                         .HasForeignKey("DeployAI.Data.Entities.NotificationPreference", "UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.PlatformApplication", b =>
+                {
+                    b.HasOne("DeployAI.Data.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 

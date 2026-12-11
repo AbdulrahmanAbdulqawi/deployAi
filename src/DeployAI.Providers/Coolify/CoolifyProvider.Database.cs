@@ -322,6 +322,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
         var match = databases.FirstOrDefault(database =>
             database.IsEngine("postgresql") &&
+            session.MayReuseAcross(database.EnvironmentId, application.EnvironmentId) &&
             (string.Equals(database.Name, desiredName, StringComparison.OrdinalIgnoreCase) ||
              string.Equals(database.Uuid, desiredName, StringComparison.OrdinalIgnoreCase)));
 
@@ -347,6 +348,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
         var match = databases.FirstOrDefault(database =>
             database.IsEngine("redis") &&
+            session.MayReuseAcross(database.EnvironmentId, application.EnvironmentId) &&
             (string.Equals(database.Name, desiredName, StringComparison.OrdinalIgnoreCase) ||
              string.Equals(database.Uuid, desiredName, StringComparison.OrdinalIgnoreCase)));
 

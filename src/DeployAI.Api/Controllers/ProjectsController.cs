@@ -31,6 +31,7 @@ public sealed class ProjectsController : ControllerBase
     private readonly IGitHubWebhookRegistrationService _webhookRegistration;
     private readonly IAppModelService _appModel;
     private readonly IDatastoreProvisioningService _datastores;
+    private readonly DeployAI.Api.Services.Platform.IPlatformConnectionService _platform;
     private readonly ILogger<ProjectsController> _logger;
 
     public ProjectsController(
@@ -42,8 +43,10 @@ public sealed class ProjectsController : ControllerBase
         IGitHubWebhookRegistrationService webhookRegistration,
         IAppModelService appModel,
         IDatastoreProvisioningService datastores,
+        DeployAI.Api.Services.Platform.IPlatformConnectionService platform,
         ILogger<ProjectsController> logger)
     {
+        _platform = platform;
         _db = db;
         _currentUser = currentUser;
         _railwayDatabaseProvisioning = railwayDatabaseProvisioning;
@@ -225,6 +228,10 @@ public sealed class ProjectsController : ControllerBase
                 CreatedAt = DateTimeOffset.UtcNow
             });
         }
+
+        // Every target, whatever its role: a database target binds a database uuid just as a server
+        // binds an app, and both are read, wired and torn down with the operator's token.
+        await EnsurePlatformTargetsAreOwnedAsync(userId, project.DeployTargets, NoBindingsBefore, cancellationToken);
 
         _db.Projects.Add(project);
         await _db.SaveChangesAsync(cancellationToken);
@@ -630,8 +637,14 @@ public sealed class ProjectsController : ControllerBase
 
         if (request.Targets is not null)
         {
+            var before = project.DeployTargets.ToDictionary(t => t.Id, t => (t.CredentialId, t.ProviderProjectId));
+            var removedTargets = ApplyTargetUpdates(project, request.Targets);
+            // Checked on what the update produced, not on the request: a target named by id keeps its
+            // stored role, so "role: database" in the request once skipped the check and rebound the
+            // user's server to another tenant's app (review of 6.1).
+            await EnsurePlatformTargetsAreOwnedAsync(userId, project.DeployTargets, before, cancellationToken);
             var removedAt = DateTimeOffset.UtcNow;
-            foreach (var removed in ApplyTargetUpdates(project, request.Targets))
+            foreach (var removed in removedTargets)
             {
                 await _db.SoftRemoveTargetAsync(project, removed, removedAt, cancellationToken);
             }
@@ -789,6 +802,57 @@ public sealed class ProjectsController : ControllerBase
 
     private static string TargetKey(string providerName, string? role) =>
         $"{providerName.Trim().ToLowerInvariant()}|{role?.Trim().ToLowerInvariant()}";
+
+    private static readonly IReadOnlyDictionary<Guid, (Guid CredentialId, string ProviderProjectId)> NoBindingsBefore =
+        new Dictionary<Guid, (Guid, string)>();
+
+    /// <summary>
+    /// On DeployAt's servers (plan item 6.1) a deploy target may only point at a resource DeployAt created
+    /// for this user. Binding is the step that hands every later endpoint (env vars, deploys, runtime logs,
+    /// database info, teardown) the resource id, and on the shared Coolify the operator token acts on any
+    /// tenant's.
+    /// </summary>
+    /// <remarks>
+    /// Checked on the targets the change produced, every role included, and only where the binding
+    /// changed: a binding that is the same as before is not a new claim, and re-checking it made apps
+    /// DeployAt bound itself (the two-app switch, before every creation path recorded) unsaveable.
+    /// </remarks>
+    private async Task EnsurePlatformTargetsAreOwnedAsync(
+        Guid userId,
+        IEnumerable<DeployTarget> resulting,
+        IReadOnlyDictionary<Guid, (Guid CredentialId, string ProviderProjectId)> before,
+        CancellationToken cancellationToken)
+    {
+        var changed = resulting
+            .Where(t => !before.TryGetValue(t.Id, out var was) ||
+                        was.CredentialId != t.CredentialId ||
+                        !string.Equals(was.ProviderProjectId, t.ProviderProjectId, StringComparison.Ordinal))
+            .ToList();
+        if (changed.Count == 0)
+        {
+            return;
+        }
+
+        var ids = changed.Select(t => t.CredentialId).Distinct().ToList();
+        var platformConnections = await _db.ProviderCredentials
+            .Where(c => ids.Contains(c.Id) && c.IsPlatform)
+            .ToListAsync(cancellationToken);
+        foreach (var target in changed)
+        {
+            var connection = platformConnections.FirstOrDefault(c => c.Id == target.CredentialId);
+            if (connection is null)
+            {
+                continue;
+            }
+
+            if (connection.UserId != userId)
+            {
+                throw new DeployAIException("invalid_credential", "One of your hosting connections is missing. Reconnect it in settings.");
+            }
+
+            await _platform.EnsureMayUseApplicationAsync(connection, target.ProviderProjectId, cancellationToken);
+        }
+    }
 
     /// <summary>
     /// Applies the settings page's target list: an existing target is matched by its id when one is

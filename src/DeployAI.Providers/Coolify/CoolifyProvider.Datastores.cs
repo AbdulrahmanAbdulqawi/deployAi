@@ -171,8 +171,8 @@ public sealed partial class CoolifyProvider : IProviderDatastoreProvisioning
             string.Equals(database.Name, name, StringComparison.OrdinalIgnoreCase) &&
             // Same name in another environment is another app's database (staging beside
             // production). An environment either side did not report cannot rule it out.
-            (database.EnvironmentId is null || application.EnvironmentId is null ||
-             database.EnvironmentId == application.EnvironmentId));
+            // On DeployAt's shared Coolify (6.1) an unreported environment rules it out instead.
+            session.MayReuseAcross(database.EnvironmentId, application.EnvironmentId));
 
         return match?.Uuid is { Length: > 0 } uuid
             ? new ProvisionedDatabaseService(uuid, match.Name ?? name, application.ProjectUuid!, application.EnvironmentUuid!)

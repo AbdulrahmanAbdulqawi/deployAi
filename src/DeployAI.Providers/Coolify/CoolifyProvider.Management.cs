@@ -410,7 +410,9 @@ public sealed partial class CoolifyProvider
             !string.IsNullOrWhiteSpace(app.Uuid) &&
             string.Equals(app.Name, desiredName, StringComparison.OrdinalIgnoreCase) &&
             RepositoryMatches(app.GitRepository, desiredRepository) &&
-            (app.EnvironmentId is null || environment.Id is null || app.EnvironmentId == environment.Id));
+            // On DeployAt's shared Coolify an unreported environment no longer matches anything: the same
+            // name and repository there can be another tenant's app (plan item 6.1).
+            session.MayReuseAcross(app.EnvironmentId, environment.Id));
 
         if (match is null)
         {

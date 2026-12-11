@@ -1,6 +1,7 @@
 using System.Globalization;
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.Detection;
+using DeployAI.Api.Services.Platform;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
@@ -9,6 +10,7 @@ using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
 using DeployAI.Providers.Coolify;
+using DeployAI.Infrastructure.GitHub;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -32,6 +34,10 @@ public sealed class CoolifyManagementController : ControllerBase
     private readonly IEncryptionService _encryption;
     private readonly IServerDockerfileProvisioner _serverDockerfileProvisioner;
     private readonly IDetectionService _detection;
+    private readonly IProviderCredentialTokenService _tokens;
+    private readonly IPlatformConnectionService _platform;
+    /// <summary>The user's own reads of GitHub; null (tests that never create on DeployAt's servers) reads nothing.</summary>
+    private readonly IGitHubService? _gitHub;
     private readonly ILogger<CoolifyManagementController> _logger;
 
     public CoolifyManagementController(
@@ -41,9 +47,15 @@ public sealed class CoolifyManagementController : ControllerBase
         IEncryptionService encryption,
         IServerDockerfileProvisioner serverDockerfileProvisioner,
         IDetectionService detection,
-        ILogger<CoolifyManagementController> logger)
+        IProviderCredentialTokenService tokens,
+        IPlatformConnectionService platform,
+        ILogger<CoolifyManagementController> logger,
+        IGitHubService? gitHub = null)
     {
+        _gitHub = gitHub;
         _detection = detection;
+        _tokens = tokens;
+        _platform = platform;
         _logger = logger;
         _db = db;
         _currentUser = currentUser;
@@ -66,11 +78,40 @@ public sealed class CoolifyManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCoolifyCredentialAsync(credentialId, cancellationToken);
-        var token = _encryption.Decrypt(credential.TokenEncrypted);
+        var token = await _tokens.GetTokenAsync(credential, cancellationToken);
         var providerCredentials = new ProviderCredentials(token);
         var infrastructure = await _coolifyProvider.ListInfrastructureAsync(
             providerCredentials,
             cancellationToken);
+
+        if (credential.IsPlatform)
+        {
+            // Plan item 6.1: on DeployAt's servers the server is fixed, and the projects listed are other
+            // tenants' as much as this user's, so none are offered; the app gets a project of its own,
+            // named for this user, at create.
+            var server = infrastructure.Servers.FirstOrDefault(s => s.Id == _platform.ServerUuid);
+            if (server is null)
+            {
+                // Offered anyway under a made-up entry, every create would then fail at Coolify. A server
+                // that is not there is a misconfiguration, said to the operator and not papered over.
+                _logger.LogWarning("Platform__ServerUuid names no server on DeployAt's own Coolify; its servers are not offered.");
+                throw new DeployAIException(PlatformErrorCodes.Unavailable, "DeployAt's servers are not available right now. Your app is safe; try again later.");
+            }
+
+            return Ok(new
+            {
+                projects = Array.Empty<CoolifyInfrastructureResource>(),
+                servers = new[] { server with { Name = PlatformConnectionService.ConnectionLabel } },
+                githubApps = infrastructure.GithubApps,
+                defaultServerId = _platform.ServerUuid,
+                defaultGithubAppId = CoolifyDefaultChoices.GithubApp(
+                    infrastructure.GithubApps,
+                    infrastructure.GithubApps.Count > 1 && !string.IsNullOrWhiteSpace(repository)
+                        ? await _coolifyProvider.ListGithubAppsThatCanReadAsync(providerCredentials, repository.Trim(), cancellationToken)
+                        : null,
+                    credential.RememberedGithubAppUuid)
+            });
+        }
 
         // Asked only when there is a choice to settle: one app needs no reading, and no repository
         // leaves nothing to read for.
@@ -125,7 +166,8 @@ public sealed class CoolifyManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCoolifyCredentialAsync(credentialId, cancellationToken);
-        var token = _encryption.Decrypt(credential.TokenEncrypted);
+        RefuseWholeInstanceRead(credential);
+        var token = await _tokens.GetTokenAsync(credential, cancellationToken);
         var inventory = await _coolifyProvider.GetInventoryAsync(
             new ProviderCredentials(token),
             cancellationToken);
@@ -143,7 +185,8 @@ public sealed class CoolifyManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCoolifyCredentialAsync(credentialId, cancellationToken);
-        var token = _encryption.Decrypt(credential.TokenEncrypted);
+        RefuseWholeInstanceRead(credential);
+        var token = await _tokens.GetTokenAsync(credential, cancellationToken);
         var environments = await _coolifyProvider.ListProjectEnvironmentsAsync(
             new ProviderCredentials(token),
             projectUuid,
@@ -164,7 +207,12 @@ public sealed class CoolifyManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCoolifyCredentialAsync(request.CredentialId, cancellationToken);
-        var token = _encryption.Decrypt(credential.TokenEncrypted);
+        var token = await _tokens.GetTokenAsync(credential, cancellationToken);
+        if (credential.IsPlatform)
+        {
+            await EnsureUserCanReadRepositoryAsync(request.GitHubRepoFullName, cancellationToken);
+            request = await PlaceOnPlatformAsync(credential, request, cancellationToken);
+        }
 
         if (string.IsNullOrWhiteSpace(request.Role))
         {
@@ -253,6 +301,12 @@ public sealed class CoolifyManagementController : ControllerBase
         // Plan item 4.24: what the user picked for this app is the default for the next one on this
         // connection, so the question is asked once rather than per app. Written only after Coolify
         // accepted the app, so a refused choice is not remembered.
+        if (credential.IsPlatform)
+        {
+            // Recorded before the wizard can name it anywhere else: binding, env vars, the compose domain.
+            await _platform.RecordApplicationAsync(credential.UserId, project.Id, cancellationToken);
+        }
+
         var remembered = false;
         if (!string.IsNullOrWhiteSpace(request.CoolifyServerUuid))
         {
@@ -288,7 +342,8 @@ public sealed class CoolifyManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCoolifyCredentialAsync(request.CredentialId, cancellationToken);
-        var token = _encryption.Decrypt(credential.TokenEncrypted);
+        await _platform.EnsureMayUseApplicationAsync(credential, applicationUuid, cancellationToken);
+        var token = await _tokens.GetTokenAsync(credential, cancellationToken);
 
         await _coolifyProvider.AssignComposeDomainAsync(
             new ProviderCredentials(token),
@@ -314,6 +369,8 @@ public sealed class CoolifyManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCoolifyCredentialAsync(credentialId, cancellationToken);
+        // On DeployAt's servers "not tracked by this user" includes every other tenant's app.
+        await _platform.EnsureMayUseApplicationAsync(credential, applicationUuid, cancellationToken);
 
         var userId = _currentUser.UserId!.Value;
         var isTracked = await _db.DeployTargets
@@ -327,7 +384,7 @@ public sealed class CoolifyManagementController : ControllerBase
                 "That application belongs to one of your apps. Remove the app in DeployAt instead of deleting it here.");
         }
 
-        var token = _encryption.Decrypt(credential.TokenEncrypted);
+        var token = await _tokens.GetTokenAsync(credential, cancellationToken);
         await _coolifyProvider.DeleteProjectAsync(
             new ProviderCredentials(token),
             applicationUuid,
@@ -486,6 +543,84 @@ public sealed class CoolifyManagementController : ControllerBase
         }
 
         return _encryption.Decrypt(user.GitHubTokenEncrypted);
+    }
+
+    /// <summary>
+    /// On DeployAt's servers the build reads the repository through the operator's GitHub App, which can
+    /// read every repository it is installed on, so naming one was enough to build someone else's
+    /// private code. The user's own GitHub token has to read it first; a repository it cannot read is
+    /// "not found", and nothing is created.
+    /// </summary>
+    private async Task EnsureUserCanReadRepositoryAsync(string? repositoryFullName, CancellationToken cancellationToken)
+    {
+        var parts = (repositoryFullName ?? string.Empty).Trim().Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var token = await ResolveGitHubTokenAsync(cancellationToken);
+        GitHubRepo? repository = null;
+        if (parts.Length == 2 && token is not null)
+        {
+            try
+            {
+                repository = _gitHub is null ? null : await _gitHub.GetRepositoryAsync(token, parts[0], parts[1], cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Could not look is not "may build": the operator's App would read it either way.
+                _logger.LogWarning("Could not confirm the user can read {Repository} ({Error}).", repositoryFullName, ex.GetType().Name);
+            }
+        }
+
+        if (repository is null)
+        {
+            throw new DeployAIException(
+                PlatformErrorCodes.RepositoryNotReadable,
+                "We couldn't find that repository on your GitHub account. Check it is yours, or that you have access, and try again.");
+        }
+    }
+
+    /// <summary>
+    /// Where an app on DeployAt's servers goes (plan item 6.1): the operator's fixed server whatever the
+    /// client sent, and a Coolify project named for this user, or one of this user's own projects.
+    /// </summary>
+    private async Task<CreateCoolifyProjectRequest> PlaceOnPlatformAsync(
+        ProviderCredential credential,
+        CreateCoolifyProjectRequest request,
+        CancellationToken cancellationToken)
+    {
+        string? projectUuid = null;
+        if (!string.IsNullOrWhiteSpace(request.CoolifyProjectUuid))
+        {
+            // Only a project one of this user's apps already lives in; any other uuid on the shared
+            // Coolify is another tenant's.
+            var wanted = request.CoolifyProjectUuid.Trim();
+            var owned = await _db.DeployTargets.AnyAsync(
+                t => t.CredentialId == credential.Id && t.CoolifyProjectUuid == wanted, cancellationToken);
+            projectUuid = owned
+                ? wanted
+                : throw new DeployAIException(PlatformErrorCodes.NotFound, "We couldn't find that project on DeployAt's servers.");
+        }
+
+        return request with
+        {
+            CoolifyServerUuid = _platform.ServerUuid,
+            CoolifyProjectUuid = projectUuid,
+            CoolifyProjectName = projectUuid is null
+                ? _platform.ScopedProjectName(credential.UserId, request.CoolifyProjectName, request.Name)
+                : null,
+        };
+    }
+
+    /// <summary>
+    /// Inventory and environment listings read the whole Coolify. On DeployAt's servers that is every
+    /// tenant's projects, apps and databases, so they are not offered there.
+    /// </summary>
+    private static void RefuseWholeInstanceRead(ProviderCredential credential)
+    {
+        if (credential.IsPlatform)
+        {
+            throw new DeployAIException(
+                PlatformErrorCodes.NotSupported,
+                "This view is for a Coolify you connected yourself; DeployAt's servers are managed for you.");
+        }
     }
 
     private async Task<ProviderCredential> GetCoolifyCredentialAsync(Guid credentialId, CancellationToken cancellationToken)

@@ -277,6 +277,7 @@ public class ObjectStorageProvisioningTests
                     // Verification has its own tests; here it must simply not interfere with
                     // provisioning, which is why a failing one still returns a result.
                     Mock.Of<IObjectStorageVerifier>(),
+                    new DecryptingCredentialTokens(encryption.Object),
                     Microsoft.Extensions.Logging.Abstractions.NullLogger<ObjectStorageProvisioningService>.Instance)
             };
         }

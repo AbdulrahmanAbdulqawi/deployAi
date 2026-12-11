@@ -32,6 +32,13 @@ public sealed class ExceptionHandlingMiddleware
                     => (int)HttpStatusCode.NotFound,
                 "provider_token_invalid" or "invalid_credential" => (int)HttpStatusCode.BadRequest,
                 "credential_in_use" => (int)HttpStatusCode.Conflict,
+                // DeployAt's own servers (plan item 6.1). Another tenant's application is answered as
+                // not found, so its existence is not confirmed either.
+                Services.Platform.PlatformErrorCodes.NotFound => (int)HttpStatusCode.NotFound,
+                Services.Platform.PlatformErrorCodes.Unavailable => (int)HttpStatusCode.ServiceUnavailable,
+                Services.Platform.PlatformErrorCodes.NotSupported => (int)HttpStatusCode.BadRequest,
+                // Not 403: a repository the user cannot read must not be confirmed to exist.
+                Services.Platform.PlatformErrorCodes.RepositoryNotReadable => (int)HttpStatusCode.NotFound,
                 // Spec overrides (plan item 1.24). A choice the repository could not be read for is
                 // not the caller's mistake; it is refused because its fingerprint would be of nothing.
                 "unit_not_found" or "override_not_found" => (int)HttpStatusCode.NotFound,

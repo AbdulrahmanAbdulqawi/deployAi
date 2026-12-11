@@ -1956,8 +1956,19 @@ export class ProjectWizardComponent implements OnInit {
     this.coolifyChoicesOpen.set(true);
   }
 
+  /**
+   * The chosen Coolify connection is DeployAt's own servers (plan item 6.1): the server is fixed and
+   * the Coolify project is named for the user by the API, so there is nothing to choose.
+   */
+  usesPlatform(): boolean {
+    return this.coolifyCredentials().some(c => c.id === this.selectedCoolifyCredentialId && !!c.isPlatform);
+  }
+
   /** Where the app lands, in words, while the choice is closed; null until there is one to name. */
   coolifyProjectSummary(): string | null {
+    if (this.usesPlatform()) {
+      return "Runs on DeployAt's servers";
+    }
     if (this.isNewCoolifyProject()) {
       return `New Coolify project: ${this.coolifyProjectToCreate.trim()}`;
     }

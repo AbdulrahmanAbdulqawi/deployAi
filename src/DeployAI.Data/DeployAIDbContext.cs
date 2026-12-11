@@ -143,6 +143,7 @@ public class DeployAIDbContext : DbContext
     public DbSet<RemovalProposal> RemovalProposals => Set<RemovalProposal>();
     public DbSet<Datastore> Datastores => Set<Datastore>();
     public DbSet<Volume> Volumes => Set<Volume>();
+    public DbSet<PlatformApplication> PlatformApplications => Set<PlatformApplication>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -168,6 +169,17 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.RememberedServerUuid).HasMaxLength(128);
             entity.Property(e => e.RememberedGithubAppUuid).HasMaxLength(128);
             entity.HasOne(e => e.User).WithMany(u => u.ProviderCredentials).HasForeignKey(e => e.UserId);
+        });
+
+        modelBuilder.Entity<PlatformApplication>(entity =>
+        {
+            entity.ToTable("platform_applications");
+            entity.HasKey(e => e.Id);
+            // One owner per application: a uuid recorded against two users would authorise both.
+            entity.HasIndex(e => e.ApplicationUuid).IsUnique();
+            entity.HasIndex(e => e.UserId);
+            entity.Property(e => e.ApplicationUuid).HasMaxLength(128).IsRequired();
+            entity.HasOne(e => e.User).WithMany().HasForeignKey(e => e.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<Project>(entity =>

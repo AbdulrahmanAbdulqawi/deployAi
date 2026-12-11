@@ -449,6 +449,9 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
             database.ProjectId,
             database.ServiceName).ToJson();
         var providerProjectId = $"{database.ServiceId}|{database.EnvironmentId}";
+        // On DeployAt's servers the database is this user's from here on (plan item 6.1); written with the
+        // caller's next save, as the rest of this job's changes are.
+        await Platform.PlatformOwnership.RecordIfPlatformAsync(_db, serverTarget.CredentialId, providerProjectId, cancellationToken);
 
         var existingId = await FindDatabaseDeployTargetIdAsync(project.Id, engine, cancellationToken);
         if (existingId is not null)

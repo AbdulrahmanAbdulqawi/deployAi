@@ -111,6 +111,8 @@ public class CoolifyRememberedChoicesTests
             encryption,
             new Mock<IServerDockerfileProvisioner>().Object,
             detection.Object,
+            new DeployAI.Tests.Services.DecryptingCredentialTokens(encryption),
+            Mock.Of<DeployAI.Api.Services.Platform.IPlatformConnectionService>(),
             NullLogger<CoolifyManagementController>.Instance);
 
         return new Harness { Controller = controller, Coolify = coolify, Db = db, CredentialId = credentialId };

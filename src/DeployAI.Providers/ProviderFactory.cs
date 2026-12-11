@@ -271,6 +271,8 @@ public static class ProviderDependencyInjection
         services.AddSingleton<IProviderLifecycleOperations>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         services.AddSingleton<IProviderRuntimeLogs>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         services.AddSingleton<IProviderApplicationExistence>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
+        // Only Coolify proves writes today; DeployAt's own servers (plan item 6.1) are a Coolify.
+        services.AddSingleton<IProviderWriteAccessProbe>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         services.AddSingleton<IServerAddressProvider>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         services.AddSingleton<IApplicationDomainAssignment>(sp => sp.GetRequiredService<Coolify.CoolifyProvider>());
         // Object storage is a separate capability: registered only as IObjectStorageProvider,

@@ -259,6 +259,8 @@ public sealed class PreviewDeployJob(
             previewTargets.Add(target);
         }
 
+        // On DeployAt's servers the preview copy is this user's (plan item 6.1).
+        await Platform.PlatformOwnership.RecordIfPlatformAsync(db, production.CredentialId, copy.ApplicationId, cancellationToken);
         target.ProviderProjectId = copy.ApplicationId;
         target.ConfigJson = production.ConfigJson;
         target.CoolifyProjectUuid = copy.ProviderProjectId;
@@ -646,6 +648,7 @@ public sealed class PreviewDeployJob(
             previewTargets.Add(target);
         }
 
+        await Platform.PlatformOwnership.RecordIfPlatformAsync(db, host.Target.CredentialId, providerProjectId, cancellationToken);
         target.ProviderProjectId = providerProjectId;
         target.ConfigJson = DeployTargetConfig.FromDatabaseService(
             DatastoreEngineValues.ToValue(spec.Engine), ensured.ProjectId, ensured.ServiceName).ToJson();

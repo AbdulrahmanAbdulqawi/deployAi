@@ -1,18 +1,27 @@
+using DeployAI.Api.Services.Platform;
+using DeployAI.Core.Exceptions;
 using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.Options;
 using DeployAI.Infrastructure.Railway;
+using Microsoft.Extensions.Options;
 
 namespace DeployAI.Api.Services;
 
 /// <summary>
-/// Resolves a usable, decrypted bearer token for a stored connection - for Railway OAuth
-/// connections specifically, this also transparently refreshes an expired access token and
-/// persists the new one, so callers never have to deal with token expiry themselves.
+/// The one place a stored connection becomes a usable token (for Coolify, the packed URL and token).
+/// For Railway OAuth connections it also refreshes an expired access token and persists the new one,
+/// so callers never deal with expiry; for a connection to DeployAt's own servers it answers with the
+/// operator's Coolify from configuration, because that row stores no secret (plan item 6.1).
 /// </summary>
+/// <remarks>
+/// Nothing else may decrypt a connection's <c>TokenEncrypted</c>:
+/// <c>CredentialTokenResolverArchitectureTests</c> fails CI on a new call site that does.
+/// </remarks>
 public interface IProviderCredentialTokenService
 {
-    /// <summary>Decrypts a credential's token, refreshing it first if it's an expired Railway OAuth token.</summary>
+    /// <summary>The credential's token: the operator's for a platform connection, else decrypted, refreshing an expired Railway OAuth token first.</summary>
     Task<string> GetTokenAsync(ProviderCredential credential, CancellationToken cancellationToken);
 }
 
@@ -21,19 +30,36 @@ public sealed class ProviderCredentialTokenService : IProviderCredentialTokenSer
     private readonly IEncryptionService _encryption;
     private readonly IRailwayOAuthService _railwayOAuth;
     private readonly DeployAIDbContext _db;
+    private readonly PlatformOptions _platform;
 
     public ProviderCredentialTokenService(
         IEncryptionService encryption,
         IRailwayOAuthService railwayOAuth,
-        DeployAIDbContext db)
+        DeployAIDbContext db,
+        IOptions<PlatformOptions> platform)
     {
         _encryption = encryption;
         _railwayOAuth = railwayOAuth;
         _db = db;
+        _platform = platform.Value;
     }
 
     public async Task<string> GetTokenAsync(ProviderCredential credential, CancellationToken cancellationToken)
     {
+        if (credential.IsPlatform)
+        {
+            // Read at the moment of use, so rotating Platform__CoolifyToken and restarting reaches every
+            // existing app at once; there is no copy per user to rotate.
+            if (!_platform.Enabled)
+            {
+                throw new DeployAIException(
+                    PlatformErrorCodes.Unavailable,
+                    "DeployAt's servers are not available right now. Your app is safe; try again later.");
+            }
+
+            return _platform.SerializedCoolifyCredentials();
+        }
+
         if (!string.Equals(credential.ProviderName, "railway", StringComparison.OrdinalIgnoreCase))
         {
             return _encryption.Decrypt(credential.TokenEncrypted);

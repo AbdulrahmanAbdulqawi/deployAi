@@ -543,6 +543,8 @@ public sealed class AppReconcileService(
             created.Add(target);
         }
 
+        // On DeployAt's servers the worker's application is this user's from here on (plan item 6.1).
+        await Platform.PlatformOwnership.RecordIfPlatformAsync(db, template.CredentialId, applicationId, ct);
         target.ProviderProjectId = applicationId;
         target.CredentialId = template.CredentialId;
         target.EnvironmentId = template.EnvironmentId;

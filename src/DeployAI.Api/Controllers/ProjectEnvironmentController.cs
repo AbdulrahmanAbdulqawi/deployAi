@@ -509,15 +509,16 @@ public sealed class ProjectEnvironmentController : ControllerBase
         }
 
         var management = _managementFactory.GetManagement(target.ProviderName);
-        var credential = await _db.ProviderCredentials
-            .FirstOrDefaultAsync(
-                c => c.UserId == userId &&
-                     c.ProviderName == target.ProviderName &&
-                     c.Kind == CredentialKind.Deployment,
+        // The target's own connection. Taking the first of the user's connections for the provider was
+        // a guess with two Coolify connections, and with DeployAt's servers (plan item 6.1) every user
+        // who also brings a Coolify has two.
+        var credential = target.Credential
+            ?? await _db.ProviderCredentials.FirstOrDefaultAsync(
+                c => c.Id == target.CredentialId && c.UserId == userId && c.Kind == CredentialKind.Deployment,
                 cancellationToken)
             ?? throw new DeployAIException("credential_missing", $"Connect {target.ProviderName} first.");
 
-        return (target, management, new ProviderCredentials(_encryption.Decrypt(credential.TokenEncrypted)));
+        return (target, management, new ProviderCredentials(await _tokens.GetTokenAsync(credential, cancellationToken)));
     }
 
     private ProjectEnvironmentStore LoadStoredEnvVars(Data.Entities.Project project) =>

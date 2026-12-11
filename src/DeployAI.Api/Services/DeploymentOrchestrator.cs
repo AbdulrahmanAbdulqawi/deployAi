@@ -613,7 +613,8 @@ public sealed class DeploymentJobRunner
         IGitHubReleaseStatusReporter releaseStatus,
         TimeProvider time,
         ILogger<DeploymentJobRunner> logger,
-        IBackgroundJobClient? backgroundJobs = null)
+        IBackgroundJobClient? backgroundJobs = null,
+        Platform.PlatformSecretRedactor? redactor = null)
     {
         _db = db;
         _providerFactory = providerFactory;
@@ -646,10 +647,14 @@ public sealed class DeploymentJobRunner
         _time = time;
         _logger = logger;
         _backgroundJobs = backgroundJobs;
+        _redactor = redactor;
     }
 
     /// <summary>Hands off follow-up work such as the runtime log capture; null (tests) hands off nothing.</summary>
     private readonly IBackgroundJobClient? _backgroundJobs;
+
+    /// <summary>Takes DeployAt's own Coolify address and token out of every deploy log line (6.1); null in tests.</summary>
+    private readonly Platform.PlatformSecretRedactor? _redactor;
 
     /// <summary>
     /// How long to wait before reading the container state a second time, to confirm a bad first
@@ -4059,6 +4064,8 @@ public sealed class DeploymentJobRunner
         string line,
         CancellationToken cancellationToken)
     {
+        // Exception messages reach this line as they are, and one from the operator's Coolify names its host.
+        line = _redactor?.Redact(line) ?? line;
         await _db.Database.ExecuteSqlInterpolatedAsync(
             $"""
             INSERT INTO deployment_logs ("DeploymentTargetId", "Line", "LoggedAt", "Sequence")

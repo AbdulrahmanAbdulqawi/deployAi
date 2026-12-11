@@ -32,6 +32,7 @@ public sealed class GitHubController : ControllerBase
     private readonly IRepositoryReader _repositoryReader;
     private readonly IObjectStorageProviderFactory _storageFactory;
     private readonly IEncryptionService _encryption;
+    private readonly IProviderCredentialTokenService _tokens;
     private readonly ILogger<GitHubController> _logger;
 
     public GitHubController(
@@ -44,8 +45,10 @@ public sealed class GitHubController : ControllerBase
         IRepositoryReader repositoryReader,
         IObjectStorageProviderFactory storageFactory,
         IEncryptionService encryption,
+        IProviderCredentialTokenService tokens,
         ILogger<GitHubController> logger)
     {
+        _tokens = tokens;
         _db = db;
         _currentUser = currentUser;
         _gitHubService = gitHubService;
@@ -557,7 +560,10 @@ public sealed class GitHubController : ControllerBase
         var coolify = await _db.ProviderCredentials
             .Where(c => c.UserId == userId &&
                         c.ProviderName == Core.Providers.ProviderNameValues.Coolify &&
-                        c.Kind == Data.Entities.CredentialKind.Deployment)
+                        c.Kind == Data.Entities.CredentialKind.Deployment &&
+                        // Never DeployAt's own servers: this suggests the connection's URL and token as
+                        // the app's own settings, and the operator token reaches every tenant (6.1).
+                        !c.IsPlatform)
             .ToListAsync(cancellationToken);
 
         // Only when unambiguous, for the same reason the storage suggestions are: picking between
@@ -567,7 +573,7 @@ public sealed class GitHubController : ControllerBase
             return resolved;
         }
 
-        var payload = Core.Providers.CoolifyCredentialStorage.TryParse(_encryption.Decrypt(coolify[0].TokenEncrypted));
+        var payload = Core.Providers.CoolifyCredentialStorage.TryParse(await _tokens.GetTokenAsync(coolify[0], cancellationToken));
         if (payload is not null)
         {
             foreach (var (name, suggestion) in ConnectionEnvSuggestions.ForCoolify(
@@ -602,7 +608,8 @@ public sealed class GitHubController : ControllerBase
             return;
         }
 
-        var payload = Core.Providers.StorageCredentialStorage.TryParse(_encryption.Decrypt(credentials[0].TokenEncrypted));
+        var storageToken = await _tokens.GetTokenAsync(credentials[0], cancellationToken);
+        var payload = Core.Providers.StorageCredentialStorage.TryParse(storageToken);
         if (payload is null)
         {
             return;
@@ -615,7 +622,7 @@ public sealed class GitHubController : ControllerBase
             try
             {
                 var buckets = await provider.ListBucketsAsync(
-                    new Core.Providers.ProviderCredentials(_encryption.Decrypt(credentials[0].TokenEncrypted)),
+                    new Core.Providers.ProviderCredentials(storageToken),
                     cancellationToken);
                 bucket = buckets.Count == 1 ? buckets[0].Name : null;
             }
