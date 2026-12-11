@@ -253,6 +253,30 @@ public class DeploymentJobRunnerCommitPinTests
         Assert.Contains(coolify.Requests, r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
     }
 
+    /// <summary>
+    /// Found on the first live platform deploy (Internhub, 2026-12-11): a compose target's root directory is
+    /// its website half's folder, and the check joined it onto the compose location, so it looked for
+    /// src/frontend/internhub-web/docker-compose.coolify.yml while Coolify reads the file from the repository
+    /// root. Every platform compose app with its website in a folder was refused as unreadable.
+    /// </summary>
+    [Fact]
+    public async Task APlatformComposeDeploy_ReadsItsComposeFileFromTheRepositoryRoot_NotTheWebsiteFolder()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(
+            coolify,
+            platform: true,
+            configJson: """{"role":"website","rootDirectory":"src/frontend/web","composeFileLocation":"docker-compose.yml"}""");
+        ComposeInRepository(harness, "services:\n  web:\n    build: .\n");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.DoesNotContain(
+            await harness.LogOfAsync(harness.DeploymentTargetId),
+            l => l.Contains("could not read your compose file", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(coolify.Requests, r => r.Method == HttpMethod.Post && r.Path.EndsWith("/deploy"));
+    }
+
     [Fact]
     public async Task ADeployOnAUsersOwnCoolify_AsksNothingAboutPlatformNetworks()
     {

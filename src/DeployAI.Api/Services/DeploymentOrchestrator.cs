@@ -2591,9 +2591,11 @@ public sealed class DeploymentJobRunner
         DeployTargetConfig config,
         CancellationToken cancellationToken)
     {
-        var location = config.ComposeFileLocation!.Trim().Trim('/');
-        var root = config.RootDirectory?.Trim().Trim('/');
-        var path = string.IsNullOrEmpty(root) ? location : $"{root}/{location}";
+        // Relative to the repository root, as Coolify reads it (a compose app's base directory is always
+        // "/"). RootDirectory is the website half's folder: joining it made the first live platform deploy
+        // (Internhub, 2026-12-11) look for src/frontend/internhub-web/docker-compose.coolify.yml and refuse
+        // the app as unreadable -- the third reader to make this mistake, after the env scan and the sync.
+        var path = config.ComposeFileLocation!.Trim().Trim('/');
         var buildRef = deployment.GitCommitSha ?? deployment.Branch;
         var parts = project.GitHubRepoFullName.Split('/', 2, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
