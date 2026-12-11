@@ -235,6 +235,23 @@ field presence and provider name are checked at boot); `DeployUrl` still shows t
 the platform domain goes live; the operator must delete the old wildcard record by hand once per-app records
 exist; preview environments (5.8) still use sslip.io; vanity names without the suffix are a product question.
 
+## Open: is a per-user network reachable from Coolify's proxy? (review of 6.2, unverified live)
+
+Plan item 6.2 gives each platform user a Docker network of their own, made with
+`POST /servers/{uuid}/destinations`, and every new app is created on it. Traefik routes to a container
+only over a network the proxy container is attached to. Coolify attaches its proxy to `coolify` when it
+installs a server and, from its UI, connects it to a destination's network when one is made there; whether
+a destination created **through the API** gets that attachment too is not confirmed against a live
+instance. If it does not, every app on a user's network deploys green and answers 502/404 through its
+domain, while the container itself is healthy: exactly the shape `diagnose-coolify-deploy` would chase
+through the app instead of the proxy.
+
+What would settle it: one live create on the platform Coolify, then `docker network inspect
+deployat-u<tag>` on the host (or Coolify's own proxy network list) to see whether `coolify-proxy` is a
+member, and a request through the app's domain. If it is not attached, DeployAI has to attach it on every
+deploy (CLAUDE.md, "a fix has to reach the resources that already exist"), not once at creation; until
+someone looks, a platform app's routing failure should be read as this before anything in the app.
+
 ## Non-goals
 
 - **Not a DNS host.** DeployAI writes records into an account the user already owns and can revoke.

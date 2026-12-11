@@ -477,6 +477,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   target's own server on every deploy, https only after the DNS proof, released on teardown and by the hourly
   sweep. Unverified live; which provider hosts deployat.com is an open product question. A user's own Coolify
   still has only the wildcard (`App__PlatformDomain`).
+- Unverified live: whether a per-user network made through Coolify's API (plan 6.2) has Coolify's proxy
+  attached. If not, every platform app deploys green and answers 502/404 through its domain; DeployAI would
+  have to attach it on every deploy.
 - A TLS handshake failure still reports as "redeploy the server", which cannot fix a missing cert.
 - ~~Nothing configures enum-as-string~~ — closed; a global `JsonStringEnumConverter` is configured once in
   `Program.cs` and guarded by a test that asserts the converter is present rather than any one enum's
