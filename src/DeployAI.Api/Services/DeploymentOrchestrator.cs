@@ -968,9 +968,9 @@ public sealed class DeploymentJobRunner
                     project, deployTarget, target, deployment, targetConfig, cancellationToken);
             }
 
-            // Plan item 6.2: on DeployAt's servers every user has their own network. Re-ensured here, before
-            // the token is read so the datastores and storages below are placed on it, on every deploy
-            // rather than only when the user was first set up: a network deleted by hand comes back, and
+            // Plan item 6.2: on DeployAt's servers every user has their own network. Re-ensured here on every
+            // deploy (the token read no longer makes one), on the server this target runs on, rather than
+            // only when the user was first set up: a network deleted by hand comes back, and
             // an app made before users had networks is named in the log instead of left quietly on the
             // one every user shares. Advisory, like the steps above.
             if (deployTarget.Credential is { IsPlatform: true } && _platformDestinations is not null)
@@ -978,7 +978,7 @@ public sealed class DeploymentJobRunner
                 try
                 {
                     var network = await _platformDestinations.CheckOnDeployAsync(
-                        deployTarget.Credential, deployTarget.ProviderProjectId, cancellationToken);
+                        deployTarget.Credential, deployTarget.ProviderProjectId, deployTarget.CoolifyServerUuid, cancellationToken);
                     foreach (var line in network.Lines)
                     {
                         await PersistAndBroadcastLogAsync(

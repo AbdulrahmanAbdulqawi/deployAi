@@ -111,7 +111,7 @@ public class DeploymentJobRunnerCommitPinTests
         await using var harness = await Harness.CreateAsync(coolify, platform: true);
         const string line = "This app still shares a network with other users' apps on DeployAt's servers.";
         harness.PlatformDestinations
-            .Setup(d => d.CheckOnDeployAsync(It.Is<ProviderCredential>(c => c.IsPlatform), AppUuid, It.IsAny<CancellationToken>()))
+            .Setup(d => d.CheckOnDeployAsync(It.Is<ProviderCredential>(c => c.IsPlatform), AppUuid, It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new DeployAI.Api.Services.Platform.PlatformNetworkCheck(DeployAI.Api.Services.Platform.PlatformNetworkPlacement.Shared, [line]));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -127,7 +127,7 @@ public class DeploymentJobRunnerCommitPinTests
         var coolify = new FakeCoolify(deploymentStatus: "finished");
         await using var harness = await Harness.CreateAsync(coolify, platform: true);
         harness.PlatformDestinations
-            .Setup(d => d.CheckOnDeployAsync(It.IsAny<ProviderCredential>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .Setup(d => d.CheckOnDeployAsync(It.IsAny<ProviderCredential>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("boom"));
 
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
@@ -178,7 +178,7 @@ public class DeploymentJobRunnerCommitPinTests
         await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
 
         harness.PlatformDestinations.Verify(
-            d => d.CheckOnDeployAsync(It.IsAny<ProviderCredential>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
+            d => d.CheckOnDeployAsync(It.IsAny<ProviderCredential>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]
@@ -780,7 +780,7 @@ public class DeploymentJobRunnerCommitPinTests
         {
             var destinations = new Mock<DeployAI.Api.Services.Platform.IPlatformDestinationService>();
             destinations
-                .Setup(d => d.CheckOnDeployAsync(It.IsAny<ProviderCredential>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+                .Setup(d => d.CheckOnDeployAsync(It.IsAny<ProviderCredential>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(new DeployAI.Api.Services.Platform.PlatformNetworkCheck(DeployAI.Api.Services.Platform.PlatformNetworkPlacement.NotChecked, []));
             return destinations;
         }

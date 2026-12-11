@@ -10,6 +10,7 @@ using DeployAI.Infrastructure.Options;
 using DeployAI.Infrastructure.Railway;
 using DeployAI.Tests.Integration;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Moq;
 
 namespace DeployAI.Tests.Services.Platform;
@@ -131,7 +132,7 @@ public class PlatformDestinationServiceTests
 
         Assert.Null(await Service(db, destinations).EnsureAsync(OwnRow(), CancellationToken.None));
 
-        var check = await Service(db, destinations).CheckOnDeployAsync(OwnRow(), "app-1", CancellationToken.None);
+        var check = await Service(db, destinations).CheckOnDeployAsync(OwnRow(), "app-1", null, CancellationToken.None);
         Assert.Equal(PlatformNetworkPlacement.NotChecked, check.Placement);
         Assert.Empty(check.Lines);
     }
@@ -153,7 +154,7 @@ public class PlatformDestinationServiceTests
         var row = await PlatformRowAsync(db);
 
         var check = await Service(db, Ensuring("dest-u1", new(LiveReadState.Found, "dest-u1", null)))
-            .CheckOnDeployAsync(row, "app-1", CancellationToken.None);
+            .CheckOnDeployAsync(row, "app-1", null, CancellationToken.None);
 
         Assert.Equal(PlatformNetworkPlacement.Private, check.Placement);
         Assert.Equal("dest-u1", row.PlatformDestinationUuid);
@@ -170,11 +171,29 @@ public class PlatformDestinationServiceTests
         await using var db = Db();
         var row = await PlatformRowAsync(db);
 
-        var check = await Service(db, Ensuring("dest-u1", new(LiveReadState.Found, "dest-default", null)))
-            .CheckOnDeployAsync(row, "app-1", CancellationToken.None);
+        var check = await Service(db, Ensuring("dest-u1", new(LiveReadState.Found, "dest-default", null, PlatformServer)))
+            .CheckOnDeployAsync(row, "app-1", null, CancellationToken.None);
 
         Assert.Equal(PlatformNetworkPlacement.Shared, check.Placement);
         Assert.Contains(check.Lines, l => l.Contains("other users", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// "Shares one with other users" is a claim about the app's server. When Coolify named no server and
+    /// DeployAt has none recorded, the user's network it compared against may be on another server
+    /// altogether, so the honest answer is could-not-check (review of 6.2).
+    /// </summary>
+    [Fact]
+    public async Task CheckOnDeploy_AnAppWhoseServerNobodyKnows_IsCouldNotCheck_NotShared()
+    {
+        await using var db = Db();
+        var row = await PlatformRowAsync(db);
+
+        var check = await Service(db, Ensuring("dest-u1", new(LiveReadState.Found, "dest-default", null)))
+            .CheckOnDeployAsync(row, "app-1", null, CancellationToken.None);
+
+        Assert.Equal(PlatformNetworkPlacement.CouldNotCheck, check.Placement);
+        Assert.DoesNotContain(check.Lines, l => l.Contains("other users", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -184,7 +203,7 @@ public class PlatformDestinationServiceTests
         var row = await PlatformRowAsync(db);
 
         var check = await Service(db, Ensuring("dest-u1", new(LiveReadState.CouldNotRead, null, "Coolify answered 502.")))
-            .CheckOnDeployAsync(row, "app-1", CancellationToken.None);
+            .CheckOnDeployAsync(row, "app-1", null, CancellationToken.None);
 
         Assert.Equal(PlatformNetworkPlacement.CouldNotCheck, check.Placement);
         Assert.Contains(check.Lines, l => l.Contains("could not check", StringComparison.OrdinalIgnoreCase));
@@ -199,7 +218,7 @@ public class PlatformDestinationServiceTests
         destinations.Setup(d => d.EnsureDestinationAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new DeployAIException(ProviderDestinationErrorCodes.Unavailable, "Coolify answered 500 for the server's networks."));
 
-        var check = await Service(db, destinations).CheckOnDeployAsync(row, "app-1", CancellationToken.None);
+        var check = await Service(db, destinations).CheckOnDeployAsync(row, "app-1", null, CancellationToken.None);
 
         Assert.Equal(PlatformNetworkPlacement.CouldNotCheck, check.Placement);
         Assert.Contains(check.Lines, l => l.Contains("Coolify answered 500", StringComparison.Ordinal));
@@ -257,10 +276,52 @@ public class PlatformDestinationServiceTests
             .ReturnsAsync(new ApplicationDestinationRead(LiveReadState.Found, "dest-shared-mine", null, PlatformServer));
 
         var check = await Service(db, destinations, PlacedOn(DedicatedServer, dedicated: true))
-            .CheckOnDeployAsync(row, "app-1", CancellationToken.None);
+            .CheckOnDeployAsync(row, "app-1", null, CancellationToken.None);
 
         Assert.Equal(PlatformNetworkPlacement.Private, check.Placement);
         Assert.Equal("dest-dedicated", row.PlatformDestinationUuid);
+    }
+
+    /// <summary>
+    /// When Coolify does not nest the app's server, the server DeployAt recorded for the target is the
+    /// one its network is judged on. Judging it against the dedicated server's network named a private
+    /// app on the shared server as shared (review of 6.2/6.5): a destination belongs to one server.
+    /// </summary>
+    [Fact]
+    public async Task CheckOnDeploy_AnAppCoolifyNamedNoServerFor_IsJudgedOnTheTargetsRecordedServer()
+    {
+        await using var db = Db();
+        var row = await PlatformRowAsync(db);
+        var destinations = new Mock<IProviderNetworkDestinations>();
+        destinations.Setup(d => d.EnsureDestinationAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ProviderCredentials _, string server, string network, CancellationToken _) =>
+                new ProviderDestination(server == PlatformServer ? "dest-shared-mine" : "dest-dedicated", network, false));
+        destinations.Setup(d => d.ReadApplicationDestinationAsync(It.IsAny<ProviderCredentials>(), "app-1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ApplicationDestinationRead(LiveReadState.Found, "dest-shared-mine", null, ServerId: null));
+
+        var check = await Service(db, destinations, PlacedOn(DedicatedServer, dedicated: true))
+            .CheckOnDeployAsync(row, "app-1", PlatformServer, CancellationToken.None);
+
+        Assert.Equal(PlatformNetworkPlacement.Private, check.Placement);
+    }
+
+    /// <summary>
+    /// The could-not-check line used to say new apps and databases are not created until the network can
+    /// be checked; with a network already stored they are, so the line no longer says otherwise.
+    /// </summary>
+    [Fact]
+    public async Task CheckOnDeploy_ThatCannotReachCoolify_WithANetworkStored_DoesNotSayCreatesAreBlocked()
+    {
+        await using var db = Db();
+        var row = await PlatformRowAsync(db, destination: "dest-u1");
+        var destinations = new Mock<IProviderNetworkDestinations>();
+        destinations.Setup(d => d.EnsureDestinationAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DeployAIException(ProviderDestinationErrorCodes.Unavailable, "Coolify answered 500 for the server's networks."));
+
+        var check = await Service(db, destinations).CheckOnDeployAsync(row, "app-1", null, CancellationToken.None);
+
+        Assert.Equal(PlatformNetworkPlacement.CouldNotCheck, check.Placement);
+        Assert.DoesNotContain(check.Lines, l => l.Contains("not created", StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Nobody else runs anything on a user's dedicated server, so even its default network is theirs alone.</summary>
@@ -274,16 +335,15 @@ public class PlatformDestinationServiceTests
             .ReturnsAsync(new ProviderDestination("dest-dedicated", "n", false));
 
         var check = await Service(db, destinations, PlacedOn(DedicatedServer, dedicated: true))
-            .CheckOnDeployAsync(row, "app-1", CancellationToken.None);
+            .CheckOnDeployAsync(row, "app-1", null, CancellationToken.None);
 
         Assert.Equal(PlatformNetworkPlacement.Private, check.Placement);
     }
 
     // ---- the token every Coolify call reads ----
 
-    private static ProviderCredentialTokenService Tokens(DeployAIDbContext db, IPlatformDestinationService? destinations) =>
-        new(new PassthroughEncryption(), Mock.Of<IRailwayOAuthService>(), db,
-            Microsoft.Extensions.Options.Options.Create(Configured), destinations);
+    private static ProviderCredentialTokenService Tokens(DeployAIDbContext db) =>
+        new(new PassthroughEncryption(), Mock.Of<IRailwayOAuthService>(), db, Microsoft.Extensions.Options.Options.Create(Configured));
 
     [Fact]
     public async Task ThePlatformToken_CarriesTheUsersStoredDestination()
@@ -291,46 +351,51 @@ public class PlatformDestinationServiceTests
         await using var db = Db();
         var row = await PlatformRowAsync(db, destination: "dest-u1");
 
-        var token = await Tokens(db, Mock.Of<IPlatformDestinationService>()).GetTokenAsync(row, CancellationToken.None);
+        var token = await Tokens(db).GetTokenAsync(row, CancellationToken.None);
 
         Assert.Equal("dest-u1", CoolifyCredentialStorage.TryParse(token)!.DestinationUuid);
     }
 
     /// <summary>
-    /// A user connected before 6.2 has no destination stored, and the first thing they do after it may
-    /// be adding a database in Settings rather than a deploy. Every create reads this token, so the token
-    /// is where the network is made when it is missing, not each of the creating paths.
+    /// Every read of the token (logs, status, env vars) went through the network ensure when the user had
+    /// none stored: a Coolify call per read, the whole HttpClient timeout when Coolify was down, and a
+    /// SaveChanges on the caller's context (review of 6.2). The ensure belongs to creates and deploys; a
+    /// read carries what is stored, with or without a network, and asks Coolify nothing.
     /// </summary>
-    [Fact]
-    public async Task ThePlatformToken_OfAUserWithNoDestinationYet_MakesOne_AndCarriesIt()
+    [Theory]
+    [InlineData("dest-u1")]
+    [InlineData(null)]
+    public async Task ThePlatformToken_AsksCoolifyNothing_WithOrWithoutAStoredNetwork(string? stored)
     {
         await using var db = Db();
-        var row = await PlatformRowAsync(db);
-        var destinations = new Mock<IPlatformDestinationService>();
-        destinations.Setup(d => d.EnsureAsync(row, It.IsAny<CancellationToken>()))
-            .Callback(() => row.PlatformDestinationUuid = "dest-new")
-            .ReturnsAsync("dest-new");
+        var row = await PlatformRowAsync(db, destination: stored);
+        // The token service no longer holds anything that can reach Coolify; this pins what a read returns.
+        var token = await Tokens(db).GetTokenAsync(row, CancellationToken.None);
 
-        var token = await Tokens(db, destinations.Object).GetTokenAsync(row, CancellationToken.None);
-
-        Assert.Equal("dest-new", CoolifyCredentialStorage.TryParse(token)!.DestinationUuid);
+        Assert.Equal(stored, CoolifyCredentialStorage.TryParse(token)!.DestinationUuid);
+        db.ChangeTracker.Clear();
+        Assert.Equal(stored, (await db.ProviderCredentials.SingleAsync(c => c.Id == row.Id)).PlatformDestinationUuid);
     }
 
-    /// <summary>A network that cannot be made must not stop reads (logs, status) that need none; creates refuse on their own.</summary>
+    /// <summary>
+    /// The network id is stored on its own: the caller's context may hold changes of its own that are not
+    /// ready to save, and the ensure used to save them with it (review of 6.2).
+    /// </summary>
     [Fact]
-    public async Task ThePlatformToken_WhenTheNetworkCannotBeMade_StillResolves_WithNoDestination()
+    public async Task Ensure_StoresTheNetwork_WithoutSavingTheCallersOtherPendingChanges()
     {
         await using var db = Db();
         var row = await PlatformRowAsync(db);
-        var destinations = new Mock<IPlatformDestinationService>();
-        destinations.Setup(d => d.EnsureAsync(row, It.IsAny<CancellationToken>()))
-            .ThrowsAsync(new DeployAIException(ProviderDestinationErrorCodes.Unavailable, "down"));
+        var destinations = new Mock<IProviderNetworkDestinations>();
+        destinations.Setup(d => d.EnsureDestinationAsync(It.IsAny<ProviderCredentials>(), PlatformServer, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProviderDestination("dest-u1", "n", Created: true));
+        row.Label = "half-edited by the caller";
 
-        var token = await Tokens(db, destinations.Object).GetTokenAsync(row, CancellationToken.None);
+        await Service(db, destinations).EnsureAsync(row, CancellationToken.None);
 
-        var parsed = CoolifyCredentialStorage.TryParse(token)!;
-        Assert.Equal(OperatorToken, parsed.ApiToken);
-        Assert.Null(parsed.DestinationUuid);
-        destinations.Verify(d => d.EnsureAsync(row, It.IsAny<CancellationToken>()), Times.Once);
+        await using var fresh = new DeployAIDbContext((DbContextOptions<DeployAIDbContext>)db.GetService<IDbContextOptions>());
+        var stored = await fresh.ProviderCredentials.AsNoTracking().SingleAsync(c => c.Id == row.Id);
+        Assert.Equal("dest-u1", stored.PlatformDestinationUuid);
+        Assert.Equal(PlatformConnectionService.StoredLabel, stored.Label);
     }
 }

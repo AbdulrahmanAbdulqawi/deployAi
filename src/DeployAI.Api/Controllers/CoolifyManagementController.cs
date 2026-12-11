@@ -234,10 +234,11 @@ public sealed class CoolifyManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCoolifyCredentialAsync(request.CredentialId, cancellationToken);
+        string? platformDestination = null;
         if (credential.IsPlatform)
         {
             await EnsureUserCanReadRepositoryAsync(request.GitHubRepoFullName, cancellationToken);
-            request = await PlaceOnPlatformAsync(credential, request, cancellationToken);
+            (request, platformDestination) = await PlaceOnPlatformAsync(credential, request, cancellationToken);
         }
 
         // Read after placement: on DeployAt's servers the token carries the user's network, which
@@ -329,7 +330,9 @@ public sealed class CoolifyManagementController : ControllerBase
                 CustomDomain: request.CustomDomain,
                 DomainServiceName: request.DomainServiceName,
                 ExposedPort: build.ExposedPort,
-                AutoDeployEnabled: request.AutoDeployEnabled),
+                AutoDeployEnabled: request.AutoDeployEnabled,
+                // The network on the server placement named, from the same read (review of 6.2/6.5).
+                CoolifyDestinationUuid: platformDestination),
             cancellationToken);
 
         // Plan item 4.24: what the user picked for this app is the default for the next one on this
@@ -625,18 +628,19 @@ public sealed class CoolifyManagementController : ControllerBase
     /// Where an app on DeployAt's servers goes (plan item 6.1): the operator's fixed server whatever the
     /// client sent, and a Coolify project named for this user, or one of this user's own projects.
     /// </summary>
-    private async Task<CreateCoolifyProjectRequest> PlaceOnPlatformAsync(
+    private async Task<(CreateCoolifyProjectRequest Request, string? Destination)> PlaceOnPlatformAsync(
         ProviderCredential credential,
         CreateCoolifyProjectRequest request,
         CancellationToken cancellationToken)
     {
         // The user's own network (plan item 6.2, D-Q), checked on every create rather than only the first:
         // one deleted in Coolify since is made again before anything is placed on it. A failure here
-        // refuses the create; the alternative is an app on the network every user shares.
-        if (_destinations is not null)
-        {
-            await _destinations.EnsureAsync(credential, cancellationToken);
-        }
+        // refuses the create; the alternative is an app on the network every user shares. Placement is
+        // read once, here, and the server and the network both come from that read: read twice, a
+        // dedicated server that became ready in between named one server for the app and another for its
+        // network (review of 6.2/6.5).
+        var network = _destinations is null ? null : await _destinations.EnsureForNewAppAsync(credential, cancellationToken);
+        var serverUuid = network?.ServerUuid ?? (await PlacementAsync(credential.UserId, cancellationToken)).ServerUuid;
 
         string? projectUuid = null;
         if (!string.IsNullOrWhiteSpace(request.CoolifyProjectUuid))
@@ -659,9 +663,9 @@ public sealed class CoolifyManagementController : ControllerBase
             throw new DeployAIException(PlatformErrorCodes.Unavailable, "DeployAt's servers are not available right now. Your app is safe; try again later.");
         }
 
-        return request with
+        return (request with
         {
-            CoolifyServerUuid = (await PlacementAsync(credential.UserId, cancellationToken)).ServerUuid,
+            CoolifyServerUuid = serverUuid,
             CoolifyProjectUuid = projectUuid,
             CoolifyProjectName = projectUuid is null
                 ? _platform.ScopedProjectName(credential.UserId, request.CoolifyProjectName, request.Name)
@@ -671,7 +675,7 @@ public sealed class CoolifyManagementController : ControllerBase
             // IsPrivateRepository only chooses Coolify's create endpoint.
             CoolifyGithubAppUuid = githubApp,
             IsPrivateRepository = true,
-        };
+        }, network?.DestinationUuid);
     }
 
     /// <summary>

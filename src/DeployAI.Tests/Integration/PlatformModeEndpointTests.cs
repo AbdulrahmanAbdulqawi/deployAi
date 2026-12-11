@@ -176,7 +176,8 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
         return fake;
     }
 
-    private WebApplicationFactory<Program> Host(FakeCoolify coolify, bool configured = true, string? githubApp = PlatformGithubApp) =>
+    private WebApplicationFactory<Program> Host(
+        FakeCoolify coolify, bool configured = true, string? githubApp = PlatformGithubApp, IPlatformPlacement? placement = null) =>
         _factory.WithWebHostBuilder(b =>
         {
             if (configured)
@@ -196,6 +197,11 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
                 services.AddSingleton(new CoolifyProvider(coolify.Handler.ToHttpClient()));
                 services.RemoveAll<IGitHubService>();
                 services.AddSingleton(GitHub().Object);
+                if (placement is not null)
+                {
+                    services.RemoveAll<IPlatformPlacement>();
+                    services.AddSingleton(placement);
+                }
             });
         });
 
@@ -542,6 +548,32 @@ public class PlatformModeEndpointTests : IClassFixture<DeployAIWebApplicationFac
         using var scope = app.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<DeployAIDbContext>();
         Assert.Equal($"dest-{network}", (await db.ProviderCredentials.SingleAsync(c => c.Id == platformId)).PlatformDestinationUuid);
+    }
+
+    /// <summary>
+    /// A destination belongs to one server. The create asked placement twice, once for the network and
+    /// once for the server, so a dedicated server that became ready between the two got an app whose
+    /// server_uuid and destination_uuid named different servers (review of 6.2/6.5). One read decides both.
+    /// </summary>
+    [Fact]
+    public async Task CreatingAnApp_NamesTheServerItsNetworkIsOn_EvenWhenPlacementChangesMidCreate()
+    {
+        var coolify = Coolify();
+        ExpectApplications(coolify, $"app-placed-{Guid.NewGuid():N}");
+        var placement = new Mock<IPlatformPlacement>();
+        placement.SetupSequence(p => p.PlaceAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PlatformPlacement(PlatformServer, false))
+            .ReturnsAsync(new PlatformPlacement("server-dedicated", true))
+            .ReturnsAsync(new PlatformPlacement("server-dedicated", true));
+        await using var app = Host(coolify, placement: placement.Object);
+        var (client, userId) = await SignedInUserAsync(app);
+
+        var response = await client.PostAsJsonAsync("/api/credentials/coolify/projects", ShopRequest(await PlatformCredentialIdAsync(client)));
+
+        Assert.True(response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync());
+        var body = Assert.IsType<JsonElement>(coolify.CreatedApplication);
+        Assert.Equal(PlatformServer, body.GetProperty("server_uuid").GetString());
+        Assert.Equal($"dest-{PlatformDestinationService.NetworkNameFor(userId)}", body.GetProperty("destination_uuid").GetString());
     }
 
     /// <summary>Two users, two networks: the isolation is per user, not one "platform" network for everyone.</summary>
