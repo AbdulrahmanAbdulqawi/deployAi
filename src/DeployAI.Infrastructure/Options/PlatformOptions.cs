@@ -19,7 +19,10 @@ public sealed class PlatformOptions
 {
     public const string SectionName = "Platform";
 
-    /// <summary>The platform domain (D-R). Per-app addresses are <c>&lt;app&gt;.deployat.com</c> once plan item 6.6 writes them.</summary>
+    /// <summary>
+    /// The platform domain (D-R), <c>Platform__Domain</c>. Every platform app gets <c>&lt;label&gt;.deployat.com</c>
+    /// (plan item 6.6, naming rule in <c>PlatformAppLabel</c>) once <see cref="DnsProvider"/> is set.
+    /// </summary>
     public const string DefaultDomain = "deployat.com";
 
     /// <summary>The operator Coolify's base URL, scheme and host.</summary>
@@ -137,6 +140,31 @@ public sealed class PlatformOptions
     /// </summary>
     public string? GithubAppInstallUrl { get; set; }
 
+    /// <summary>
+    /// The DNS provider hosting the platform domain's zone (plan item 6.6), by its provider name:
+    /// <c>cloudflare</c> or <c>porkbun</c> today. <c>Platform__DnsProvider</c>.
+    /// </summary>
+    /// <remarks>
+    /// Which provider hosts deployat.com is not recorded anywhere in the repository, so the per-app records
+    /// are written through whichever <c>IDnsZoneProvider</c> this names — the same providers a user connects,
+    /// fed from environment variables instead of a stored credential (D-S).
+    /// </remarks>
+    public string? DnsProvider { get; set; }
+
+    /// <summary>
+    /// The provider's credential fields, keyed as its <c>CredentialFields</c> name them:
+    /// <c>Platform__DnsCredentials__token</c> for Cloudflare; <c>Platform__DnsCredentials__apiKey</c> and
+    /// <c>Platform__DnsCredentials__secretApiKey</c> for Porkbun. Never stored, never typed into a form.
+    /// </summary>
+    public Dictionary<string, string> DnsCredentials { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Both DNS keys are set. Says nothing about whether the provider accepts them.</summary>
+    public bool DnsConfigured =>
+        !string.IsNullOrWhiteSpace(DnsProvider) && DnsCredentials.Values.Any(v => !string.IsNullOrWhiteSpace(v));
+
+    /// <summary>The platform domain lowercased, without surrounding dots or spaces.</summary>
+    public string NormalizedDomain => (Domain ?? string.Empty).Trim().Trim('.').ToLowerInvariant();
+
     /// <summary>Every key is set. Says nothing about whether the token works; <c>IPlatformStatus</c> answers that.</summary>
     public bool Enabled => MissingKeys().Count == 0 && AnyKeySet;
 
@@ -208,6 +236,24 @@ public sealed class PlatformOptionsValidator : IValidateOptions<PlatformOptions>
         {
             return ValidateOptionsResult.Fail(
                 $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.DefaultMemory)} is not a memory size Docker reads, such as 1g or 512m.");
+        }
+
+        var hasProvider = !string.IsNullOrWhiteSpace(options.DnsProvider);
+        var hasCredentials = options.DnsCredentials.Values.Any(v => !string.IsNullOrWhiteSpace(v));
+        if (hasProvider && !hasCredentials)
+        {
+            return ValidateOptionsResult.Fail(
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.DnsProvider)} is set but no " +
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.DnsCredentials)}__<field> is. Set the " +
+                "provider's credential fields, or unset the provider to leave apps on their server addresses.");
+        }
+
+        if (hasCredentials && !hasProvider)
+        {
+            return ValidateOptionsResult.Fail(
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.DnsCredentials)} is set but " +
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.DnsProvider)} is not, so DeployAt cannot " +
+                "tell which DNS provider they are for.");
         }
 
         if (options.Enabled)

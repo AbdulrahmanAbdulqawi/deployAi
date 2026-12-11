@@ -25,6 +25,7 @@ public sealed class ProjectTeardownService : IProjectTeardownService
     private readonly IProviderCredentialTokenService _tokens;
     private readonly ILogger<ProjectTeardownService> _logger;
     private readonly List<string> _failures = [];
+    private readonly Platform.IPlatformDomainService? _platformDomains;
 
     public ProjectTeardownService(
         DeployAIDbContext db,
@@ -32,8 +33,10 @@ public sealed class ProjectTeardownService : IProjectTeardownService
         IProviderManagementFactory managementFactory,
         IProviderServiceOperationsFactory serviceOperationsFactory,
         IProviderCredentialTokenService tokens,
-        ILogger<ProjectTeardownService> logger)
+        ILogger<ProjectTeardownService> logger,
+        Platform.IPlatformDomainService? platformDomains = null)
     {
+        _platformDomains = platformDomains;
         _db = db;
         _railwayDatabaseProvisioning = railwayDatabaseProvisioning;
         _managementFactory = managementFactory;
@@ -78,9 +81,33 @@ public sealed class ProjectTeardownService : IProjectTeardownService
             .IgnoreQueryFilters()
             .Where(t => t.ProjectId == project.Id && t.RemovedAt != null)
             .ToListAsync(cancellationToken);
+        await ReleasePlatformAddressesAsync(
+            project.DeployTargets.Select(t => t.Id).Concat(removedTargets.Select(t => t.Id)).Distinct().ToList(), cancellationToken);
         _db.DeployTargets.RemoveRange(removedTargets);
         _db.Projects.Remove(project);
         await _db.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Deletes each app's <c>&lt;app&gt;.deployat.com</c> record (plan item 6.6). Never blocks the delete: a
+    /// record is not a running resource, and one that could not be deleted keeps its row, which outlives the
+    /// project for exactly this, so the hourly sweep deletes it later.
+    /// </summary>
+    private async Task ReleasePlatformAddressesAsync(IReadOnlyCollection<Guid> targetIds, CancellationToken cancellationToken)
+    {
+        if (_platformDomains is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _platformDomains.ReleaseAsync(targetIds, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not release this app's platform addresses; the hourly sweep will retry.");
+        }
     }
 
     private async Task CancelInFlightDeploymentsAsync(Project project, CancellationToken cancellationToken)

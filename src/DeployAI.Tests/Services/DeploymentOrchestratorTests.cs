@@ -688,6 +688,28 @@ public class DeploymentOrchestratorTests
         Assert.Null(DeploymentJobRunner.ResolveComposeDomain(DeployTargetConfig.Parse(configJson)));
     }
 
+    // The compose step runs after every deploy, including the routing deploy the domain reconciler
+    // triggers right after it attached https://<app>.deployat.com (plan item 6.6). Writing the sslip.io
+    // default there replaced the proven domain on the one deploy meant to route it, so the certificate
+    // could never issue. A domain past the DNS gate is the one the compose step keeps.
+    [Theory]
+    [InlineData("""{"role":"website","composeFileLocation":"c.yml"}""")]
+    [InlineData("""{"role":"website","composeFileLocation":"c.yml","customDomain":"breeze.example.com"}""")]
+    public void ResolveComposeDomain_KeepsADomainAlreadyProvenToReachTheServer_OnHttps(string configJson)
+    {
+        Assert.Equal(
+            "https://shop-k3x9q2.deployat.com",
+            DeploymentJobRunner.ResolveComposeDomain(DeployTargetConfig.Parse(configJson), "shop-k3x9q2.deployat.com"));
+    }
+
+    [Fact]
+    public void ResolveComposeDomain_WithNothingProven_IsUnchanged()
+    {
+        var config = new DeployTargetConfig { CustomDomain = "breeze.example.com" };
+
+        Assert.Equal("http://breeze.example.com", DeploymentJobRunner.ResolveComposeDomain(config, provenHostname: null));
+    }
+
     [Fact]
     public async Task TriggerTargetAsync_CreatesSingleTargetDeployment()
     {

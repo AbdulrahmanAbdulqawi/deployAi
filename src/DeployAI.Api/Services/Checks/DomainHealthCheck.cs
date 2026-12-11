@@ -30,13 +30,16 @@ public sealed class DomainHealthCheck : IProjectCheckContributor
     private readonly ICertificateInspector _certificates;
     private readonly IDnsResolver _dns;
     private readonly FleetVerificationOptions _options;
+    private readonly Platform.IPlatformDomainService? _platformDomains;
 
     public DomainHealthCheck(
         DeployAIDbContext db,
         ICertificateInspector certificates,
         IDnsResolver dns,
-        IOptions<FleetVerificationOptions> options)
+        IOptions<FleetVerificationOptions> options,
+        Platform.IPlatformDomainService? platformDomains = null)
     {
+        _platformDomains = platformDomains;
         _db = db;
         _certificates = certificates;
         _dns = dns;
@@ -155,6 +158,21 @@ public sealed class DomainHealthCheck : IProjectCheckContributor
         var observed = result.ObservedAddresses.Count == 0
             ? "nothing"
             : string.Join(", ", result.ObservedAddresses);
+
+        // An app's address on DeployAt's own domain (6.6) is DeployAt's record in DeployAt's zone, so a
+        // record found wrong or gone is rewritten here rather than only reported: the user can do nothing
+        // about it, and a check that only reports would leave it broken until the next deploy. A user's own
+        // domain is still only reported -- its zone is theirs.
+        if (domain.Source == DomainSource.PlatformSubdomain && _platformDomains?.IsPlatformHostname(domain.Hostname) == true)
+        {
+            var rewrite = await _platformDomains.WriteRecordAsync(domain.DeployTargetId, cancellationToken);
+            if (rewrite.Written)
+            {
+                return Check(checkId, label, VerificationCheckStatus.Warning, domain,
+                    $"{domain.DisplayHostname} resolved to {observed}, not this app's server; DeployAt rewrote its " +
+                    $"record to {rewrite.Address}.");
+            }
+        }
 
         return Check(checkId, label, VerificationCheckStatus.Failed, domain,
             $"{domain.DisplayHostname} resolves to {observed}, not this app's server "

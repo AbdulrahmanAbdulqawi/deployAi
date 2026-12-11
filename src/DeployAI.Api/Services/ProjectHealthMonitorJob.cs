@@ -20,13 +20,16 @@ public sealed class ProjectHealthMonitorJob
     private readonly IRepositorySnapshotStore _snapshots;
     private readonly TimeProvider _clock;
     private readonly ILogger<ProjectHealthMonitorJob> _logger;
+    private readonly Platform.IPlatformDomainService? _platformDomains;
 
     public ProjectHealthMonitorJob(
         IFleetVerificationService fleet,
         IRepositorySnapshotStore snapshots,
         TimeProvider clock,
-        ILogger<ProjectHealthMonitorJob> logger)
+        ILogger<ProjectHealthMonitorJob> logger,
+        Platform.IPlatformDomainService? platformDomains = null)
     {
+        _platformDomains = platformDomains;
         _fleet = fleet;
         _snapshots = snapshots;
         _clock = clock;
@@ -53,6 +56,38 @@ public sealed class ProjectHealthMonitorJob
         finally
         {
             await PruneSnapshotsAsync(cancellationToken);
+            await ReleaseOrphanedPlatformAddressesAsync(cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Deletes the <c>&lt;app&gt;.deployat.com</c> record of every app that was removed or deleted (plan item
+    /// 6.6). Here rather than in each removal path so none of them has to remember: removing an app keeps its
+    /// row and runs (D-G) and deletes its domains, and before this the record DeployAt wrote for it stayed in
+    /// a zone every user shares. Housekeeping like the prune: its failure is logged, never the sweep's.
+    /// </summary>
+    private async Task ReleaseOrphanedPlatformAddressesAsync(CancellationToken cancellationToken)
+    {
+        if (_platformDomains is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var released = await _platformDomains.ReleaseOrphansAsync(cancellationToken);
+            if (released > 0)
+            {
+                _logger.LogInformation("Released {Count} platform address(es) of apps that are gone", released);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Releasing the platform addresses of removed apps failed; the next sweep will retry");
         }
     }
 

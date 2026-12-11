@@ -469,7 +469,12 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   against the live provider: requested, approved, retrieved, validated and stored, nothing pasted.
 - ~~Nothing re-checks a domain once it is live~~ — closed; the sweep re-inspects every `Active` domain's
   certificate and DNS record, warning while a certificate is inside its last 14 days.
-- The platform wildcard subdomain serves one server; a second needs per-app records.
+- ~~The platform wildcard subdomain serves one server; a second needs per-app records~~ — closed for
+  DeployAt's own servers (plan 6.6): each platform app gets `<slug>[-api]-<suffix>.deployat.com`, an A record
+  written through the operator DNS account (`Platform__DnsProvider`, `Platform__DnsCredentials__*`) at the
+  target's own server on every deploy, https only after the DNS proof, released on teardown and by the hourly
+  sweep. Unverified live; which provider hosts deployat.com is an open product question. A user's own Coolify
+  still has only the wildcard (`App__PlatformDomain`).
 - A TLS handshake failure still reports as "redeploy the server", which cannot fix a missing cert.
 - ~~Nothing configures enum-as-string~~ — closed; a global `JsonStringEnumConverter` is configured once in
   `Program.cs` and guarded by a test that asserts the converter is present rather than any one enum's

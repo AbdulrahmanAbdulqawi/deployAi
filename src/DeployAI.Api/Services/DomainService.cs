@@ -74,6 +74,7 @@ public sealed class DomainService : IDomainService
     private readonly IOptions<AppOptions> _app;
     private readonly TimeProvider _clock;
     private readonly ILogger<DomainService> _logger;
+    private readonly Platform.IPlatformDomainService? _platformDomains;
 
     public DomainService(
         DeployAIDbContext db,
@@ -87,8 +88,10 @@ public sealed class DomainService : IDomainService
         IDomainReconciliationScheduler scheduler,
         IOptions<AppOptions> app,
         TimeProvider clock,
-        ILogger<DomainService> logger)
+        ILogger<DomainService> logger,
+        Platform.IPlatformDomainService? platformDomains = null)
     {
+        _platformDomains = platformDomains;
         _db = db;
         _dns = dns;
         _certificates = certificates;
@@ -113,6 +116,16 @@ public sealed class DomainService : IDomainService
         if (!DomainNameRules.TryNormalize(typedDomain, out var hostname, out var rejection))
         {
             throw new DeployAIException("domain_invalid", rejection!.Reason);
+        }
+
+        // Plan item 6.6: on DeployAt's shared servers every app's record points at the same machine, so a
+        // platform name attached by hand to one user's app would pass the DNS check, and could be routed to
+        // it before the app the name was given to claimed it. Only DeployAt gives those names out.
+        if (_platformDomains?.IsPlatformHostname(hostname) == true)
+        {
+            throw new DeployAIException(
+                "domain_reserved",
+                "Addresses on DeployAt's own domain are given to each app automatically. Use a domain you own instead.");
         }
 
         var target = await _db.DeployTargets
@@ -170,8 +183,12 @@ public sealed class DomainService : IDomainService
             .Select(d => d.Hostname)
             .ToListAsync(cancellationToken);
 
-        return PlatformSubdomain.TryBuild(
+        var suggestion = PlatformSubdomain.TryBuild(
             project.Name, _app.Value.PlatformDomain, taken.ToHashSet(StringComparer.OrdinalIgnoreCase));
+
+        // Where DeployAt writes per-app records (6.6) the wildcard is replaced, and attaching the suggested
+        // name would be refused as a platform name -- so it is not offered.
+        return suggestion is not null && _platformDomains?.IsPlatformHostname(suggestion) == true ? null : suggestion;
     }
 
     /// <summary>
@@ -384,6 +401,15 @@ public sealed class DomainService : IDomainService
     {
         var domain = await RequireOwnedAsync(userId, domainId, cancellationToken);
 
+        // An app's address on DeployAt's own domain (6.6) is ensured on every deploy, so removing it here would
+        // only last until the next one; it goes when the app does, and its record with it.
+        if (IsManagedPlatformDomain(domain))
+        {
+            throw new DeployAIException(
+                "domain_platform_managed",
+                "This address comes with every app on DeployAt's servers and is removed together with the app.");
+        }
+
         // Release what DeployAI wrote. A record left behind points at a server that is about to
         // stop answering for this domain, and it is in the user's own zone where they would have
         // to find and delete it themselves — which is the manual step this feature removes.
@@ -469,6 +495,11 @@ public sealed class DomainService : IDomainService
     private async Task<DomainTickResult> ResolveTargetAddressAsync(
         ProjectDomain domain, CancellationToken cancellationToken)
     {
+        if (IsManagedPlatformDomain(domain))
+        {
+            return await ResolvePlatformAddressAsync(domain, cancellationToken);
+        }
+
         var target = domain.DeployTarget;
         var addresses = _serverAddresses.GetServerAddressProvider(target.ProviderName);
         if (addresses is null)
@@ -508,6 +539,35 @@ public sealed class DomainService : IDomainService
         return new DomainTickResult(domain.Status, true, domain.StatusMessage);
     }
 
+    /// <summary>
+    /// The Pending step for an app's address on DeployAt's own domain (6.6): the record is the operator's to
+    /// write, at the address of the server the app runs on, so nothing goes through the user's DNS accounts.
+    /// </summary>
+    private async Task<DomainTickResult> ResolvePlatformAddressAsync(
+        ProjectDomain domain, CancellationToken cancellationToken)
+    {
+        var outcome = await _platformDomains!.WriteRecordAsync(domain.DeployTargetId, cancellationToken);
+        if (string.IsNullOrWhiteSpace(outcome.Address))
+        {
+            return Terminal(domain, DomainStatus.DnsUnverifiable, outcome.Message);
+        }
+
+        domain.ExpectedAddress = outcome.Address;
+        domain.Status = DomainStatus.DnsPending;
+        // DeployAt's own record, with its own short TTL: the hour allowed for someone editing DNS by hand
+        // does not apply. Not yet written is retried on every DNS tick within the same window.
+        domain.DeadlineAt = _clock.GetUtcNow().Add(DomainReconciliation.ManagedDnsDeadline);
+        domain.StatusMessage = outcome.Written
+            ? $"Pointed {domain.Hostname} at {outcome.Address}. Waiting for it to take effect."
+            : $"Pointing {domain.Hostname} at {outcome.Address}.";
+        return new DomainTickResult(domain.Status, true, domain.StatusMessage);
+    }
+
+    private bool IsManagedPlatformDomain(ProjectDomain domain) =>
+        _platformDomains is not null &&
+        domain.Source == DomainSource.PlatformSubdomain &&
+        _platformDomains.IsPlatformHostname(domain.Hostname);
+
     private async Task<DomainTickResult> CheckDnsAsync(
         ProjectDomain domain, bool deadlinePassed, CancellationToken cancellationToken)
     {
@@ -516,7 +576,16 @@ public sealed class DomainService : IDomainService
         // single attempt left the domain waiting out its deadline for a record DeployAI was
         // supposed to write — on the one path where DeployAI sold the domain and therefore owns
         // the DNS completely. The upsert is idempotent, so a repeat costs one listing call.
-        if (domain.Source != DomainSource.ManagedZone)
+        if (IsManagedPlatformDomain(domain))
+        {
+            // The same rule for DeployAt's own zone (6.6), through the operator's account: until the record
+            // stands at the address being checked, every tick writes it again.
+            if (!await _platformDomains!.IsWrittenAtAsync(domain.DeployTargetId, domain.ExpectedAddress!, cancellationToken))
+            {
+                await _platformDomains.WriteRecordAsync(domain.DeployTargetId, cancellationToken);
+            }
+        }
+        else if (domain.Source != DomainSource.ManagedZone)
         {
             await TryWriteRecordAsync(
                 domain, domain.Project.UserId, domain.ExpectedAddress!, cancellationToken);

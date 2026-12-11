@@ -128,4 +128,61 @@ public class PlatformOptionsTests
 
         Assert.True(new PlatformOptionsValidator().Validate(null, options).Succeeded);
     }
+
+    // Plan item 6.6: the operator's DNS account for deployat.com, from Platform__DnsProvider and
+    // Platform__DnsCredentials__<field>. Same rule as the Coolify keys: both or neither, and a half
+    // configuration fails at boot naming the key, never a value.
+    [Fact]
+    public void NoDnsKeys_DnsIsOff_AndValid()
+    {
+        var options = Options("https://coolify.deployat.com", Token, "server-1");
+
+        Assert.False(options.DnsConfigured);
+        Assert.True(new PlatformOptionsValidator().Validate(null, options).Succeeded);
+    }
+
+    [Fact]
+    public void ADnsProviderAndItsCredentials_TurnDnsOn()
+    {
+        var options = Options("https://coolify.deployat.com", Token, "server-1");
+        options.DnsProvider = "cloudflare";
+        options.DnsCredentials["token"] = "dns-secret";
+
+        Assert.True(options.DnsConfigured);
+        Assert.True(new PlatformOptionsValidator().Validate(null, options).Succeeded);
+    }
+
+    [Fact]
+    public void ADnsProviderWithoutCredentials_FailsNamingTheCredentialsKey()
+    {
+        var options = Options("https://coolify.deployat.com", Token, "server-1");
+        options.DnsProvider = "cloudflare";
+
+        var result = new PlatformOptionsValidator().Validate(null, options);
+
+        Assert.False(options.DnsConfigured);
+        Assert.True(result.Failed);
+        Assert.Contains("Platform__DnsCredentials__", result.FailureMessage);
+    }
+
+    [Fact]
+    public void DnsCredentialsWithoutAProvider_FailNamingTheProviderKey_AndNeverTheValue()
+    {
+        var options = Options("https://coolify.deployat.com", Token, "server-1");
+        options.DnsCredentials["token"] = "dns-secret";
+
+        var result = new PlatformOptionsValidator().Validate(null, options);
+
+        Assert.True(result.Failed);
+        Assert.Contains("Platform__DnsProvider", result.FailureMessage);
+        Assert.DoesNotContain("dns-secret", result.FailureMessage);
+    }
+
+    [Fact]
+    public void TheDomainIsNormalised_ForComparisonAndForNames()
+    {
+        var options = new PlatformOptions { Domain = " DeployAt.com. " };
+
+        Assert.Equal("deployat.com", options.NormalizedDomain);
+    }
 }

@@ -156,7 +156,8 @@ the one actually answering queries.
   `ProjectHealthMonitorJob` already runs hourly and is the obvious home.
 - **The platform wildcard serves one server.** `AppOptions.PlatformDomain` points a single
   wildcard A record at a single address; a second deployment server needs per-app records through
-  a connected DNS account instead.
+  a connected DNS account instead. **Closed for DeployAt's own servers (plan 6.6)** — see "Closed:
+  per-app records on deployat.com" below. A user's own Coolify still only has the wildcard.
 - **`DeploymentEndpointProbes.CheckReachableAsync` still misreports a TLS failure.** It catches
   every exception and suggests `redeploy_server`, which cannot fix a certificate that never
   issued. The certificate check belongs there as its own probe with its own remediation.
@@ -192,6 +193,47 @@ inconclusive, not a failed certificate. `CheckReachableAsync` reporting a TLS fa
 are no longer what carries the guarantee over the wire. The guard is a test asserting the converter is
 configured, rather than asserting one enum's output, so a new enum inherits the convention without
 anyone remembering anything.
+
+## Closed: per-app records on deployat.com (plan 6.6, 2026-12-11, unverified live)
+
+Every website or server on DeployAt's own servers (a platform connection, plan 6.1) gets an address on the
+platform domain (`Platform__Domain`, default `deployat.com`, D-R). It is an ordinary `ProjectDomain` with
+`Source = PlatformSubdomain`, so it goes through the same state machine and the same gate as a user's
+domain: the https:// FQDN is written only after a public resolver proves the name reaches the server.
+
+- **The naming rule** (`PlatformAppLabel`): `{slug}[-api]-{suffix}`. `slug` is the project name reduced to a
+  DNS label (at most 40 characters, `app` when nothing usable is left, as for an Arabic name), `-api` marks
+  a server, and `suffix` is the first 6 characters of the lowercase base32 SHA-256 of the deploy target's
+  id, lengthened two at a time (to 16) when that label is already held. The label is stored in
+  `platform_dns_records` on first deploy and never derived again; `Label`, `Hostname` and `DeployTargetId`
+  are unique indexes, so two apps can never hold one address, whatever the allocator or a race does.
+- **Who writes it.** The operator's DNS account, configured only from environment variables
+  (`Platform__DnsProvider` = `cloudflare` or `porkbun`; `Platform__DnsCredentials__<field>` = the provider's
+  own credential fields: `token` for Cloudflare, `apiKey` and `secretApiKey` for Porkbun). A half or
+  misspelt configuration fails startup naming the key, never a value. Provider-agnostic over
+  `IDnsZoneProvider`, because which provider hosts deployat.com is not recorded anywhere (product question).
+- **Where it points.** The address of the server the target runs on (`CoolifyServerUuid`, else
+  `Platform__ServerUuid`), never a constant, so a dedicated server (plan 6.5) gets its own record.
+- **When.** On every successful deploy (`EnsureOnDeployAsync`), on every DNS tick until the record stands at
+  the address being checked (the buy-a-domain lesson), and by the hourly sweep when a live record resolves
+  elsewhere — it is rewritten, not only reported. A domain whose check gave up, or whose app moved server,
+  starts over on the next deploy.
+- **Removal.** Teardown releases every target's record; a removed app (`SoftRemoveTargetAsync`) or a failed
+  release is caught by the hourly sweep, which deletes the records of targets that no longer exist. The
+  row has no foreign keys so it outlives the target until the record is gone.
+- **A name under the platform domain cannot be attached by hand** (`domain_reserved`): on the shared server
+  every record points at the same machine, so a hand-attached name would pass the DNS check and could be
+  routed to the wrong user's app. The platform domain cannot be removed from the panel either
+  (`domain_platform_managed`); it goes with the app. The old wildcard suggestion is no longer offered for
+  that zone.
+- **Found while building it:** the compose step after every deploy re-wrote the sslip.io default over any
+  domain, including the routing deploy the reconciler triggers right after attaching https:// — so a compose
+  app's certificate could never issue. That step now keeps a domain already past the DNS gate.
+
+Open: nothing proves the operator's DNS credential can write (D-S asks validation to prove writes; only the
+field presence and provider name are checked at boot); `DeployUrl` still shows the sslip.io address after
+the platform domain goes live; the operator must delete the old wildcard record by hand once per-app records
+exist; preview environments (5.8) still use sslip.io; vanity names without the suffix are a product question.
 
 ## Non-goals
 

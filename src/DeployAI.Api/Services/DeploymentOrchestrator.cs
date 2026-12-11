@@ -614,8 +614,10 @@ public sealed class DeploymentJobRunner
         TimeProvider time,
         ILogger<DeploymentJobRunner> logger,
         IBackgroundJobClient? backgroundJobs = null,
-        Platform.PlatformSecretRedactor? redactor = null)
+        Platform.PlatformSecretRedactor? redactor = null,
+        Platform.IPlatformDomainService? platformDomains = null)
     {
+        _platformDomains = platformDomains;
         _db = db;
         _providerFactory = providerFactory;
         _encryption = encryption;
@@ -655,6 +657,9 @@ public sealed class DeploymentJobRunner
 
     /// <summary>Takes DeployAt's own Coolify address and token out of every deploy log line (6.1); null in tests.</summary>
     private readonly Platform.PlatformSecretRedactor? _redactor;
+
+    /// <summary>Gives every app on DeployAt's servers its <c>&lt;app&gt;.deployat.com</c> address (6.6); null in tests.</summary>
+    private readonly Platform.IPlatformDomainService? _platformDomains;
 
     /// <summary>
     /// How long to wait before reading the container state a second time, to confirm a bad first
@@ -1658,7 +1663,7 @@ public sealed class DeploymentJobRunner
                         var assignedDomain = await composeDomainAssignment.AssignComposeDomainAsync(
                             credentials,
                             deployTarget.ProviderProjectId!,
-                            ResolveComposeDomain(currentConfig),
+                            ResolveComposeDomain(currentConfig, await ProvenDomainAsync(deployTarget.Id, cancellationToken)),
                             currentConfig.DomainServiceName,
                             deployTarget.CoolifyServerUuid,
                             cancellationToken);
@@ -1678,6 +1683,30 @@ public sealed class DeploymentJobRunner
                             $"Could not attach this app's domain to its web service: {domainEx.Message}",
                             cancellationToken);
                     }
+                }
+            }
+
+            // Plan item 6.6: an app on DeployAt's servers gets <app>.deployat.com, its record written at the
+            // server it runs on. On every successful deploy rather than at creation, so a record deleted, an
+            // app moved to another server, or an address whose check gave up is put right by the next deploy.
+            // Advisory like the wiring above: it never fails a deploy that succeeded, and what it did is logged.
+            if (target.Status == DeploymentStatuses.Success && _platformDomains is not null)
+            {
+                string? platformLine;
+                try
+                {
+                    platformLine = await _platformDomains.EnsureOnDeployAsync(deployTarget.Id, cancellationToken);
+                }
+                catch (Exception platformEx) when (platformEx is not OperationCanceledException)
+                {
+                    _logger.LogWarning(platformEx, "Could not ensure the platform address of target {TargetId}", deployTarget.Id);
+                    platformLine = "Could not set up this app's address on DeployAt's domain this time; the next deploy tries again.";
+                }
+
+                if (!string.IsNullOrWhiteSpace(platformLine))
+                {
+                    sequence++;
+                    await PersistAndBroadcastLogAsync(target, deployment.Id, sequence, platformLine, cancellationToken);
                 }
             }
 
@@ -4192,6 +4221,32 @@ public sealed class DeploymentJobRunner
     /// check that earns it, not with the persistence fix that made a custom domain reachable here
     /// at all.
     /// </remarks>
+    /// <summary>
+    /// As <see cref="ResolveComposeDomain(DeployTargetConfig)"/>, but a domain already proven to reach the
+    /// server keeps its https:// FQDN.
+    /// </summary>
+    /// <remarks>
+    /// This step runs after every deploy, including the routing deploy the domain reconciler triggers right
+    /// after it attached https://&lt;app&gt;.deployat.com (plan item 6.6). Writing the sslip.io default there
+    /// replaced the proven domain on the one deploy meant to route it, so the certificate could never issue.
+    /// <paramref name="provenHostname"/> comes only from a domain past the DNS gate (Assigned or later), so
+    /// the https:// here is the gate's answer, not a guess.
+    /// </remarks>
+    internal static string? ResolveComposeDomain(DeployTargetConfig config, string? provenHostname) =>
+        string.IsNullOrWhiteSpace(provenHostname)
+            ? ResolveComposeDomain(config)
+            : $"https://{provenHostname.Trim()}";
+
+    /// <summary>The target's domain that has passed the DNS gate and been attached, primary first; null when none has.</summary>
+    private async Task<string?> ProvenDomainAsync(Guid deployTargetId, CancellationToken cancellationToken) =>
+        await _db.ProjectDomains.AsNoTracking()
+            .Where(d => d.DeployTargetId == deployTargetId &&
+                        (d.Status == DomainStatus.Assigned || d.Status == DomainStatus.CertificatePending || d.Status == DomainStatus.Active))
+            .OrderByDescending(d => d.IsPrimary)
+            .ThenBy(d => d.Hostname)
+            .Select(d => d.Hostname)
+            .FirstOrDefaultAsync(cancellationToken);
+
     internal static string? ResolveComposeDomain(DeployTargetConfig config)
     {
         if (string.IsNullOrWhiteSpace(config.CustomDomain))

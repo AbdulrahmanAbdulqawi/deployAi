@@ -106,6 +106,10 @@ builder.Services.AddOptions<PlatformOptions>()
     .Bind(builder.Configuration.GetSection(PlatformOptions.SectionName))
     .ValidateOnStart();
 builder.Services.AddSingleton<IValidateOptions<PlatformOptions>, PlatformOptionsValidator>();
+// Plan item 6.6: every platform app's <app>.deployat.com record, written through the operator's DNS account
+// (Platform__DnsProvider, Platform__DnsCredentials__*); a misspelt provider or a missing field fails boot.
+builder.Services.AddSingleton<IValidateOptions<PlatformOptions>, DeployAI.Api.Services.Platform.PlatformDnsOptionsValidator>();
+builder.Services.AddScoped<DeployAI.Api.Services.Platform.IPlatformDomainService, DeployAI.Api.Services.Platform.PlatformDomainService>();
 builder.Services.AddSingleton<DeployAI.Api.Services.Platform.IPlatformStatus, DeployAI.Api.Services.Platform.PlatformStatusService>();
 builder.Services.AddSingleton<DeployAI.Api.Services.Platform.PlatformSecretRedactor>();
 builder.Services.AddScoped<DeployAI.Api.Services.Platform.IPlatformConnectionService, DeployAI.Api.Services.Platform.PlatformConnectionService>();

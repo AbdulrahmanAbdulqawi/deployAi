@@ -101,4 +101,38 @@ public class ProjectHealthMonitorJobTests
         _fleet.Verify(f => f.SweepAsync(user, VerificationRunTriggers.Manual, It.IsAny<CancellationToken>()), Times.Once);
         _snapshots.Verify(s => s.PruneAsync(It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    // Plan item 6.6: an app removed or a project deleted leaves its <app>.deployat.com row behind until
+    // the record is actually gone. The hourly sweep is what deletes it, for every path that removes an
+    // app, so no removal path has to remember to.
+    [Fact]
+    public async Task RunAsync_ReleasesTheAddressesOfAppsThatAreGone_EvenWhenTheSweepThrows()
+    {
+        _fleet.Setup(f => f.SweepAsync(It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("sweep failed"));
+        PruneReturns(0);
+        var platform = new Mock<DeployAI.Api.Services.Platform.IPlatformDomainService>();
+        platform.Setup(p => p.ReleaseOrphansAsync(It.IsAny<CancellationToken>())).ReturnsAsync(2);
+        var job = new ProjectHealthMonitorJob(
+            _fleet.Object, _snapshots.Object, new FixedClock(Now), NullLogger<ProjectHealthMonitorJob>.Instance, platform.Object);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => job.RunAsync(CancellationToken.None));
+
+        platform.Verify(p => p.ReleaseOrphansAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task RunAsync_DoesNotFail_WhenReleasingAddressesThrows()
+    {
+        SweepSucceeds();
+        PruneReturns(0);
+        var platform = new Mock<DeployAI.Api.Services.Platform.IPlatformDomainService>();
+        platform.Setup(p => p.ReleaseOrphansAsync(It.IsAny<CancellationToken>())).ThrowsAsync(new HttpRequestException("dns down"));
+        var job = new ProjectHealthMonitorJob(
+            _fleet.Object, _snapshots.Object, new FixedClock(Now), NullLogger<ProjectHealthMonitorJob>.Instance, platform.Object);
+
+        await job.RunAsync(CancellationToken.None);
+
+        platform.Verify(p => p.ReleaseOrphansAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
 }

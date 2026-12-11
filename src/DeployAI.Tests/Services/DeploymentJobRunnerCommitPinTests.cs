@@ -65,6 +65,52 @@ public class DeploymentJobRunnerCommitPinTests
         Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
     }
 
+    // Plan item 6.6: the <app>.deployat.com record is ensured on every successful deploy, not once at
+    // creation, and what happened is written to the deploy log the user reads.
+    [Fact]
+    public async Task ASuccessfulDeploy_EnsuresThePlatformAddress_AndLogsWhatItDid()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        var platform = new Mock<DeployAI.Api.Services.Platform.IPlatformDomainService>();
+        platform.Setup(p => p.EnsureOnDeployAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("Your app's address: shop-k3x9q2.deployat.com");
+        await using var harness = await Harness.CreateAsync(coolify, platformDomains: platform.Object);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        platform.Verify(p => p.EnsureOnDeployAsync(harness.DeployTargetId, It.IsAny<CancellationToken>()), Times.Once());
+        harness.Db.ChangeTracker.Clear();
+        Assert.Contains(
+            await harness.Db.DeploymentLogs.Where(l => l.DeploymentTargetId == harness.DeploymentTargetId).Select(l => l.Line).ToListAsync(),
+            line => line.Contains("shop-k3x9q2.deployat.com", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task APlatformAddressThatCannotBeEnsured_NeverFailsADeployThatSucceeded()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        var platform = new Mock<DeployAI.Api.Services.Platform.IPlatformDomainService>();
+        platform.Setup(p => p.EnsureOnDeployAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("dns exploded"));
+        await using var harness = await Harness.CreateAsync(coolify, platformDomains: platform.Object);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Equal(DeploymentStatuses.Success, await harness.TargetStatusAsync());
+    }
+
+    [Fact]
+    public async Task AFailedDeploy_DoesNotPointAnAddressAtIt()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        var platform = new Mock<DeployAI.Api.Services.Platform.IPlatformDomainService>();
+        await using var harness = await Harness.CreateAsync(coolify, quietLogs: true, platformDomains: platform.Object);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        platform.Verify(p => p.EnsureOnDeployAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never());
+    }
+
     [Fact]
     public async Task ACoolifyDeployThatFailsStillReleasesThePin()
     {
@@ -647,7 +693,8 @@ public class DeploymentJobRunnerCommitPinTests
             string branch = "main",
             string? commitSha = "abc123",
             bool quietLogs = false,
-            Func<Task>? holdFirstDeploy = null)
+            Func<Task>? holdFirstDeploy = null,
+            DeployAI.Api.Services.Platform.IPlatformDomainService? platformDomains = null)
         {
             var connection = new SqliteConnection("DataSource=:memory:");
             connection.Open();
@@ -795,7 +842,8 @@ public class DeploymentJobRunnerCommitPinTests
                 new DeployAI.Api.Services.Releases.ReleaseLedger(runnerDb),
                 harness.ReleaseStatus.Object,
                 time,
-                NullLogger<DeploymentJobRunner>.Instance);
+                NullLogger<DeploymentJobRunner>.Instance,
+                platformDomains: platformDomains);
             harness.Runner = harness._build(db, null, TimeProvider.System, new DeployRunGateOptions());
             harness.DeployTargetId = deployTargetId;
 

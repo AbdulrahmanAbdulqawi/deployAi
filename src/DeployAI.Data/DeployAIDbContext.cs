@@ -145,6 +145,7 @@ public class DeployAIDbContext : DbContext
     public DbSet<Volume> Volumes => Set<Volume>();
     public DbSet<PlatformApplication> PlatformApplications => Set<PlatformApplication>();
     public DbSet<DedicatedServer> DedicatedServers => Set<DedicatedServer>();
+    public DbSet<PlatformDnsRecord> PlatformDnsRecords => Set<PlatformDnsRecord>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -195,6 +196,23 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.FailureReason).HasMaxLength(1000);
             entity.Property(e => e.LastNote).HasMaxLength(1000);
             entity.HasOne(e => e.User).WithMany().HasForeignKey(e => e.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<PlatformDnsRecord>(entity =>
+        {
+            entity.ToTable("platform_dns_records");
+            entity.HasKey(e => e.Id);
+            // Unique across every user (plan item 6.6): one address can never be given to two apps, whatever
+            // the allocator gets wrong or however two first deploys race. No foreign keys on purpose: the row
+            // must outlive its target and project until the record it names has been deleted.
+            entity.HasIndex(e => e.Label).IsUnique();
+            entity.HasIndex(e => e.Hostname).IsUnique();
+            entity.HasIndex(e => e.DeployTargetId).IsUnique();
+            entity.Property(e => e.Label).HasMaxLength(63).IsRequired();
+            entity.Property(e => e.Hostname).HasMaxLength(253).IsRequired();
+            entity.Property(e => e.ZoneId).HasMaxLength(128);
+            entity.Property(e => e.RecordId).HasMaxLength(128);
+            entity.Property(e => e.Address).HasMaxLength(64);
         });
 
         modelBuilder.Entity<Project>(entity =>

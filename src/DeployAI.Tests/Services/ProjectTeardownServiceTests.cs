@@ -452,4 +452,65 @@ public class ProjectTeardownServiceTests
         await db.SaveChangesAsync();
         return (db, projectId, userId, credential);
     }
+
+    // Plan item 6.6: an app's <app>.deployat.com record goes with the app. Every live and removed target's
+    // record is released, and a release that fails never keeps the user's delete from happening -- the
+    // record's row outlives the project and the hourly sweep deletes it then.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TeardownAsync_ReleasesThePlatformAddressOfEveryTarget_WithoutBeingBlockedByIt(bool releaseFails)
+    {
+        await using var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options);
+        var userId = Guid.NewGuid();
+        var credential = new ProviderCredential
+        {
+            Id = Guid.NewGuid(), UserId = userId, ProviderName = "coolify", TokenEncrypted = [], IsPlatform = true
+        };
+        var project = new Project { Id = Guid.NewGuid(), UserId = userId, Name = "Shop", GitHubRepoFullName = "o/shop" };
+        var live = new DeployTarget
+        {
+            Id = Guid.NewGuid(), ProjectId = project.Id, ProviderName = "coolify", CredentialId = credential.Id,
+            ConfigJson = """{"role":"website"}"""
+        };
+        var removed = new DeployTarget
+        {
+            Id = Guid.NewGuid(), ProjectId = project.Id, ProviderName = "coolify", CredentialId = credential.Id,
+            ConfigJson = """{"role":"server"}""", RemovedAt = DateTimeOffset.UtcNow
+        };
+        db.ProviderCredentials.Add(credential);
+        db.Projects.Add(project);
+        db.DeployTargets.AddRange(live, removed);
+        await db.SaveChangesAsync();
+
+        IReadOnlyCollection<Guid>? released = null;
+        var platform = new Mock<DeployAI.Api.Services.Platform.IPlatformDomainService>();
+        var release = platform.Setup(p => p.ReleaseAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .Callback((IReadOnlyCollection<Guid> ids, CancellationToken _) => released = ids);
+        if (releaseFails)
+        {
+            release.ThrowsAsync(new HttpRequestException("dns down"));
+        }
+        else
+        {
+            release.Returns(Task.CompletedTask);
+        }
+
+        var service = new ProjectTeardownService(
+            db,
+            Mock.Of<IRailwayDatabaseProvisioningService>(),
+            Mock.Of<IProviderManagementFactory>(),
+            Mock.Of<IProviderServiceOperationsFactory>(),
+            Mock.Of<IProviderCredentialTokenService>(),
+            NullLogger<ProjectTeardownService>.Instance,
+            platform.Object);
+
+        await service.TeardownAsync(project.Id, userId, force: false, CancellationToken.None);
+
+        Assert.NotNull(released);
+        Assert.Equal(new[] { live.Id, removed.Id }.OrderBy(id => id), released!.OrderBy(id => id));
+        Assert.False(await db.Projects.AnyAsync(p => p.Id == project.Id));
+    }
 }
