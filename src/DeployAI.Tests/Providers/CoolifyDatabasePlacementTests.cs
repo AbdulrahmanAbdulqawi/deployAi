@@ -91,4 +91,36 @@ public class CoolifyDatabasePlacementTests
         Assert.Null(result);
         Assert.Equal(0, handler.GetMatchCount(anyPost));
     }
+
+    /// <summary>
+    /// Coolify 4.7.10's application payload has no flat <c>server_uuid</c>; the server sits under
+    /// <c>destination.server</c>. With no flat field the lookup fell back to "the only server", and a
+    /// Coolify with two (DeployAt's own, 2026-12-11: localhost and hetzner-hel1-small) skipped the
+    /// database Internhub's API needed, logging only "could not resolve project/server".
+    /// </summary>
+    [Fact]
+    public async Task TheServerIsReadFromTheAppsDestination_OnACoolifyWithTwoServers()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{Api}/applications/app-api").Respond("application/json", """
+            { "uuid": "app-api", "name": "My API", "environment_id": 7, "destination_id": 2,
+              "destination": { "id": 2, "uuid": "dest-2", "server": { "id": 1, "uuid": "server-hel" } } }
+            """);
+        handler.When(HttpMethod.Get, $"{Api}/servers").Respond("application/json", """
+            [ { "uuid": "server-local", "name": "localhost" }, { "uuid": "server-hel", "name": "hetzner" } ]
+            """);
+        handler.When(HttpMethod.Get, $"{Api}/databases").Respond("application/json", "[]");
+        handler.When(HttpMethod.Get, $"{Api}/projects").Respond("application/json", """[ { "uuid": "proj-a", "name": "A" } ]""");
+        handler.When(HttpMethod.Get, $"{Api}/projects/proj-a/environments")
+            .Respond("application/json", """[ { "id": 7, "uuid": "env-a", "name": "production" } ]""");
+        var create = handler.When(HttpMethod.Post, $"{Api}/databases/postgresql")
+            .WithPartialContent("\"server_uuid\":\"server-hel\"")
+            .Respond(HttpStatusCode.Created, "application/json", """{ "uuid": "db-new" }""");
+        handler.When(HttpMethod.Get, "*").Respond("application/json", "{}");
+        handler.When(HttpMethod.Post, "*").Respond(HttpStatusCode.Created, "application/json", """{ "uuid": "db-other" }""");
+
+        await new CoolifyProvider(handler.ToHttpClient()).EnsurePostgresAsync(Credentials, "app-api", null, CancellationToken.None);
+
+        Assert.Equal(1, handler.GetMatchCount(create));
+    }
 }

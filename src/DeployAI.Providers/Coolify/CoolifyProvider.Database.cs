@@ -434,10 +434,13 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
         // Coolify's application payload does not carry project_uuid / server_uuid / environment_name
         // directly — only a numeric environment_id and a destination. Resolve the rest so we can
-        // create databases in the same project/environment/server as the app.
+        // create databases in the same project/environment/server as the app. The server is named
+        // under destination.server (Coolify 4.7.10); "the only server" is the last resort, and a
+        // Coolify with two skipped Internhub's database on DeployAt's own servers (2026-12-11).
         if (string.IsNullOrWhiteSpace(application.ServerUuid))
         {
-            application.ServerUuid = await ResolveSingleServerUuidAsync(session, cancellationToken);
+            application.ServerUuid = application.DestinationServerUuid
+                ?? await ResolveSingleServerUuidAsync(session, cancellationToken);
         }
 
         if ((string.IsNullOrWhiteSpace(application.ProjectUuid) ||
@@ -559,6 +562,17 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
             Destination is { ValueKind: System.Text.Json.JsonValueKind.Object } destination &&
             destination.TryGetProperty("uuid", out var uuid) &&
             uuid.ValueKind == System.Text.Json.JsonValueKind.String
+                ? uuid.GetString()
+                : null;
+
+        /// <summary>The server the app's destination is on (<c>destination.server.uuid</c>), when Coolify said.</summary>
+        public string? DestinationServerUuid =>
+            Destination is { ValueKind: System.Text.Json.JsonValueKind.Object } destination &&
+            destination.TryGetProperty("server", out var server) &&
+            server.ValueKind == System.Text.Json.JsonValueKind.Object &&
+            server.TryGetProperty("uuid", out var uuid) &&
+            uuid.ValueKind == System.Text.Json.JsonValueKind.String &&
+            !string.IsNullOrWhiteSpace(uuid.GetString())
                 ? uuid.GetString()
                 : null;
 
