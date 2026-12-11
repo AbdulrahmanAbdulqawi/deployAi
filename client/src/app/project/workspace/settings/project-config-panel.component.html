@@ -157,7 +157,7 @@
             @if (target.providerName === 'coolify') {
               <p class="edit__readonly-note">
                 Publish tells Coolify to rebuild application <span class="u-code-md">{{ target.providerProjectId }}</span>
-                from the Git branch configured in Coolify.
+                from this app's version branch, at the commit being published.
               </p>
               @if (coolifyBranchMismatch(target); as branchWarning) {
                 <p class="edit__warning">{{ branchWarning }}</p>

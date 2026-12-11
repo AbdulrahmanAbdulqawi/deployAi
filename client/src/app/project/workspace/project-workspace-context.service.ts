@@ -58,7 +58,8 @@ export class ProjectWorkspaceContext {
       const config = parseTargetConfig(target.config);
       const coolifyBranch = config.coolifyGitBranch;
       if (coolifyBranch && coolifyBranch !== project.defaultBranch) {
-        return `Coolify rebuilds from branch "${coolifyBranch}", but this app uses "${project.defaultBranch}".`;
+        // Stale until the next publish, which sends Coolify the branch and commit (plan 0.3).
+        return `Coolify is still set to "${coolifyBranch}"; the next publish switches it to "${project.defaultBranch}".`;
       }
     }
     return null;

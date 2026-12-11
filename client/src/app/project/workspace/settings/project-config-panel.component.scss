@@ -85,6 +85,13 @@
   gap: var(--space-1);
 }
 
+// The global form rule gives every input width: 100%; on a checkbox that stretched it over the
+// space its text left, so each switch's box landed at a different place across the row.
+.edit__toggle input[type='checkbox'] {
+  flex: none;
+  width: auto;
+}
+
 .edit__toggle-hint {
   font-size: var(--font-size-sm);
   line-height: 1.45;

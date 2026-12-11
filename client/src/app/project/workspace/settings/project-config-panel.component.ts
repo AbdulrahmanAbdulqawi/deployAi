@@ -341,7 +341,9 @@ export class ProjectConfigPanelComponent implements OnInit {
 
     const coolifyBranch = target.coolifyGitBranch;
     if (coolifyBranch && this.defaultBranch && coolifyBranch !== this.defaultBranch) {
-      return `Coolify rebuilds from "${coolifyBranch}". This app publishes from "${this.defaultBranch}".`;
+      // Since plan 0.3 every deploy sends Coolify the branch and commit, so a different branch stored
+      // there is stale until the next publish, not what gets built.
+      return `Coolify is still set to "${coolifyBranch}"; the next publish switches it to "${this.defaultBranch}".`;
     }
 
     return null;
