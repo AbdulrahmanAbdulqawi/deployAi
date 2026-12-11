@@ -381,8 +381,24 @@ public sealed class PlatformDomainService : IPlatformDomainService
             };
             _db.PlatformDnsRecords.Add(record);
             // Saved now, so the unique indexes settle a race with another deploy before any record is written.
-            await _db.SaveChangesAsync(cancellationToken);
-            return record;
+            try
+            {
+                await _db.SaveChangesAsync(cancellationToken);
+                return record;
+            }
+            catch (DbUpdateException)
+            {
+                // Lost the race: the reconciler's tick and a deploy's EnsureOnDeployAsync both allocate for a
+                // target with no address. Left Added in this scoped context, the row made the orchestrator's next
+                // SaveChangesAsync throw the same violation and failed a deploy that had succeeded. Detached, then
+                // the winner's row is the answer; a label another target took is retried at the next length.
+                _db.Entry(record).State = EntityState.Detached;
+                var winner = await _db.PlatformDnsRecords.FirstOrDefaultAsync(r => r.DeployTargetId == target.Id, cancellationToken);
+                if (winner is not null)
+                {
+                    return winner;
+                }
+            }
         }
 
         throw new InvalidOperationException($"No free address on {_options.NormalizedDomain} for deploy target {target.Id}.");
