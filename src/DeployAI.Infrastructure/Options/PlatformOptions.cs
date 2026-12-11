@@ -55,6 +55,73 @@ public sealed class PlatformOptions
     /// </summary>
     public string? OperatorEmail { get; set; }
 
+    // ---- Dedicated servers (plan item 6.5, D-Q). Each names an object already stored in the
+    // operator's Coolify; none is a secret, and none is ever typed by a user.
+
+    /// <summary>The Coolify cloud-provider token (Hetzner) a dedicated server is bought with: <c>Platform__HetznerCloudTokenUuid</c>.</summary>
+    public string? HetznerCloudTokenUuid { get; set; }
+
+    /// <summary>The Coolify private key Coolify reaches a dedicated server with: <c>Platform__PrivateKeyUuid</c>.</summary>
+    public string? PrivateKeyUuid { get; set; }
+
+    /// <summary>The Hetzner server type, such as <c>cx22</c>: <c>Platform__DedicatedServerType</c>.</summary>
+    public string? DedicatedServerType { get; set; }
+
+    /// <summary>The Hetzner location, such as <c>nbg1</c>: <c>Platform__DedicatedLocation</c>.</summary>
+    public string? DedicatedLocation { get; set; }
+
+    /// <summary>The Hetzner image id, a whole number (Coolify takes the id, not a name): <c>Platform__DedicatedImageId</c>.</summary>
+    public string? DedicatedImageId { get; set; }
+
+    /// <summary>Optional Hetzner firewall ids, comma-separated: <c>Platform__DedicatedFirewallIds</c>.</summary>
+    public string? DedicatedFirewallIds { get; set; }
+
+    /// <summary>
+    /// The DeployAt user ids allowed to switch a dedicated server on, comma-separated:
+    /// <c>Platform__OperatorUserIds</c>. DeployAt has no admin role; this is the smallest gate that is not
+    /// "anyone signed in".
+    /// </summary>
+    public string? OperatorUserIds { get; set; }
+
+    /// <summary>Platform mode is on and every dedicated-server key is set.</summary>
+    public bool DedicatedEnabled => Enabled && DedicatedKeys().All(k => !string.IsNullOrWhiteSpace(k.Value));
+
+    /// <summary>The dedicated-server keys unset while another is set; empty when all or none are.</summary>
+    public IReadOnlyList<string> MissingDedicatedKeys()
+    {
+        var keys = DedicatedKeys();
+        return keys.Any(k => !string.IsNullOrWhiteSpace(k.Value))
+            ? keys.Where(k => string.IsNullOrWhiteSpace(k.Value)).Select(k => $"{SectionName}__{k.Name}").ToList()
+            : [];
+    }
+
+    /// <summary>Every dedicated-server key, for "what is missing" when none is set at all.</summary>
+    public IReadOnlyList<string> DedicatedKeyNames() => DedicatedKeys().Select(k => $"{SectionName}__{k.Name}").ToList();
+
+    /// <summary>The configured image id; only meaningful when <see cref="DedicatedEnabled"/>.</summary>
+    public long ImageId() => long.TryParse(DedicatedImageId?.Trim(), out var id) ? id : 0;
+
+    /// <summary>The configured firewall ids, none when unset. Unparsable entries fail startup, so none reach here.</summary>
+    public IReadOnlyList<long> FirewallIds() =>
+        SplitList(DedicatedFirewallIds).Select(v => long.TryParse(v, out var id) ? id : 0).Where(id => id > 0).ToList();
+
+    /// <summary>Whether <paramref name="userId"/> is one of <see cref="OperatorUserIds"/>.</summary>
+    public bool IsOperator(Guid? userId) =>
+        userId is { } id && id != Guid.Empty &&
+        SplitList(OperatorUserIds).Any(v => Guid.TryParse(v, out var listed) && listed == id);
+
+    private IReadOnlyList<(string Name, string? Value)> DedicatedKeys() =>
+    [
+        (nameof(HetznerCloudTokenUuid), HetznerCloudTokenUuid),
+        (nameof(PrivateKeyUuid), PrivateKeyUuid),
+        (nameof(DedicatedServerType), DedicatedServerType),
+        (nameof(DedicatedLocation), DedicatedLocation),
+        (nameof(DedicatedImageId), DedicatedImageId),
+    ];
+
+    internal static IEnumerable<string> SplitList(string? value) =>
+        (value ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
     /// <summary>Every key is set. Says nothing about whether the token works; <c>IPlatformStatus</c> answers that.</summary>
     public bool Enabled => MissingKeys().Count == 0 && AnyKeySet;
 
@@ -139,6 +206,44 @@ public sealed class PlatformOptionsValidator : IValidateOptions<PlatformOptions>
                 return ValidateOptionsResult.Fail(
                     $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.CoolifyUrl)} is not an http or https URL.");
             }
+        }
+
+        // Dedicated servers (plan item 6.5): all five or none, like the three above, and the ids Coolify
+        // takes as numbers must be numbers. A wrong one would otherwise surface as a Coolify validation
+        // error on the first user's server, after the operator had switched it on.
+        var missingDedicated = options.MissingDedicatedKeys();
+        if (missingDedicated.Count > 0)
+        {
+            return ValidateOptionsResult.Fail(
+                $"Dedicated servers are partly configured: {string.Join(", ", missingDedicated)} " +
+                $"{(missingDedicated.Count == 1 ? "is" : "are")} not set. Set all of " +
+                $"{string.Join(", ", options.DedicatedKeyNames())}, or none of them to leave dedicated servers off.");
+        }
+
+        if (!options.Enabled && !string.IsNullOrWhiteSpace(options.HetznerCloudTokenUuid))
+        {
+            return ValidateOptionsResult.Fail(
+                "Dedicated servers are configured but DeployAt's own servers are not: they are created through " +
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.CoolifyUrl)}'s Coolify, so set the platform keys too, or remove the dedicated ones.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(options.DedicatedImageId) &&
+            !(long.TryParse(options.DedicatedImageId.Trim(), out var image) && image > 0))
+        {
+            return ValidateOptionsResult.Fail(
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.DedicatedImageId)} must be the Hetzner image's numeric id (Coolify takes the id, not a name such as ubuntu-24.04).");
+        }
+
+        if (PlatformOptions.SplitList(options.DedicatedFirewallIds).Any(v => !(long.TryParse(v, out var id) && id > 0)))
+        {
+            return ValidateOptionsResult.Fail(
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.DedicatedFirewallIds)} must be Hetzner firewall ids, comma-separated.");
+        }
+
+        if (PlatformOptions.SplitList(options.OperatorUserIds).Any(v => !Guid.TryParse(v, out _)))
+        {
+            return ValidateOptionsResult.Fail(
+                $"{PlatformOptions.SectionName}__{nameof(PlatformOptions.OperatorUserIds)} must be DeployAt user ids, comma-separated.");
         }
 
         return ValidateOptionsResult.Success;

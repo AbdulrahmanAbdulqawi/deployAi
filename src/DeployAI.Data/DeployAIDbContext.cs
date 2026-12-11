@@ -144,6 +144,7 @@ public class DeployAIDbContext : DbContext
     public DbSet<Datastore> Datastores => Set<Datastore>();
     public DbSet<Volume> Volumes => Set<Volume>();
     public DbSet<PlatformApplication> PlatformApplications => Set<PlatformApplication>();
+    public DbSet<DedicatedServer> DedicatedServers => Set<DedicatedServer>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -179,6 +180,20 @@ public class DeployAIDbContext : DbContext
             entity.HasIndex(e => e.ApplicationUuid).IsUnique();
             entity.HasIndex(e => e.UserId);
             entity.Property(e => e.ApplicationUuid).HasMaxLength(128).IsRequired();
+            entity.HasOne(e => e.User).WithMany().HasForeignKey(e => e.UserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<DedicatedServer>(entity =>
+        {
+            entity.ToTable("dedicated_servers");
+            entity.HasKey(e => e.Id);
+            // One per user (plan item 6.5): a second row would let two runs each buy a server.
+            entity.HasIndex(e => e.UserId).IsUnique();
+            entity.Property(e => e.State).HasConversion<string>().HasMaxLength(32);
+            entity.Property(e => e.ServerName).HasMaxLength(63).IsRequired();
+            entity.Property(e => e.ServerUuid).HasMaxLength(128);
+            entity.Property(e => e.FailureReason).HasMaxLength(1000);
+            entity.Property(e => e.LastNote).HasMaxLength(1000);
             entity.HasOne(e => e.User).WithMany().HasForeignKey(e => e.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 

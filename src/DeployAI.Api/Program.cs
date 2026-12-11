@@ -110,6 +110,12 @@ builder.Services.AddSingleton<DeployAI.Api.Services.Platform.IPlatformStatus, De
 builder.Services.AddSingleton<DeployAI.Api.Services.Platform.PlatformSecretRedactor>();
 builder.Services.AddScoped<DeployAI.Api.Services.Platform.IPlatformConnectionService, DeployAI.Api.Services.Platform.PlatformConnectionService>();
 builder.Services.AddHostedService<DeployAI.Api.Services.Platform.PlatformWriteCheckHostedService>();
+// Dedicated servers (plan item 6.5, D-Q): switched on per user by an operator, built by the job below,
+// and where that user's new platform apps go once Coolify validates them.
+builder.Services.AddScoped<DeployAI.Api.Services.Platform.DedicatedServerService>();
+builder.Services.AddScoped<DeployAI.Api.Services.Platform.IDedicatedServerService>(sp => sp.GetRequiredService<DeployAI.Api.Services.Platform.DedicatedServerService>());
+builder.Services.AddScoped<DeployAI.Api.Services.Platform.IPlatformPlacement>(sp => sp.GetRequiredService<DeployAI.Api.Services.Platform.DedicatedServerService>());
+builder.Services.AddScoped<DeployAI.Api.Services.Platform.DedicatedServerProvisioningJob>();
 builder.Services.AddScoped<IFrontendEnvironmentWiringService, FrontendEnvironmentWiringService>();
 builder.Services.AddScoped<IServerDockerfileProvisioner, ServerDockerfileProvisioner>();
 builder.Services.AddScoped<ISsrWebsiteBuildProvisioner, SsrWebsiteBuildProvisioner>();
@@ -350,6 +356,12 @@ if (!app.Environment.IsEnvironment("Testing"))
         "preview-teardown",
         job => job.RunAsync(CancellationToken.None),
         "30 * * * *");
+    // Plan item 6.5: a dedicated server that is wanted or still validating moves one step on. The
+    // switch-on enqueues the same method, so a run that stopped anywhere is picked up here.
+    RecurringJob.AddOrUpdate<DeployAI.Api.Services.Platform.DedicatedServerProvisioningJob>(
+        "dedicated-server-provisioning",
+        job => job.RunAsync(CancellationToken.None),
+        "*/2 * * * *");
 }
 
 app.Run();

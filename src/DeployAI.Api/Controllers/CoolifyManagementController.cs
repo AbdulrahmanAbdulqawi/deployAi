@@ -38,6 +38,8 @@ public sealed class CoolifyManagementController : ControllerBase
     private readonly IPlatformConnectionService _platform;
     /// <summary>The user's own reads of GitHub; null (tests that never create on DeployAt's servers) reads nothing.</summary>
     private readonly IGitHubService? _gitHub;
+    /// <summary>Where a platform app goes (plan item 6.5); null (tests built before it) is the shared server.</summary>
+    private readonly IPlatformPlacement? _placement;
     private readonly ILogger<CoolifyManagementController> _logger;
 
     public CoolifyManagementController(
@@ -50,9 +52,11 @@ public sealed class CoolifyManagementController : ControllerBase
         IProviderCredentialTokenService tokens,
         IPlatformConnectionService platform,
         ILogger<CoolifyManagementController> logger,
-        IGitHubService? gitHub = null)
+        IGitHubService? gitHub = null,
+        IPlatformPlacement? placement = null)
     {
         _gitHub = gitHub;
+        _placement = placement;
         _detection = detection;
         _tokens = tokens;
         _platform = platform;
@@ -88,13 +92,16 @@ public sealed class CoolifyManagementController : ControllerBase
         {
             // Plan item 6.1: on DeployAt's servers the server is fixed, and the projects listed are other
             // tenants' as much as this user's, so none are offered; the app gets a project of its own,
-            // named for this user, at create.
-            var server = infrastructure.Servers.FirstOrDefault(s => s.Id == _platform.ServerUuid);
+            // named for this user, at create. Plan item 6.5: the server is this user's own once it is ready.
+            var placement = await PlacementAsync(credential.UserId, cancellationToken);
+            var server = infrastructure.Servers.FirstOrDefault(s => s.Id == placement.ServerUuid);
             if (server is null)
             {
                 // Offered anyway under a made-up entry, every create would then fail at Coolify. A server
                 // that is not there is a misconfiguration, said to the operator and not papered over.
-                _logger.LogWarning("Platform__ServerUuid names no server on DeployAt's own Coolify; its servers are not offered.");
+                _logger.LogWarning(placement.IsDedicated
+                    ? "The dedicated server recorded for a user is not on DeployAt's own Coolify; its servers are not offered."
+                    : "Platform__ServerUuid names no server on DeployAt's own Coolify; its servers are not offered.");
                 throw new DeployAIException(PlatformErrorCodes.Unavailable, "DeployAt's servers are not available right now. Your app is safe; try again later.");
             }
 
@@ -103,7 +110,7 @@ public sealed class CoolifyManagementController : ControllerBase
                 projects = Array.Empty<CoolifyInfrastructureResource>(),
                 servers = new[] { server with { Name = PlatformConnectionService.ConnectionLabel } },
                 githubApps = infrastructure.GithubApps,
-                defaultServerId = _platform.ServerUuid,
+                defaultServerId = placement.ServerUuid,
                 defaultGithubAppId = CoolifyDefaultChoices.GithubApp(
                     infrastructure.GithubApps,
                     infrastructure.GithubApps.Count > 1 && !string.IsNullOrWhiteSpace(repository)
@@ -601,13 +608,23 @@ public sealed class CoolifyManagementController : ControllerBase
 
         return request with
         {
-            CoolifyServerUuid = _platform.ServerUuid,
+            CoolifyServerUuid = (await PlacementAsync(credential.UserId, cancellationToken)).ServerUuid,
             CoolifyProjectUuid = projectUuid,
             CoolifyProjectName = projectUuid is null
                 ? _platform.ScopedProjectName(credential.UserId, request.CoolifyProjectName, request.Name)
                 : null,
         };
     }
+
+    /// <summary>
+    /// The server a platform app goes on: the user's dedicated server once Coolify validated it (plan
+    /// item 6.5), the shared one otherwise. Only new apps: an app already on the shared server stays
+    /// there, because moving one is not built (docs/plan-progress.md, 6.5).
+    /// </summary>
+    private async Task<PlatformPlacement> PlacementAsync(Guid userId, CancellationToken cancellationToken) =>
+        _placement is null
+            ? new PlatformPlacement(_platform.ServerUuid, false)
+            : await _placement.PlaceAsync(userId, cancellationToken);
 
     /// <summary>
     /// Inventory and environment listings read the whole Coolify. On DeployAt's servers that is every
