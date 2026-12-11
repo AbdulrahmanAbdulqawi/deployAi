@@ -163,6 +163,13 @@ namespace DeployAI.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<DateTimeOffset?>("TeardownAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TeardownNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 

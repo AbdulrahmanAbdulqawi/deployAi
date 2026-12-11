@@ -239,6 +239,7 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.CoolifyEnvironmentUuid).HasMaxLength(64);
             entity.Property(e => e.HeadBranch).HasMaxLength(255);
             entity.Property(e => e.HeadSha).HasMaxLength(64);
+            entity.Property(e => e.TeardownNote).HasMaxLength(2000);
             entity.HasOne(e => e.Project).WithMany(p => p.Environments).HasForeignKey(e => e.ProjectId)
                 .OnDelete(DeleteBehavior.Cascade);
         });

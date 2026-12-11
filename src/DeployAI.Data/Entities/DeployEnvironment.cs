@@ -54,6 +54,15 @@ public class DeployEnvironment
     /// <summary>When the environment was removed; null while it exists.</summary>
     public DateTimeOffset? RemovedAt { get; set; }
 
+    /// <summary>
+    /// What the last teardown attempt did, in plain words: what it deleted, what is still there by name,
+    /// or what stopped it looking. Null until a teardown has run (plan item 5.7).
+    /// </summary>
+    public string? TeardownNote { get; set; }
+
+    /// <summary>When <see cref="TeardownNote"/> was written.</summary>
+    public DateTimeOffset? TeardownAttemptedAt { get; set; }
+
     public Project Project { get; set; } = null!;
     public ICollection<DeployTarget> DeployTargets { get; set; } = [];
 }

@@ -976,6 +976,9 @@ public sealed class ProjectsController : ControllerBase
                 headBranch = e.HeadBranch,
                 headSha = e.HeadSha,
                 expiresAt = e.ExpiresAt,
+                // Plan item 5.7: what the last teardown attempt did or what is still left.
+                teardownNote = e.TeardownNote,
+                teardownAttemptedAt = e.TeardownAttemptedAt,
                 createdAt = e.CreatedAt,
                 updatedAt = e.UpdatedAt
             })

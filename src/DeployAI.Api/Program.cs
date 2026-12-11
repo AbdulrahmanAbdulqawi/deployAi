@@ -139,6 +139,7 @@ builder.Services.AddRequestTimeouts(options =>
 });
 builder.Services.AddScoped<EnvironmentDriftCheckJob>();
 builder.Services.AddScoped<ProjectHealthMonitorJob>();
+builder.Services.AddScoped<PreviewTeardownJob>();
 
 builder.Services.Configure<FleetVerificationOptions>(
     builder.Configuration.GetSection(FleetVerificationOptions.SectionName));
@@ -325,6 +326,11 @@ if (!app.Environment.IsEnvironment("Testing"))
         "project-health-monitor",
         job => job.RunAsync(CancellationToken.None),
         "0 * * * *");
+    // Plan item 5.7: a preview past its expiry is torn down, and a partial teardown is retried here.
+    RecurringJob.AddOrUpdate<PreviewTeardownJob>(
+        "preview-teardown",
+        job => job.RunAsync(CancellationToken.None),
+        "30 * * * *");
 }
 
 app.Run();
