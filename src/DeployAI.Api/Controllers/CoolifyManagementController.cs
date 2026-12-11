@@ -86,10 +86,31 @@ public sealed class CoolifyManagementController : ControllerBase
             projects = infrastructure.Projects,
             servers = infrastructure.Servers,
             githubApps = infrastructure.GithubApps,
-            defaultServerId = CoolifyDefaultChoices.Server(infrastructure.Servers, credential.RememberedServerUuid),
+            defaultServerId = CoolifyDefaultChoices.Server(
+                infrastructure.Servers,
+                credential.RememberedServerUuid ?? await ServerTheConnectionsAppsRunOnAsync(credential.Id, cancellationToken)),
             defaultGithubAppId = CoolifyDefaultChoices.GithubApp(
                 infrastructure.GithubApps, readable, credential.RememberedGithubAppUuid)
         });
+    }
+
+    /// <summary>
+    /// The one server every live app on this connection already runs on, or null when they span more
+    /// than one or none recorded it. A connection set up before plan 4.24 had nothing remembered, so
+    /// the wizard asked again for the server every one of its apps used (2026-12-11, live);
+    /// remembering only on create reached no connection that already existed.
+    /// </summary>
+    private async Task<string?> ServerTheConnectionsAppsRunOnAsync(Guid credentialId, CancellationToken cancellationToken)
+    {
+        var servers = await _db.DeployTargets
+            .Where(target => target.CredentialId == credentialId
+                && target.RemovedAt == null
+                && target.CoolifyServerUuid != null)
+            .Select(target => target.CoolifyServerUuid!)
+            .Distinct()
+            .Take(2)
+            .ToListAsync(cancellationToken);
+        return servers.Count == 1 ? servers[0] : null;
     }
 
     /// <summary>

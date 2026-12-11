@@ -1190,6 +1190,15 @@ public sealed partial class CoolifyProvider
                 continue;
             }
 
+            // Coolify's built-in "Public GitHub" entry (id 0, is_public) has no installation, so it can
+            // never read a private repository, and Coolify answers 500 when asked for its list. Treating
+            // that 500 as "could not look" hid the one private app that could read the repository
+            // (2026-12-11, live).
+            if (app.IsPublic == true || app.Id == 0)
+            {
+                continue;
+            }
+
             if (app.Id is not { } id)
             {
                 return null;
@@ -1605,6 +1614,9 @@ public sealed partial class CoolifyProvider
         /// <summary>Read loosely: a number, or a number sent as a string; anything else is no id.</summary>
         [JsonPropertyName("id")]
         public JsonElement RawId { get; set; }
+
+        [JsonPropertyName("is_public")]
+        public bool? IsPublic { get; set; }
 
         [JsonIgnore]
         public long? Id => RawId.ValueKind switch

@@ -238,6 +238,87 @@ public class CoolifyRememberedChoicesTests
         Assert.Null(Field(body, "defaultGithubAppId"));
     }
 
+    // 2026-12-11, live: a connection whose only app was created before 4.24 had nothing remembered,
+    // so the wizard asked for the server again although every app on it ran on one.
+    [Fact]
+    public async Task NothingRemembered_TheServerTheConnectionsAppsAlreadyRunOn_IsTheDefault()
+    {
+        var harness = CreateHarness();
+        AddExistingApp(harness, "server-2");
+
+        var body = await InfrastructureAsync(harness);
+
+        Assert.Equal("server-2", Field(body, "defaultServerId"));
+    }
+
+    [Fact]
+    public async Task NothingRemembered_AppsOnTwoServers_LeaveTheServerToAsk()
+    {
+        var harness = CreateHarness();
+        AddExistingApp(harness, "server-1");
+        AddExistingApp(harness, "server-2");
+
+        var body = await InfrastructureAsync(harness);
+
+        Assert.Null(Field(body, "defaultServerId"));
+    }
+
+    [Fact]
+    public async Task ARemovedApp_DoesNotChooseTheServer()
+    {
+        var harness = CreateHarness();
+        AddExistingApp(harness, "server-2", removed: true);
+
+        var body = await InfrastructureAsync(harness);
+
+        Assert.Null(Field(body, "defaultServerId"));
+    }
+
+    // 2026-12-11, live: Coolify's built-in "Public GitHub" entry (id 0) answers 500 for its
+    // repositories, and that one refusal hid the only private app that could read the repository.
+    // The public entry has no installation, so it can never read a private repository.
+    [Fact]
+    public async Task CoolifysPublicGitHubEntry_DoesNotHideTheOneAppThatCanRead()
+    {
+        var harness = CreateHarness(githubApps: """
+            [{ "id": 0, "uuid": "public-gh", "name": "Public GitHub", "is_public": true },
+             { "id": 2, "uuid": "gh-app-2", "name": "Work org", "is_public": false }]
+            """);
+        harness.Coolify.When(HttpMethod.Get, $"{Api}/github-apps/0/repositories").Respond(HttpStatusCode.InternalServerError);
+        RepositoriesOf(harness, 2, "acme/shop");
+
+        var body = await InfrastructureAsync(harness);
+
+        Assert.Equal("gh-app-2", Field(body, "defaultGithubAppId"));
+    }
+
+    private static void AddExistingApp(Harness harness, string serverUuid, bool removed = false)
+    {
+        var credential = harness.Db.ProviderCredentials.Single();
+        var project = new Project
+        {
+            Id = Guid.NewGuid(),
+            UserId = credential.UserId,
+            Name = "existing",
+            GitHubRepoFullName = "acme/existing",
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+        };
+        harness.Db.Projects.Add(project);
+        harness.Db.DeployTargets.Add(new DeployTarget
+        {
+            Id = Guid.NewGuid(),
+            ProjectId = project.Id,
+            ProviderName = "coolify",
+            CredentialId = credential.Id,
+            ProviderProjectId = "app-" + Guid.NewGuid().ToString("N")[..6],
+            CreatedAt = DateTimeOffset.UtcNow,
+            CoolifyServerUuid = serverUuid,
+            RemovedAt = removed ? DateTimeOffset.UtcNow : null,
+        });
+        harness.Db.SaveChanges();
+    }
+
     [Fact]
     public async Task TheChoiceIsKeptOnTheConnection()
     {
