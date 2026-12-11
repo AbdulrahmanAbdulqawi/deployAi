@@ -1691,14 +1691,16 @@ public sealed class DeploymentJobRunner
                         var assignedDomain = await composeDomainAssignment.AssignComposeDomainAsync(
                             credentials,
                             deployTarget.ProviderProjectId!,
-                            ResolveComposeDomain(currentConfig, await ProvenDomainAsync(deployTarget.Id, cancellationToken)),
+                            ResolveComposeDomain(currentConfig, await ProvenDomainsAsync(deployTarget.Id, cancellationToken)),
                             currentConfig.DomainServiceName,
                             deployTarget.CoolifyServerUuid,
                             cancellationToken);
 
                         if (!string.IsNullOrWhiteSpace(assignedDomain))
                         {
-                            target.DeployUrl = assignedDomain;
+                            // Several proven domains go as one comma-separated list; the deploy's URL is the
+                            // primary, which comes first.
+                            target.DeployUrl = assignedDomain.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)[0];
                         }
                     }
                     catch (Exception domainEx) when (domainEx is not OperationCanceledException)
@@ -4234,9 +4236,74 @@ public sealed class DeploymentJobRunner
         config.IsComposeTarget;
 
     /// <summary>
-    /// The domain to attach on this deploy: the one the user asked for, or null to let the provider
-    /// derive its sslip.io default. Null means "no preference", never "leave the domain alone" —
-    /// the assignment runs on every deploy either way.
+    /// As <see cref="ResolveComposeDomain(DeployTargetConfig)"/>, but every domain already proven to reach
+    /// the server keeps its https:// FQDN, all of them comma-separated (Coolify's
+    /// <c>docker_compose_domains</c> takes a comma-separated list per service), primary first.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This step runs after every deploy, including the routing deploy the domain reconciler triggers right
+    /// after it attached https://&lt;app&gt;.deployat.com (plan item 6.6). Writing the sslip.io default there
+    /// replaced the proven domain on the one deploy meant to route it, so the certificate could never issue.
+    /// <paramref name="provenHostnames"/> come only from domains past the DNS gate (Assigned or later), so
+    /// the https:// here is the gate's answer, not a guess.
+    /// </para>
+    /// <para>
+    /// The assignment replaces the service's whole list, so sending only the first proven hostname dropped
+    /// the route of every other: an app with a custom domain and a .deployat.com address lost one of them on
+    /// every deploy. A typed domain not yet proven keeps the http:// route it had before 6.6. With nothing
+    /// proven, the answer is exactly the pre-6.6 one.
+    /// </para>
+    /// </remarks>
+    internal static string? ResolveComposeDomain(DeployTargetConfig config, IReadOnlyList<string> provenHostnames)
+    {
+        var proven = provenHostnames
+            .Select(NormalizeHost)
+            .Where(host => host.Length > 0)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (proven.Count == 0)
+        {
+            return ResolveComposeDomain(config);
+        }
+
+        var domains = proven.Select(host => $"https://{host}").ToList();
+        var typed = NormalizeHost(config.CustomDomain);
+        if (typed.Length > 0 && !proven.Contains(typed, StringComparer.OrdinalIgnoreCase))
+        {
+            domains.Add($"http://{typed}");
+        }
+
+        return string.Join(',', domains);
+    }
+
+    /// <summary>A hostname with any scheme, surrounding slashes and whitespace removed, lower case; empty for none.</summary>
+    private static string NormalizeHost(string? value)
+    {
+        var host = (value ?? string.Empty).Trim();
+        var scheme = host.IndexOf("://", StringComparison.Ordinal);
+        if (scheme >= 0)
+        {
+            host = host[(scheme + 3)..];
+        }
+
+        return host.Trim('/').Trim().ToLowerInvariant();
+    }
+
+    /// <summary>Every domain of the target that has passed the DNS gate and been attached, primary first; empty when none has.</summary>
+    private async Task<IReadOnlyList<string>> ProvenDomainsAsync(Guid deployTargetId, CancellationToken cancellationToken) =>
+        await _db.ProjectDomains.AsNoTracking()
+            .Where(d => d.DeployTargetId == deployTargetId &&
+                        (d.Status == DomainStatus.Assigned || d.Status == DomainStatus.CertificatePending || d.Status == DomainStatus.Active))
+            .OrderByDescending(d => d.IsPrimary)
+            .ThenBy(d => d.Hostname)
+            .Select(d => d.Hostname)
+            .ToListAsync(cancellationToken);
+
+    /// <summary>
+    /// The domain to attach on this deploy when none is proven: the one the user asked for, or null to let
+    /// the provider derive its sslip.io default. Null means "no preference", never "leave the domain
+    /// alone" — the assignment runs on every deploy either way.
     /// </summary>
     /// <remarks>
     /// The scheme is always http:// while nothing verifies DNS. Coolify's domain assignment runs
@@ -4249,32 +4316,6 @@ public sealed class DeploymentJobRunner
     /// check that earns it, not with the persistence fix that made a custom domain reachable here
     /// at all.
     /// </remarks>
-    /// <summary>
-    /// As <see cref="ResolveComposeDomain(DeployTargetConfig)"/>, but a domain already proven to reach the
-    /// server keeps its https:// FQDN.
-    /// </summary>
-    /// <remarks>
-    /// This step runs after every deploy, including the routing deploy the domain reconciler triggers right
-    /// after it attached https://&lt;app&gt;.deployat.com (plan item 6.6). Writing the sslip.io default there
-    /// replaced the proven domain on the one deploy meant to route it, so the certificate could never issue.
-    /// <paramref name="provenHostname"/> comes only from a domain past the DNS gate (Assigned or later), so
-    /// the https:// here is the gate's answer, not a guess.
-    /// </remarks>
-    internal static string? ResolveComposeDomain(DeployTargetConfig config, string? provenHostname) =>
-        string.IsNullOrWhiteSpace(provenHostname)
-            ? ResolveComposeDomain(config)
-            : $"https://{provenHostname.Trim()}";
-
-    /// <summary>The target's domain that has passed the DNS gate and been attached, primary first; null when none has.</summary>
-    private async Task<string?> ProvenDomainAsync(Guid deployTargetId, CancellationToken cancellationToken) =>
-        await _db.ProjectDomains.AsNoTracking()
-            .Where(d => d.DeployTargetId == deployTargetId &&
-                        (d.Status == DomainStatus.Assigned || d.Status == DomainStatus.CertificatePending || d.Status == DomainStatus.Active))
-            .OrderByDescending(d => d.IsPrimary)
-            .ThenBy(d => d.Hostname)
-            .Select(d => d.Hostname)
-            .FirstOrDefaultAsync(cancellationToken);
-
     internal static string? ResolveComposeDomain(DeployTargetConfig config)
     {
         if (string.IsNullOrWhiteSpace(config.CustomDomain))

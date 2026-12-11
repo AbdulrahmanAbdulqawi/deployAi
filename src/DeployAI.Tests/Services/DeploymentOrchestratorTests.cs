@@ -692,14 +692,48 @@ public class DeploymentOrchestratorTests
     // triggers right after it attached https://<app>.deployat.com (plan item 6.6). Writing the sslip.io
     // default there replaced the proven domain on the one deploy meant to route it, so the certificate
     // could never issue. A domain past the DNS gate is the one the compose step keeps.
-    [Theory]
-    [InlineData("""{"role":"website","composeFileLocation":"c.yml"}""")]
-    [InlineData("""{"role":"website","composeFileLocation":"c.yml","customDomain":"breeze.example.com"}""")]
-    public void ResolveComposeDomain_KeepsADomainAlreadyProvenToReachTheServer_OnHttps(string configJson)
+    [Fact]
+    public void ResolveComposeDomain_KeepsADomainAlreadyProvenToReachTheServer_OnHttps()
     {
         Assert.Equal(
             "https://shop-k3x9q2.deployat.com",
-            DeploymentJobRunner.ResolveComposeDomain(DeployTargetConfig.Parse(configJson), "shop-k3x9q2.deployat.com"));
+            DeploymentJobRunner.ResolveComposeDomain(
+                DeployTargetConfig.Parse("""{"role":"website","composeFileLocation":"c.yml"}"""), ["shop-k3x9q2.deployat.com"]));
+    }
+
+    // docker_compose_domains replaces the service's whole list, so sending one proven hostname dropped the
+    // route of every other: an app with a custom domain and a .deployat.com address lost one of them on each
+    // deploy (review of the compose fix merged with 6.6). Every proven domain goes, comma-separated, and a
+    // typed domain not yet proven keeps the http:// route it had before 6.6.
+    [Fact]
+    public void ResolveComposeDomain_SendsEveryProvenDomain_NotOnlyTheFirst()
+    {
+        var config = DeployTargetConfig.Parse("""{"role":"website","composeFileLocation":"c.yml"}""");
+
+        Assert.Equal(
+            "https://shop.example.com,https://shop-k3x9q2.deployat.com",
+            DeploymentJobRunner.ResolveComposeDomain(config, ["shop.example.com", "shop-k3x9q2.deployat.com"]));
+    }
+
+    [Fact]
+    public void ResolveComposeDomain_KeepsATypedDomainNotYetProven_BesideTheProvenOnes()
+    {
+        var config = DeployTargetConfig.Parse(
+            """{"role":"website","composeFileLocation":"c.yml","customDomain":"breeze.example.com"}""");
+
+        Assert.Equal(
+            "https://shop-k3x9q2.deployat.com,http://breeze.example.com",
+            DeploymentJobRunner.ResolveComposeDomain(config, ["shop-k3x9q2.deployat.com"]));
+    }
+
+    [Fact]
+    public void ResolveComposeDomain_ATypedDomainAlreadyProven_IsSentOnce_OnHttps()
+    {
+        var config = new DeployTargetConfig { CustomDomain = "https://Breeze.example.com/" };
+
+        Assert.Equal(
+            "https://breeze.example.com",
+            DeploymentJobRunner.ResolveComposeDomain(config, ["breeze.example.com"]));
     }
 
     [Fact]
@@ -707,7 +741,8 @@ public class DeploymentOrchestratorTests
     {
         var config = new DeployTargetConfig { CustomDomain = "breeze.example.com" };
 
-        Assert.Equal("http://breeze.example.com", DeploymentJobRunner.ResolveComposeDomain(config, provenHostname: null));
+        Assert.Equal("http://breeze.example.com", DeploymentJobRunner.ResolveComposeDomain(config, []));
+        Assert.Null(DeploymentJobRunner.ResolveComposeDomain(new DeployTargetConfig(), []));
     }
 
     [Fact]
