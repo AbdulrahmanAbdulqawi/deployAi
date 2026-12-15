@@ -648,6 +648,39 @@ public class DeploymentJobRunnerBuildConfigSyncTests
             d => d.EnsureFromRepoAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>(), It.IsAny<bool>()), Times.Once);
     }
 
+    /// <summary>
+    /// The Next.js test app (2026-12-15) runs its own API routes against Postgres, Redis and a bucket, and is
+    /// one website target with no server beside it. The database and storage ensures ran only for a server
+    /// or compose target, so nothing it needed would ever have been created.
+    /// </summary>
+    [Fact]
+    public async Task AServerRenderedSiteWithNoServer_EnsuresItsDatabasesAndStorage()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, """{"role":"website","framework":"next","rootDirectory":""}""");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Databases.Verify(
+            d => d.EnsureFromRepoAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>(), It.IsAny<bool>()), Times.Once);
+        harness.Storage.Verify(
+            s => s.EnsureAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), "abc123", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task AStaticSite_EnsuresNoDatabaseOrStorage()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, """{"role":"website","framework":"vite","rootDirectory":""}""");
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Databases.Verify(
+            d => d.EnsureFromRepoAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<bool>()), Times.Never);
+        harness.Storage.Verify(
+            s => s.EnsureAsync(It.IsAny<Project>(), It.IsAny<DeployTarget>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     private const string DotnetCompose =
         """{"role":"website","framework":"angular","rootDirectory":"web","composeFileLocation":"docker-compose.coolify.yml","composeServerDirectory":"api","composeServerFramework":"dotnet"}""";
 

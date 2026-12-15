@@ -317,6 +317,28 @@ public static class DetectionPlanProjector
                    a.Field == SpecOverrideFields.Role && SamePath(a.UnitPath, d.AppRoot)));
     }
 
+    /// <summary>
+    /// The unit whose code is read for the databases the app needs: the planned server, or, when the plan
+    /// has none, its website if that renders on a server (<see cref="DatastoreOwner"/>). The Next.js test
+    /// app's API routes use Postgres and Redis and its plan had no server, so nothing was read (2026-12-15).
+    /// </summary>
+    public static DeployableUnit? PlannedDatastoreOwner(DetectionResult result)
+    {
+        if (PlannedServer(result) is { } server)
+            return server;
+
+        var members = PlanMembers(result);
+        return PickOnePerRole(members.Where(m => m.Role == UnitRole.Website).Select(m => (m, m.Role)))
+            .Select(c => c.Unit)
+            .FirstOrDefault(RendersOnServer);
+    }
+
+    /// <summary>A website unit whose build is a server that renders pages per request.</summary>
+    private static bool RendersOnServer(DeployableUnit unit) =>
+        SsrFrontendFrameworks.RendersOnServer(
+            LegacyFramework(FrameworkSlug(unit, UnitRole.Website), UnitRole.Website, unit.Build.Builder.Value),
+            Settled(unit.Run.StartCommand));
+
     /// <summary>Projects <paramref name="result"/> onto the deployment plan.</summary>
     /// <param name="result">Detection at the scanned commit.</param>
     /// <param name="database">The server's database requirement, or <c>null</c> when there is no server to ask about.</param>
@@ -361,13 +383,17 @@ public static class DetectionPlanProjector
             return part;
         }
 
-        IReadOnlyList<DeploymentPlanPart> Parts(IEnumerable<(DeployableUnit Unit, UnitRole Role)> chosen)
+        IReadOnlyList<DeploymentPlanPart> Parts(IEnumerable<(DeployableUnit Unit, UnitRole Role)> picked)
         {
+            var chosen = picked.ToList();
             var parts = chosen
                 .OrderBy(c => c.Role == UnitRole.Website ? 0 : 1)
                 .Select(c => ToPart(c.Unit, c.Role))
                 .ToList();
-            if (parts.Any(p => p.Role == DeploymentPartRoles.Server) && database is not null)
+            // The app's server carries its databases; with none, a website that renders on a server is it.
+            var ownsData = chosen.Any(c => c.Role == UnitRole.Server)
+                           || chosen.Any(c => c.Role == UnitRole.Website && RendersOnServer(c.Unit));
+            if (ownsData && database is not null)
                 parts.AddRange(DatabaseParts(database, preferCoolify));
             return parts;
         }

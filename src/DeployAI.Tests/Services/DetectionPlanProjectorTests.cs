@@ -198,6 +198,46 @@ public class DetectionPlanProjectorTests
         Assert.Null(projection.DetectionFor(projection.Plan.Parts[1]));
     }
 
+    private static RepositorySnapshot NextAppWithItsOwnApi() => SnapshotFixture.Repo("o/r")
+        .File("package.json", """{"name":"web","scripts":{"build":"prisma generate && next build","start":"next start"},"dependencies":{"next":"15.2.4","@prisma/client":"6.1.0","ioredis":"5.4.2"}}""")
+        .Path("package-lock.json")
+        .File("prisma/schema.prisma", "datasource db {\n  provider = \"postgresql\"\n  url = env(\"DATABASE_URL\")\n}")
+        .Path("app/api/notes/route.js")
+        .Build();
+
+    /// <summary>
+    /// The Next.js test app (2026-12-15) runs its own API routes against Postgres and Redis, and its plan
+    /// listed one website and no database: only a server part could carry one. A website that renders on
+    /// a server is the app's server when the plan has no other.
+    /// </summary>
+    [Fact]
+    public void AServerRenderedSiteWithNoServer_CarriesTheDatabasesItNeeds()
+    {
+        var snapshot = NextAppWithItsOwnApi();
+
+        var owner = DetectionPlanProjector.PlannedDatastoreOwner(Pipeline.Detect(snapshot, []));
+        var projection = Plan(snapshot, new DatabaseRequirementProfile(true, true, ["DATABASE_URL"]));
+
+        Assert.NotNull(owner);
+        Assert.Equal(["website", "database", "database"], projection.Plan.Parts.Select(p => p.Role));
+        Assert.Equal(["postgres", "redis"], projection.Plan.Parts.Where(p => p.Role == "database").Select(p => p.DatabaseEngine));
+    }
+
+    [Fact]
+    public void AStaticSiteWithNoServer_CarriesNoDatabase()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"web","scripts":{"build":"vite build"},"devDependencies":{"vite":"5.0.0"}}""")
+            .Path("package-lock.json")
+            .Path("index.html")
+            .Build();
+
+        var projection = Plan(snapshot, new DatabaseRequirementProfile(true, false, []));
+
+        Assert.Null(DetectionPlanProjector.PlannedDatastoreOwner(Pipeline.Detect(snapshot, [])));
+        Assert.DoesNotContain(projection.Plan.Parts, p => p.Role == "database");
+    }
+
     [Fact]
     public void WithoutCoolify_TheWebsiteGoesToVercel_TheServerToRailway_AndTheDatabaseToRailway()
     {

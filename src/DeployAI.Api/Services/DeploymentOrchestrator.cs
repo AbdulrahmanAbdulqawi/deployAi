@@ -808,6 +808,15 @@ public sealed class DeploymentJobRunner
 
             var coolifyConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
 
+            // A website that renders on a server, with no server or compose app beside it, is the app's
+            // server: its databases, settings check and bucket are ensured here as a server's are. The
+            // Next.js test app's API routes used Postgres, Redis and a bucket, and none would have been made.
+            var siteOwnsData = string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
+                DatastoreOwner.IsServerRenderedSite(coolifyConfig) &&
+                DatastoreOwner.Pick(
+                    project.DeployTargets.Where(t => t.RemovedAt is null),
+                    t => DeployTargetConfig.Parse(t.ConfigJson))?.Id == deployTarget.Id;
+
             // Plan item 3.9: a Coolify website or server the app model has given a service gets its
             // settings from references, written further down once its databases are ensured. Decided
             // here because the website's legacy API-address write runs before then; if the reference
@@ -920,36 +929,7 @@ public sealed class DeploymentJobRunner
 
                 await CheckRequiredConfigurationAsync(project, deployTarget, target, deployment, cancellationToken);
 
-                // An app that stores files needs a bucket before it meets its first upload. Left to
-                // the user to notice and ask for, it does not happen: the app falls back to the
-                // container filesystem, accepts the upload, reports success, and loses the file on
-                // the next deploy. Reads the repository and provisions when the evidence says so.
-                //
-                // Advisory, like the Dockerfile step above: a bucket that cannot be created must not
-                // fail a deploy that would otherwise succeed. It is always reported, though — every
-                // outcome that matters ends up in the deploy log the user reads.
-                try
-                {
-                    var storage = await _objectStorageAutoProvisioner.EnsureAsync(
-                        project, deployTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
-
-                    if (!string.IsNullOrWhiteSpace(storage.Message))
-                    {
-                        await PersistAndBroadcastLogAsync(
-                            target,
-                            deployment.Id,
-                            await NextSequenceAsync(target.Id, cancellationToken),
-                            storage.Message,
-                            cancellationToken);
-                    }
-                }
-                catch (Exception storageEx) when (storageEx is not OperationCanceledException)
-                {
-                    _logger.LogWarning(
-                        storageEx,
-                        "Object storage check failed for server target {TargetId}; continuing.",
-                        target.Id);
-                }
+                await EnsureObjectStorageAsync(project, deployTarget, target, deployment, cancellationToken);
             }
             else if (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                      DeploymentPartRoles.Is(coolifyConfig.Role, DeploymentPartRoles.Worker))
@@ -968,6 +948,13 @@ public sealed class DeploymentJobRunner
                 // at all, and the log says which. A worker on Nixpacks keeps its start command.
                 (workerStage, workerUnit) = await ResolveWorkerStageAsync(
                     project, deployTarget, target, deployment, targetConfig, cancellationToken);
+            }
+
+            if (siteOwnsData)
+            {
+                // The same checks a server gets, for the website that is this app's server.
+                await CheckRequiredConfigurationAsync(project, deployTarget, target, deployment, cancellationToken);
+                await EnsureObjectStorageAsync(project, deployTarget, target, deployment, cancellationToken);
             }
 
             // Plan item 6.2: on DeployAt's servers every user has their own network. Re-ensured here on every
@@ -1128,7 +1115,7 @@ public sealed class DeploymentJobRunner
             // up too" about its Postgres (2026-12-11) and no deploy ever created it.
             var coolifyCompose = string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                 targetConfig.IsDeployableTarget && targetConfig.IsComposeTarget;
-            if (coolifyServer || coolifyCompose)
+            if (coolifyServer || coolifyCompose || siteOwnsData)
             {
                 // Provisioning runs either way; the fixed list of six connection keys is written only
                 // where references do not set the server's settings. A compose app's references bind only
@@ -1185,8 +1172,9 @@ public sealed class DeploymentJobRunner
             if (settingsFromReferences && !wroteFromReferences)
             {
                 // The previous wiring, exactly as it ran before references existed: nothing this deploy
-                // had before is lost because the reference write failed.
-                if (coolifyServer)
+                // had before is lost because the reference write failed. A site that owns the data gets its
+                // databases' variables the way a server does.
+                if (coolifyServer || siteOwnsData)
                 {
                     await _railwayDatabaseProvisioning.EnsureFromRepoAsync(
                         project,
@@ -1197,7 +1185,8 @@ public sealed class DeploymentJobRunner
                     DetachDeployTargetChanges();
                     targetConfig = DeployTargetConfig.Parse(deployTarget.ConfigJson);
                 }
-                else if (DeploymentPartRoles.Is(coolifyConfig.Role, DeploymentPartRoles.Website))
+
+                if (DeploymentPartRoles.Is(coolifyConfig.Role, DeploymentPartRoles.Website))
                 {
                     await _frontendEnvironmentWiring.WireWebsiteTargetBeforeDeployAsync(
                         deployment.Id,
@@ -2109,6 +2098,44 @@ public sealed class DeploymentJobRunner
             ct => _releaseLedger.RecordFingerprintAsync(target.Id, settingsHash, envHash, snapshot, imageTag, ct),
             cancellationToken);
         return new ReleaseHashes(settingsHash, envHash);
+    }
+
+    /// <summary>
+    /// An app that stores files needs a bucket before it meets its first upload. Left to the user to notice
+    /// and ask for, it does not happen: the app falls back to the container filesystem, accepts the upload,
+    /// reports success, and loses the file on the next deploy. Reads the repository and provisions when the
+    /// evidence says so. Advisory: a bucket that cannot be created must not fail a deploy that would
+    /// otherwise succeed, but every outcome that matters ends up in the deploy log the user reads.
+    /// </summary>
+    private async Task EnsureObjectStorageAsync(
+        Project project,
+        DeployTarget deployTarget,
+        DeploymentTarget target,
+        Deployment deployment,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var storage = await _objectStorageAutoProvisioner.EnsureAsync(
+                project, deployTarget, deployment.GitCommitSha ?? deployment.Branch, cancellationToken);
+
+            if (!string.IsNullOrWhiteSpace(storage.Message))
+            {
+                await PersistAndBroadcastLogAsync(
+                    target,
+                    deployment.Id,
+                    await NextSequenceAsync(target.Id, cancellationToken),
+                    storage.Message,
+                    cancellationToken);
+            }
+        }
+        catch (Exception storageEx) when (storageEx is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                storageEx,
+                "Object storage check failed for target {TargetId}; continuing.",
+                target.Id);
+        }
     }
 
     /// <summary>What a release's fingerprint came to; a null is "could not tell", never "none".</summary>

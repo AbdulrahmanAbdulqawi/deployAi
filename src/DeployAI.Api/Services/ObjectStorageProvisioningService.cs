@@ -86,9 +86,9 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
         var storage = targets.FirstOrDefault(t => t.Config.IsStorageTarget);
 
         // Keyed off role, not provider name: under a single-origin compose plan both halves
-        // share the Coolify provider, so matching on provider would pick the wrong target.
-        var server = targets.FirstOrDefault(t =>
-            DeploymentPartRoles.Is(t.Config.Role, DeploymentPartRoles.Server));
+        // share the Coolify provider, so matching on provider would pick the wrong target. The app's
+        // data owner, so a website that renders on a server and has no server beside it gets the bucket.
+        var server = DatastoreOwner.Pick(targets, t => t.Config);
 
         if (server.Target is null)
         {

@@ -244,14 +244,12 @@ public sealed class ProjectsController : ControllerBase
             await RecordConfirmedProcessesAsync(project.Id, confirmedProcesses, cancellationToken);
         }
 
-        var serverTarget = project.DeployTargets.FirstOrDefault(t =>
-        {
-            var config = DeployTargetConfig.Parse(t.ConfigJson);
-            return config.IsDeployableTarget &&
-                   string.Equals(config.Role, "server", StringComparison.OrdinalIgnoreCase) &&
-                   (string.Equals(t.ProviderName, ProviderNameValues.Railway, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase));
-        });
+        // The app's data owner: a server, or a website that renders on a server when there is none.
+        var serverTarget = DatastoreOwner.Pick(
+            project.DeployTargets.Where(t =>
+                string.Equals(t.ProviderName, ProviderNameValues.Railway, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase)),
+            t => DeployTargetConfig.Parse(t.ConfigJson));
         if (serverTarget is not null)
         {
             // The note is the could-not-look answer (plan 3.48): there is no deploy log yet, so it
@@ -987,16 +985,11 @@ public sealed class ProjectsController : ControllerBase
     /// attach, because it is the only Coolify resource that exists.
     /// </remarks>
     private static DeployTarget? ResolveDatabaseHostServerTarget(Project project) =>
-        project.DeployTargets.FirstOrDefault(t =>
-        {
-            var config = DeployTargetConfig.Parse(t.ConfigJson);
-            return config.IsDeployableTarget &&
-                   !config.IsDatabaseTarget &&
-                   (string.Equals(config.Role, "server", StringComparison.OrdinalIgnoreCase) ||
-                    config.IsComposeTarget) &&
-                   (string.Equals(t.ProviderName, ProviderNameValues.Railway, StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase));
-        });
+        DatastoreOwner.Pick(
+            project.DeployTargets.Where(t =>
+                string.Equals(t.ProviderName, ProviderNameValues.Railway, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase)),
+            t => DeployTargetConfig.Parse(t.ConfigJson));
 
     private async Task<object> MapProjectAsync(Guid projectId, CancellationToken cancellationToken)
     {

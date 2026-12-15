@@ -110,6 +110,13 @@ public static class AppSpecBuilder
             }
         }
 
+        // A website that runs as a server (Next.js API routes, Nuxt server routes) is the app's server when
+        // nothing else is, so it reads the databases a server would (DatastoreOwner's rule). The Next.js test
+        // app's DATABASE_URL would otherwise never have been bound (2026-12-15).
+        var siteOwner = inputs.Services.Any(s => s.Role is AppServiceRole.Server or AppServiceRole.Compose)
+            ? null
+            : websites.FirstOrDefault(s => s.Kind != ServiceKind.Static);
+
         var services = new List<ServiceSpec>();
         foreach (var service in inputs.Services)
         {
@@ -131,7 +138,8 @@ public static class AppSpecBuilder
                 }
             }
 
-            if (service.Role is not (AppServiceRole.Website or AppServiceRole.Compose) && service.Kind != ServiceKind.Static)
+            if ((service.Role is not (AppServiceRole.Website or AppServiceRole.Compose) || ReferenceEquals(service, siteOwner))
+                && service.Kind != ServiceKind.Static)
             {
                 BindDatabases(env, service, inputs.Services, inputs.Datastores);
             }

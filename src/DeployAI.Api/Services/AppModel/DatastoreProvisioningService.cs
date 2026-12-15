@@ -268,15 +268,10 @@ public sealed class DatastoreProvisioningService(
     /// Coolify only, because only Coolify implements this ensure.
     /// </summary>
     internal static DeployTarget? HostServer(IEnumerable<DeployTarget> targets) =>
-        targets.FirstOrDefault(t =>
-        {
-            if (!string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) ||
-                string.IsNullOrWhiteSpace(t.ProviderProjectId))
-                return false;
-            var config = DeployTargetConfig.Parse(t.ConfigJson);
-            return config.IsDeployableTarget &&
-                   (DeploymentPartRoles.Is(config.Role, DeploymentPartRoles.Server) || config.IsComposeTarget);
-        });
+        DatastoreOwner.Pick(
+            targets.Where(t => string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
+                               !string.IsNullOrWhiteSpace(t.ProviderProjectId)),
+            t => DeployTargetConfig.Parse(t.ConfigJson));
 
     private async Task<HashSet<string>> TakenNamesAsync(Guid projectId, CancellationToken ct)
     {

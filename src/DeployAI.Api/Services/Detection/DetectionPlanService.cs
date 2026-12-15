@@ -99,7 +99,7 @@ public sealed class DetectionPlanService : IDetectionPlanService
     private async Task<DatabaseRequirementProfile?> DatabaseRequirementAsync(
         string token, string owner, string repo, DetectionResult result, RepositorySnapshot? snapshot, CancellationToken ct)
     {
-        var server = DetectionPlanProjector.PlannedServer(result);
+        var server = DetectionPlanProjector.PlannedDatastoreOwner(result);
         if (server is null)
             return null;
 

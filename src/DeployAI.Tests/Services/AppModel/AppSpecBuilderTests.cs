@@ -69,6 +69,33 @@ public class AppSpecBuilderTests
     private static readonly DatastoreSpec MariaDb = new("mariadb", DatastoreEngine.MariaDb);
     private static readonly DatastoreSpec Mongo = new("mongodb", DatastoreEngine.MongoDb);
 
+    /// <summary>
+    /// The Next.js test app (2026-12-15) runs its own API routes against Postgres and Redis with no server
+    /// beside it; databases were bound only to servers, so its DATABASE_URL would never have been set.
+    /// </summary>
+    [Fact]
+    public void Build_AServerRenderedSiteWithNoServer_GetsTheDatabasesItReads()
+    {
+        var site = Website("next", Read(["source"], Var("DATABASE_URL", "source"), Var("REDIS_URL", "source")), ServiceKind.Web);
+
+        var result = Build([site], [Postgres, Redis]);
+
+        var env = Env(result, "web").ToDictionary(b => b.Key, b => b.Value);
+        Assert.Equal("${{postgres.DATABASE_URL}}", env["DATABASE_URL"]);
+        Assert.Equal("${{redis.REDIS_URL}}", env["REDIS_URL"]);
+    }
+
+    [Fact]
+    public void Build_AServerRenderedSiteBesideAServer_LeavesTheDatabasesToTheServer()
+    {
+        var site = Website("next", Read(["source"], Var("DATABASE_URL", "source")), ServiceKind.Web);
+
+        var result = Build([site, Server("node", Read(["dotenv"], Var("DATABASE_URL", "dotenv")))], [Postgres]);
+
+        Assert.DoesNotContain(Env(result, "web"), b => b.Key == "DATABASE_URL");
+        Assert.Contains(Env(result, "api"), b => b.Key == "DATABASE_URL");
+    }
+
     [Fact]
     public void Build_DotnetBindingCorsOrigins_GetsOnlyThatKey_NotTheGuessedList()
     {
