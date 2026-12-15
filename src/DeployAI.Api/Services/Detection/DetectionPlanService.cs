@@ -125,12 +125,14 @@ public sealed class DetectionPlanService : IDetectionPlanService
             ? await DotnetDatabaseEvidence.ReadAsync(manifest, async path =>
                 (await FindAsync(token, owner, repo, sha, layout with { SearchPath = [string.Empty] }, snapshot, path, ct))?.Content)
             : ([], []);
+        var manifests = await DependencyManifestEvidence.ReadAsync(async name => (await Find(name))?.Content);
+        var driverEvidence = projectFiles.Concat(manifests).ToList();
 
         return _databaseRequirementDetector.Detect(
             dockerCompose?.Content,
             appsettings?.Content,
             prismaSchema?.Content,
-            projectFiles.Count == 0 ? null : projectFiles,
+            driverEvidence.Count == 0 ? null : driverEvidence,
             sourceFiles.Count == 0 ? null : sourceFiles);
     }
 

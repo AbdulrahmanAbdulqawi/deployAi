@@ -224,12 +224,15 @@ public sealed class RailwayDatabaseProvisioningService : IRailwayDatabaseProvisi
         // Internhub (2026-12-11) went one further: the driver sat in a project the API references and
         // the connection-string name only in Program.cs, so the plan and this scan now read both.
         var (projectFiles, sourceFiles) = await ReadDotnetEvidenceAsync(gitHubToken, parts[0], parts[1], gitRef, bound, cancellationToken);
+        var manifests = await DependencyManifestEvidence.ReadAsync(async name =>
+            (await _reader.FindAsync(gitHubToken, parts[0], parts[1], gitRef, layout, name, cancellationToken))?.Content);
+        var driverEvidence = projectFiles.Concat(manifests).ToList();
 
         return _databaseRequirementDetector.Detect(
             dockerCompose?.Content,
             appsettings?.Content,
             prismaSchema?.Content,
-            projectFiles.Count == 0 ? null : projectFiles,
+            driverEvidence.Count == 0 ? null : driverEvidence,
             sourceFiles.Count == 0 ? null : sourceFiles);
     }
 

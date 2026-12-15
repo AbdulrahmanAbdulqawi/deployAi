@@ -269,8 +269,11 @@ public sealed class DeploymentPlanEndpointTests : IClassFixture<DeployAIWebAppli
         var detection = root.GetProperty("detection");
         Assert.Equal("detection", detection.GetProperty("source").GetString());
         Assert.Empty(detection.GetProperty("unsupported").EnumerateArray());
-        var server = Assert.Single(root.GetProperty("parts").EnumerateArray());
-        Assert.Equal("server", server.GetProperty("role").GetString());
+        // Its Gemfile lists pg, so the PostgreSQL it opens is part of the plan (2026-12-15: dependency lists
+        // outside .NET were never read, and a Rails app was offered no database).
+        var parts = root.GetProperty("parts").EnumerateArray().ToList();
+        var server = Assert.Single(parts, part => part.GetProperty("role").GetString() == "server");
+        Assert.Contains(parts, part => part.GetProperty("role").GetString() == "database");
         Assert.Equal("rails", server.GetProperty("framework").GetString());
         Assert.Equal("", server.GetProperty("unitPath").GetString());
         Assert.Contains("a Ruby server", root.GetProperty("plainSummary").GetString());

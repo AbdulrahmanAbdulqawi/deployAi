@@ -85,14 +85,33 @@ public sealed partial class DatabaseRequirementDetector : IDatabaseRequirementDe
         "Npgsql.EntityFrameworkCore.PostgreSQL",
         "Npgsql\"",
         "Hangfire.PostgreSql",
-        "Aspire.Npgsql"
+        "Aspire.Npgsql",
+        // Outside .NET the same declaration lives in the dependency list: Python, Go, Node, Ruby.
+        "psycopg",
+        "asyncpg",
+        "pg8000",
+        "github.com/jackc/pgx",
+        "github.com/lib/pq",
+        "\"pg\":",
+        "\"postgres\":",
+        "\"pg-promise\":",
+        "gem \"pg\"",
+        "gem 'pg'"
     ];
 
     private static readonly string[] RedisPackages =
     [
         "StackExchange.Redis",
         "Microsoft.Extensions.Caching.StackExchangeRedis",
-        "Aspire.StackExchange.Redis"
+        "Aspire.StackExchange.Redis",
+        "\"redis\":",
+        "\"ioredis\":",
+        "github.com/redis/go-redis",
+        "github.com/go-redis/redis",
+        "gem \"redis\"",
+        "gem 'redis'",
+        "\nredis==",
+        "\nredis>="
     ];
 
     internal static bool DetectPostgresInCompose(string? dockerComposeContent)

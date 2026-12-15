@@ -184,6 +184,21 @@ public class RailwayDatabaseProvisioningServiceTests
     }
 
     [Fact]
+    public async Task DetectRequirements_ReadsAPythonServersDependencyList()
+    {
+        // The FastAPI test app (2026-12-15) named PostgreSQL only in requirements.txt (psycopg); the plan
+        // and this scan read no dependency list outside .NET, so it deployed with no database.
+        var github = new Mock<IGitHubService>();
+        StubDir(github, "api", File("api/requirements.txt"), File("api/main.py"));
+        StubFile(github, "api/requirements.txt", "fastapi==0.115.6\npsycopg[binary]==3.2.3\n");
+
+        var profile = await Detect(github, serviceDirectory: "api", Read("api", "api", "api/requirements.txt"));
+
+        Assert.True(profile.RequiresPostgres);
+        Assert.False(profile.IsInconclusive);
+    }
+
+    [Fact]
     public async Task DetectRequirements_ReadsACompose_FileBesideTheAppNotOnlyAtTheRepoRoot()
     {
         // Root-only was the old rule, so a monorepo that keeps its compose file with its backend

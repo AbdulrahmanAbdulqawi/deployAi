@@ -447,6 +447,37 @@ public class RealAppShapeTests
         Assert.Contains("Database", profile.ConnectionStringKeys);
     }
 
+    /// <summary>
+    /// The FastAPI and Go test apps (2026-12-15): each opens PostgreSQL through <c>DATABASE_URL</c> and names its
+    /// driver only in its dependency list (psycopg, pgx). The plan offered no database for either, and the wizard's
+    /// menu has no PostgreSQL to add, so each deployed into a crash on its first connection.
+    /// </summary>
+    [Theory]
+    [InlineData("requirements.txt", "fastapi==0.115.6\nuvicorn[standard]==0.34.0\npsycopg[binary]==3.2.3\n", "main.py", "from fastapi import FastAPI\napp = FastAPI()\n")]
+    [InlineData("go.mod", "module example.com/notes\n\ngo 1.23\n\nrequire github.com/jackc/pgx/v5 v5.7.2\n", "main.go", "package main\n\nimport \"net/http\"\n\nfunc main() { http.ListenAndServe(\":8080\", nil) }\n")]
+    public async Task AServerThatListsAPostgresDriver_IsOfferedPostgres(string manifest, string manifestContent, string entry, string entryContent)
+    {
+        var snapshot = SnapshotFixture.Repo("owner/notes").File(manifest, manifestContent).File(entry, entryContent).Build();
+
+        var plan = (await PlanAsync(snapshot, preferCoolify: true)).Plan;
+
+        Assert.Contains(plan.Parts, part => part.Role == "server");
+        Assert.Contains(plan.Parts, part => part.Role == "database" && part.DatabaseEngine == "postgres");
+    }
+
+    [Fact]
+    public async Task AServerThatListsNoDatabaseDriver_IsOfferedNone()
+    {
+        var snapshot = SnapshotFixture.Repo("owner/notes")
+            .File("requirements.txt", "fastapi==0.115.6\nuvicorn==0.34.0\n")
+            .File("main.py", "from fastapi import FastAPI\napp = FastAPI()\n")
+            .Build();
+
+        var plan = (await PlanAsync(snapshot, preferCoolify: true)).Plan;
+
+        Assert.DoesNotContain(plan.Parts, part => part.Role == "database");
+    }
+
     private static readonly DetectionPipeline Pipeline = new();
 
     // ---- plumbing -----------------------------------------------------------------------------
