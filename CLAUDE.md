@@ -428,6 +428,11 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   degrading, so an unauthorized Vercel token collapsed all eight live-URL checks on two projects into a
   single `contributor.live_urls` inconclusive row. Isolated and recorded, but far coarser than it needs
   to be.
+- Settings and the hourly required-settings check disagree on what an app needs (the Next.js test app,
+  2026-12-15): Settings asks for five `S3_*`/`SESSION_SECRET` keys, the check fails only on `S3_REGION`,
+  which the code reads with a fallback. Settings' list also has no Generate button for a secret.
+- A deploy job Hangfire requeues after an API restart "succeeds" without running, leaving the deployment
+  `in_progress` and blocking that app's deploys for the three-hour stale window; the run gate has no heartbeat.
 - Nothing requires a change to arrive with tests; CI runs the suite but doesn't gate on coverage.
 
 ### Database provisioning — [docs/gaps/database-provisioning.md](docs/gaps/database-provisioning.md)
@@ -468,6 +473,8 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 
 ### Object storage — [docs/gaps/object-storage.md](docs/gaps/object-storage.md)
 - The file-storage layer is still hand-written per app, though it is platform code.
+- DeployAt's own servers have no object storage: a platform app that stores files has its `S3_*`
+  settings asked of the user (Next.js test app, 2026-12-15).
 - An app is handed account-wide storage credentials far wider than it needs.
 
 ### Domains & certificates — [docs/gaps/domains-and-certificates.md](docs/gaps/domains-and-certificates.md)

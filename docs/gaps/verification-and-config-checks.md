@@ -195,6 +195,40 @@ resource uuid) and can print the marker line to forge a pass. The check catches 
 the separation, not a tenant lying about it. The proper fix is an operator-owned canary container on
 each tenant's network, probed from somewhere no tenant controls; whether to build that is open.
 
+## What the Next.js test app run found (2026-12-15)
+
+A server-rendered Next.js app with no separate server (Prisma, Redis, S3 uploads, a build-time and a
+secret setting), deployed to DeployAt's own Coolify and taken through four scenarios: push v2,
+broken build and roll back, change a setting and republish, crash at runtime. All four behaved.
+Fixed along the way, each with a test seen red first: the website owns the app's databases,
+settings and migrations when there is no server; a deploy Coolify rolled back for an unhealthy
+container is no longer called live; a rollback for a missing setting says "Needs settings";
+Prisma migrations run in the generated Dockerfile's start command; `NEXT_RUNTIME` is no longer
+asked of the user; Next.js's `⨯ Error:` lines (and Node's bare `Error:`) are caught as runtime
+failures; and the live-URL checks no longer look up a Coolify website on Vercel. That last one sent
+the Coolify token to Vercel's API on every check of any non-Vercel website with a credential.
+
+Still open from the same run:
+
+- **Two answers to "what settings does this app need".** Settings asks for `S3_ACCESS_KEY`,
+  `S3_SECRET_KEY`, `S3_BUCKET`, `S3_ENDPOINT` and `SESSION_SECRET`; the hourly required-settings
+  check instead fails on `S3_REGION`, which the code reads with a fallback (`|| "eu-central"`), and
+  stays silent about the others. The settings scan and the required-configuration check read the
+  code separately and disagree.
+- **The Settings list has no Generate button for a secret.** The wizard has one; a user asked where
+  to get a `SESSION_SECRET` from.
+- **A requeued deploy job never finishes.** After the API was killed mid-deploy, Hangfire requeued the
+  job, `WaitForRunGateAsync` could not claim the gate the dead run still held, and the job "succeeded"
+  in 0.1 s leaving the deployment `in_progress`. It blocked every deploy of that app until the
+  three-hour stale window, and was cleared here by hand in the database. The gate needs a heartbeat.
+- **A false success moved the current-release pointer.** Before the rolled-back-container fix, a
+  deploy Coolify never made live was recorded as the current release (58d7e4b); the pointer was not
+  corrected afterwards.
+- **"SPA shell" is the label for a server-rendered site's homepage check** — it passes, but the name
+  describes a different kind of app.
+- **A website workspace member gets no migration.** The release command reaches a website unit's
+  generated Dockerfile only when the site is its own package, not a member of a workspace.
+
 ## Nothing requires a change to arrive with tests
 
 CI runs the suite but does not fail a PR that adds behaviour without covering it, so the testing
