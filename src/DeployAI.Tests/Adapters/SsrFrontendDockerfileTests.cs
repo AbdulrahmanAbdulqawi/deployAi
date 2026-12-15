@@ -758,6 +758,31 @@ public class SsrFrontendDockerfileTests
         Assert.DoesNotContain("COPY package.json", dockerfile);
     }
 
+    /// <summary>
+    /// The Next.js test app commits Prisma migrations (2026-12-15). It builds from this Dockerfile, which the
+    /// Nixpacks migration wrapper never reaches, so its tables were never made. The migration runs first.
+    /// </summary>
+    [Fact]
+    public void Build_WithAReleaseCommand_RunsItBeforeTheAppStarts()
+    {
+        var dockerfile = Normalized(SsrFrontendDockerfile.Build(
+            """{ "name": "web", "scripts": { "start": "next start" }, "dependencies": { "next": "15.2.4" } }""",
+            lockfileName: "package-lock.json",
+            releaseCommand: "npx prisma migrate deploy"));
+
+        Assert.EndsWith("""CMD ["sh", "-c", "npx prisma migrate deploy && exec npm run start"]""", dockerfile);
+    }
+
+    [Fact]
+    public void Build_WithoutAReleaseCommand_StartsTheAppDirectly()
+    {
+        var dockerfile = Normalized(SsrFrontendDockerfile.Build(
+            """{ "name": "web", "scripts": { "start": "next start" }, "dependencies": { "next": "15.2.4" } }""",
+            lockfileName: "package-lock.json"));
+
+        Assert.EndsWith("""CMD ["npm", "run", "start"]""", dockerfile);
+    }
+
     [Fact]
     public void Build_AnAppWhoseScriptsRunOnlyLater_KeepsTheCachedInstallLayer()
     {

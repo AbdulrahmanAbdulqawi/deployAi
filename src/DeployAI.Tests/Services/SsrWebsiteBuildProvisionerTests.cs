@@ -530,6 +530,23 @@ public class SsrWebsiteBuildProvisionerTests
         Assert.Equal("npm ci", harness.InstallCommand);
     }
 
+    /// <summary>The Next.js test app's Prisma migrations, settled by detection, reach its image (2026-12-15).</summary>
+    [Fact]
+    public async Task EnsureAsync_HandsTheGeneratorTheUnitsSettledReleaseCommand()
+    {
+        var unit = ViteUnit("web", output: "web/dist");
+        unit = unit with { Run = unit.Run with { ReleaseCommand = Detected("npx prisma migrate deploy") } };
+        var (harness, project, target) = Create(
+            storedKeys: null,
+            framework: "vite",
+            configJson: """{"role":"website","framework":"vite","rootDirectory":"web"}""",
+            detection: FakeDetection.For(unit));
+
+        await harness.Provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.Equal("npx prisma migrate deploy", harness.ReleaseCommand);
+    }
+
     [Fact]
     public async Task EnsureAsync_DoesNotHandTheNpmImageAnotherPackageManagersCommand()
     {
@@ -1326,7 +1343,7 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<bool>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<bool>(), It.IsAny<string?>()))
             .Callback(harness.Capture)
             .ReturnsAsync((ServerDockerfileResult?)null);
 
@@ -1424,7 +1441,7 @@ public class SsrWebsiteBuildProvisionerTests
                 It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
                 It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<string?>(),
                 It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
-                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<bool>()))
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<IReadOnlyCollection<string>?>(), It.IsAny<bool>(), It.IsAny<string?>()))
             .Callback(harness.Capture)
             // The build runs where the generator was told the app is, as the real one resolves it
             // when it finds a package.json there. NodeMajor is what the real generator resolves from
@@ -1433,7 +1450,7 @@ public class SsrWebsiteBuildProvisionerTests
             // real provisioner answers for one (plan item 2.10).
             .Returns((string _, string _, string _, string _, string appDirectory, string? _,
                       IReadOnlyList<string> _, string? _, string? _, string? _, string? _, CancellationToken _, string? _,
-                      string? _, string? _, string? workspaceRoot, string? _, IReadOnlyCollection<string>? _, bool _) =>
+                      string? _, string? _, string? workspaceRoot, string? _, IReadOnlyCollection<string>? _, bool _, string? _) =>
                 Task.FromResult<ServerDockerfileResult?>(workspaceRoot is null
                     ? new ServerDockerfileResult(appDirectory, "/Dockerfile", 3000, DockerfileProvisionOutcome.Updated, NodeMajor: 22)
                     : new ServerDockerfileResult(
@@ -1505,6 +1522,7 @@ public class SsrWebsiteBuildProvisionerTests
         public string? PreviousDockerfilePath { get; set; }
         public IReadOnlyCollection<string>? OtherUnitsDockerfilePaths { get; set; }
         public bool CopyTreeBeforeInstall { get; set; }
+        public string? ReleaseCommand { get; set; }
 
         /// <summary>Everything the provisioner handed the Dockerfile generator.</summary>
         public void Capture(
@@ -1513,9 +1531,10 @@ public class SsrWebsiteBuildProvisionerTests
             string? outputDirectory, CancellationToken cancellationToken, string? readRef,
             string? packageManager, string? lockfileName, string? workspaceRootDirectory,
             string? previousDockerfilePath, IReadOnlyCollection<string>? otherUnitsDockerfilePaths,
-            bool copyTreeBeforeInstall)
+            bool copyTreeBeforeInstall, string? releaseCommand)
         {
             Called = true;
+            ReleaseCommand = releaseCommand;
             CopyTreeBeforeInstall = copyTreeBeforeInstall;
             PreviousDockerfilePath = previousDockerfilePath;
             OtherUnitsDockerfilePaths = otherUnitsDockerfilePaths;

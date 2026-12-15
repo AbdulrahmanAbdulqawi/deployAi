@@ -177,7 +177,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             workspaceRootDirectory: build.WorkspaceRoot,
             previousDockerfilePath: previousDockerfilePath,
             otherUnitsDockerfilePaths: GeneratedDockerfileMove.OtherUnitsDockerfiles(detected, unit),
-            copyTreeBeforeInstall: build.CopyTreeBeforeInstall);
+            copyTreeBeforeInstall: build.CopyTreeBeforeInstall,
+            releaseCommand: build.ReleaseCommand);
 
         if (provisioned is null)
         {
@@ -303,7 +304,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
         string? LockfileName,
         string? Notice,
         string? WorkspaceRoot = null,
-        bool CopyTreeBeforeInstall = false);
+        bool CopyTreeBeforeInstall = false,
+        string? ReleaseCommand = null);
 
     /// <summary>
     /// The website unit detection bound this target to, or null and the reason when there is none to
@@ -440,7 +442,8 @@ public sealed class SsrWebsiteBuildProvisioner : ISsrWebsiteBuildProvisioner
             manager,
             lockfile,
             managerNotice,
-            CopyTreeBeforeInstall: hasOtherMembers);
+            CopyTreeBeforeInstall: hasOtherMembers,
+            ReleaseCommand: unit.Run.ReleaseCommand is { } release ? Settled(release) : null);
     }
 
     /// <summary>How a workspace member is built from its workspace root.</summary>

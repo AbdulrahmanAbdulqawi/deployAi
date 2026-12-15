@@ -145,7 +145,8 @@ public interface IServerDockerfileProvisioner
         string? workspaceRootDirectory = null,
         string? previousDockerfilePath = null,
         IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null,
-        bool copyTreeBeforeInstall = false);
+        bool copyTreeBeforeInstall = false,
+        string? releaseCommand = null);
 }
 
 /// <summary>The build directory (Coolify base directory) and the Dockerfile path relative to it.</summary>
@@ -851,7 +852,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
         string? workspaceRootDirectory = null,
         string? previousDockerfilePath = null,
         IReadOnlyCollection<string>? otherUnitsDockerfilePaths = null,
-        bool copyTreeBeforeInstall = false)
+        bool copyTreeBeforeInstall = false,
+        string? releaseCommand = null)
     {
         var appDir = Normalize(appDirectory);
 
@@ -925,7 +927,8 @@ public sealed class ServerDockerfileProvisioner : IServerDockerfileProvisioner
             outputDirectory,
             packageManager ?? PackageManagerNames.Npm,
             lockfileName,
-            copyTreeBeforeInstall);
+            copyTreeBeforeInstall,
+            releaseCommand);
 
         var result = await WriteUnlessUserOwnedAsync(
             githubToken,

@@ -68,6 +68,9 @@ public static class SsrFrontendDockerfile
     /// package.json (<c>pnpm-lock.yaml</c>); null when there is none.</param>
     /// <param name="copyTreeBeforeInstall">The app is its own workspace root and that workspace has
     /// other members: their package.json files have to be in the image before the install runs.</param>
+    /// <param name="releaseCommand">The app's migration command detection settled (prisma migrate deploy),
+    /// run in the new container before the app starts; a failure stops the start, so the old version keeps
+    /// serving. Null starts the app directly.</param>
     public static string Build(
         string? packageJsonContent,
         bool hasLockfile = false,
@@ -78,7 +81,8 @@ public static class SsrFrontendDockerfile
         string? outputDirectory = null,
         string packageManager = PackageManagerNames.Npm,
         string? lockfileName = null,
-        bool copyTreeBeforeInstall = false)
+        bool copyTreeBeforeInstall = false,
+        string? releaseCommand = null)
     {
         var manager = NodeManager.For(packageManager);
         hasLockfile = hasLockfile || !string.IsNullOrWhiteSpace(lockfileName);
@@ -159,7 +163,11 @@ public static class SsrFrontendDockerfile
         }
         builder.AppendLine($"ENV PORT={ContainerPort}");
         builder.AppendLine($"EXPOSE {ContainerPort}");
-        builder.Append($"CMD {ToExecForm(start)}");
+        // The Next.js test app built from this file, which the Nixpacks migration wrapper never reaches, and
+        // its tables were never made (2026-12-15). exec keeps the app PID 1, as the exec form does below.
+        builder.Append(string.IsNullOrWhiteSpace(releaseCommand)
+            ? $"CMD {ToExecForm(start)}"
+            : $"CMD [\"sh\", \"-c\", \"{$"{releaseCommand.Trim()} && exec {start}".Replace("\\", "\\\\").Replace("\"", "\\\"")}\"]");
 
         return Lf(builder);
     }
