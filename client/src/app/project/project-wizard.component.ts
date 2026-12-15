@@ -47,6 +47,7 @@ import { IconComponent } from '../shared/ui/icon/icon.component';
 import { AppLogoPickerComponent } from '../shared/app-logo-picker/app-logo-picker.component';
 import { ProjectsStore } from '../core/stores/projects.store';
 import { WizardDatastoresComponent } from './wizard-datastores/wizard-datastores.component';
+import { dataOwnerPart, rendersOnServer } from '../core/utils/target-config';
 
 interface EnvRow {
   key: string;
@@ -995,8 +996,9 @@ export class ProjectWizardComponent implements OnInit {
 
     // Any other app with a server is asked too, when its scan finds settings: a Go server that would not
     // start without ADMIN_EMAIL and ADMIN_PASSWORD was deployed without being asked for either (2026-12-15).
+    // A website that renders on a server is the app's server when it has no other (dataOwnerPart).
     // With nothing found it deploys at once, as before -- no extra step for an app that declares nothing.
-    if (parts.some(part => part.role === 'server')) {
+    if (dataOwnerPart(parts)) {
       this.loadEnvSchema(found => {
         if (found.length > 0) {
           this.showEnvStep.set(true);
@@ -1140,18 +1142,20 @@ export class ProjectWizardComponent implements OnInit {
       return of(undefined);
     }
 
-    // A compose app is one app; anything else keeps server settings on its server, not its website.
+    // A compose app is one app; anything else keeps server settings on its server, not its website --
+    // unless the website is the app's server (dataOwnerPart).
     const serverTarget = this.isSingleOriginComposePlan()
       ? undefined
-      : (project.targets ?? []).find(target => this.targetRole(target.config) === 'server');
+      : dataOwnerPart((project.targets ?? []).map(target => ({ target, ...this.targetIdentity(target.config) })))?.target;
     return this.api.setComposeEnvironment(project.id, variables, serverTarget?.id);
   }
 
-  private targetRole(config: string | undefined): string | null {
+  private targetIdentity(config: string | undefined): { role?: string; framework?: string; startCommand?: string } {
     try {
-      return (JSON.parse(config ?? '{}') as { role?: string }).role?.toLowerCase() ?? null;
+      const parsed = JSON.parse(config ?? '{}') as { role?: string; framework?: string; startCommand?: string };
+      return { role: parsed.role?.toLowerCase(), framework: parsed.framework, startCommand: parsed.startCommand };
     } catch {
-      return null;
+      return {};
     }
   }
 
@@ -1165,7 +1169,9 @@ export class ProjectWizardComponent implements OnInit {
       tasks.push(this.createRailwayProjectRequest());
     }
     if (this.publishCoolify && !this.selectedCoolifyProjectId()) {
-      tasks.push(this.createCoolifyProjectRequest('server', this.newCoolifyProjectName));
+      const loneWebsite = this.activePlanParts().every(part => part.role !== 'server')
+        && this.activePlanParts().some(part => part.role === 'website');
+      tasks.push(this.createCoolifyProjectRequest(loneWebsite ? 'website' : 'server', this.newCoolifyProjectName));
     }
     if (this.isCoolifyFullStack()) {
       if (this.isSingleOriginComposePlan()) {
@@ -1480,8 +1486,15 @@ export class ProjectWizardComponent implements OnInit {
       this.publishWebsite = true;
       this.publishServer = true;
     } else if (websitePart) {
-      this.deploymentMode = 'website';
-      this.publishWebsite = true;
+      // A lone website the plan puts on Coolify is one Coolify app, like a lone server. It was sent down
+      // the Vercel path, so with no Vercel connection "Yes, deploy it" went nowhere (2026-12-15).
+      if (websitePart.providerName === ProviderName.Coolify) {
+        this.deploymentMode = 'coolify';
+        this.publishCoolify = true;
+      } else {
+        this.deploymentMode = 'website';
+        this.publishWebsite = true;
+      }
     } else if (serverPart) {
       if (serverPart.providerName === ProviderName.Coolify) {
         this.deploymentMode = 'coolify';
@@ -2143,7 +2156,7 @@ export class ProjectWizardComponent implements OnInit {
     }
 
     this.loadingEnvSchema.set(true);
-    const serverPart = this.activePlanParts().find(p => p.role === 'server');
+    const serverPart = dataOwnerPart(this.activePlanParts());
     this.api.getEnvSchema(owner, name, branch, serverPart?.serviceDirectory ?? serverPart?.rootDirectory ?? undefined)
       .subscribe({
         next: (response) => {
@@ -2326,9 +2339,7 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   private isServerRenderedFramework(framework?: string): boolean {
-    const normalized = framework?.trim().toLowerCase();
-    return normalized === 'next' || normalized === 'nextjs' || normalized === 'nuxt'
-      || normalized === 'sveltekit' || normalized === 'remix';
+    return rendersOnServer(framework);
   }
 
   private buildCoolifyCreateOptions(isPrivateRepository: boolean, role: 'website' | 'server' = 'server') {

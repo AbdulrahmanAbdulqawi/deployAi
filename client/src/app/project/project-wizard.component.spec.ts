@@ -910,6 +910,50 @@ describe('ProjectWizardComponent single-part Coolify plan', () => {
       expect(api.createProjectFromPlan).toHaveBeenCalled();
     });
   });
+
+  // The Next.js test app (2026-12-15) runs its own API routes and needs SESSION_SECRET, and it is one
+  // website with no server: the settings step asked only apps with a server part, so it was never asked.
+  describe('a website that renders on a server', () => {
+    const sessionSecret = {
+      vars: [{ name: 'SESSION_SECRET', isSecret: true, hasDefault: false, category: 'secret', sources: ['source'] }],
+      inconclusive: false,
+      searchedIn: []
+    };
+
+    function planWith(framework: string): void {
+      const website = { role: 'website', providerName: ProviderName.Coolify, rootDirectory: '', framework };
+      component.deploymentPlan.set({ parts: [website], planKind: 'coolify-single' } as never);
+      component.activePlanParts.set([website] as never);
+      api.createProjectFromPlan.and.returnValue(of({
+        id: 'project-1',
+        targets: [{ id: 'target-site', providerName: 'coolify', credentialId: 'cred-coolify', providerProjectId: 'py-app', config: `{"role":"website","framework":"${framework}"}` }]
+      }));
+      api.getEnvSchema.and.returnValue(of(sessionSecret));
+    }
+
+    it('is asked for the settings its code reads, and they go on the website', () => {
+      planWith('next');
+
+      component.acceptDeploymentPlan();
+      expect(component.showEnvStep()).toBeTrue();
+      component.envValues['SESSION_SECRET'] = 'generated';
+      component.confirmEnvAndDeploy();
+
+      expect(component.error()).toBeNull();
+      expect(api.createProjectFromPlan).toHaveBeenCalled();
+      const [, , targetId] = api.setComposeEnvironment.calls.mostRecent().args;
+      expect(targetId).toBe('target-site');
+    });
+
+    it('is not asked when it only builds files', () => {
+      planWith('vite');
+
+      component.acceptDeploymentPlan();
+
+      expect(component.showEnvStep()).toBeFalse();
+      expect(api.getEnvSchema).not.toHaveBeenCalled();
+    });
+  });
 });
 
 /**

@@ -12,6 +12,7 @@ import { isCoolifyProvider } from '../../core/utils/provider-branding';
 import { hasSetupRequirements } from '../../core/utils/readiness-scorecard';
 import { ButtonComponent } from '../ui/button/button.component';
 import { IconComponent } from '../ui/icon/icon.component';
+import { rendersOnServer } from '../../core/utils/target-config';
 
 interface BuildConfigRow {
   label: string;
@@ -215,9 +216,7 @@ export class DeployPlanComponent {
 
   private isServerRenderedWebsite(): boolean {
     const website = this.plan?.parts.find(part => part.role === 'website');
-    const framework = website?.framework?.trim().toLowerCase();
-    return framework === 'next' || framework === 'nextjs' || framework === 'nuxt'
-      || framework === 'sveltekit' || framework === 'remix';
+    return rendersOnServer(website?.framework);
   }
 
   isSingleOriginComposePlan(): boolean {
