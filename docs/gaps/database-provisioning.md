@@ -94,3 +94,13 @@ database nobody can inspect is also why "did the migrations apply" still has no 
 provider DeployAI defaults to. Closing it needs a reach that does not publish the database to the
 internet — for example a short-lived, DeployAI-initiated tunnel or a query run inside the network —
 which is a design decision, not yet made.
+
+## Deleting an app removes the empty Coolify project it lived in (DeployAt's servers only) — closed 2026-12-15
+
+Deleting the notes test app would have removed its two apps and its database and left their Coolify
+project behind, empty, for someone to delete in Coolify's UI. Since 4c8d5c0 the delete removes the
+project too when it is on DeployAt's own servers and holds nothing, asking again for a few seconds while
+Coolify finishes its queued deletes. Verified live: deleting deployat-test-notes left no project, app or
+database on Coolify, and every other app kept running. Still open: on a Coolify the user brought, DeployAt
+cannot tell a project it made from one the user picked, so a project it made there is left behind; that
+needs DeployAt to record which projects it created.
