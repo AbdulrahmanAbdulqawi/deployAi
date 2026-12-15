@@ -153,6 +153,25 @@ public class CoolifyApplicationBesideTests
         Assert.Empty(harness.Unmatched);
     }
 
+    /// <summary>
+    /// Coolify stores a repository read through a GitHub App as plain <c>owner/repo</c>. The reuse check compared
+    /// that with <c>https://github.com/owner/repo</c>, never matched, and a retried FastAPI wizard run
+    /// (2026-12-15) left a second copy of the app in its Coolify project that nothing in DeployAt knew about.
+    /// </summary>
+    [Fact]
+    public async Task AnApplicationOfThatNameStoredAsOwnerSlashRepo_IsReused_NotCreatedTwice()
+    {
+        var harness = new Harness(ComposeAppJson(), """
+            [{ "uuid": "api-1", "name": "applyat-api", "git_repository": "acme/applyat",
+               "git_branch": "main", "environment_id": 7 }]
+            """);
+
+        var created = await harness.CreateAsync(ApiRequest);
+
+        Assert.Equal("api-1", created.ApplicationId);
+        Assert.True(created.Reused);
+    }
+
     [Fact]
     public async Task WhenTheExistingApplicationIsGone_NothingIsCreated_AndTheReasonIsPlain()
     {

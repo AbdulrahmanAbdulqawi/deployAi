@@ -537,11 +537,16 @@ public sealed partial class CoolifyProvider
             return false;
         }
 
+        // Down to owner/repo: Coolify stores a repository read through a GitHub App as plain owner/repo, and
+        // comparing that with the https form never matched, so every retried create on DeployAt's servers or
+        // for a private repository made another copy (the FastAPI test app, 2026-12-15).
         static string Strip(string value) => value
             .Trim()
             .TrimEnd('/')
             .Replace(".git", string.Empty, StringComparison.OrdinalIgnoreCase)
-            .Replace("git@github.com:", "https://github.com/", StringComparison.OrdinalIgnoreCase);
+            .Replace("git@github.com:", string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Replace("https://github.com/", string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Replace("http://github.com/", string.Empty, StringComparison.OrdinalIgnoreCase);
 
         return string.Equals(Strip(actual), Strip(desired), StringComparison.OrdinalIgnoreCase);
     }
