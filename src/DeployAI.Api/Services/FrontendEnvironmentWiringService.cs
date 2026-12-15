@@ -615,7 +615,11 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                 ApplyRailwayEnv: true,
                 RunVerification: false,
                 Source: "deploy",
-                SkipCoolifyServerEnvWritesForTargetId: skipCoolifyEnvWrites ? railwayTarget.DeployTargetId : null),
+                SkipCoolifyServerEnvWritesForTargetId: skipCoolifyEnvWrites ? railwayTarget.DeployTargetId : null,
+                WebsiteDeployStillToRun: await WebsiteDeployStillToRunAsync(
+                    deploymentId,
+                    railwayTarget.Id,
+                    cancellationToken)),
             cancellationToken);
     }
 
