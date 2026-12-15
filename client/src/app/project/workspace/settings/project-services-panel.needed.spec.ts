@@ -63,6 +63,22 @@ describe('ProjectServicesPanelComponent settings the app needs', () => {
     fixture.detectChanges();
   });
 
+  // The Next.js test app is one website that renders on a server and owns its data. It stopped for
+  // SESSION_SECRET and Settings listed nothing: only a server was asked (2026-12-15).
+  it('lists them on a website that owns the app\'s data when there is no server', async () => {
+    const site = { ...server, id: 'target-site', role: 'website', displayName: 'Website', ownsData: true };
+    api.getProjectServices.and.returnValue(of({ applicationServices: [site], dataServices: [], hasManagedServer: false }) as never);
+    api.getMissingConfiguration.calls.reset();
+
+    const siteFixture = TestBed.createComponent(ProjectServicesPanelComponent);
+    siteFixture.detectChanges();
+    await siteFixture.whenStable();
+    siteFixture.detectChanges();
+
+    expect(api.getMissingConfiguration).toHaveBeenCalledWith('p1', 'target-site');
+    expect((siteFixture.nativeElement as HTMLElement).querySelector('.needed-settings')).toBeTruthy();
+  });
+
   it('lists the settings the app needs and lacks by name, without asking for a name', () => {
     const element: HTMLElement = fixture.nativeElement;
     const block = element.querySelector('.needed-settings');

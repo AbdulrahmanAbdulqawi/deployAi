@@ -14,6 +14,9 @@ public static class ProjectServiceMapper
         var hasManagedServer = false;
         var includePostgres = false;
         var includeRedis = false;
+        // The one application that owns the app's databases, storage and settings (DatastoreOwner's rule):
+        // its server, or with none, a website that renders on a server.
+        var dataOwnerId = DatastoreOwner.Pick(project.DeployTargets, t => DeployTargetConfig.Parse(t.ConfigJson))?.Id;
 
         foreach (var target in project.DeployTargets)
         {
@@ -24,7 +27,7 @@ public static class ProjectServiceMapper
                 continue;
             }
 
-            applicationServices.Add(MapTarget(target, config));
+            applicationServices.Add(MapTarget(target, config) with { OwnsData = target.Id == dataOwnerId });
             if (SupportsManagedDatabases(target.ProviderName))
             {
                 hasManagedServer = true;

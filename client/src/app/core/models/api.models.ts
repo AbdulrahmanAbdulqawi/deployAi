@@ -794,6 +794,8 @@ export interface ProjectServiceView {
   canManage: boolean;
   serviceDirectory?: string;
   rootDirectory?: string;
+  /** The application that owns the app's databases, storage and settings: its server, or a website that renders on a server. */
+  ownsData?: boolean;
 }
 
 export interface ProjectServicesResponse {

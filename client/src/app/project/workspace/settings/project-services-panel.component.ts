@@ -500,7 +500,10 @@ export class ProjectServicesPanelComponent implements OnInit {
   }
 
   private neededServer(): ProjectServiceView | null {
-    return (this.services()?.applicationServices ?? []).find(s => s.role === 'server') ?? null;
+    // The service the API names as owning the app's data: a server, or a website that renders on one
+    // (the Next.js test app stopped for SESSION_SECRET and nothing here asked for it, 2026-12-15).
+    const services = this.services()?.applicationServices ?? [];
+    return services.find(s => s.ownsData) ?? services.find(s => s.role === 'server') ?? null;
   }
 
   /** Reads what the server needs and what it has; quiet when either cannot be read -- a guess would ask for set values. */

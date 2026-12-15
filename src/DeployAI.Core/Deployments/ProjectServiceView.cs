@@ -13,7 +13,8 @@ public sealed record ProjectServiceView(
     IReadOnlyList<string> LinkedConnectionKeys,
     bool CanManage,
     string? ServiceDirectory,
-    string? RootDirectory);
+    string? RootDirectory,
+    bool OwnsData = false);
 
 /// <summary>A project's services split into application vs. data services, plus flags on what's included.</summary>
 public sealed record ProjectServicesResponse(
