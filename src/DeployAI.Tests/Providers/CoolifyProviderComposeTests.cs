@@ -82,6 +82,41 @@ public class CoolifyProviderComposeTests
         Assert.False(body.TryGetProperty("dockerfile_location", out _));
     }
 
+    /// <summary>
+    /// Internhub (2026-12-15): a compose app's containers sat on a network of their own and could not
+    /// resolve the database DeployAt made for it on the server's network, so its API crash-looped.
+    /// </summary>
+    [Fact]
+    public async Task ConnectComposeToServerNetworkAsync_TurnsOnConnectToDockerNetwork_AndNothingElse()
+    {
+        var handler = new MockHttpMessageHandler();
+        var patchBody = CaptureJson(
+            handler.When(HttpMethod.Patch, $"{InstanceUrl}/api/v1/applications/app-compose"),
+            HttpStatusCode.OK,
+            "{}");
+
+        var reason = await new CoolifyProvider(handler.ToHttpClient())
+            .ConnectComposeToServerNetworkAsync(Credentials, "app-compose", CancellationToken.None);
+
+        Assert.Null(reason);
+        Assert.True(patchBody.Value.GetProperty("connect_to_docker_network").GetBoolean());
+        Assert.Single(patchBody.Value.EnumerateObject());
+    }
+
+    [Fact]
+    public async Task ConnectComposeToServerNetworkAsync_SaysWhyWhenCoolifyRefuses()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Patch, $"{InstanceUrl}/api/v1/applications/app-compose")
+            .Respond(HttpStatusCode.UnprocessableEntity, "application/json",
+                """{"message":"Validation failed.","errors":{"connect_to_docker_network":["This field is not allowed."]}}""");
+
+        var reason = await new CoolifyProvider(handler.ToHttpClient())
+            .ConnectComposeToServerNetworkAsync(Credentials, "app-compose", CancellationToken.None);
+
+        Assert.NotNull(reason);
+    }
+
     [Fact]
     public async Task UpdateApplicationConfigAsync_ForASingleApp_StillSendsThePort()
     {

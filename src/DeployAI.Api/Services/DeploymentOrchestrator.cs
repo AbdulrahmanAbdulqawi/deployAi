@@ -1472,6 +1472,21 @@ public sealed class DeploymentJobRunner
                         buildIsolation, credentials, deployTarget, target, deployment, cancellationToken);
                 }
 
+                // Internhub (2026-12-15): a compose app's containers ran only on the app's own network, so
+                // its API could not resolve the database DeployAt created on the server's network and
+                // crash-looped on its migrations. Every compose deploy joins them, so an app made before
+                // this is put right by its next one. Advisory: the line says if it did not happen.
+                if (targetConfig.IsComposeTarget && configSync is IProviderComposeNetwork composeNetwork)
+                {
+                    var notJoined = await composeNetwork.ConnectComposeToServerNetworkAsync(
+                        credentials, deployTarget.ProviderProjectId ?? string.Empty, cancellationToken);
+                    await LogAsync(target, deployment.Id,
+                        notJoined is null
+                            ? "This app's containers also run on its server's network, so they can reach the databases DeployAt makes for it."
+                            : $"DeployAt could not put this app's containers on its server's network ({notJoined}); they may not be able to reach a database DeployAt made for it.",
+                        cancellationToken);
+                }
+
                 // Plan item 6.3 (D-T): the sync just held a platform app to the shared servers' limits,
                 // or, for compose, could not. Said every deploy so the user knows the ceiling their app
                 // runs under before an out-of-memory restart makes them guess.

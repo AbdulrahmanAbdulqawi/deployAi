@@ -708,6 +708,24 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         Assert.Contains(await harness.LogLinesAsync(), line => line.Contains("https://github.com/o/r/pull/3"));
     }
 
+    /// <summary>
+    /// Internhub (2026-12-15): the compose app's API could not reach the database DeployAt created for it,
+    /// because compose containers ran only on the app's own network. Every compose deploy now joins them
+    /// to the server's network, and says so.
+    /// </summary>
+    [Fact]
+    public async Task AComposeDeploy_JoinsItsContainersToTheServersNetwork_AndSaysSo()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, DotnetCompose);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        Assert.Contains(coolify.Requests, r => r.IsPatch && r.Body is not null &&
+            r.Body.Contains("\"connect_to_docker_network\":true", StringComparison.Ordinal));
+        Assert.Contains(await harness.LogLinesAsync(), line => line.Contains("server's network", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task ADotnetDeploy_LeavesAnAllowedHostsTheAppAlreadyHas()
     {
