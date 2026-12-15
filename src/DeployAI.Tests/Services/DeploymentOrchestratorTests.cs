@@ -1573,6 +1573,51 @@ public class DeploymentOrchestratorTests
         Assert.Equal(DeploymentStatuses.NeedsSettings, target.Status);
     }
 
+    /// <summary>
+    /// Coolify called the Next.js test app's deploy finished although its new container never became healthy
+    /// and was rolled back, with no old one to fall back to (2026-12-15): DeployAt said success and the site
+    /// served "Site not available".
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_AFinishedDeployWhoseNewContainerWasRolledBack_IsNotASuccess()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Success,
+                "Starting container.",
+                "Error: listen EADDRINUSE",
+                ReleaseLogMarkers.CoolifyNeverHealthy + ", rolling back to the old container.",
+                "Rolling update completed."));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Failed, target.Status);
+    }
+
+    [Fact]
+    public async Task RunAsync_AFinishedDeployRolledBackForAMissingSetting_NeedsSettings()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Success,
+                "missing required environment variable: SESSION_SECRET",
+                ReleaseLogMarkers.CoolifyNeverHealthy + ", rolling back to the old container.",
+                "Rolling update completed."));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.NeedsSettings, target.Status);
+        Assert.Contains(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.NeedsSettingsPrefix, StringComparison.Ordinal) && l.Contains("SESSION_SECRET"));
+    }
+
     [Fact]
     public async Task RunAsync_ABuildThatFailsNamingAVariable_StaysFailed()
     {

@@ -1685,6 +1685,24 @@ public sealed class DeploymentJobRunner
             target.Status = MapStatus(status.Status);
             target.DeployUrl ??= status.DeployUrl;
             target.CompletedAt = DateTimeOffset.UtcNow;
+
+            // Coolify calls a deploy finished once its rolling update ends, even when the new container never
+            // became healthy and was removed. The Next.js test app had no old container to fall back to: DeployAt
+            // said success and the site served "Site not available" (2026-12-15). Coolify's own line decides.
+            if (target.Status == DeploymentStatuses.Success &&
+                await _db.DeploymentLogs.AnyAsync(
+                    l => l.DeploymentTargetId == target.Id && l.Line.Contains(ReleaseLogMarkers.CoolifyNeverHealthy),
+                    cancellationToken))
+            {
+                target.Status = DeploymentStatuses.Failed;
+                sequence++;
+                await PersistAndBroadcastLogAsync(
+                    target,
+                    deployment.Id,
+                    sequence,
+                    "Coolify finished the deploy, but the new version never passed its health check and was removed, so it is not live.",
+                    cancellationToken);
+            }
             containerStarted = target.Status == DeploymentStatuses.Success;
 
             // Before anything below treats the release as live: a crash-looping or exited container is
