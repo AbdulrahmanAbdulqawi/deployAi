@@ -301,6 +301,7 @@ describe('ProjectWizardComponent detection questions', () => {
 
     deployButton()!.click();
 
+    http.expectOne(request => request.url.endsWith('/env-schema')).flush({ vars: [], inconclusive: false, searchedIn: [] });
     const create = http.expectOne(request => request.url === '/api/projects/from-plan');
     const sent = (create.request.body as { parts: Record<string, unknown>[] }).parts;
     expect(sent.length).toBe(1);
@@ -330,6 +331,7 @@ describe('ProjectWizardComponent detection questions', () => {
     fixture.detectChanges();
     deployButton()!.click();
 
+    http.expectOne(request => request.url.endsWith('/env-schema')).flush({ vars: [], inconclusive: false, searchedIn: [] });
     http.expectOne(request => request.url === '/api/projects/from-plan').flush({ id: 'project-1' });
     http.expectOne(request => request.url === '/api/projects/project-1/spec-overrides').flush(
       { error: { code: 'unit_not_found', message: "There is no app at 'services/api'." } },
@@ -542,6 +544,7 @@ describe('ProjectWizardComponent detection questions', () => {
       // The added server's database needs are read like any planned server's, at the unit detection found.
       http.expectOne(request => request.url.endsWith('/database-requirements') && request.params.get('path') === 'backend')
         .flush({ requiresPostgres: false, requiresRedis: false, connectionStringKeys: [], isInconclusive: false });
+      http.expectOne(request => request.url.endsWith('/env-schema')).flush({ vars: [], inconclusive: false, searchedIn: [] });
       const create = http.expectOne(request => request.url === '/api/projects/from-plan');
       const sent = (create.request.body as { parts: Record<string, unknown>[] }).parts;
       expect(sent.map(part => part['role'])).toEqual(['website', 'server']);
@@ -787,14 +790,20 @@ describe('ProjectWizardComponent compose plan hosting', () => {
 describe('ProjectWizardComponent single-part Coolify plan', () => {
   let fixture: ComponentFixture<ProjectWizardComponent>;
   let component: ProjectWizardComponent;
-  let api: { listRepos: jasmine.Spy; getCredentials: jasmine.Spy; getEnvSchema: jasmine.Spy; createProjectFromPlan: jasmine.Spy };
+  let api: {
+    listRepos: jasmine.Spy; getCredentials: jasmine.Spy; getEnvSchema: jasmine.Spy; createProjectFromPlan: jasmine.Spy;
+    setComposeEnvironment: jasmine.Spy; detectDatabaseRequirements: jasmine.Spy; scanDeploymentReadiness: jasmine.Spy;
+  };
 
   beforeEach(async () => {
     api = {
       listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
       getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
       getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
-      createProjectFromPlan: jasmine.createSpy('createProjectFromPlan').and.returnValue(of({ id: 'project-1' }))
+      createProjectFromPlan: jasmine.createSpy('createProjectFromPlan').and.returnValue(of({ id: 'project-1' })),
+      setComposeEnvironment: jasmine.createSpy('setComposeEnvironment').and.returnValue(of({ applied: [] })),
+      detectDatabaseRequirements: jasmine.createSpy('detectDatabaseRequirements').and.returnValue(of(null)),
+      scanDeploymentReadiness: jasmine.createSpy('scanDeploymentReadiness').and.returnValue(of(null))
     };
 
     await TestBed.configureTestingModule({
@@ -833,6 +842,74 @@ describe('ProjectWizardComponent single-part Coolify plan', () => {
       expect(parts.map(p => [p.role, p.providerProjectId])).toEqual([[role, 'py-app']]);
     });
   }
+
+  // A Go server that would not start without ADMIN_EMAIL and ADMIN_PASSWORD was deployed without being
+  // asked for either: the settings step existed only for compose apps. It is asked now for any app with
+  // a server, and a required setting left empty never stops the deploy -- it can be added afterwards.
+  describe('settings the app needs', () => {
+    const adminSettings = {
+      vars: [
+        { name: 'ADMIN_PASSWORD', isSecret: true, hasDefault: false, category: 'secret', sources: ['source'] },
+        { name: 'ADMIN_EMAIL', isSecret: false, hasDefault: false, category: 'other', sources: ['source'] },
+        { name: 'LOG_LEVEL', isSecret: false, hasDefault: true, defaultValue: 'info', category: 'other', sources: ['source'] }
+      ],
+      inconclusive: false,
+      searchedIn: []
+    };
+
+    beforeEach(() => {
+      const server = { role: 'server', providerName: ProviderName.Coolify, rootDirectory: '', framework: 'go' };
+      component.deploymentPlan.set({ parts: [server], planKind: 'default' } as never);
+      component.activePlanParts.set([server] as never);
+      api.createProjectFromPlan.and.returnValue(of({
+        id: 'project-1',
+        targets: [{ id: 'target-server', providerName: 'coolify', credentialId: 'cred-coolify', providerProjectId: 'py-app', config: '{"role":"server"}' }]
+      }));
+    });
+
+    it('asks for them before a lone server deploys', () => {
+      api.getEnvSchema.and.returnValue(of(adminSettings));
+
+      component.acceptDeploymentPlan();
+
+      expect(component.showEnvStep()).toBeTrue();
+      expect(component.requiredEnvVars().map(v => v.name)).toEqual(['ADMIN_PASSWORD', 'ADMIN_EMAIL']);
+      expect(component.optionalEnvVars().map(v => v.name)).toEqual(['LOG_LEVEL']);
+      expect(api.createProjectFromPlan).not.toHaveBeenCalled();
+    });
+
+    it('deploys with a required setting left empty, so it can be added afterwards', () => {
+      api.getEnvSchema.and.returnValue(of(adminSettings));
+      component.acceptDeploymentPlan();
+
+      component.confirmEnvAndDeploy();
+
+      expect(component.error()).toBeNull();
+      expect(api.createProjectFromPlan).toHaveBeenCalled();
+    });
+
+    it('writes what was typed to the server', () => {
+      api.getEnvSchema.and.returnValue(of(adminSettings));
+      component.acceptDeploymentPlan();
+      component.envValues['ADMIN_EMAIL'] = 'admin@example.com';
+
+      component.confirmEnvAndDeploy();
+
+      const setEnvironment = api.setComposeEnvironment;
+      expect(setEnvironment).toHaveBeenCalled();
+      const [projectId, variables, targetId] = setEnvironment.calls.mostRecent().args;
+      expect(projectId).toBe('project-1');
+      expect(targetId).toBe('target-server');
+      expect((variables as { key: string }[]).map(v => v.key)).toContain('ADMIN_EMAIL');
+    });
+
+    it('goes straight to the deploy when the app declares no settings', () => {
+      component.acceptDeploymentPlan();
+
+      expect(component.showEnvStep()).toBeFalse();
+      expect(api.createProjectFromPlan).toHaveBeenCalled();
+    });
+  });
 });
 
 /**

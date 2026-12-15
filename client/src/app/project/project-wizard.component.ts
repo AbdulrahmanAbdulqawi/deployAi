@@ -993,6 +993,20 @@ export class ProjectWizardComponent implements OnInit {
       return;
     }
 
+    // Any other app with a server is asked too, when its scan finds settings: a Go server that would not
+    // start without ADMIN_EMAIL and ADMIN_PASSWORD was deployed without being asked for either (2026-12-15).
+    // With nothing found it deploys at once, as before -- no extra step for an app that declares nothing.
+    if (parts.some(part => part.role === 'server')) {
+      this.loadEnvSchema(found => {
+        if (found.length > 0) {
+          this.showEnvStep.set(true);
+        } else {
+          this.deployFromPlan();
+        }
+      });
+      return;
+    }
+
     this.deployFromPlan();
   }
 
@@ -1076,7 +1090,7 @@ export class ProjectWizardComponent implements OnInit {
       switchMap(project => this.saveDetectionAnswers(project.id).pipe(map(() => project))),
       // Env lands between create and the first deploy — the planner's proven ordering — so a
       // compose app boots configured instead of crash-looping on missing secrets.
-      switchMap(project => this.pushEnvironmentIfCollected(project.id).pipe(map(() => project))),
+      switchMap(project => this.pushEnvironmentIfCollected(project).pipe(map(() => project))),
       // Through Publish (plan item 4.21): files DeployAt writes itself are one approval here, not a
       // "not ready" error that sends the user to Fix setup and a pull request to merge.
       switchMap(project =>
@@ -1113,7 +1127,7 @@ export class ProjectWizardComponent implements OnInit {
     });
   }
 
-  private pushEnvironmentIfCollected(projectId: string): Observable<unknown> {
+  private pushEnvironmentIfCollected(project: ProjectDetail): Observable<unknown> {
     const variables = this.envSchema()
       .map(schema => ({
         key: schema.name,
@@ -1126,7 +1140,19 @@ export class ProjectWizardComponent implements OnInit {
       return of(undefined);
     }
 
-    return this.api.setComposeEnvironment(projectId, variables);
+    // A compose app is one app; anything else keeps server settings on its server, not its website.
+    const serverTarget = this.isSingleOriginComposePlan()
+      ? undefined
+      : (project.targets ?? []).find(target => this.targetRole(target.config) === 'server');
+    return this.api.setComposeEnvironment(project.id, variables, serverTarget?.id);
+  }
+
+  private targetRole(config: string | undefined): string | null {
+    try {
+      return (JSON.parse(config ?? '{}') as { role?: string }).role?.toLowerCase() ?? null;
+    } catch {
+      return null;
+    }
   }
 
   private ensureProviderProjects(): Observable<void> {
@@ -2108,7 +2134,7 @@ export class ProjectWizardComponent implements OnInit {
     this.envValues[name] = chars.join('');
   }
 
-  private loadEnvSchema(): void {
+  private loadEnvSchema(then?: (found: EnvSchemaVar[]) => void): void {
     const owner = this.repoOwner();
     const name = this.repoName();
     const branch = this.selectedBranch();
@@ -2143,6 +2169,7 @@ export class ProjectWizardComponent implements OnInit {
             }
           }
           this.loadingEnvSchema.set(false);
+          then?.(response.vars);
         },
         error: () => {
           // Detection failing must not block deploying, but it must not look like a clean scan
@@ -2151,6 +2178,7 @@ export class ProjectWizardComponent implements OnInit {
           this.envScanInconclusive.set(true);
           this.envScanSearchedIn.set([]);
           this.loadingEnvSchema.set(false);
+          then?.([]);
         }
       });
   }
@@ -2159,12 +2187,9 @@ export class ProjectWizardComponent implements OnInit {
     this.showEnvStep.set(false);
   }
 
+  // Never blocks: a setting left empty is added later from Settings, and if the app stops for it the
+  // deploy says "Needs settings" and names it.
   confirmEnvAndDeploy(): void {
-    if (this.missingRequiredEnv().length > 0) {
-      this.error.set(`Fill in: ${this.missingRequiredEnv().join(', ')}`);
-      return;
-    }
-
     this.error.set(null);
     this.deployFromPlan();
   }

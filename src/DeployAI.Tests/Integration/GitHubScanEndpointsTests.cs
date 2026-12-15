@@ -69,8 +69,35 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
         ["web/index.html"] = "<html></html>",
     };
 
+    /// <summary>A Go server whose settings are declared only where its code reads them.</summary>
+    private static readonly IReadOnlyDictionary<string, string> GoAdmin = new Dictionary<string, string>
+    {
+        ["go.mod"] = "module example.com/notes\n\ngo 1.23\n",
+        ["main.go"] = """
+            package main
+
+            import "os"
+
+            func main() {
+                email, password := os.Getenv("ADMIN_EMAIL"), os.Getenv("ADMIN_PASSWORD")
+                _ = os.Getenv("PORT")
+                _, _ = email, password
+            }
+            """,
+        ["internal/config/config.go"] = """
+            package config
+
+            import "os"
+
+            func Level() string { v, _ := os.LookupEnv("LOG_LEVEL"); return v }
+            """,
+        ["main_test.go"] = """package main; import "os"; var _ = os.Getenv("ONLY_IN_TESTS")""",
+        ["vendor/example.com/lib/lib.go"] = """package lib; import "os"; var _ = os.Getenv("ONLY_IN_A_DEPENDENCY")""",
+    };
+
     private static readonly Dictionary<string, IReadOnlyDictionary<string, string>> Repos = new()
     {
+        ["goadmin"] = GoAdmin,
         ["layered"] = Layered,
         ["vite"] = Vite,
         // Same files, but detection throws: every endpoint must answer the old way, never a 500.
@@ -245,6 +272,24 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
         Assert.Contains(root.GetProperty("vars").EnumerateArray(), v => v.GetProperty("name").GetString() == "Jwt__Key");
         Assert.False(root.GetProperty("inconclusive").GetBoolean());
         AssertDetection(root, "detection", "backend/src/Api");
+    }
+
+    /// <summary>
+    /// A Go test app's ADMIN_EMAIL and ADMIN_PASSWORD were declared only in its code (2026-12-15); the scan
+    /// read configuration files alone and the wizard asked for nothing. Its own source is read now, never its
+    /// tests or vendored dependencies.
+    /// </summary>
+    [Fact]
+    public async Task EnvSchema_ReadsTheSettingsTheAppsOwnCodeReads()
+    {
+        var root = await GetAsync("/api/github/repos/acme/goadmin/env-schema");
+
+        var vars = root.GetProperty("vars").EnumerateArray().ToDictionary(v => v.GetProperty("name").GetString()!);
+        Assert.Equal(["ADMIN_EMAIL", "ADMIN_PASSWORD", "LOG_LEVEL"], vars.Keys.Order());
+        Assert.False(vars["ADMIN_EMAIL"].GetProperty("hasDefault").GetBoolean());
+        Assert.True(vars["ADMIN_PASSWORD"].GetProperty("isSecret").GetBoolean());
+        Assert.True(vars["LOG_LEVEL"].GetProperty("hasDefault").GetBoolean());
+        Assert.False(root.GetProperty("inconclusive").GetBoolean());
     }
 
     [Fact]

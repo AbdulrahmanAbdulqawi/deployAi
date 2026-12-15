@@ -216,7 +216,7 @@ public class EnvVarDetectorTests
 
         Assert.Contains("compose", scan.SourcesRead);
         Assert.Equal(
-            new[] { "appsettings", "compose", "dockerfile", "dotenv", "readme", "workflows" },
+            new[] { "appsettings", "compose", "dockerfile", "dotenv", "readme", "source", "workflows" },
             scan.SourcesRead.Concat(scan.SourcesMissing).OrderBy(s => s, StringComparer.Ordinal));
     }
 }

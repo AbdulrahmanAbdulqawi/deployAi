@@ -13,7 +13,8 @@ public sealed record EnvScanInputs(
     string? DotEnvExampleContent = null,
     string? AppsettingsContent = null,
     string? ReadmeContent = null,
-    IReadOnlyList<string>? GithubWorkflowContents = null);
+    IReadOnlyList<string>? GithubWorkflowContents = null,
+    IReadOnlyList<string>? SourceContents = null);
 
 /// <summary>
 /// What a scan found, and what it was able to look at.
@@ -73,6 +74,7 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
         Note("appsettings", !string.IsNullOrWhiteSpace(inputs.AppsettingsContent));
         Note("readme", !string.IsNullOrWhiteSpace(inputs.ReadmeContent));
         Note("workflows", inputs.GithubWorkflowContents is { Count: > 0 });
+        Note("source", inputs.SourceContents is { Count: > 0 });
 
         var mentions = new List<(string Name, string? Default, string Source)>();
 
@@ -90,6 +92,11 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
             mentions.AddRange(ScanGithubActions(workflow));
         }
 
+        foreach (var source in inputs.SourceContents ?? [])
+        {
+            mentions.AddRange(ScanSource(source));
+        }
+
         var variables = mentions
             .Where(m => !IsExcluded(m.Name))
             .GroupBy(m => m.Name, StringComparer.OrdinalIgnoreCase)
@@ -97,10 +104,13 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
             {
                 var name = group.First().Name;
                 var defaultValue = group.Select(m => m.Default).FirstOrDefault(d => !string.IsNullOrEmpty(d));
+                // Code that reads a setting with a fallback copes without it, even when the fallback is
+                // not a literal this scan can show (os.LookupEnv, process.env.X || computed).
+                var copesWithout = group.Any(m => m.Source == SourceKey && m.Default is not null);
                 return new DetectedEnvVar(
                     name,
                     IsSecret: LooksSecret(name),
-                    HasDefault: defaultValue is not null,
+                    HasDefault: defaultValue is not null || copesWithout,
                     DefaultValue: defaultValue,
                     Category: Classify(name),
                     Sources: group.Select(m => m.Source).Distinct().ToArray());
@@ -112,6 +122,55 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
             .ToArray();
 
         return new EnvScanResult(variables, read, missing);
+    }
+
+    private const string SourceKey = "source";
+
+    /// <summary>
+    /// The settings an app's own code reads: Go's <c>os.Getenv</c>/<c>os.LookupEnv</c>, Python's
+    /// <c>os.environ</c>/<c>os.getenv</c>, Node's <c>process.env</c>, PHP's <c>env()</c>/<c>getenv()</c>,
+    /// Ruby's <c>ENV</c>. A read with a fallback is optional, with the fallback as its default when it is a
+    /// literal; a read with none is required.
+    /// </summary>
+    /// <remarks>
+    /// A Go test app that refused to start without ADMIN_EMAIL and ADMIN_PASSWORD (2026-12-15) declared them
+    /// nowhere but in its code, so a scan of configuration files found nothing to ask for. Upper-case names
+    /// only: lower-case keys in these shapes are nearly always something else, and a wrong question costs
+    /// more than a missed one -- the app names a missed one itself when it stops (needs settings).
+    /// </remarks>
+    internal static IEnumerable<(string, string?, string)> ScanSource(string? content)
+    {
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            yield break;
+        }
+
+        foreach (Match match in SourceRequiredRegex().Matches(content))
+        {
+            yield return (match.Groups["name"].Value, null, SourceKey);
+        }
+
+        foreach (Match match in SourceWithFallbackRegex().Matches(content))
+        {
+            var fallback = match.Groups["def"];
+            // A read that may have a fallback but has none here (process.env.X alone, ENV.fetch("X")) is required.
+            if (!fallback.Success && match.Groups["optional"].Success is false)
+            {
+                yield return (match.Groups["name"].Value, null, SourceKey);
+                continue;
+            }
+
+            yield return (match.Groups["name"].Value, Literal(fallback.Success ? fallback.Value : null), SourceKey);
+        }
+    }
+
+    /// <summary>A quoted literal's text; anything else (a variable, an expression) is an unknown fallback, "".</summary>
+    private static string Literal(string? fallback)
+    {
+        var value = (fallback ?? string.Empty).Trim();
+        return value.Length >= 2 && value[0] is '"' or '\'' or '`' && value[^1] == value[0]
+            ? value[1..^1]
+            : string.Empty;
     }
 
     /// <summary>${VAR}, ${VAR:-default}, ${VAR:?message}.</summary>
@@ -323,6 +382,25 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
 
     [GeneratedRegex(@"^(?<name>[A-Za-z_][A-Za-z0-9_]*)=(?<val>.*)$")]
     private static partial Regex DotEnvLineRegex();
+
+    /// <summary>Reads with no way to fall back: Go's Getenv, Python's environ[...].</summary>
+    [GeneratedRegex(
+        @"\bos\.Getenv\(\s*""(?<name>[A-Z][A-Z0-9_]*)""\s*\)"
+        + @"|\bos\.environ\[\s*['""](?<name>[A-Z][A-Z0-9_]*)['""]\s*\]")]
+    private static partial Regex SourceRequiredRegex();
+
+    /// <summary>
+    /// Reads that may carry a fallback. <c>optional</c> marks a form that copes without the setting even with no
+    /// fallback written (Go's LookupEnv, Python's get/getenv); <c>def</c> is the fallback when one is written.
+    /// </summary>
+    [GeneratedRegex(
+        @"\bos\.(?<optional>LookupEnv)\(\s*""(?<name>[A-Z][A-Z0-9_]*)""\s*\)"
+        + @"|\bos\.(?<optional>environ\.get|getenv)\(\s*['""](?<name>[A-Z][A-Z0-9_]*)['""]\s*(?:,\s*(?<def>[^)]*?))?\s*\)"
+        + @"|\bprocess\.env(?:\.(?<name>[A-Z][A-Z0-9_]*)|\[\s*['""](?<name>[A-Z][A-Z0-9_]*)['""]\s*\])(?:\s*(?:\|\||\?\?)\s*(?<def>'[^']*'|""[^""]*""|`[^`]*`|[\w.]+))?"
+        + @"|\b(?:env|getenv)\(\s*['""](?<name>[A-Z][A-Z0-9_]*)['""]\s*(?:,\s*(?<def>[^)]*?))?\s*\)"
+        + @"|\bENV\[\s*['""](?<name>[A-Z][A-Z0-9_]*)['""]\s*\](?:\s*\|\|\s*(?<def>'[^']*'|""[^""]*""|[\w.]+))?"
+        + @"|\bENV\.fetch\(\s*['""](?<name>[A-Z][A-Z0-9_]*)['""]\s*(?:,\s*(?<def>[^)]*?))?\s*\)")]
+    private static partial Regex SourceWithFallbackRegex();
 
     [GeneratedRegex(@"\$\{\{\s*secrets\.(?<name>[A-Za-z_][A-Za-z0-9_]*)\s*\}\}")]
     private static partial Regex ActionsSecretRegex();

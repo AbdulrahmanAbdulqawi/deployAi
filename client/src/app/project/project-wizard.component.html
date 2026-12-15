@@ -183,6 +183,10 @@
             }
             @if (requiredEnvVars().length > 0) {
               <p class="u-label-caps">Required</p>
+              <p class="wizard__hint">
+                Your app reads these. Fill in what you have now; anything left empty can be added later in
+                Settings. If the app stops because one is missing, DeployAt will say which.
+              </p>
               @for (variable of requiredEnvVars(); track variable.name) {
                 <label class="wizard__env-field">
                   <span class="wizard__env-name">

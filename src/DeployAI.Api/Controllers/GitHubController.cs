@@ -419,11 +419,22 @@ public sealed class GitHubController : ControllerBase
         var readme = (await FindNearestAsync(token, owner, repo, readRef, layout,
             ["README.md"], cancellationToken))?.Content;
 
+        // The app's own code, for the settings it reads: a Go app's ADMIN_EMAIL and ADMIN_PASSWORD were
+        // declared nowhere else (2026-12-15), and the wizard deployed it without asking for either.
+        var sourcePaths = detected.Snapshot is { } snapshot ? AppSourceFiles.Select(snapshot.Tree, unit.AppRoot) : [];
+        var sources = (await Task.WhenAll(sourcePaths.Select(path =>
+                detected.Snapshot!.Files.TryGetValue(path, out var read)
+                    ? Task.FromResult<string?>(read.Text)
+                    : _gitHubService.GetFileContentAsync(token, owner, repo, path, readRef, cancellationToken))))
+            .OfType<string>()
+            .ToArray();
+
         var scan = _envVarDetector.Detect(new EnvScanInputs(
             ComposeContent: compose,
             DotEnvExampleContent: dotEnv,
             AppsettingsContent: appsettings,
-            ReadmeContent: readme));
+            ReadmeContent: readme,
+            SourceContents: sources));
 
         var suggestions = await BuildEnvSuggestionsAsync(userId, scan.Variables, cancellationToken);
 
