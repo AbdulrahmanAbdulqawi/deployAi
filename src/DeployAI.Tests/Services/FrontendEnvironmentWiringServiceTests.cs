@@ -935,6 +935,101 @@ public class FrontendEnvironmentWiringServiceTests
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    /// <summary>
+    /// The notes test app's third creation (2026-12-15): after the site deployed, the wiring rebuilt the API,
+    /// though references own the API's settings and the sync wrote nothing to it. Every site deploy cost an
+    /// API rebuild for nothing.
+    /// </summary>
+    [Fact]
+    public async Task ASyncThatWroteNothingToACoolifyServer_DoesNotRebuildIt()
+    {
+        await using var db = CreateDb();
+        var projectId = await SeedCoolifyDualTargetProjectAsync(db);
+        var serverId = (await db.DeployTargets.SingleAsync(t => t.ProviderProjectId == "app_api")).Id;
+
+        var coolifyManagement = new Mock<IProviderManagement>();
+        coolifyManagement.SetupGet(m => m.ProviderName).Returns("coolify");
+        coolifyManagement.Setup(m => m.ListEnvVarsAsync(
+                It.IsAny<ProviderCredentials>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new ProviderEnvVar("env_1", "API_URL", "https://api.example.com", "plain", [], false)
+            ]);
+
+        var coolifyOperations = new Mock<IProviderServiceOperations>();
+        coolifyOperations.SetupGet(o => o.ProviderName).Returns("coolify");
+        coolifyOperations.Setup(o => o.RedeployServiceAsync(
+                It.IsAny<ProviderCredentials>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var urlResolver = new Mock<IProviderApplicationUrlResolver>();
+        urlResolver.SetupGet(r => r.ProviderName).Returns("coolify");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(
+                It.IsAny<ProviderCredentials>(),
+                "app_api",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://api.example.com");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(
+                It.IsAny<ProviderCredentials>(),
+                "app_web",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://web.example.com");
+
+        var resolverFactory = new Mock<IProviderApplicationUrlResolverFactory>();
+        resolverFactory.Setup(f => f.GetResolver("coolify")).Returns(urlResolver.Object);
+
+        var factory = new Mock<IProviderManagementFactory>();
+        factory.Setup(f => f.GetManagement("coolify")).Returns(coolifyManagement.Object);
+
+        var serviceOperationsFactory = new Mock<IProviderServiceOperationsFactory>();
+        serviceOperationsFactory.Setup(f => f.GetServiceOperations("coolify")).Returns(coolifyOperations.Object);
+
+        var readiness = new Mock<IDeploymentReadinessService>();
+        readiness.Setup(r => r.ScanProjectAsync(projectId, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentReadinessResult(true, "sha", true, [], []));
+
+        var http = new StubHttpMessageHandler();
+        http.SetResponse(
+            "https://web.example.com/",
+            """<html><head><script src="main-abc123.js" type="module"></script></head><body></body></html>""",
+            "text/html");
+        http.SetResponse(
+            "https://web.example.com/main-abc123.js",
+            "console.log('no api url baked in');",
+            "application/javascript");
+
+        var tokens = new Mock<IProviderCredentialTokenService>();
+        tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("token");
+
+        var service = CreateService(
+            db,
+            factory,
+            serviceOperationsFactory,
+            tokens,
+            applicationUrlResolverFactory: resolverFactory,
+            deploymentReadiness: readiness,
+            httpClientFactory: new StubHttpClientFactory(http));
+
+        await service.SyncCrossProviderEnvironmentAsync(
+            projectId,
+            new EnvironmentSyncOptions(
+                RedeployRailwayAfterUpdate: true,
+                RunVerification: false,
+                Source: "deploy",
+                SkipCoolifyServerEnvWritesForTargetId: serverId),
+            CancellationToken.None);
+
+        coolifyOperations.Verify(o => o.RedeployServiceAsync(
+            It.IsAny<ProviderCredentials>(),
+            "app_api",
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task SyncCrossProviderEnvironmentAsync_DetectsCoolifyDriftBeforeApply()
     {

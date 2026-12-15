@@ -378,10 +378,13 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                 cancellationToken);
         }
 
+        var serverSettingsWritten = false;
         if (options.ApplyRailwayEnv)
         {
+            serverSettingsWritten = true;
             if (options.SkipCoolifyServerEnvWritesForTargetId is { } skipped && skipped == serverDeployTarget.Id)
             {
+                serverSettingsWritten = false;
                 // References set these settings (plan item 3.9): the guessed list would write App__BaseUrl,
                 // App__FrontendUrl and two CORS names over an app that reads none of them.
             }
@@ -409,7 +412,9 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             }
         }
 
-        if (options.RedeployRailwayAfterUpdate)
+        // Only a server this sync wrote to needs a rebuild. The notes test app's API was rebuilt after every
+        // site deploy although references own its settings and nothing had been written (2026-12-15).
+        if (options.RedeployRailwayAfterUpdate && serverSettingsWritten)
         {
             var serviceOperations = _serviceOperationsFactory.GetServiceOperations(serverDeployTarget.ProviderName);
             if (serviceOperations is not null)
