@@ -468,6 +468,14 @@ public sealed class DeploymentVerificationService : IDeploymentVerificationServi
         string fallbackUrl,
         CancellationToken cancellationToken)
     {
+        // Only a website on Vercel is Vercel's to answer for. This ran for every website with a
+        // credential, so the Next.js test app's website on Coolify was looked up on Vercel with the
+        // Coolify token; Vercel said "Not authorized" and no live-URL check ran (2026-12-15).
+        if (!string.Equals(websiteDeployTarget.ProviderName, ProviderNameValues.Vercel, StringComparison.OrdinalIgnoreCase))
+        {
+            return fallbackUrl;
+        }
+
         var vercelManagement = _managementFactory.GetManagement("vercel");
         if (vercelManagement is not IWebsiteApiProxySupport proxySupport)
         {
