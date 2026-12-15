@@ -272,7 +272,14 @@ public static partial class RuntimeExceptionPatterns
             return [];
         }
 
-        var lines = logs.Replace("\r\n", "\n").Split('\n');
+        // Next.js prints a server error as " ⨯ Error: …": its marker, then a plain Node error header. The
+        // Next.js test app threw from /api/boom and this check said its output showed no failures
+        // (2026-12-15). With the marker taken off, the line reads as the Node error it is.
+        var lines = logs.Replace("\r\n", "\n").Split('\n')
+            .Select(l => l.TrimStart().StartsWith(NextErrorMarker, StringComparison.Ordinal)
+                ? l.TrimStart()[NextErrorMarker.Length..].TrimStart()
+                : l)
+            .ToArray();
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         var order = new List<string>();
 
@@ -296,6 +303,8 @@ public static partial class RuntimeExceptionPatterns
 
         return order.Select(s => new RuntimeExceptionFinding(s, counts[s])).ToList();
     }
+
+    private const string NextErrorMarker = "\u2A2F";
 
     /// <summary>
     /// Whether this line is an application saying something failed.
@@ -416,10 +425,11 @@ public static partial class RuntimeExceptionPatterns
     /// ("System.InvalidOperationException: …"), Python ("ValueError: …") and JavaScript
     /// ("TypeError: …") without needing to know which one produced the log.
     /// </summary>
-    [GeneratedRegex(@"^\s*([A-Za-z_][\w.]*(?:Exception|Error))\s*:\s*(\S.*)$", RegexOptions.Compiled)]
+    // The leading name is optional: Node's plain Error is just "Error: …", which the Next.js test app threw.
+    [GeneratedRegex(@"^\s*((?:[A-Za-z_][\w.]*)?(?:Exception|Error))\s*:\s*(\S.*)$", RegexOptions.Compiled)]
     private static partial Regex TypedFailure();
 
-    [GeneratedRegex(@"^[A-Za-z_][\w.]*(?:Exception|Error)\s*:\s*\S", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^(?:[A-Za-z_][\w.]*)?(?:Exception|Error)\s*:\s*\S", RegexOptions.Compiled)]
     private static partial Regex JsErrorHeader();
 
     /// <summary>The start of a new .NET console log entry, which ends the previous message.</summary>

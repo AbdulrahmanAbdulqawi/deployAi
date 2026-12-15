@@ -92,6 +92,27 @@ public class RuntimeExceptionCheckTests
         Assert.Empty(RuntimeExceptionPatterns.Find(healthy));
     }
 
+    /// <summary>
+    /// The Next.js test app threw from /api/boom three times (2026-12-15); Next.js printed each as
+    /// " ⨯ Error: …" and the check said the app's output showed no failures.
+    /// </summary>
+    [Fact]
+    public void FindsANextJsServerError_AndNamesIt()
+    {
+        const string nextLog = """
+               ▲ Next.js 15.2.4
+             ✓ Ready in 394ms
+             ⨯ Error: Deliberate test crash from /api/boom
+                at p (.next/server/app/api/boom/route.js:1:704)
+             ⨯ Error: Deliberate test crash from /api/boom
+                at p (.next/server/app/api/boom/route.js:1:704)
+            """;
+
+        var only = Assert.Single(RuntimeExceptionPatterns.Find(nextLog));
+        Assert.Equal("Error: Deliberate test crash from /api/boom", only.Summary);
+        Assert.Equal(2, only.Count);
+    }
+
     [Fact]
     public void CountsRepeatsOfTheSameFailureAsOneFinding()
     {
