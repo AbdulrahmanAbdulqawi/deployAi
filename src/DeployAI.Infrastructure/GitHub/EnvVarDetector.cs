@@ -58,8 +58,10 @@ public sealed partial class EnvVarDetector : IEnvVarDetector
     private static readonly string[] ExcludedPrefixes =
         ["COOLIFY_", "SERVICE_FQDN_", "SERVICE_URL_", "GITHUB_", "VERCEL_", "RAILWAY_"];
 
+    // NEXT_RUNTIME is set by Next.js itself ("nodejs" or "edge"); the Next.js test app's instrumentation.js
+    // reads it and Settings asked the user to type it (2026-12-15).
     private static readonly string[] ExcludedNames =
-        ["NODE_ENV", "ASPNETCORE_ENVIRONMENT", "ASPNETCORE_URLS", "PORT", "TZ", "PATH", "HOME"];
+        ["NODE_ENV", "ASPNETCORE_ENVIRONMENT", "ASPNETCORE_URLS", "PORT", "TZ", "PATH", "HOME", "NEXT_RUNTIME"];
 
     public EnvScanResult Detect(EnvScanInputs inputs)
     {

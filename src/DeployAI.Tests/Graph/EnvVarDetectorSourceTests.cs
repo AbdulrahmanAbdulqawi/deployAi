@@ -59,6 +59,21 @@ public class EnvVarDetectorSourceTests
         Assert.True(password.IsSecret);
     }
 
+    /// <summary>
+    /// The Next.js test app's instrumentation.js reads NEXT_RUNTIME, which Next.js sets itself; Settings asked
+    /// the user to type it (2026-12-15).
+    /// </summary>
+    [Fact]
+    public void AFrameworksOwnRuntimeName_IsLeftOut()
+    {
+        var found = Scan("""
+            if (process.env.NEXT_RUNTIME === "nodejs") {}
+            const secret = process.env.SESSION_SECRET;
+            """);
+
+        Assert.Equal("SESSION_SECRET", Assert.Single(found).Name);
+    }
+
     [Fact]
     public void ReadingSource_IsCountedAsLookedAt()
     {
