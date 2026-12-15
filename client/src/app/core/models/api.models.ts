@@ -950,7 +950,9 @@ export enum DeploymentStatus {
   Cancelled = 'cancelled',
   Skipped = 'skipped',
   /** The target waits on the user, such as merging a pull request (D-C); not a failure. */
-  WaitingForYou = 'waiting_for_you'
+  WaitingForYou = 'waiting_for_you',
+  /** Built and started, then stopped for settings the app itself named; not a failure. */
+  NeedsSettings = 'needs_settings'
 }
 
 /**

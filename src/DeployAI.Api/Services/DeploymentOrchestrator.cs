@@ -1702,7 +1702,7 @@ public sealed class DeploymentJobRunner
             if (target.Status == DeploymentStatuses.Success && provider is IProviderContainerHealth containerHealth)
             {
                 sequence = await ReportContainerFailureAsync(
-                    containerHealth, credentials, deployTarget, target, deployment, deployStartedAt, sequence, cancellationToken);
+                    containerHealth, provider as IProviderRuntimeLogs, credentials, deployTarget, target, deployment, deployStartedAt, sequence, cancellationToken);
             }
 
             if (target.Status == DeploymentStatuses.Failed && !string.IsNullOrWhiteSpace(status.ErrorMessage))
@@ -1715,7 +1715,7 @@ public sealed class DeploymentJobRunner
             // container running the tasks, so they are reconciled whichever way the deploy ended — and
             // on every deploy, so a schedule changed or a confirmation withdrawn since the last one
             // reaches the app that already exists (plan item 3.18).
-            if (target.Status is DeploymentStatuses.Success or DeploymentStatuses.Failed)
+            if (target.Status is DeploymentStatuses.Success or DeploymentStatuses.Failed or DeploymentStatuses.NeedsSettings)
             {
                 sequence = await SyncCronJobsAsync(
                     project, target, deployTarget, deployment, targetConfig, credentials, sequence, cancellationToken);
@@ -1979,7 +1979,7 @@ public sealed class DeploymentJobRunner
         {
             await RecordInLedgerAsync(target.Id, "promote", ct => _releaseLedger.PromoteAsync(target.Id, ct), cancellationToken);
         }
-        else if (target.Status == DeploymentStatuses.Failed)
+        else if (target.Status is DeploymentStatuses.Failed or DeploymentStatuses.NeedsSettings)
         {
             await RecordInLedgerAsync(
                 target.Id, "stage failed", ct => _releaseLedger.MarkStageAsync(target.Id, ServiceReleaseStage.Failed, ct), cancellationToken);
@@ -3585,6 +3585,13 @@ public sealed class DeploymentJobRunner
             return DeploymentStatuses.Cancelled;
         }
 
+        // A release that only needs settings did not fail; with nothing failed beside it the deployment as a
+        // whole waits on those settings. Beside a real failure it is one more part that did not go live.
+        if (targetStatuses.Contains(DeploymentStatuses.NeedsSettings) && !targetStatuses.Contains(DeploymentStatuses.Failed))
+        {
+            return DeploymentStatuses.NeedsSettings;
+        }
+
         var successCount = targetStatuses.Count(s => s == DeploymentStatuses.Success);
         return successCount switch
         {
@@ -4177,6 +4184,7 @@ public sealed class DeploymentJobRunner
     /// <returns>The log sequence after any line written.</returns>
     private async Task<int> ReportContainerFailureAsync(
         IProviderContainerHealth containerHealth,
+        IProviderRuntimeLogs? runtimeLogs,
         ProviderCredentials credentials,
         DeployTarget deployTarget,
         DeploymentTarget target,
@@ -4223,10 +4231,48 @@ public sealed class DeploymentJobRunner
 
         if (verdict.Reason is not null)
         {
-            target.Status = DeploymentStatuses.Failed;
+            var missing = await ReadMissingSettingsAsync(runtimeLogs, credentials, deployTarget, target, cancellationToken);
+            if (missing.Count > 0)
+            {
+                sequence++;
+                await PersistAndBroadcastLogAsync(target, deployment.Id, sequence, MissingSettingsAfterStart.Line(missing), cancellationToken);
+                target.Status = DeploymentStatuses.NeedsSettings;
+            }
+            else
+            {
+                target.Status = DeploymentStatuses.Failed;
+            }
         }
 
         return sequence;
+    }
+
+    /// <summary>
+    /// The settings a release that crashed or stopped after starting says, in its own output, it is missing.
+    /// Empty when it said none, or its output could not be read -- the release then fails as before.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> ReadMissingSettingsAsync(
+        IProviderRuntimeLogs? runtimeLogs,
+        ProviderCredentials credentials,
+        DeployTarget deployTarget,
+        DeploymentTarget target,
+        CancellationToken cancellationToken)
+    {
+        if (runtimeLogs is null || string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId))
+        {
+            return [];
+        }
+
+        try
+        {
+            var output = await runtimeLogs.GetRuntimeLogsAsync(credentials, deployTarget.ProviderProjectId, 200, cancellationToken);
+            return MissingSettingsAfterStart.Names(output);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not read the app's output for target {TargetId}; reporting the crash as a failure.", target.Id);
+            return [];
+        }
     }
 
     /// <summary>Reads the port the app announced from this target's persisted deploy log.</summary>

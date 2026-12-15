@@ -642,6 +642,11 @@ public class DeploymentJobRunnerCommitPinTests
                         : new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(InstanceVersion) };
                 }
 
+                if (request.Method == HttpMethod.Get && path.EndsWith($"/applications/{AppUuid}/logs"))
+                {
+                    return Json(System.Text.Json.JsonSerializer.Serialize(new { logs = RuntimeOutput ?? string.Empty }));
+                }
+
                 if (request.Method == HttpMethod.Get && path.EndsWith($"/applications/{AppUuid}/scheduled-tasks"))
                 {
                     return Json("[]");
@@ -671,6 +676,9 @@ public class DeploymentJobRunnerCommitPinTests
                 return Json("{}");
             });
         }
+
+        /// <summary>What <c>GET /applications/{uuid}/logs</c> answers as the container's output; null is empty.</summary>
+        public string? RuntimeOutput { get; set; }
 
         /// <summary>What <c>GET /version</c> answers, as plain text; null makes it answer 404.</summary>
         public string? InstanceVersion { get; set; }

@@ -49,7 +49,9 @@ public sealed class DeploymentNotificationService : IDeploymentNotificationServi
         // Plan item 4.30 (owner decision D-C): a deployment waiting on the user's merge is not a failure
         // either, and fell to the same branch ("publish waiting_for_you" as a failure email). Whether it
         // deserves an email of its own is not decided; until it is, it sends none.
-        if (deployment.Status is DeploymentStatuses.Skipped or DeploymentStatuses.WaitingForYou)
+        // A deployment that only needs settings the app named is not a failure either: the deploy page and
+        // Settings already say which, and a failure email would send the user looking at their code.
+        if (deployment.Status is DeploymentStatuses.Skipped or DeploymentStatuses.WaitingForYou or DeploymentStatuses.NeedsSettings)
         {
             return;
         }

@@ -22,6 +22,14 @@ public static class DeploymentStatuses
     /// stage pull request is open (plan item 4.30); on a deployment, only when every target that ran waits.
     /// </summary>
     public const string WaitingForYou = "waiting_for_you";
+
+    /// <summary>
+    /// The release built and started, then stopped because the app itself said a setting it needs is not
+    /// set (an admin password, an API key). Not a failure of the deploy: nothing in the code or the build
+    /// needs to change, and the user adds the named settings and publishes again. The deploy log's
+    /// <c>ReleaseLogMarkers.NeedsSettingsPrefix</c> line names them.
+    /// </summary>
+    public const string NeedsSettings = "needs_settings";
 }
 
 public class Deployment

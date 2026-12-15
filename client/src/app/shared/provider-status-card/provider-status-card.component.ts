@@ -1,5 +1,6 @@
 import { Component, EventEmitter, Input, OnChanges, OnDestroy, Output, SimpleChanges } from '@angular/core';
 import { DatePipe } from '@angular/common';
+import { RouterLink } from '@angular/router';
 import { StatusBadgeComponent } from '../status-badge/status-badge.component';
 import { ButtonComponent } from '../ui/button/button.component';
 import { IconComponent } from '../ui/icon/icon.component';
@@ -12,7 +13,7 @@ import { isCoolifyProvider, isVercelProvider, providerLiveStatusText, providerSu
 @Component({
   selector: 'app-provider-status-card',
   standalone: true,
-  imports: [DatePipe, StatusBadgeComponent, ButtonComponent, IconComponent, LiveLogPanelComponent],
+  imports: [DatePipe, RouterLink, StatusBadgeComponent, ButtonComponent, IconComponent, LiveLogPanelComponent],
   templateUrl: './provider-status-card.component.html',
   styleUrl: './provider-status-card.component.scss'
 })
@@ -36,6 +37,8 @@ export class ProviderStatusCardComponent implements OnChanges, OnDestroy {
   @Input() skipReason?: string | null;
   /** What a target waiting for the user waits on, such as a worker's stage pull request (D-C). */
   @Input() actionUrl?: string | null;
+  /** Where the user adds settings, for a target that needs settings the app named. */
+  @Input() settingsLink?: string | null;
 
   @Output() expandedChange = new EventEmitter<boolean>();
   @Output() redeploy = new EventEmitter<void>();
@@ -94,9 +97,18 @@ export class ProviderStatusCardComponent implements OnChanges, OnDestroy {
         return 'Live';
       case 'failed':
         return 'Needs attention';
+      case 'needs_settings':
+        return 'Needs settings';
       default:
         return 'Waiting';
     }
+  }
+
+  /** What the deploy log says the app is missing, without its "Needs settings:" marker. */
+  get needsSettingsText(): string | null {
+    const marker = 'Needs settings:';
+    const line = [...this.lines].reverse().find(l => l.line.startsWith(marker));
+    return line ? line.line.slice(marker.length).trim() : null;
   }
 
   get liveStatusText(): string {

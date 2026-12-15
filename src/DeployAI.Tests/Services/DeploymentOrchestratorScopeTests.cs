@@ -192,9 +192,27 @@ public class DeploymentOrchestratorScopeTests
         Assert.Equal(expected, DeploymentJobRunner.RollUpStatus(statuses));
     }
 
+    /// <summary>
+    /// A release that only needs settings is not a failure, but it is not live either: with nothing failed
+    /// the deployment needs settings; beside a real failure it is one more thing that did not go live.
+    /// </summary>
+    [Theory]
+    [InlineData(new[] { "needs_settings" }, "needs_settings")]
+    [InlineData(new[] { "success", "needs_settings" }, "needs_settings")]
+    [InlineData(new[] { "needs_settings", "skipped" }, "needs_settings")]
+    [InlineData(new[] { "needs_settings", "waiting_for_you" }, "needs_settings")]
+    [InlineData(new[] { "failed", "needs_settings" }, "failed")]
+    [InlineData(new[] { "success", "failed", "needs_settings" }, "partial")]
+    [InlineData(new[] { "in_progress", "needs_settings" }, null)]
+    public void Finalize_ATargetThatNeedsSettingsIsNotAFailure(string[] statuses, string? expected)
+    {
+        Assert.Equal(expected, DeploymentJobRunner.RollUpStatus(statuses));
+    }
+
     [Theory]
     [InlineData(DeploymentStatuses.Skipped)]
     [InlineData(DeploymentStatuses.WaitingForYou)]
+    [InlineData(DeploymentStatuses.NeedsSettings)]
     public async Task ADeploymentThatIsNotAFailure_NeverSendsTheFailureEmail(string status)
     {
         await using var fixture = await Fixture.CreateAsync();

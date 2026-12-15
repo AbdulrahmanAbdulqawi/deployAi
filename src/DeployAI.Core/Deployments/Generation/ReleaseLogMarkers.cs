@@ -43,6 +43,12 @@ public static class ReleaseLogMarkers
     public const string EarlyExitPrefix = "Stopped after starting:";
 
     /// <summary>
+    /// The start of the deploy-log line DeployAt writes when a release that crashed or stopped after
+    /// starting said, in its own output, which settings it is missing; the line names them.
+    /// </summary>
+    public const string NeedsSettingsPrefix = "Needs settings:";
+
+    /// <summary>
     /// The start of the deploy-log line DeployAt writes when it stops a deploy before the provider
     /// builds, because a preflight finding makes it certain to fail (owner decision D-I, plan item 4.33).
     /// </summary>

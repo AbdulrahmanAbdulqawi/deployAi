@@ -1601,6 +1601,40 @@ public class DeploymentOrchestratorTests
         Assert.Equal(ReleaseFailureReason.CrashLoop, DeploymentFailureAnalysisJson.Parse(target.FailureAnalysisJson)!.Reason);
     }
 
+    /// <summary>
+    /// A Go test app that refused to start without ADMIN_EMAIL and ADMIN_PASSWORD (2026-12-15) ended as a plain
+    /// "Failed" with the reason nine lines down the log. Nothing in its code or build was wrong: the user had
+    /// only to add two settings, so the release says that, by name, instead of failing.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_AnAppThatStopsBecauseItsSettingsAreMissing_NeedsSettings_NotFailed()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished")
+        {
+            ApplicationExtraJson =
+                $$"""
+                "status":"restarting:unknown","restart_count":7,"last_restart_type":"crash",
+                "last_restart_at":"{{DateTimeOffset.UtcNow.AddMinutes(5):O}}","max_restart_count":10,"restart_limit_reached":true
+                """,
+            RuntimeOutput =
+                "2026/12/15 14:29:52 missing required environment variable: ADMIN_EMAIL\n"
+                + "2026/12/15 14:30:19 missing required environment variable: ADMIN_PASSWORD\n"
+        };
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var line = Assert.Single(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.NeedsSettingsPrefix, StringComparison.Ordinal));
+        Assert.Contains("ADMIN_EMAIL", line, StringComparison.Ordinal);
+        Assert.Contains("ADMIN_PASSWORD", line, StringComparison.Ordinal);
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.NeedsSettings, target.Status);
+        var deployment = await harness.Db.Deployments.SingleAsync(d => d.Id == target.DeploymentId);
+        Assert.Equal(DeploymentStatuses.NeedsSettings, deployment.Status);
+    }
+
     [Fact]
     public async Task RunAsync_AFinishedDeployWhoseAppExited_FailsAsEarlyExit()
     {

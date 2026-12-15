@@ -290,6 +290,7 @@ export class ProjectActivityComponent implements OnInit {
       case 'in_progress':
         return 'refresh';
       case DeploymentStatus.WaitingForYou:
+      case DeploymentStatus.NeedsSettings:
         return 'clock';
       default:
         return 'info';
@@ -305,6 +306,7 @@ export class ProjectActivityComponent implements OnInit {
       case 'in_progress':
         return 'accent';
       case DeploymentStatus.WaitingForYou:
+      case DeploymentStatus.NeedsSettings:
         return 'warning';
       default:
         return 'muted';
@@ -328,6 +330,8 @@ export class ProjectActivityComponent implements OnInit {
         return 'Nothing to deploy';
       case DeploymentStatus.WaitingForYou:
         return 'Waiting for you';
+      case DeploymentStatus.NeedsSettings:
+        return 'Needs settings';
       default:
         return 'Pending';
     }

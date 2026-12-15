@@ -51,6 +51,7 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
 
     private const string NeverHealthySentence = "The new version never became healthy; the old one is still serving";
     private const string PartialSentence = "Some services did not go live";
+    private const string NeedsSettingsSentence = "Needs settings: add the settings the app named in DeployAt, then publish again";
     private const string WaitingForYouSentence = "Waiting for you: merge the pull request DeployAt opened, then redeploy";
 
     private readonly DeployAIDbContext _db;
@@ -337,6 +338,10 @@ public sealed class GitHubReleaseStatusReporter : IGitHubReleaseStatusReporter
                 // Plan item 4.30 (owner decision D-C): every service that ran waits on the user's merge.
                 // Not a failure, and not done: pending is GitHub's word for that. Told nothing before.
                 return new ReleaseOutcome("pending", "pending", liveUrl, WaitingForYouSentence);
+            case DeploymentStatuses.NeedsSettings:
+                // The release built and started, then stopped for settings the app named. Nothing in the
+                // commit is at fault, so it is not a failure; it is not done either.
+                return new ReleaseOutcome("pending", "pending", liveUrl, NeedsSettingsSentence);
             case DeploymentStatuses.Failed:
                 return new ReleaseOutcome("failure", "failure", liveUrl, DescribeFailure(deployment));
             case DeploymentStatuses.Partial:

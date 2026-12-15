@@ -337,6 +337,7 @@
             [showOpenLink]="false"
             [skipReason]="target.skipReason"
             [actionUrl]="target.actionUrl"
+            [settingsLink]="'/projects/' + store.deployment()!.projectId + '/settings'"
             [expanded]="isExpanded(target.id)"
             [lines]="linesForProvider(target.providerName)"
             [connecting]="store.connectingLogs()"

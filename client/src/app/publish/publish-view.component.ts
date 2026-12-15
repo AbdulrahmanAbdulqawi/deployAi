@@ -171,6 +171,9 @@ export class PublishViewComponent implements OnInit, OnDestroy {
       if (deployment.status === DeploymentStatus.WaitingForYou) {
         return 'Waiting for you';
       }
+      if (deployment.status === DeploymentStatus.NeedsSettings) {
+        return 'Needs settings';
+      }
       return 'Deployment incomplete';
     }
 

@@ -35,7 +35,8 @@ export class DeploymentStore {
       || status === DeploymentStatus.Failed
       || status === DeploymentStatus.Partial
       || status === DeploymentStatus.Skipped
-      || status === DeploymentStatus.WaitingForYou;
+      || status === DeploymentStatus.WaitingForYou
+      || status === DeploymentStatus.NeedsSettings;
   });
 
   readonly overallStatus = computed(() => this.deployment()?.status ?? 'pending');
