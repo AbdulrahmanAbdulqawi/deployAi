@@ -17,7 +17,8 @@ public sealed record EnvironmentSyncOptions(
     bool DetectDriftOnly = false,
     bool RunVerification = true,
     string Source = "manual",
-    Guid? SkipCoolifyServerEnvWritesForTargetId = null);
+    Guid? SkipCoolifyServerEnvWritesForTargetId = null,
+    bool WebsiteDeployStillToRun = false);
 
 /// <summary>The outcome of a cross-provider environment sync run - resolved URLs, which env var keys were applied, drift found, and verification results.</summary>
 public sealed record EnvironmentSyncResult(

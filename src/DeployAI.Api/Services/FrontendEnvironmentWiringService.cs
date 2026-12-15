@@ -347,6 +347,13 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             }
         }
 
+        // The site's own deploy in this run has not finished, so it will build with the settings just
+        // written. Rebuilding it here built every new app's site twice (the notes test app, 2026-12-15).
+        if (options.WebsiteDeployStillToRun)
+        {
+            shouldRedeployWebsite = false;
+        }
+
         if (shouldRedeployWebsite && isCoolifyStack)
         {
             coolifyWebsiteRedeployTriggered = await TriggerCoolifyWebsiteRedeployAsync(
@@ -644,8 +651,31 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                 SkipCoolifyServerEnvWritesForTargetId: await ServerSetFromReferencesAsync(
                     deployment.ProjectId,
                     websiteTarget.DeployTargetId,
+                    cancellationToken),
+                WebsiteDeployStillToRun: await WebsiteDeployStillToRunAsync(
+                    deploymentId,
+                    websiteTarget.Id,
                     cancellationToken)),
             cancellationToken);
+    }
+
+    /// <summary>Whether another website in this deployment has yet to finish its own deploy.</summary>
+    private async Task<bool> WebsiteDeployStillToRunAsync(
+        Guid deploymentId,
+        Guid finishedTargetId,
+        CancellationToken cancellationToken)
+    {
+        var others = await _db.DeploymentTargets
+            .AsNoTracking()
+            .Where(t => t.DeploymentId == deploymentId &&
+                        t.Id != finishedTargetId &&
+                        (t.Status == DeploymentStatuses.Pending || t.Status == DeploymentStatuses.InProgress))
+            .Select(t => t.DeployTarget!.ConfigJson)
+            .ToListAsync(cancellationToken);
+        return others.Any(config => string.Equals(
+            DeployTargetConfig.Parse(config).Role,
+            DeploymentPartRoles.Website,
+            StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>
