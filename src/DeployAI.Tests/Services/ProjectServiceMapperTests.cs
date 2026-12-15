@@ -117,4 +117,32 @@ public class ProjectServiceMapperTests
 
         Assert.Equal(serverId, Assert.Single(owners).Id);
     }
+
+    /// <summary>
+    /// The services endpoint copied each field by hand and dropped ownsData, so Settings never learned the
+    /// Next.js test app's website owned its data (2026-12-15). What the endpoint sends is asserted here.
+    /// </summary>
+    [Fact]
+    public void TheServicesEndpoint_SendsWhichServiceOwnsTheData()
+    {
+        var project = new Project
+        {
+            Id = Guid.NewGuid(), UserId = Guid.NewGuid(), Name = "next", GitHubRepoFullName = "o/r", DefaultBranch = "main",
+            DeployTargets =
+            [
+                new DeployTarget { Id = Guid.NewGuid(), ProviderName = "coolify", CredentialId = Guid.NewGuid(), ProviderProjectId = "app",
+                    ConfigJson = """{"role":"website","framework":"next"}""", CreatedAt = DateTimeOffset.UtcNow },
+            ]
+        };
+
+        var json = System.Text.Json.JsonSerializer.Serialize(
+            DeployAI.Api.Controllers.ProjectServicesController.MapServicesResponse(project),
+            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+
+        using var document = System.Text.Json.JsonDocument.Parse(json);
+        var site = document.RootElement.GetProperty("applicationServices")[0];
+        Assert.True(site.GetProperty("ownsData").GetBoolean());
+        Assert.Equal("website", site.GetProperty("role").GetString());
+        Assert.True(document.RootElement.TryGetProperty("hasManagedServer", out _));
+    }
 }
