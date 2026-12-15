@@ -334,7 +334,7 @@ public static class DetectionPlanProjector
     }
 
     /// <summary>A website unit whose build is a server that renders pages per request.</summary>
-    private static bool RendersOnServer(DeployableUnit unit) =>
+    public static bool RendersOnServer(DeployableUnit unit) =>
         SsrFrontendFrameworks.RendersOnServer(
             LegacyFramework(FrameworkSlug(unit, UnitRole.Website), UnitRole.Website, unit.Build.Builder.Value),
             Settled(unit.Run.StartCommand));

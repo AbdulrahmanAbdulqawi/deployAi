@@ -375,6 +375,16 @@ public sealed class GitHubController : ControllerBase
         // The resolver looks one level below the configured folder; an API at backend/src/Api
         // configured as backend is two, and the wizard's env step and the deploy's check disagreed.
         var detected = await DetectUnitAsync(token, owner, repo, @ref, normalizedServerPath, UnitRole.Server, cancellationToken);
+
+        // No server: a website that renders on one is the app's server (DatastoreOwner's rule). The Next.js
+        // test app (2026-12-15) runs its own API routes, and this scan answered "could not look" for it.
+        if (detected.Unit is null && detected.Result is { } detectedResult &&
+            UnitAtPath.Find(detectedResult, normalizedServerPath, UnitRole.Website).Unit is { } site &&
+            Services.Detection.DetectionPlanProjector.RendersOnServer(site))
+        {
+            detected = detected with { Unit = site };
+        }
+
         if (detected.Unit is not { } unit)
         {
             // No server to read: the inconclusive shape, saying why. The layout resolver and the project

@@ -909,6 +909,17 @@ describe('ProjectWizardComponent single-part Coolify plan', () => {
       expect(component.showEnvStep()).toBeFalse();
       expect(api.createProjectFromPlan).toHaveBeenCalled();
     });
+
+    // The Next.js test app's scan could not read its code (2026-12-15), and the wizard took "could not
+    // look" for "needs nothing" and deployed without asking. It stops on the step, which says so.
+    it('stops on the step when its scan could not look, rather than deploying', () => {
+      api.getEnvSchema.and.returnValue(of({ vars: [], inconclusive: true, searchedIn: [] }));
+
+      component.acceptDeploymentPlan();
+
+      expect(component.showEnvStep()).toBeTrue();
+      expect(api.createProjectFromPlan).not.toHaveBeenCalled();
+    });
   });
 
   // The Next.js test app (2026-12-15) runs its own API routes and needs SESSION_SECRET, and it is one

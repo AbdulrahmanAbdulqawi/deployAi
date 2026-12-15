@@ -999,8 +999,10 @@ export class ProjectWizardComponent implements OnInit {
     // A website that renders on a server is the app's server when it has no other (dataOwnerPart).
     // With nothing found it deploys at once, as before -- no extra step for an app that declares nothing.
     if (dataOwnerPart(parts)) {
+      // "Could not look" is not "needs nothing": the step says the scan could not read the code, and the
+      // user goes on from there (2026-12-15, the Next.js test app deployed unasked on an unread scan).
       this.loadEnvSchema(found => {
-        if (found.length > 0) {
+        if (found.length > 0 || this.envScanInconclusive()) {
           this.showEnvStep.set(true);
         } else {
           this.deployFromPlan();

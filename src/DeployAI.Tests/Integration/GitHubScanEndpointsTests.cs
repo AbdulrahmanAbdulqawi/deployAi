@@ -69,6 +69,15 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
         ["web/index.html"] = "<html></html>",
     };
 
+    /// <summary>A Next.js app that runs its own API routes: one website, no server.</summary>
+    private static readonly IReadOnlyDictionary<string, string> NextApp = new Dictionary<string, string>
+    {
+        ["package.json"] = """{"name":"web","scripts":{"build":"next build","start":"next start"},"dependencies":{"next":"15.2.4"}}""",
+        ["package-lock.json"] = "{}",
+        [".env.example"] = "DATABASE_URL=\nFEATURE_FLAGS=\n",
+        ["lib/config.js"] = """export function secret() { return process.env.SESSION_SECRET; }""",
+    };
+
     /// <summary>A Go server whose settings are declared only where its code reads them.</summary>
     private static readonly IReadOnlyDictionary<string, string> GoAdmin = new Dictionary<string, string>
     {
@@ -98,6 +107,7 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
     private static readonly Dictionary<string, IReadOnlyDictionary<string, string>> Repos = new()
     {
         ["goadmin"] = GoAdmin,
+        ["nextapp"] = NextApp,
         ["layered"] = Layered,
         ["vite"] = Vite,
         // Same files, but detection throws: every endpoint must answer the old way, never a 500.
@@ -289,6 +299,21 @@ public sealed class GitHubScanEndpointsTests : IClassFixture<DeployAIWebApplicat
         Assert.False(vars["ADMIN_EMAIL"].GetProperty("hasDefault").GetBoolean());
         Assert.True(vars["ADMIN_PASSWORD"].GetProperty("isSecret").GetBoolean());
         Assert.True(vars["LOG_LEVEL"].GetProperty("hasDefault").GetBoolean());
+        Assert.False(root.GetProperty("inconclusive").GetBoolean());
+    }
+
+    /// <summary>
+    /// The Next.js test app (2026-12-15) is one website that runs its own API routes. The scan looked only
+    /// for a server, answered "could not look", and the wizard asked for nothing. Such a website is read.
+    /// </summary>
+    [Fact]
+    public async Task EnvSchema_ReadsAWebsiteThatRendersOnAServer_WhenThereIsNoServer()
+    {
+        var root = await GetAsync("/api/github/repos/acme/nextapp/env-schema");
+
+        var names = root.GetProperty("vars").EnumerateArray().Select(v => v.GetProperty("name").GetString()).ToList();
+        Assert.Contains("SESSION_SECRET", names);
+        Assert.Contains("FEATURE_FLAGS", names);
         Assert.False(root.GetProperty("inconclusive").GetBoolean());
     }
 
