@@ -132,6 +132,32 @@ public class DeploymentJobRunnerUnchangedReleaseTests
     /// then skipped the release as unchanged. A container keeps the labels it started with, so only a rebuild
     /// puts the corrected port in front of visitors, and the site kept answering 502.
     /// </summary>
+    /// <summary>
+    /// The Go test app's crash-looping release was recorded live (its first check came too early), and the
+    /// next Publish was then skipped as unchanged, leaving it crash-looping with no way to deploy it again
+    /// short of Restart (2026-12-15). An unchanged release whose app is not running is not what is serving.
+    /// </summary>
+    [Fact]
+    public async Task AnUnchangedReleaseWhoseAppIsNotRunning_StillBuilds_AndSaysWhy()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+        var env = new Env(harness);
+        env.Values["FEATURE_X"] = "on";
+        await GoLiveAsync(harness);
+        var deploysBefore = DeployRequests(coolify);
+        coolify.ApplicationExtraJson = """ "status":"restarting:unknown","restart_count":6,"last_restart_type":"crash","restart_limit_reached":false """;
+        var next = await QueueNextAsync(harness);
+
+        await harness.Runner.RunAsync(next, CancellationToken.None);
+
+        Assert.Equal(deploysBefore + 1, DeployRequests(coolify));
+        var log = await LogOfAsync(harness, next);
+        Assert.DoesNotContain(log, l => l.StartsWith(UnchangedLine, StringComparison.Ordinal));
+        Assert.Contains(log, l => l.Contains("is not running", StringComparison.Ordinal) && l.Contains("restarting:unknown", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task AnUnchangedReleaseWhoseProxyPortWasJustCorrected_StillBuilds()
     {

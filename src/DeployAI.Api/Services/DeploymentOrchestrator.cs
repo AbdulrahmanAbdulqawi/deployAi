@@ -1637,7 +1637,8 @@ public sealed class DeploymentJobRunner
                 // the labels it started with. The notes test app's redeploy corrected 80 to 3000 and then skipped
                 // the rebuild as unchanged, so the site kept answering 502.
                 if (pinsCommit && !proxyPortCorrected &&
-                    await UnchangedSinceLiveReleaseAsync(deployTarget, deployment, target, commitSha, hashes, cancellationToken) is { } unchanged)
+                    await UnchangedSinceLiveReleaseAsync(
+                        deployTarget, deployment, target, commitSha, hashes, provider as IProviderContainerHealth, credentials, cancellationToken) is { } unchanged)
                 {
                     throw new ReleaseUnchangedException(unchanged);
                 }
@@ -2142,6 +2143,8 @@ public sealed class DeploymentJobRunner
         DeploymentTarget target,
         string? commitSha,
         ReleaseHashes? hashes,
+        IProviderContainerHealth? containerHealth,
+        ProviderCredentials credentials,
         CancellationToken cancellationToken)
     {
         if (deployment.PreflightOverride ||
@@ -2186,16 +2189,63 @@ public sealed class DeploymentJobRunner
                 return null;
             }
 
-            return string.Equals(live.GitCommitSha, commitSha, StringComparison.OrdinalIgnoreCase) &&
-                   string.Equals(live.SettingsHash, hashes.SettingsHash, StringComparison.Ordinal) &&
-                   string.Equals(live.EnvHash, hashes.EnvHash, StringComparison.Ordinal)
-                ? UnchangedReleaseLine(commitSha)
-                : null;
+            var unchanged = string.Equals(live.GitCommitSha, commitSha, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(live.SettingsHash, hashes.SettingsHash, StringComparison.Ordinal) &&
+                            string.Equals(live.EnvHash, hashes.EnvHash, StringComparison.Ordinal);
+            if (!unchanged)
+            {
+                return null;
+            }
+
+            // The record says live; the app may not be. The Go test app's crash-looping release was recorded
+            // live, and every Publish after it was skipped as unchanged (2026-12-15). An app that is not
+            // running is not what is serving, so the run deploys and says why.
+            if (await NotRunningAsync(containerHealth, credentials, deployTarget, cancellationToken) is { } rawStatus)
+            {
+                await LogAsync(target, deployment.Id,
+                    $"Nothing changed since the live release {Releases.ReleaseRollbackService.Short(commitSha)}, but it is not running "
+                    + $"(Coolify reports it as {rawStatus}), so DeployAt deploys it again rather than skipping it.",
+                    cancellationToken);
+                return null;
+            }
+
+            return UnchangedReleaseLine(commitSha);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Could not compare, so it deploys: a rebuild nobody needed costs less than a skip nobody asked for.
             _logger.LogWarning(ex, "Could not compare release {DeploymentTargetId} with the live release.", target.Id);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The provider's status for an app that is restarting, exited or degraded; null when it is running or
+    /// its state could not be read -- an unread state keeps the comparison's answer.
+    /// </summary>
+    private async Task<string?> NotRunningAsync(
+        IProviderContainerHealth? containerHealth,
+        ProviderCredentials credentials,
+        DeployTarget deployTarget,
+        CancellationToken cancellationToken)
+    {
+        if (containerHealth is null || string.IsNullOrWhiteSpace(deployTarget.ProviderProjectId))
+        {
+            return null;
+        }
+
+        try
+        {
+            var reading = await containerHealth.ReadContainerHealthAsync(credentials, deployTarget.ProviderProjectId, cancellationToken);
+            return reading.Readable &&
+                   (reading.State is ContainerRunState.Restarting or ContainerRunState.Exited or ContainerRunState.Degraded ||
+                    reading.RestartLimitReached == true)
+                ? reading.RawStatus
+                : null;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not read whether the live release of target {TargetId} is running.", deployTarget.Id);
             return null;
         }
     }
