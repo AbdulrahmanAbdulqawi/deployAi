@@ -18,8 +18,13 @@ when it corrected one and when it could not check. A site is also now created on
 generated Dockerfile serves on, when its build inlines its settings, so a new app has no stale port to
 keep. The incident: the notes test app's Vite site was created on the static pack's 80, its first deploy
 moved it onto the generated Dockerfile on 3000, Coolify kept the labels for 80, and the site ran healthy
-while answering 502 to every visitor. Unverified live until the notes app redeploys: that the deploy
-after the PATCH uses the corrected labels. Compose apps are not touched (their labels come from the
+while answering 502 to every visitor. **Verified live 2026-12-15** on that app (deploy 945f5a2b): the
+labels were corrected (Traefik and Caddy's `handle_path` form), the deploy log said so, the rebuilt
+site answered 200, and a note added in the browser survived a reload. The first live try found two more
+bugs, both fixed in f1dd75e: the Caddy `handle_path` form was missed, and the corrected release was then
+skipped as unchanged (plan 4.36), so the running container kept its old labels. A release whose port was
+corrected is never skipped now. One preflight to the API answered 502 for a few seconds while the site's
+new container came up, then 204 on every retry; not investigated further. Compose apps are not touched (their labels come from the
 compose file).
 
 The older history follows.
