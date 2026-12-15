@@ -31,7 +31,7 @@ public class CoolifyProxyPortRepairTests
 
     private static string B64(string text) => Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
 
-    private static (MockHttpMessageHandler Handler, Func<string?> Sent) Coolify(string? labels, string ports = "3000", HttpStatusCode patch = HttpStatusCode.OK)
+    private static (MockHttpMessageHandler Handler, Func<string?> Sent) Coolify(string? labels, string ports = "3000", HttpStatusCode patch = HttpStatusCode.OK, bool plainText = false)
     {
         var handler = new MockHttpMessageHandler();
         var app = new Dictionary<string, object?>
@@ -39,7 +39,7 @@ public class CoolifyProxyPortRepairTests
             ["uuid"] = "app1",
             ["ports_exposes"] = ports,
             ["build_pack"] = "dockerfile",
-            ["custom_labels"] = labels is null ? null : B64(labels),
+            ["custom_labels"] = labels is null ? null : plainText ? labels : B64(labels),
         };
         handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/applications/app1")
             .Respond(HttpStatusCode.OK, "application/json", JsonSerializer.Serialize(app));
@@ -68,6 +68,24 @@ public class CoolifyProxyPortRepairTests
         Assert.Equal(ProxyPortRepairOutcome.Repaired, result.Outcome);
         Assert.Equal("80", result.FromPort);
         Assert.Equal("3000", result.ToPort);
+        Assert.Equal(
+            StaleLabels.Replace("server.port=80", "server.port=3000").Replace("{{upstreams 80}}", "{{upstreams 3000}}"),
+            SentLabels(sent()));
+    }
+
+    /// <summary>
+    /// The notes app's second creation (2026-12-15): moments after the app was created, Coolify answered its
+    /// labels as plain text, not base64, and only encoded them during the deploy. The repair gave up as
+    /// could-not-check, and the new site answered 502.
+    /// </summary>
+    [Fact]
+    public async Task PlainTextLabels_AreCorrectedToo()
+    {
+        var (handler, sent) = Coolify(StaleLabels, plainText: true);
+
+        var result = await new CoolifyProvider(handler.ToHttpClient()).RepairProxyPortAsync(Credentials, "app1", CancellationToken.None);
+
+        Assert.Equal(ProxyPortRepairOutcome.Repaired, result.Outcome);
         Assert.Equal(
             StaleLabels.Replace("server.port=80", "server.port=3000").Replace("{{upstreams 80}}", "{{upstreams 3000}}"),
             SentLabels(sent()));

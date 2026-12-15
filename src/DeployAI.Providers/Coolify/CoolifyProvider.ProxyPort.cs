@@ -72,7 +72,9 @@ public sealed partial class CoolifyProvider : IProviderProxyPortRepair
             }
             catch (FormatException)
             {
-                return CouldNot("Coolify's saved labels are not in the form DeployAt reads");
+                // Moments after an app is created Coolify answers its labels as plain text and encodes them
+                // only during the deploy; the notes app's second creation gave up here and answered 502.
+                labels = savedLabels;
             }
 
             string? stale = null;
