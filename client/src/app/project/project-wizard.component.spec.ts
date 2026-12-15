@@ -779,6 +779,63 @@ describe('ProjectWizardComponent compose plan hosting', () => {
 });
 
 /**
+ * A plan with one part on Coolify (a server alone, a site alone). The FastAPI test app (2026-12-15): the
+ * wizard created its Coolify app, kept the id where a one-app deploy keeps it, then looked for it only where a
+ * two-app deploy keeps each half, found nothing, and stopped at "Hosting setup is incomplete." with the
+ * Coolify app already made.
+ */
+describe('ProjectWizardComponent single-part Coolify plan', () => {
+  let fixture: ComponentFixture<ProjectWizardComponent>;
+  let component: ProjectWizardComponent;
+  let api: { listRepos: jasmine.Spy; getCredentials: jasmine.Spy; getEnvSchema: jasmine.Spy; createProjectFromPlan: jasmine.Spy };
+
+  beforeEach(async () => {
+    api = {
+      listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
+      getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
+      createProjectFromPlan: jasmine.createSpy('createProjectFromPlan').and.returnValue(of({ id: 'project-1' }))
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [ProjectWizardComponent],
+      providers: [
+        { provide: ApiService, useValue: api },
+        { provide: Router, useValue: jasmine.createSpyObj('Router', { navigate: Promise.resolve(true) }) },
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } },
+        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh'), publishWithApproval: jasmine.createSpy('publishWithApproval').and.resolveTo(null) } }
+      ]
+    }).compileComponents();
+
+    fixture = TestBed.createComponent(ProjectWizardComponent);
+    component = fixture.componentInstance;
+    fixture.detectChanges();
+
+    component.credentials.set([{ id: 'cred-coolify', providerName: ProviderName.Coolify, label: 'Default', isValid: true }]);
+    component.selectedRepo.set({ fullName: 'tester/fastapi', private: false } as never);
+    component.selectedBranch.set('main');
+    component.deploymentMode = 'coolify';
+    component.publishCoolify = true;
+    component.selectedCoolifyCredentialId = 'cred-coolify';
+    // Where creation keeps the app it made for a one-app deploy.
+    component.selectedCoolifyProjectId.set('py-app');
+  });
+
+  for (const role of ['server', 'website'] as const) {
+    it(`creates the project on the Coolify app made for a lone ${role}`, () => {
+      const part = { role, providerName: ProviderName.Coolify, rootDirectory: '', framework: role === 'server' ? 'fastapi' : 'angular' };
+      component.activePlanParts.set([part] as never);
+
+      component.deployFromPlan();
+
+      expect(component.error()).toBeNull();
+      const parts = api.createProjectFromPlan.calls.mostRecent().args[0]['parts'] as { role: string; providerProjectId: string }[];
+      expect(parts.map(p => [p.role, p.providerProjectId])).toEqual([[role, 'py-app']]);
+    });
+  }
+});
+
+/**
  * Creating a Coolify app with no project chosen among several used to go ahead with whatever the
  * select displayed — its first entry, which on Applyat's run (2026-12-10) was a live app's project.
  */

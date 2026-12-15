@@ -1191,8 +1191,12 @@ export class ProjectWizardComponent implements OnInit {
         const credentialId = isCoolify
           ? this.selectedCoolifyCredentialId
           : (isWebsite ? this.selectedVercelCredentialId : this.selectedRailwayCredentialId);
+        // Only a two-app plan keeps one Coolify app per half; a lone server or site lives in the one app
+        // creation made. Reading the per-half slots for it stopped the FastAPI test app (2026-12-15) at
+        // "Hosting setup is incomplete." with its Coolify app already created.
+        const coolifyHalf = isWebsite ? this.selectedCoolifyWebsiteProjectId() : this.selectedCoolifyServerProjectId();
         const providerProjectId = isCoolify
-          ? (isWebsite ? this.selectedCoolifyWebsiteProjectId() : this.selectedCoolifyServerProjectId())
+          ? (this.isCoolifyFullStack() ? coolifyHalf : coolifyHalf || this.selectedCoolifyProjectId())
           : (isWebsite ? this.selectedVercelProjectId() : this.selectedRailwayProjectId());
         if (!credentialId || !providerProjectId) {
           return null;
