@@ -824,3 +824,63 @@ describe('ProjectWizardComponent Coolify project choice', () => {
     expect(component.coolifyCreateBlockedReason()).toBeNull();
   });
 });
+
+/**
+ * 2026-12-15: with DeployAt's servers and the user's own Coolify both connected, the wizard silently
+ * took the first connection; a test meant for DeployAt's servers went to the user's Coolify and failed.
+ */
+describe('ProjectWizardComponent where it runs', () => {
+  let component: ProjectWizardComponent;
+  let api: { [name: string]: jasmine.Spy };
+
+  beforeEach(async () => {
+    api = {
+      listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
+      getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
+      listCoolifyInfrastructure: jasmine.createSpy('listCoolifyInfrastructure').and.returnValue(
+        of({ projects: [], servers: [{ id: 'srv', name: 'hetzner' }], githubApps: [], destinations: [] })),
+      listCoolifyProjects: jasmine.createSpy('listCoolifyProjects').and.returnValue(of({ projects: [] })),
+      listCoolifyProjectEnvironments: jasmine.createSpy('listCoolifyProjectEnvironments').and.returnValue(of({ environments: [] }))
+    };
+
+    await TestBed.configureTestingModule({
+      imports: [ProjectWizardComponent],
+      providers: [
+        { provide: ApiService, useValue: api },
+        { provide: Router, useValue: jasmine.createSpyObj('Router', { navigate: Promise.resolve(true) }) },
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({}) } } },
+        { provide: ProjectsStore, useValue: { load: jasmine.createSpy('load'), refresh: jasmine.createSpy('refresh'), publishWithApproval: jasmine.createSpy('publishWithApproval').and.resolveTo(null) } }
+      ]
+    }).compileComponents();
+
+    const fixture = TestBed.createComponent(ProjectWizardComponent);
+    component = fixture.componentInstance;
+    fixture.detectChanges();
+    component.credentials.set([
+      { id: 'own', providerName: ProviderName.Coolify, label: 'Homelab', isValid: true },
+      { id: 'platform', providerName: ProviderName.Coolify, label: 'deployat:platform', isValid: true, isPlatform: true }
+    ] as never);
+    component.selectedRepo.set({ fullName: 'tester/notes', private: true } as never);
+    component.selectedCoolifyCredentialId = 'own';
+    component.selectedCoolifyServerUuid = 'own-server';
+    component.selectedCoolifyGithubAppId = 'own-app';
+  });
+
+  it("names DeployAt's servers and the user's own Coolify apart", () => {
+    expect(component.planConnections()).toEqual([
+      { id: 'own', name: 'Homelab (your Coolify)' },
+      { id: 'platform', name: "DeployAt's servers" }
+    ]);
+  });
+
+  it("moves the plan onto DeployAt's servers and rereads that connection's servers and apps", () => {
+    component.onPlanConnectionChange('platform');
+
+    expect(component.selectedCoolifyCredentialId).toBe('platform');
+    expect(component.usesPlatform()).toBeTrue();
+    expect(api['listCoolifyInfrastructure']).toHaveBeenCalledWith('platform', 'tester/notes');
+    expect(component.selectedCoolifyServerUuid).toBe('srv');
+    expect(component.selectedCoolifyGithubAppId).not.toBe('own-app');
+  });
+});

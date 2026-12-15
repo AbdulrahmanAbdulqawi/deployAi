@@ -316,4 +316,47 @@ describe('DeployPlanComponent', () => {
 
     expect(emitted).toEqual(['deployai-shapes']);
   });
+  /**
+   * 2026-12-15: with both DeployAt's servers and their own Coolify connected, the card used whichever
+   * connection came first and never said which. A test meant for DeployAt's servers went to the user's
+   * own Coolify. With more than one, the card names where the app runs and lets the user change it.
+   */
+  describe('where it runs', () => {
+    const connections = [
+      { id: 'own', name: 'Homelab (your Coolify)' },
+      { id: 'platform', name: "DeployAt's servers" }
+    ];
+
+    it('names the chosen connection when there is more than one', () => {
+      fixture.componentRef.setInput('connections', connections);
+      fixture.componentRef.setInput('selectedConnectionId', 'platform');
+      fixture.detectChanges();
+
+      const text = fixture.nativeElement.textContent as string;
+      expect(text).toContain('Where it runs');
+      expect(text).toContain("DeployAt's servers");
+    });
+
+    it('lets the user switch, and says so', () => {
+      fixture.componentRef.setInput('connections', connections);
+      fixture.componentRef.setInput('selectedConnectionId', 'own');
+      fixture.detectChanges();
+      const emitted: string[] = [];
+      fixture.componentInstance.connectionChange.subscribe((id: string) => emitted.push(id));
+
+      const select = fixture.nativeElement.querySelector('select[aria-label="Where it runs"]') as HTMLSelectElement;
+      select.value = 'platform';
+      select.dispatchEvent(new Event('change'));
+
+      expect(emitted).toEqual(['platform']);
+    });
+
+    it('asks nothing with one connection', () => {
+      fixture.componentRef.setInput('connections', [connections[1]]);
+      fixture.componentRef.setInput('selectedConnectionId', 'platform');
+      fixture.detectChanges();
+
+      expect(fixture.nativeElement.textContent).not.toContain('Where it runs');
+    });
+  });
 });

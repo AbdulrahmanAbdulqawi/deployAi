@@ -1957,6 +1957,32 @@ export class ProjectWizardComponent implements OnInit {
     this.coolifyChoicesOpen.set(true);
   }
 
+  /** The Coolify connections the plan card offers as "Where it runs", DeployAt's own servers named as such. */
+  planConnections(): { id: string; name: string }[] {
+    return this.coolifyCredentials().map(c => ({
+      id: c.id,
+      name: c.isPlatform ? "DeployAt's servers" : `${c.label} (your Coolify)`
+    }));
+  }
+
+  /**
+   * Switches where the app runs from the plan card. Everything read from the old connection (its
+   * projects, servers, GitHub Apps, environments) belonged to it, so all of it is cleared and read again.
+   */
+  onPlanConnectionChange(credentialId: string): void {
+    if (!credentialId || credentialId === this.selectedCoolifyCredentialId) {
+      return;
+    }
+    this.selectedCoolifyCredentialId = credentialId;
+    this.selectedCoolifyProjectUuid = '';
+    this.coolifyProjectToCreate = '';
+    this.selectedCoolifyServerUuid = '';
+    this.selectedCoolifyGithubAppId = '';
+    this.coolifyInfrastructure.set(null);
+    this.onCoolifyCredentialChange();
+    this.loadCoolifyInfrastructure();
+  }
+
   /**
    * The chosen Coolify connection is DeployAt's own servers (plan item 6.1): the server is fixed and
    * the Coolify project is named for the user by the API, so there is nothing to choose.

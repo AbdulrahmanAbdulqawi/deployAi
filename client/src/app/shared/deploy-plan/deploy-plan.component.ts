@@ -86,6 +86,14 @@ export class DeployPlanComponent {
     return this.canSetUpFiles ? this.missingBlockingFiles() : [];
   }
 
+  /**
+   * Where the app runs: DeployAt's servers or a Coolify the user connected. With both connected the card
+   * used whichever came first and never said which (2026-12-15), so a choice of more than one is shown.
+   */
+  @Input() connections: { id: string; name: string }[] = [];
+  @Input() selectedConnectionId = '';
+  @Output() connectionChange = new EventEmitter<string>();
+
   /** The Coolify servers an app could run on. A choice is only asked for when there are two or more. */
   @Input() servers: { id: string; name: string }[] = [];
   @Input() selectedServerId = '';

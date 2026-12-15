@@ -80,6 +80,29 @@
     }
 
     <!--
+      Where the app runs. With DeployAt's servers and the user's own Coolify both connected, the first
+      connection used to be taken silently (2026-12-15); one is not a choice, so only several are asked.
+    -->
+    @if (connections.length > 1) {
+      <div class="plan-card__config">
+        <div class="plan-card__config-header">
+          <span class="u-label-caps">Where it runs</span>
+        </div>
+        <label class="plan-card__destination">
+          <span class="u-visually-hidden">Where it runs</span>
+          <select
+            aria-label="Where it runs"
+            [ngModel]="selectedConnectionId"
+            (ngModelChange)="connectionChange.emit($event)">
+            @for (connection of connections; track connection.id) {
+              <option [value]="connection.id">{{ connection.name }}</option>
+            }
+          </select>
+        </label>
+      </div>
+    }
+
+    <!--
       Where the app lands, always said in words (4.15: nothing implied). The default is a new
       project named after the app (4.23); the list of existing ones is behind "Change".
     -->
