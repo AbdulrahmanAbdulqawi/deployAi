@@ -1635,6 +1635,37 @@ public class DeploymentOrchestratorTests
         Assert.Equal(DeploymentStatuses.NeedsSettings, deployment.Status);
     }
 
+    /// <summary>
+    /// The Go test app's second deploy reused its image, so Coolify answered "finished" seconds after the
+    /// container started; it had crashed twice by then, under the three that make a crash loop, and the
+    /// release was called live while it went on restarting (2026-12-15). A reading that shows the app still
+    /// restarting is read again after the settle delay, like a bad one.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_AnAppStillRestartingAtTheFirstReading_IsReadAgain_AndItsCrashLoopIsCaught()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished")
+        {
+            RuntimeOutput = "missing required environment variable: ADMIN_EMAIL\n"
+        };
+        var soon = DateTimeOffset.UtcNow.AddMinutes(5).ToString("O");
+        coolify.ApplicationExtraJsonAfterDeploy.Add($$"""
+            "status":"restarting:unknown","restart_count":2,"last_restart_type":"crash","last_restart_at":"{{soon}}","restart_limit_reached":false
+            """);
+        coolify.ApplicationExtraJsonAfterDeploy.Add($$"""
+            "status":"restarting:unknown","restart_count":6,"last_restart_type":"crash","last_restart_at":"{{soon}}","restart_limit_reached":false
+            """);
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(coolify, NodeServerOn3000);
+        harness.Runner.ContainerSettleDelay = TimeSpan.Zero;
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.NeedsSettings, target.Status);
+        Assert.Contains(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.NeedsSettingsPrefix, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task RunAsync_AFinishedDeployWhoseAppExited_FailsAsEarlyExit()
     {

@@ -7,7 +7,9 @@ namespace DeployAI.Api.Services;
 /// <summary>What the container state says about a release: a reason when it failed, and the line for the deploy log.</summary>
 /// <param name="Reason">Why the release is not serving; null when the reading does not show a failure.</param>
 /// <param name="Line">The plain-words line for the deploy log; null when there is nothing worth saying.</param>
-public sealed record ContainerFailureVerdict(ReleaseFailureReason? Reason, string? Line);
+/// <param name="StillSettling">The app was restarting or degraded without enough crashes yet to call it a crash
+/// loop: worth reading again before the release is called live.</param>
+public sealed record ContainerFailureVerdict(ReleaseFailureReason? Reason, string? Line, bool StillSettling = false);
 
 /// <summary>
 /// Judges a provider's container state just after a deploy it called finished (plan item 4.35): a
@@ -97,7 +99,8 @@ public static class ContainerFailureCheck
             return new ContainerFailureVerdict(
                 null,
                 $"Coolify reports the app as {reading.RawStatus} right after the deploy, without enough crashes since it started to call it "
-                + "a crash loop. If it does not settle, the app's own log says why.");
+                + "a crash loop. If it does not settle, the app's own log says why.",
+                StillSettling: true);
         }
 
         return new ContainerFailureVerdict(null, null);

@@ -4204,7 +4204,11 @@ public sealed class DeploymentJobRunner
             verdict = ContainerFailureCheck.Judge(
                 await containerHealth.ReadContainerHealthAsync(credentials, deployTarget.ProviderProjectId, cancellationToken),
                 deployStartedAt);
-            if (verdict.Reason is not null)
+            // A bad reading is confirmed before it fails a release; one that shows the app still restarting is
+            // read again before it is called live. The Go test app's reused image was "finished" seconds after
+            // its container started, two crashes in, and the release was called live while it went on
+            // restarting (2026-12-15).
+            if (verdict.Reason is not null || verdict.StillSettling)
             {
                 if (ContainerSettleDelay > TimeSpan.Zero)
                 {
