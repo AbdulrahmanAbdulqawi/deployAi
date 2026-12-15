@@ -127,6 +127,31 @@ public class DeploymentJobRunnerUnchangedReleaseTests
             (await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == live)).Stage);
     }
 
+    /// <summary>
+    /// The notes test app (2026-12-15): the redeploy corrected the site's saved proxy port from 80 to 3000,
+    /// then skipped the release as unchanged. A container keeps the labels it started with, so only a rebuild
+    /// puts the corrected port in front of visitors, and the site kept answering 502.
+    /// </summary>
+    [Fact]
+    public async Task AnUnchangedReleaseWhoseProxyPortWasJustCorrected_StillBuilds()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerOn3000);
+        var env = new Env(harness);
+        env.Values["FEATURE_X"] = "on";
+        await GoLiveAsync(harness);
+        var deploysBefore = DeployRequests(coolify);
+        var stale = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
+            "traefik.enable=true\ntraefik.http.services.http-0-app.loadbalancer.server.port=80"));
+        coolify.ApplicationExtraJson = $"\"ports_exposes\":\"3000\",\"custom_labels\":\"{stale}\"";
+        var next = await QueueNextAsync(harness);
+
+        await harness.Runner.RunAsync(next, CancellationToken.None);
+
+        Assert.Equal(deploysBefore + 1, DeployRequests(coolify));
+        Assert.DoesNotContain(await LogOfAsync(harness, next), l => l.StartsWith(UnchangedLine, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task ADifferentCommit_Builds()
     {

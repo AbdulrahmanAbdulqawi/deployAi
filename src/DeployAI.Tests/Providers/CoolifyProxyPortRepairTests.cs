@@ -25,6 +25,7 @@ public class CoolifyProxyPortRepairTests
         traefik.http.routers.http-0-app1.rule=Host(`app1.example.com`) && PathPrefix(`/`)
         traefik.http.services.http-0-app1.loadbalancer.server.port=80
         caddy_0.reverse_proxy={{upstreams 80}}
+        caddy_0.handle_path.0_reverse_proxy={{upstreams 80}}
         caddy_ingress_network=coolify
         """;
 

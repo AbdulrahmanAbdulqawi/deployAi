@@ -26,7 +26,9 @@ public sealed partial class CoolifyProvider : IProviderProxyPortRepair
         RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
     private static readonly Regex CaddyPortLine = new(
-        @"^(caddy_\d+\.reverse_proxy=\{\{upstreams )(\d+)(\}\}\s*)$",
+        // Coolify writes both caddy_0.reverse_proxy and caddy_0.handle_path.0_reverse_proxy; the second form
+        // was missed on the notes app's first live repair.
+        @"^(caddy_\d+\.[^=\s]*reverse_proxy=\{\{upstreams )(\d+)(\}\}\s*)$",
         RegexOptions.Multiline | RegexOptions.CultureInvariant);
 
     public async Task<ProxyPortRepairResult> RepairProxyPortAsync(

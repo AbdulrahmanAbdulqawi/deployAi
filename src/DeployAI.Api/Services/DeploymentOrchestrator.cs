@@ -708,6 +708,8 @@ public sealed class DeploymentJobRunner
     /// <summary>Entry point invoked by Hangfire for a single deployment target; a no-op if the target was already cancelled.</summary>
     public async Task RunAsync(Guid deploymentTargetId, CancellationToken cancellationToken)
     {
+        // Set when the proxy-port check corrected the port; such a release is never skipped as unchanged.
+        var proxyPortCorrected = false;
         var target = await _db.DeploymentTargets
             .Include(t => t.Deployment)
             .Include(t => t.DeployTarget)
@@ -1495,6 +1497,7 @@ public sealed class DeploymentJobRunner
                 {
                     var repair = await proxyPort.RepairProxyPortAsync(
                         credentials, deployTarget.ProviderProjectId ?? string.Empty, cancellationToken);
+                    proxyPortCorrected = repair.Outcome == ProxyPortRepairOutcome.Repaired;
                     var line = repair.Outcome switch
                     {
                         ProxyPortRepairOutcome.Repaired =>
@@ -1630,7 +1633,10 @@ public sealed class DeploymentJobRunner
                         target, deployTarget, deployment, credentials, releaseSettings, commitSha, cancellationToken);
                 }
 
-                if (pinsCommit &&
+                // A corrected proxy port reaches visitors only through a new container: the running one keeps
+                // the labels it started with. The notes test app's redeploy corrected 80 to 3000 and then skipped
+                // the rebuild as unchanged, so the site kept answering 502.
+                if (pinsCommit && !proxyPortCorrected &&
                     await UnchangedSinceLiveReleaseAsync(deployTarget, deployment, target, commitSha, hashes, cancellationToken) is { } unchanged)
                 {
                     throw new ReleaseUnchangedException(unchanged);
