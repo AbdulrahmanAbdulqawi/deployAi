@@ -14,6 +14,8 @@ public sealed partial class CoolifyProvider
         IServerAddressProvider,
         IApplicationDomainAssignment
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ProjectNameGates = new(StringComparer.Ordinal);
+
     public async Task UpdateApplicationConfigAsync(
         ProviderCredentials credentials,
         string providerProjectId,
@@ -197,11 +199,97 @@ public sealed partial class CoolifyProvider
         CancellationToken cancellationToken,
         bool strictReuseCheck = false)
     {
+        // The notes test app (2026-12-15): the app create failed after the Coolify project it was to go in
+        // had been made, and the empty project stayed behind. A project this create made is removed again
+        // when the create does not finish; one that was already there is never touched.
+        var createdProject = new System.Runtime.CompilerServices.StrongBox<string?>();
+        try
+        {
+            return await CreateOrReuseApplicationCoreAsync(session, request, cancellationToken, strictReuseCheck, createdProject);
+        }
+        catch (Exception) when (createdProject.Value is { } made)
+        {
+            await RemoveProjectWeMadeAsync(session, made);
+            throw;
+        }
+    }
+
+    private async Task RemoveProjectWeMadeAsync(CoolifyApiSupport.CoolifySession session, string projectUuid)
+    {
+        try
+        {
+            // Only an empty project. The site and API share the project one of them made: when the API has
+            // landed in it and the site then fails, removing the project would take the API with it.
+            // Could-not-look counts as not empty.
+            if (!await ProjectIsEmptyAsync(session, projectUuid))
+            {
+                _logger.LogInformation(
+                    "Left Coolify project {Project} after a failed app create: it is not empty, or could not be checked.", projectUuid);
+                return;
+            }
+
+            // Not the caller's token: the create was cancelled or failed, and this cleanup must still run.
+            using var request = CreateRequest(HttpMethod.Delete, session, $"projects/{Uri.EscapeDataString(projectUuid)}");
+            using var response = await _httpClient.SendAsync(request, CancellationToken.None);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning(
+                    "Could not remove Coolify project {Project} after its app create failed ({Status}); it may be left empty.",
+                    projectUuid, (int)response.StatusCode);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not remove Coolify project {Project} after its app create failed; it may be left empty.", projectUuid);
+        }
+    }
+
+    private async Task<bool> ProjectIsEmptyAsync(CoolifyApiSupport.CoolifySession session, string projectUuid)
+    {
+        List<CoolifyEnvironmentOption>? environments;
+        using (var request = CreateRequest(HttpMethod.Get, session, $"projects/{Uri.EscapeDataString(projectUuid)}/environments"))
+        {
+            using var response = await _httpClient.SendAsync(request, CancellationToken.None);
+            if (!response.IsSuccessStatusCode)
+            {
+                return false;
+            }
+
+            environments = await response.Content.ReadFromJsonAsync<List<CoolifyEnvironmentOption>>(CancellationToken.None);
+        }
+
+        if (environments is null || environments.Any(e => e.Id is null))
+        {
+            return false;
+        }
+
+        var ids = environments.Select(e => e.Id!.Value).ToHashSet();
+        foreach (var (collection, _) in ResourceCollections)
+        {
+            var listed = await ListJsonArrayAsync(session, collection, collection, CancellationToken.None);
+            if (listed.Any(element => ReadInt(element, "environment_id") is { } id && ids.Contains(id)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private async Task<CreatedApplication> CreateOrReuseApplicationCoreAsync(
+        CoolifyApiSupport.CoolifySession session,
+        CreateProviderProjectRequest request,
+        CancellationToken cancellationToken,
+        bool strictReuseCheck,
+        System.Runtime.CompilerServices.StrongBox<string?> createdProject)
+    {
         // Decided first: a create on DeployAt's servers with nowhere private to go is refused before it
         // can make a Coolify project for nothing (plan item 6.2).
         var destinationUuid = session.DestinationFor(request.CoolifyDestinationUuid, isDatabase: false);
-        var projectUuid = await ResolveProjectUuidAsync(session, request, cancellationToken);
         var serverUuid = await ResolveServerUuidAsync(session, request, cancellationToken);
+        // Also before the project: a server with several networks and no default is refused with nothing made.
+        destinationUuid ??= session.Shared ? null : await DefaultDestinationAsync(session, serverUuid, cancellationToken);
+        var projectUuid = await ResolveProjectUuidAsync(session, request, cancellationToken, createdProject);
         var environment = await ResolveEnvironmentAsync(session, projectUuid, request, cancellationToken);
 
         // Creating is not idempotent on Coolify: the same name and repository can be created over
@@ -1267,7 +1355,8 @@ public sealed partial class CoolifyProvider
     private async Task<string> ResolveProjectUuidAsync(
         CoolifyApiSupport.CoolifySession session,
         CreateProviderProjectRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        System.Runtime.CompilerServices.StrongBox<string?>? createdProject = null)
     {
         if (!string.IsNullOrWhiteSpace(request.CoolifyProjectUuid))
         {
@@ -1282,9 +1371,34 @@ public sealed partial class CoolifyProvider
         if (!string.IsNullOrWhiteSpace(request.CoolifyProjectName))
         {
             var wanted = request.CoolifyProjectName.Trim();
-            var existing = projects.FirstOrDefault(project =>
-                string.Equals(project.Name, wanted, StringComparison.OrdinalIgnoreCase));
-            return existing?.Uuid ?? await CreateCoolifyProjectAsync(session, wanted, cancellationToken);
+            // The wizard creates a site and its API at once, both naming the same new project; each read
+            // the list before the other's create landed and made its own (2026-12-15). One at a time per
+            // instance and name, the list re-read inside, so the second finds the first's project.
+            var gate = ProjectNameGates.GetOrAdd(
+                $"{session.InstanceUrl}|{wanted.ToLowerInvariant()}", _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                var current = await ListCoolifyProjectsAsync(session, cancellationToken);
+                var existing = current.FirstOrDefault(project =>
+                    string.Equals(project.Name, wanted, StringComparison.OrdinalIgnoreCase));
+                if (existing is not null)
+                {
+                    return existing.Uuid;
+                }
+
+                var made = await CreateCoolifyProjectAsync(session, wanted, cancellationToken);
+                if (createdProject is not null)
+                {
+                    createdProject.Value = made;
+                }
+
+                return made;
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
         if (projects.Count == 1)

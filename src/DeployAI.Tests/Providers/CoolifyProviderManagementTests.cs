@@ -1231,6 +1231,9 @@ public class CoolifyProviderManagementTests
             .Respond(HttpStatusCode.OK, "application/json", """
             [{ "uuid": "proj-a", "name": "alpha" }, { "uuid": "proj-b", "name": "beta" }]
             """);
+        // The server is read before the project, so a refused create leaves nothing made.
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/servers")
+            .Respond(HttpStatusCode.OK, "application/json", """[{ "uuid": "server-1", "name": "localhost" }]""");
 
         var provider = CreateProvider(handler);
         var error = await Assert.ThrowsAsync<DeployAIException>(() => provider.CreateProjectAsync(

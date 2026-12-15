@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -230,6 +231,75 @@ public sealed partial class CoolifyProvider : IProviderNetworkDestinations
         }
     }
 
+
+    /// <summary>
+    /// The destination an app on a Coolify the user brought goes on when none was chosen: none when the
+    /// server has at most one network (Coolify places it itself), else Coolify's own default network.
+    /// </summary>
+    /// <remarks>
+    /// The notes test app, 2026-12-15: the server also carried a DeployAt per-user network, so it had two,
+    /// and Coolify refused the create: "Server has multiple destinations and you do not set destination_uuid".
+    /// A DeployAt tenant network is never picked here. With several and no default, nothing is created and
+    /// the networks are named, rather than guessing one an app's database may not be on.
+    /// </remarks>
+    private async Task<string?> DefaultDestinationAsync(
+        CoolifyApiSupport.CoolifySession session,
+        string serverUuid,
+        CancellationToken cancellationToken)
+    {
+        // A list that cannot be read sends none, as before this read existed: Coolify then places the app
+        // itself or refuses with its own reason, and never puts it on a network DeployAt guessed.
+        List<(string Uuid, string Network)> found = [];
+        try
+        {
+            using var request = CreateRequest(HttpMethod.Get, session, $"servers/{Uri.EscapeDataString(serverUuid)}/destinations");
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+            foreach (var destination in DestinationObjects(document.RootElement))
+            {
+                if (destination.TryGetProperty("uuid", out var uuid) && uuid.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(uuid.GetString()))
+                {
+                    var network = destination.TryGetProperty("network", out var name) && name.ValueKind == JsonValueKind.String
+                        ? name.GetString() ?? ""
+                        : "";
+                    found.Add((uuid.GetString()!.Trim(), network));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogInformation(ex, "Could not read the networks on Coolify server {Server}; creating without naming one.", serverUuid);
+            return null;
+        }
+
+        if (found.Count <= 1)
+        {
+            return null;
+        }
+
+        var coolifyDefault = found.FirstOrDefault(d => string.Equals(d.Network, "coolify", StringComparison.Ordinal));
+        if (coolifyDefault.Uuid is not null)
+        {
+            return coolifyDefault.Uuid;
+        }
+
+        var ownNetworks = found.Where(d => !d.Network.StartsWith("deployat-", StringComparison.Ordinal)).ToList();
+        if (ownNetworks.Count == 1)
+        {
+            return ownNetworks[0].Uuid;
+        }
+
+        throw new DeployAIException(
+            "coolify_destination_ambiguous",
+            "Your Coolify server has more than one network and none is Coolify's default, so DeployAt did not create anything. " +
+            "Networks: " + string.Join(", ", found.Select(d => string.IsNullOrEmpty(d.Network) ? d.Uuid : d.Network)) + ".");
+    }
     /// <summary>
     /// Every destination object in the list: a plain array, or an object holding arrays (Coolify keeps
     /// standalone and swarm destinations apart, and may answer with both).
