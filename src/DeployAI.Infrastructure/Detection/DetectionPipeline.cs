@@ -359,8 +359,13 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
                 detection.StartCommand,
                 detection.Port,
                 DetectedValue<string>.NotApplicable("DeployAt knows no health endpoint for this Node app"),
-                // Only a server runs migrations before it starts; null leaves "nothing declares one".
-                role == UnitRole.Server ? NodeFrameworkDetector.ReleaseCommand(unit, workspace, run.Snapshot) : null),
+                // Only code that runs as a server runs migrations before it starts: a server, or a website that
+                // renders on one (the Next.js test app's Prisma migrations, 2026-12-15). Null leaves "nothing
+                // declares one".
+                role == UnitRole.Server ||
+                (role == UnitRole.Website && SsrFrontendFrameworks.RendersOnServer(slug, detection.StartCommand.Value))
+                    ? NodeFrameworkDetector.ReleaseCommand(unit, workspace, run.Snapshot)
+                    : null),
             confidence,
             unit.ManifestPath);
     }

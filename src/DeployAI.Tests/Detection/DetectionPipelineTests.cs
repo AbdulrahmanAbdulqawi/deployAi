@@ -1072,6 +1072,42 @@ public class DetectionPipelineTests
         AssertSettled(result);
     }
 
+    /// <summary>
+    /// The Next.js test app (2026-12-15) commits Prisma migrations and runs its own API routes, and is a
+    /// website: only a server's release command was detected, so its tables would never have been made.
+    /// </summary>
+    [Fact]
+    public void AServerRenderedSite_WithPrismaMigrations_InfersMigrateDeploy()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("package.json", """
+                {"name":"web","scripts":{"build":"prisma generate && next build","start":"next start"},
+                 "dependencies":{"next":"15.2.4","@prisma/client":"6.1.0","prisma":"6.1.0"}}
+                """)
+            .Path("package-lock.json")
+            .Path("prisma/schema.prisma")
+            .Path("prisma/migrations/20261215000000_init/migration.sql")
+            .Build());
+
+        var app = Assert.Single(result.Deployables);
+        Assert.Equal(UnitRole.Website, app.Role);
+        AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
+    }
+
+    [Fact]
+    public void AStaticSite_GetsNoReleaseCommand()
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File("package.json", """{"name":"web","scripts":{"build":"vite build"},"devDependencies":{"vite":"5.0.0","prisma":"6.1.0"}}""")
+            .Path("package-lock.json")
+            .Path("index.html")
+            .Path("prisma/migrations/20261215000000_init/migration.sql")
+            .Build());
+
+        var release = Assert.Single(result.Deployables).Run.ReleaseCommand;
+        Assert.NotEqual(DetectionStatus.Detected, release?.Status ?? DetectionStatus.NotApplicable);
+    }
+
     [Fact]
     public void Fixture35_AProcfileReleaseLine_BeatsTheInferredPrismaCommand_AndReplacesItsEvidence()
     {
