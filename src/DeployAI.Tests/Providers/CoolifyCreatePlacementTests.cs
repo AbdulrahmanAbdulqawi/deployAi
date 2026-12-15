@@ -111,6 +111,33 @@ public class CoolifyCreatePlacementTests
         Assert.Empty(coolify.ProjectsDeleted);
     }
 
+    // Deleting an app (the notes test app, 2026-12-15) left its Coolify project behind, empty.
+
+    [Fact]
+    public async Task AnEmptyProject_IsRemoved()
+    {
+        var coolify = new FakeCoolify(destinations: "[]", existingProject: true);
+
+        var outcome = await new CoolifyProvider(coolify.Client()).RemoveProjectIfEmptyAsync(Credentials, "proj-notes", CancellationToken.None);
+
+        Assert.Equal(ProviderProjectRemovalOutcome.Removed, outcome);
+        Assert.Equal(["proj-notes"], coolify.ProjectsDeleted);
+    }
+
+    [Fact]
+    public async Task AProjectSomethingStillLivesIn_IsLeft()
+    {
+        var coolify = new FakeCoolify(destinations: "[]", existingProject: true)
+        {
+            ListedApps = """[{ "uuid": "app-other", "name": "other", "environment_id": 1 }]"""
+        };
+
+        var outcome = await new CoolifyProvider(coolify.Client()).RemoveProjectIfEmptyAsync(Credentials, "proj-notes", CancellationToken.None);
+
+        Assert.Equal(ProviderProjectRemovalOutcome.NotEmpty, outcome);
+        Assert.Empty(coolify.ProjectsDeleted);
+    }
+
     /// <summary>A Coolify whose project list answers what was created, so parallel creates can see each other.</summary>
     private sealed class FakeCoolify(string destinations, bool existingProject = false) : HttpMessageHandler
     {

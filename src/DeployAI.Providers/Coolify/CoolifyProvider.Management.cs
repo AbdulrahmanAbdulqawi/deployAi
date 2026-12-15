@@ -221,7 +221,7 @@ public sealed partial class CoolifyProvider
             // Only an empty project. The site and API share the project one of them made: when the API has
             // landed in it and the site then fails, removing the project would take the API with it.
             // Could-not-look counts as not empty.
-            if (!await ProjectIsEmptyAsync(session, projectUuid))
+            if (await ProjectIsEmptyAsync(session, projectUuid) != true)
             {
                 _logger.LogInformation(
                     "Left Coolify project {Project} after a failed app create: it is not empty, or could not be checked.", projectUuid);
@@ -244,7 +244,8 @@ public sealed partial class CoolifyProvider
         }
     }
 
-    private async Task<bool> ProjectIsEmptyAsync(CoolifyApiSupport.CoolifySession session, string projectUuid)
+    /// <summary>True when nothing lives in the project, false when something does, null when it could not be read.</summary>
+    private async Task<bool?> ProjectIsEmptyAsync(CoolifyApiSupport.CoolifySession session, string projectUuid)
     {
         List<CoolifyEnvironmentOption>? environments;
         using (var request = CreateRequest(HttpMethod.Get, session, $"projects/{Uri.EscapeDataString(projectUuid)}/environments"))
@@ -252,7 +253,7 @@ public sealed partial class CoolifyProvider
             using var response = await _httpClient.SendAsync(request, CancellationToken.None);
             if (!response.IsSuccessStatusCode)
             {
-                return false;
+                return null;
             }
 
             environments = await response.Content.ReadFromJsonAsync<List<CoolifyEnvironmentOption>>(CancellationToken.None);
@@ -260,7 +261,7 @@ public sealed partial class CoolifyProvider
 
         if (environments is null || environments.Any(e => e.Id is null))
         {
-            return false;
+            return null;
         }
 
         var ids = environments.Select(e => e.Id!.Value).ToHashSet();

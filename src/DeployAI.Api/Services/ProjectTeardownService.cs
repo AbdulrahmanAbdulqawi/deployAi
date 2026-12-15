@@ -26,6 +26,7 @@ public sealed class ProjectTeardownService : IProjectTeardownService
     private readonly ILogger<ProjectTeardownService> _logger;
     private readonly List<string> _failures = [];
     private readonly Platform.IPlatformDomainService? _platformDomains;
+    private readonly TimeSpan _emptyProjectWait;
 
     public ProjectTeardownService(
         DeployAIDbContext db,
@@ -34,8 +35,10 @@ public sealed class ProjectTeardownService : IProjectTeardownService
         IProviderServiceOperationsFactory serviceOperationsFactory,
         IProviderCredentialTokenService tokens,
         ILogger<ProjectTeardownService> logger,
-        Platform.IPlatformDomainService? platformDomains = null)
+        Platform.IPlatformDomainService? platformDomains = null,
+        TimeSpan? emptyProjectWait = null)
     {
+        _emptyProjectWait = emptyProjectWait ?? TimeSpan.FromSeconds(3);
         _platformDomains = platformDomains;
         _db = db;
         _railwayDatabaseProvisioning = railwayDatabaseProvisioning;
@@ -263,6 +266,60 @@ public sealed class ProjectTeardownService : IProjectTeardownService
                         appTarget.ProviderProjectId,
                         cancellationToken);
                 });
+        }
+
+        await RemoveEmptyPlatformProjectsAsync(coolifyAppTargets, cancellationToken);
+    }
+
+    /// <summary>
+    /// The notes test app (2026-12-15): deleting it would have removed its apps and database and left their
+    /// Coolify project behind, empty, for someone to delete in Coolify. On DeployAt's own servers every project
+    /// is one DeployAt made for the user's apps, so once it holds nothing it goes too. On a Coolify the user
+    /// brought, DeployAt cannot tell a project it made from one the user picked, so it never removes one there.
+    /// Never blocks the delete: an empty project costs nothing running.
+    /// </summary>
+    private async Task RemoveEmptyPlatformProjectsAsync(
+        IReadOnlyList<DeployTarget> coolifyAppTargets,
+        CancellationToken cancellationToken)
+    {
+        if (_failures.Count > 0 ||
+            _serviceOperationsFactory.GetServiceOperations(ProviderNameValues.Coolify) is not IProviderProjectRemoval removal)
+        {
+            return;
+        }
+
+        var projects = coolifyAppTargets
+            .Where(t => t.Credential?.IsPlatform == true && !string.IsNullOrWhiteSpace(t.CoolifyProjectUuid))
+            .GroupBy(t => (t.CredentialId, Project: t.CoolifyProjectUuid!))
+            .Select(g => g.First());
+
+        foreach (var target in projects)
+        {
+            try
+            {
+                var credentials = await GetCredentialsAsync(target, cancellationToken);
+                // Coolify queues the deletes just sent, so the project can still list them for a moment.
+                var outcome = ProviderProjectRemovalOutcome.NotEmpty;
+                for (var attempt = 0; attempt < 5 && outcome == ProviderProjectRemovalOutcome.NotEmpty; attempt++)
+                {
+                    if (attempt > 0)
+                    {
+                        await Task.Delay(_emptyProjectWait, cancellationToken);
+                    }
+
+                    outcome = await removal.RemoveProjectIfEmptyAsync(credentials, target.CoolifyProjectUuid!, cancellationToken);
+                }
+
+                if (outcome != ProviderProjectRemovalOutcome.Removed)
+                {
+                    _logger.LogWarning(
+                        "Left Coolify project {Project} after deleting its apps: {Outcome}.", target.CoolifyProjectUuid, outcome);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "Could not remove Coolify project {Project} after deleting its apps.", target.CoolifyProjectUuid);
+            }
         }
     }
 
