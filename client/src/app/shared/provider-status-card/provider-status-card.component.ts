@@ -108,7 +108,8 @@ export class ProviderStatusCardComponent implements OnChanges, OnDestroy {
   get needsSettingsText(): string | null {
     const marker = 'Needs settings:';
     const line = [...this.lines].reverse().find(l => l.line.startsWith(marker));
-    return line ? line.line.slice(marker.length).trim() : null;
+    const text = line?.line.slice(marker.length).trim();
+    return text ? text.charAt(0).toUpperCase() + text.slice(1) : null;
   }
 
   get liveStatusText(): string {
