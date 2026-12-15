@@ -5,9 +5,24 @@ server) in one persisted record, and Coolify's own compose-specific behavior bei
 enough from a single-app deploy that code written for one silently mishandles the other. Two
 instances closed 2026-07-31/08-01 while deploying Mirqab end to end; four still open (the fourth, container limits on DeployAt's servers, opened by plan item 6.3).
 
-## Coolify's proxy labels are managed by Coolify, and DeployAI must not write them
+## Coolify's proxy labels are managed by Coolify; DeployAI corrects only their port
 
-Writing `custom_labels` at all is what left two apps unroutable; the field is no longer sent.
+Writing `custom_labels` wholesale is what left two apps unroutable: an empty set to make Coolify
+regenerate them stripped every router label. The config sync still never sends the field.
+
+**Since 2026-12-15 DeployAI corrects the port, and only the port** (`IProviderProxyPortRepair`,
+`CoolifyProvider.ProxyPort.cs`). Before every non-compose Coolify deploy it reads the saved labels and,
+where a `loadbalancer.server.port` or Caddy `{{upstreams N}}` differs from the app's single
+`ports_exposes`, rewrites that number and keeps every other line byte for byte. The deploy log says
+when it corrected one and when it could not check. A site is also now created on the port DeployAt's
+generated Dockerfile serves on, when its build inlines its settings, so a new app has no stale port to
+keep. The incident: the notes test app's Vite site was created on the static pack's 80, its first deploy
+moved it onto the generated Dockerfile on 3000, Coolify kept the labels for 80, and the site ran healthy
+while answering 502 to every visitor. Unverified live until the notes app redeploys: that the deploy
+after the PATCH uses the corrected labels. Compose apps are not touched (their labels come from the
+compose file).
+
+The older history follows.
 The stale-label problem is still open and has a worked example. Mirqab's app carried a *custom*
 label set pinned to `loadbalancer.server.port=80` from the day it was created. Every later
 correction — build pack, Node version, port — reached Coolify and none reached the proxy, so the
@@ -19,9 +34,7 @@ each deploy, and the app that works has nothing in that box. A custom set is wha
 port. Recovery took Coolify's own "Reset Labels to Defaults" *and* a redeploy — one deploy after
 the reset was not enough, and the labels stayed empty until the deploy after that.
 
-What DeployAI could do without writing labels itself: notice that the port it just set differs
-from the one the proxy is using and say so, rather than reporting a green deploy for an
-unreachable site.
+That recovery is what the port correction above now does on every deploy, without the reset.
 
 ## A compose deploy is announced, then quietly reduced to its frontend — closed for the silence, open for the automation
 

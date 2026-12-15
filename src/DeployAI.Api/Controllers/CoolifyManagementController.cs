@@ -11,6 +11,7 @@ using DeployAI.Data;
 using DeployAI.Data.Entities;
 using DeployAI.Providers.Coolify;
 using DeployAI.Infrastructure.GitHub;
+using DeployAI.Infrastructure.Adapters;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -536,8 +537,20 @@ public sealed class CoolifyManagementController : ControllerBase
         // Static or Nixpacks. The wizard's explicit pack still wins at creation, as the create form of
         // ResolveBuildPack documents; the folder, the static output and any command the wizard left
         // blank come from the unit.
+        // A website whose build inlines its settings (Vite, Next, Angular...) is moved onto DeployAt's
+        // generated Dockerfile by its first deploy, and that image serves on SsrFrontendDockerfile's port.
+        // Created on the static pack's 80 instead, Coolify saved proxy labels for 80 and kept them after
+        // the move: the notes test app (2026-12-15) ran healthy on 3000 and answered 502 to every
+        // visitor. Created on the port it will run on, there is no stale port to remember.
+        var willRunOnDeployAtsDockerfile =
+            string.Equals(config.Role, DeploymentPartRoles.Website, StringComparison.OrdinalIgnoreCase) &&
+            SsrFrontendFrameworks.Inlines(request.Framework);
+
         return (requested with
         {
+            ExposedPort = willRunOnDeployAtsDockerfile && string.IsNullOrWhiteSpace(requested.ExposedPort)
+                ? SsrFrontendDockerfile.ContainerPort.ToString(CultureInfo.InvariantCulture)
+                : requested.ExposedPort,
             BuildPack = string.IsNullOrWhiteSpace(requested.BuildPack) ? unitBuild.BuildPack : requested.BuildPack,
             RootDirectory = unitBuild.BaseDirectory,
             OutputDirectory = unitBuild.PublishDirectory ?? requested.OutputDirectory,

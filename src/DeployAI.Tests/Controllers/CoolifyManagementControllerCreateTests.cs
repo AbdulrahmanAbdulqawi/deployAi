@@ -399,6 +399,40 @@ public class CoolifyManagementControllerCreateTests
         Assert.Equal(Builder.Static, DetectionOf(result).Builder);
     }
 
+    // 2026-12-15, the notes test app: a Vite site was created on the static pack and port 80, and its
+    // first deploy moved it onto DeployAt's Dockerfile on 3000. Coolify had saved its proxy labels at
+    // creation, so the proxy kept sending visitors to 80 and the live site answered 502. A site whose
+    // build inlines its settings is going to run on that Dockerfile, so it is created on its port.
+    [Fact]
+    public async Task ASiteThatInlinesItsSettings_IsCreatedOnThePortItWillRunOn()
+    {
+        var harness = CreateHarness(Found(Unit(
+            Builder.Static,
+            "web",
+            role: UnitRole.Website,
+            output: Detected("web/dist"))));
+
+        await harness.Controller.CreateCoolifyProject(
+            Request(harness.CredentialId, framework: "vite", rootDirectory: null, buildPack: "static"), CancellationToken.None);
+
+        Assert.Equal("3000", Field(harness.Body(), "ports_exposes"));
+    }
+
+    [Fact]
+    public async Task APlainStaticSite_KeepsPort80()
+    {
+        var harness = CreateHarness(Found(Unit(
+            Builder.Static,
+            "site",
+            role: UnitRole.Website,
+            output: Detected("site"))));
+
+        await harness.Controller.CreateCoolifyProject(
+            Request(harness.CredentialId, framework: null, rootDirectory: null, buildPack: "static"), CancellationToken.None);
+
+        Assert.Equal("80", Field(harness.Body(), "ports_exposes"));
+    }
+
     [Fact]
     public async Task TheWizardsExplicitBuildPack_StillWinsAtCreation()
     {

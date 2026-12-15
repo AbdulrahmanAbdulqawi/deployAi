@@ -1487,6 +1487,28 @@ public sealed class DeploymentJobRunner
                         cancellationToken);
                 }
 
+                // The notes test app (2026-12-15): Coolify kept the proxy labels it saved when the site was
+                // created on port 80 after the site moved to 3000, and the healthy site answered 502 to every
+                // visitor. Checked every deploy, after the sync has set the port and before Coolify deploys, so
+                // an app already frozen is put right by its next deploy. Only the port is ever changed.
+                if (!targetConfig.IsComposeTarget && configSync is IProviderProxyPortRepair proxyPort)
+                {
+                    var repair = await proxyPort.RepairProxyPortAsync(
+                        credentials, deployTarget.ProviderProjectId ?? string.Empty, cancellationToken);
+                    var line = repair.Outcome switch
+                    {
+                        ProxyPortRepairOutcome.Repaired =>
+                            $"Coolify was sending visitors to port {repair.FromPort}, but this app listens on {repair.ToPort}. DeployAt corrected the port, so the site is reachable after this deploy.",
+                        ProxyPortRepairOutcome.CouldNotCheck =>
+                            $"DeployAt could not check which port Coolify sends visitors to ({repair.Reason}). If the site answers 502 while the app is running, that port may be wrong.",
+                        _ => null,
+                    };
+                    if (line is not null)
+                    {
+                        await LogAsync(target, deployment.Id, line, cancellationToken);
+                    }
+                }
+
                 // Plan item 6.3 (D-T): the sync just held a platform app to the shared servers' limits,
                 // or, for compose, could not. Said every deploy so the user knows the ceiling their app
                 // runs under before an out-of-memory restart makes them guess.

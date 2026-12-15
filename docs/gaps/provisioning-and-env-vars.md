@@ -190,6 +190,12 @@ stopgap. Better still: read the key out of the repository (`GetSection("...")` i
 rather than guessing names at all, which reading through the unit detection bound
 (`BoundUnitLayoutSource`, `docs/12-repository-scanning.md`) now makes possible.
 
+Observed again 2026-12-15 on a Node API (the notes test app): DeployAt said it "could not read the
+server's configuration" for an Express app that reads `process.env.CORS_ORIGINS` in `src/index.js`, and
+set `CORS_ORIGIN`, `CORS_ALLOWED_ORIGINS` and `ALLOWED_ORIGINS` — none of them the name the app reads. It
+worked only because that app allows every origin when its own key is unset. The env scan does not read
+`process.env.X` usage in JavaScript sources.
+
 **The pattern to copy already exists**: `ObjectStorageVerifier` sends exactly that preflight
 against the bucket and reports the result on every deploy. Doing the same from the website
 origin to the API is the same shape of work.

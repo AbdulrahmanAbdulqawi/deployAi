@@ -374,7 +374,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - Secrets DeployAI generates exist only in DeployAI's own database, with no export path.
 
 ### Compose deployments — [docs/gaps/compose-deployments.md](docs/gaps/compose-deployments.md)
-- Coolify's proxy labels freeze a stale port if ever custom-written; DeployAI must never write them.
+- Coolify's proxy labels freeze a stale port. DeployAI never writes them wholesale; since 2026-12-15 it
+  corrects only the port in saved labels before every non-compose deploy, and creates an inlining site on
+  the generated Dockerfile's port (unverified live until the notes app redeploys).
 - A compose deploy could silently collapse to just its frontend — closed for the silence, open for the manual "set up deployment files" step.
 - Two unfinished implementations of compose generation exist side by side; neither is chosen.
 - A compose app on DeployAt's own servers runs without the 1 CPU / 1 GB limits (plan 6.3): Coolify reads compose limits from the compose file, so DeployAt sends none and the deploy log says so.

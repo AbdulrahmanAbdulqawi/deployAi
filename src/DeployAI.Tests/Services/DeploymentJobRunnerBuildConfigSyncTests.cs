@@ -726,6 +726,28 @@ public class DeploymentJobRunnerBuildConfigSyncTests
         Assert.Contains(await harness.LogLinesAsync(), line => line.Contains("server's network", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// The notes test app (2026-12-15): Coolify kept the proxy labels it saved when the site was created on
+    /// port 80, after the site moved to 3000, and the healthy site answered 502. Every non-compose deploy now
+    /// corrects the port in the saved labels before Coolify deploys, and says so.
+    /// </summary>
+    [Fact]
+    public async Task ADeploy_CorrectsAProxyPortThatNoLongerMatchesTheApp_BeforeDeploying_AndSaysSo()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "finished");
+        var stale = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
+            "traefik.enable=true\ntraefik.http.services.http-0-app.loadbalancer.server.port=80"));
+        coolify.ApplicationExtraJson = $"\"ports_exposes\":\"3000\",\"custom_labels\":\"{stale}\"";
+        await using var harness = await Harness.CreateAsync(coolify, NodeServerAtAppsApi);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var repair = coolify.IndexOf(r => r.IsPatch && r.Body is not null && r.Body.Contains("\"custom_labels\"", StringComparison.Ordinal));
+        Assert.True(repair >= 0, coolify.Describe());
+        Assert.True(repair < coolify.IndexOf(r => r.Path.EndsWith("/deploy", StringComparison.Ordinal)));
+        Assert.Contains(await harness.LogLinesAsync(), line => line.Contains("port 80", StringComparison.Ordinal) && line.Contains("3000", StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task ADotnetDeploy_LeavesAnAllowedHostsTheAppAlreadyHas()
     {
