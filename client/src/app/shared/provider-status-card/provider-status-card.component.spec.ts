@@ -66,7 +66,7 @@ describe('ProviderStatusCardComponent', () => {
     expect(block).withContext('the needs-settings block').toBeTruthy();
     expect(block!.textContent).toContain('ADMIN_EMAIL and ADMIN_PASSWORD');
     const link = block!.querySelector<HTMLAnchorElement>('a');
-    expect(link?.getAttribute('href')).toBe('/projects/p1/settings');
+    expect(link?.getAttribute('href')).toBe('/projects/p1/settings#needed-settings');
     expect(link?.textContent).toContain('Add settings');
     expect(element.textContent).not.toContain('Needs attention');
     expect(element.querySelector('.failure')).toBeNull();

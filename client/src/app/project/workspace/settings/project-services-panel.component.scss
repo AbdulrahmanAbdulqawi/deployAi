@@ -530,3 +530,44 @@
     grid-template-columns: 1fr;
   }
 }
+
+// Settings the app needs and lacks, by name: the user types only values (2026-12-15).
+.needed-settings {
+  display: grid;
+  gap: var(--space-3);
+  margin-bottom: var(--space-5);
+  padding: var(--space-4);
+  border: 1px solid var(--status-warning-border);
+  border-radius: var(--radius-md);
+  background: var(--status-warning-bg);
+}
+
+.needed-settings__row {
+  display: grid;
+  grid-template-columns: minmax(10rem, 14rem) 1fr;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+
+  input {
+    width: 100%;
+    padding: var(--space-2) var(--space-3);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-sm);
+    background: var(--surface-card);
+    color: var(--text-primary);
+  }
+}
+
+.needed-settings__name {
+  font-weight: 600;
+}
+
+.needed-settings__reason {
+  grid-column: 2;
+  font-size: 0.75rem;
+}
+
+.needed-settings__actions {
+  display: flex;
+  justify-content: flex-end;
+}
