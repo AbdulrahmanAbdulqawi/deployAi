@@ -143,7 +143,7 @@ public sealed partial class CoolifyProvider
 
             if (!string.IsNullOrWhiteSpace(request.StartCommand))
             {
-                body["start_command"] = request.StartCommand;
+                body["start_command"] = CoolifyCommandRules.ForCoolify(request.StartCommand);
             }
             else if (request.ClearStartCommand)
             {
@@ -397,7 +397,7 @@ public sealed partial class CoolifyProvider
 
             if (!string.IsNullOrWhiteSpace(request.StartCommand))
             {
-                body["start_command"] = request.StartCommand;
+                body["start_command"] = CoolifyCommandRules.ForCoolify(request.StartCommand);
             }
 
             if (!string.IsNullOrWhiteSpace(request.DockerfilePath))

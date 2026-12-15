@@ -34,6 +34,16 @@ public class CoolifyCommandRulesTests
         Assert.False(CoolifyCommandRules.IsAccepted(command));
     }
 
+    [Theory]
+    [InlineData("node dist/index.js", "node dist/index.js")]
+    [InlineData("uvicorn main:app --host 0.0.0.0 --port $PORT", "sh -c 'uvicorn main:app --host 0.0.0.0 --port $PORT'")]
+    [InlineData("sh -c 'npx prisma migrate deploy; exec node a.js'", "sh -c 'npx prisma migrate deploy; exec node a.js'")]
+    [InlineData("node -e 'x' --port $PORT", "node -e 'x' --port $PORT")]
+    public void ForCoolify_QuotesOnlyWhatCoolifyWouldOtherwiseRefuse(string command, string expected)
+    {
+        Assert.Equal(expected, CoolifyCommandRules.ForCoolify(command));
+    }
+
     [Fact]
     public void RefusesACommandLongerThanCoolifysLimit()
     {

@@ -37,4 +37,20 @@ public static class CoolifyCommandRules
         !string.IsNullOrEmpty(command)
         && command.Length <= MaxCommandLength
         && ShellSafeCommand.IsMatch(command);
+
+    /// <summary>
+    /// <paramref name="command"/> in a form Coolify's API accepts, when one exists without changing what runs:
+    /// a command refused only for a <c>$</c> (the routed port, <c>$PORT</c>) goes out as <c>sh -c '…'</c>,
+    /// inside which Coolify accepts it and the shell still expands it. The FastAPI test app (2026-12-15) could
+    /// not be created at all: its detected <c>uvicorn … --port $PORT</c> was answered "The start command field
+    /// format is invalid". A command Coolify accepts, or one holding a single quote, goes out unchanged.
+    /// </summary>
+    public static string ForCoolify(string command)
+    {
+        if (string.IsNullOrWhiteSpace(command) || IsAccepted(command) || command.Contains('\''))
+            return command;
+
+        var quoted = $"sh -c '{command}'";
+        return IsAccepted(quoted) ? quoted : command;
+    }
 }

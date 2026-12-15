@@ -364,6 +364,59 @@ public class CoolifyProviderManagementTests
         Assert.Equal("private-app", project.Name);
     }
 
+    /// <summary>
+    /// The FastAPI test app (2026-12-15): its detected start reads the routed port as <c>$PORT</c>, and Coolify's
+    /// API refuses a <c>$</c> outside single quotes, so creating the app failed with "The start command field
+    /// format is invalid" and nothing was made. The same command inside <c>sh -c '…'</c> is accepted and the
+    /// shell still reads the port.
+    /// </summary>
+    [Fact]
+    public async Task CreateProjectAsync_SendsAStartThatReadsThePortInAFormCoolifyAccepts()
+    {
+        string? sent = null;
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/projects").Respond(HttpStatusCode.OK, "application/json", "[]");
+        handler.When(HttpMethod.Post, $"{InstanceUrl}/api/v1/projects").Respond(HttpStatusCode.Created, "application/json", """{ "uuid": "proj-new" }""");
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/applications").Respond(HttpStatusCode.OK, "application/json", "[]");
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/servers").Respond(HttpStatusCode.OK, "application/json", """[{ "uuid": "server-1", "name": "localhost" }]""");
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/projects/proj-new/environments").Respond(HttpStatusCode.OK, "application/json", """[{ "uuid": "env-1", "name": "production" }]""");
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/github-apps").Respond(HttpStatusCode.OK, "application/json", """[{ "uuid": "gh-app-1", "name": "Deploy" }]""");
+        handler.When(HttpMethod.Post, $"{InstanceUrl}/api/v1/applications/private-github-app")
+            .Respond(request =>
+            {
+                sent = request.Content!.ReadAsStringAsync().Result;
+                return new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent("""{ "uuid": "app-py" }""") };
+            });
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/applications/app-py").Respond(HttpStatusCode.OK, "application/json", """{ "uuid": "app-py", "name": "py" }""");
+
+        await CreateProvider(handler).CreateProjectAsync(
+            Credentials,
+            new CreateProviderProjectRequest("py", "acme/py", null, GitBranch: "main", IsPrivateRepository: true,
+                StartCommand: "uvicorn main:app --host 0.0.0.0 --port $PORT"),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(sent!);
+        var start = document.RootElement.GetProperty("start_command").GetString()!;
+        Assert.Equal("sh -c 'uvicorn main:app --host 0.0.0.0 --port $PORT'", start);
+        Assert.True(CoolifyCommandRules.IsAccepted(start));
+    }
+
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_SendsAStartThatReadsThePortInAFormCoolifyAccepts()
+    {
+        var (provider, body) = CaptureConfigSync("app-py");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-py",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "fastapi", RootDirectory: "/", StartCommand: "gunicorn app:app --bind 0.0.0.0:$PORT", CoolifyBuildPack: "nixpacks"),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        Assert.Equal("sh -c 'gunicorn app:app --bind 0.0.0.0:$PORT'", document.RootElement.GetProperty("start_command").GetString());
+    }
+
     [Fact]
     public async Task UpsertEnvVarAsync_CreatesWhenMissing()
     {
