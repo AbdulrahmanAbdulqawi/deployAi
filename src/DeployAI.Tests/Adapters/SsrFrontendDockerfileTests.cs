@@ -736,6 +736,38 @@ public class SsrFrontendDockerfileTests
         Assert.Single(dockerfile.Split('\n'), line => line == "COPY . .");
     }
 
+    /// <summary>
+    /// The Next.js test app's postinstall is `prisma generate`, which reads prisma/schema.prisma (2026-12-15):
+    /// the install ran with only package.json in the image and the build failed on a missing schema. An
+    /// app's own install-time script can read any file, so the tree goes in first.
+    /// </summary>
+    [Theory]
+    [InlineData("postinstall")]
+    [InlineData("preinstall")]
+    [InlineData("install")]
+    [InlineData("prepare")]
+    public void Build_AnAppWithItsOwnInstallScript_CopiesTheTreeBeforeInstalling(string script)
+    {
+        var packageJson = $$"""{ "name": "web", "scripts": { "{{script}}": "prisma generate" }, "dependencies": { "next": "15.2.4" } }""";
+
+        var dockerfile = Normalized(SsrFrontendDockerfile.Build(packageJson, lockfileName: "package-lock.json"));
+
+        var copyAt = dockerfile.IndexOf("COPY . .", StringComparison.Ordinal);
+        var installAt = dockerfile.IndexOf("RUN npm ci", StringComparison.Ordinal);
+        Assert.True(copyAt >= 0 && installAt > copyAt, "the files the script reads must be in the image before the install runs");
+        Assert.DoesNotContain("COPY package.json", dockerfile);
+    }
+
+    [Fact]
+    public void Build_AnAppWhoseScriptsRunOnlyLater_KeepsTheCachedInstallLayer()
+    {
+        var packageJson = """{ "name": "web", "scripts": { "build": "prisma generate && next build", "postbuild": "x" }, "dependencies": { "next": "15.2.4" } }""";
+
+        var dockerfile = Normalized(SsrFrontendDockerfile.Build(packageJson, lockfileName: "package-lock.json"));
+
+        Assert.Contains("COPY package.json package-lock.json* ./", dockerfile);
+    }
+
     [Fact]
     public void Build_WithoutWorkspaceMembers_KeepsTheCachedInstallLayer()
     {

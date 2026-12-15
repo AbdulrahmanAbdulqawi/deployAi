@@ -100,7 +100,10 @@ public static class SsrFrontendDockerfile
         builder.AppendLine("WORKDIR /app");
         AppendManagerSetup(builder, manager.Setup, nodeMajor);
         AppendPinnedNpm(builder, manager, packageJsonContent);
-        if (manager.CopyTreeBeforeInstall || copyTreeBeforeInstall)
+        // An app's own install-time script runs inside the install and can read any file: the Next.js test
+        // app's postinstall is `prisma generate`, and with only package.json in the image it failed on a
+        // missing prisma/schema.prisma (2026-12-15). Same remedy as workspace members.
+        if (manager.CopyTreeBeforeInstall || copyTreeBeforeInstall || HasOwnInstallScript(packageJsonContent))
         {
             // Yarn Berry reads .yarnrc.yml and .yarn/ (its pinned release, its plugins) at install
             // time, and neither has to exist: a COPY naming a missing path fails the build. A root app
@@ -450,7 +453,37 @@ public static class SsrFrontendDockerfile
     /// because it used <c>npm install</c>. Falling back keeps a drifted lockfile from turning a
     /// working deploy into a build failure, while still preferring the locked install when it holds.
     /// </summary>
-    public static string ResolveInstallCommand(string? installCommand, bool hasLockfile)
+    /// <summary>
+    /// True when the app's package.json declares a script npm, pnpm, yarn or bun runs as part of installing
+    /// the app itself (preinstall, install, postinstall, prepare). Unreadable JSON is false: the cached
+    /// layout is what every image had before.
+    /// </summary>
+    internal static bool HasOwnInstallScript(string? packageJsonContent)
+    {
+        if (string.IsNullOrWhiteSpace(packageJsonContent))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(packageJsonContent);
+            return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                && document.RootElement.TryGetProperty("scripts", out var scripts)
+                && scripts.ValueKind == System.Text.Json.JsonValueKind.Object
+                && InstallScripts.Any(name => scripts.TryGetProperty(name, out var value)
+                    && value.ValueKind == System.Text.Json.JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(value.GetString()));
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static readonly string[] InstallScripts = ["preinstall", "install", "postinstall", "prepare"];
+
+        public static string ResolveInstallCommand(string? installCommand, bool hasLockfile)
     {
         if (!string.IsNullOrWhiteSpace(installCommand))
         {
