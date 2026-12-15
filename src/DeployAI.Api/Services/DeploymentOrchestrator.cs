@@ -1720,6 +1720,14 @@ public sealed class DeploymentJobRunner
                 await ReportListeningPortFromDeployLogAsync(target, deployment, failedRoutedPort, cancellationToken);
             }
 
+            // A release Coolify's health gate rolled back never reaches the container check, which reads the
+            // live container: the Next.js test app stopped for a missing SESSION_SECRET and ended a plain
+            // "Failed" (2026-12-15). Its own words are in this log, so the same reading is made here.
+            if (target.Status == DeploymentStatuses.Failed)
+            {
+                await ReportMissingSettingsFromDeployLogAsync(target, deployment, cancellationToken);
+            }
+
             if ((string.Equals(target.ProviderName, "vercel", StringComparison.OrdinalIgnoreCase) ||
                  (string.Equals(target.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase) &&
                   string.Equals(DeployTargetConfig.Parse(deployTarget.ConfigJson).Role, "website", StringComparison.OrdinalIgnoreCase))) &&
@@ -4357,7 +4365,45 @@ public sealed class DeploymentJobRunner
     }
 
     /// <summary>Reads the port the app announced from this target's persisted deploy log.</summary>
-    private async Task ReportListeningPortFromDeployLogAsync(
+    /// <summary>
+    /// Marks a release that started and never became healthy as needing settings when its own output in
+    /// the deploy log names settings it lacks. A build failure is never read: its log is the build's.
+    /// </summary>
+    private async Task ReportMissingSettingsFromDeployLogAsync(
+        DeploymentTarget target,
+        Deployment deployment,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var lines = await _db.DeploymentLogs
+                .Where(l => l.DeploymentTargetId == target.Id)
+                .OrderBy(l => l.Sequence)
+                .Select(l => l.Line)
+                .ToListAsync(cancellationToken);
+            if (!lines.Any(l => l.Contains(ReleaseLogMarkers.CoolifyNeverHealthy, StringComparison.Ordinal)) ||
+                lines.Any(l => l.StartsWith(ReleaseLogMarkers.NeedsSettingsPrefix, StringComparison.Ordinal)))
+            {
+                return;
+            }
+
+            var missing = MissingSettingsAfterStart.Names(string.Join('\n', lines));
+            if (missing.Count == 0)
+            {
+                return;
+            }
+
+            await LogAsync(target, deployment.Id, MissingSettingsAfterStart.Line(missing), cancellationToken);
+            target.Status = DeploymentStatuses.NeedsSettings;
+            await PersistDeploymentTargetStateAsync(target, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not read the deploy log for missing settings on target {TargetId}.", target.Id);
+        }
+    }
+
+        private async Task ReportListeningPortFromDeployLogAsync(
         DeploymentTarget target,
         Deployment deployment,
         int routedPort,

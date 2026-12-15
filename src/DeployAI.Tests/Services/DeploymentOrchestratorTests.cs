@@ -1546,6 +1546,53 @@ public class DeploymentOrchestratorTests
         Assert.Equal(ReleaseFailureReason.PortMismatch, analysis!.Reason);
     }
 
+    /// <summary>
+    /// The Next.js test app (2026-12-15) refused to start without SESSION_SECRET. Coolify's health gate rolled
+    /// the release back before DeployAt read the container, so it ended a plain "Failed"; its own words were
+    /// in the deploy log all along.
+    /// </summary>
+    [Fact]
+    public async Task RunAsync_AReleaseThatNeverBecameHealthyBecauseSettingsAreMissing_NeedsSettings()
+    {
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Failed,
+                "Starting container.",
+                "missing required environment variable: SESSION_SECRET",
+                "missing required environment variable: SESSION_SECRET",
+                ReleaseLogMarkers.CoolifyNeverHealthy));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var line = Assert.Single(await harness.LogLinesAsync(), l => l.StartsWith(ReleaseLogMarkers.NeedsSettingsPrefix, StringComparison.Ordinal));
+        Assert.Contains("SESSION_SECRET", line);
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.NeedsSettings, target.Status);
+    }
+
+    [Fact]
+    public async Task RunAsync_ABuildThatFailsNamingAVariable_StaysFailed()
+    {
+        // A build step's output is not the app talking: only a release that started and never became
+        // healthy is read for missing settings.
+        var coolify = new FakeCoolify(deploymentStatus: "failed");
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            coolify,
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Failed,
+                "#8 12.1 missing required environment variable: SESSION_SECRET",
+                "ERROR: failed to build"));
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        harness.Db.ChangeTracker.Clear();
+        var target = await harness.Db.DeploymentTargets.SingleAsync(t => t.Id == harness.DeploymentTargetId);
+        Assert.Equal(DeploymentStatuses.Failed, target.Status);
+    }
+
     [Fact]
     public async Task RunAsync_ASuccessfulDeployOnLoopbackOnly_SaysTheProxyCannotReachIt()
     {
