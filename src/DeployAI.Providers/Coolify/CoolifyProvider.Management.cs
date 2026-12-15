@@ -138,7 +138,7 @@ public sealed partial class CoolifyProvider
 
             if (!string.IsNullOrWhiteSpace(request.InstallCommand))
             {
-                body["install_command"] = request.InstallCommand;
+                body["install_command"] = DeployAI.Core.Deployments.Generation.NixpacksPythonInstall.Wrap(request.InstallCommand);
             }
 
             if (!string.IsNullOrWhiteSpace(request.StartCommand))
@@ -392,7 +392,7 @@ public sealed partial class CoolifyProvider
 
             if (!string.IsNullOrWhiteSpace(request.InstallCommand))
             {
-                body["install_command"] = request.InstallCommand;
+                body["install_command"] = DeployAI.Core.Deployments.Generation.NixpacksPythonInstall.Wrap(request.InstallCommand);
             }
 
             if (!string.IsNullOrWhiteSpace(request.StartCommand))

@@ -227,6 +227,25 @@ public class PythonDetectionTests
         AssertSettled(result);
     }
 
+    /// <summary>
+    /// The FastAPI test app (2026-12-15) failed to build on Coolify with "pip: command not found": DeployAt's
+    /// install, a bare <c>pip install -r requirements.txt</c>, replaced Nixpacks' own, and in Nixpacks' Python
+    /// image pip lives only in the virtual environment its own install creates. The install has to create and
+    /// enter that environment the way Nixpacks does, at the path Nixpacks puts on the start's PATH.
+    /// </summary>
+    [Theory]
+    [InlineData("requirements.txt", "fastapi==0.115.6\nuvicorn==0.34.0\n", "pip install -r requirements.txt")]
+    [InlineData("pyproject.toml", "[project]\nname = \"api\"\ndependencies = [\"fastapi\", \"uvicorn\"]\n", "pip install .")]
+    public void APipInstall_RunsInsideTheVirtualEnvironmentNixpacksStartsFrom(string manifest, string content, string pip)
+    {
+        var result = Detect(SnapshotFixture.Repo("o/r")
+            .File(manifest, content)
+            .File("main.py", "from fastapi import FastAPI\napp = FastAPI()\n"));
+
+        var api = Assert.Single(result.Deployables);
+        Assert.Equal($"python -m venv --copies /opt/venv && . /opt/venv/bin/activate && {pip}", api.Build.InstallCommand.Value);
+    }
+
     [Fact]
     public void Fixture17_DjangoWithManagePyInSrc_DeploysFromSrc_WithGunicornOnTheSettingsPackage()
     {
@@ -252,7 +271,7 @@ public class PythonDetectionTests
         AssertValue(site.Framework, "django", DetectionStatus.Detected);
         AssertValue(site.Run.StartCommand, "gunicorn mysite.wsgi --bind 0.0.0.0:$PORT", DetectionStatus.Detected);
         AssertEvidenceOn(site.Run.StartCommand, "src/manage.py");
-        AssertValue(site.Build.InstallCommand, "pip install -r requirements.txt", DetectionStatus.Detected);
+        AssertValue(site.Build.InstallCommand, "python -m venv --copies /opt/venv && . /opt/venv/bin/activate && pip install -r requirements.txt", DetectionStatus.Detected);
         AssertValue(site.RuntimeVersion, "3.12", DetectionStatus.Detected);
         AssertValue(site.Run.Port, 8000, DetectionStatus.Defaulted);
         Assert.Contains("PORT", site.Run.Port.Reason);
@@ -291,7 +310,7 @@ public class PythonDetectionTests
         AssertValue(site.Framework, "django", DetectionStatus.Detected);
         AssertValue(site.Run.StartCommand, "gunicorn --chdir src mysite.wsgi --bind 0.0.0.0:$PORT", DetectionStatus.Detected);
         AssertEvidenceOn(site.Run.StartCommand, "src/manage.py");
-        AssertValue(site.Build.InstallCommand, "pip install -r requirements.txt", DetectionStatus.Detected);
+        AssertValue(site.Build.InstallCommand, "python -m venv --copies /opt/venv && . /opt/venv/bin/activate && pip install -r requirements.txt", DetectionStatus.Detected);
         AssertSettled(result);
     }
 

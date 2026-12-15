@@ -493,9 +493,9 @@ public static class DetectionCorpus
                 Deployables =
                 [
                     D("services/api", UnitRole.Server, "fastapi", "services/api", "services/api",
-                        Def("pip install ."), Na(), Det("uvicorn main:app --host 0.0.0.0 --port $PORT"), null),
+                        Def("python -m venv --copies /opt/venv && . /opt/venv/bin/activate && pip install ."), Na(), Det("uvicorn main:app --host 0.0.0.0 --port $PORT"), null),
                     D("services/worker", UnitRole.Worker, "celery", "services/worker", "services/worker",
-                        Def("pip install ."), Na(), Def("celery -A tasks worker --loglevel=info"), null),
+                        Def("python -m venv --copies /opt/venv && . /opt/venv/bin/activate && pip install ."), Na(), Def("celery -A tasks worker --loglevel=info"), null),
                 ],
                 PlanShape = DeploymentPlanKind.CoolifySingle,
             }),
@@ -554,7 +554,7 @@ public static class DetectionCorpus
                 Deployables =
                 [
                     D("src", UnitRole.Server, "django", "src", "src",
-                        Det("pip install -r requirements.txt"), Na(), Det("gunicorn mysite.wsgi --bind 0.0.0.0:$PORT"), null,
+                        Det("python -m venv --copies /opt/venv && . /opt/venv/bin/activate && pip install -r requirements.txt"), Na(), Det("gunicorn mysite.wsgi --bind 0.0.0.0:$PORT"), null,
                         release: Det("python manage.py migrate --noinput")),
                 ],
                 PlanShape = DeploymentPlanKind.CoolifySingle,

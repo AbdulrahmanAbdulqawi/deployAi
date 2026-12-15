@@ -417,6 +417,29 @@ public class CoolifyProviderManagementTests
         Assert.Equal("sh -c 'gunicorn app:app --bind 0.0.0.0:$PORT'", document.RootElement.GetProperty("start_command").GetString());
     }
 
+    /// <summary>
+    /// The FastAPI test app's stored install, a bare <c>pip install -r requirements.txt</c>, failed every
+    /// Nixpacks build with "pip: command not found" (2026-12-15). Apps created before the detector changed
+    /// still hold it, so the writer sends it inside the virtual environment Nixpacks starts from.
+    /// </summary>
+    [Fact]
+    public async Task UpdateApplicationConfigAsync_SendsABarePipInstallInsideNixpacksVirtualEnvironment()
+    {
+        var (provider, body) = CaptureConfigSync("app-py");
+
+        await provider.UpdateApplicationConfigAsync(
+            Credentials,
+            "app-py",
+            new UpdateProviderApplicationConfigRequest(
+                Framework: "fastapi", RootDirectory: "/", InstallCommand: "pip install -r requirements.txt", CoolifyBuildPack: "nixpacks"),
+            CancellationToken.None);
+
+        using var document = JsonDocument.Parse(body());
+        var install = document.RootElement.GetProperty("install_command").GetString()!;
+        Assert.Equal("python -m venv --copies /opt/venv && . /opt/venv/bin/activate && pip install -r requirements.txt", install);
+        Assert.True(CoolifyCommandRules.IsAccepted(install));
+    }
+
     [Fact]
     public async Task UpsertEnvVarAsync_CreatesWhenMissing()
     {

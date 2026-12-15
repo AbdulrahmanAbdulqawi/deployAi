@@ -1,3 +1,4 @@
+using DeployAI.Core.Deployments.Generation;
 using System.Text.RegularExpressions;
 using DeployAI.Core.Detection;
 using DeployAI.Infrastructure.Detection.Explicit;
@@ -398,9 +399,9 @@ internal static class PythonUnitDetector
             PackageManagerNames.Uv => "uv sync --frozen",
             PackageManagerNames.Poetry => "poetry install --no-root",
             PackageManagerNames.Pipenv => "pipenv install --deploy",
-            _ => SnapshotManifests.FileExists(snapshot, RepositoryPath.Combine(root, Requirements)!)
+            _ => NixpacksPythonInstall.Wrap(SnapshotManifests.FileExists(snapshot, RepositoryPath.Combine(root, Requirements)!)
                 ? "pip install -r requirements.txt"
-                : "pip install .",
+                : "pip install ."),
         };
 
         return manager.Status == DetectionStatus.Detected
