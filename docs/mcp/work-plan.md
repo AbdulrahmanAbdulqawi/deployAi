@@ -64,7 +64,8 @@ Ground rules for every iteration:
       must not call the writes against real apps.
 - [x] 9. Config tools: `missing_settings` (`/environment/missing`), `coolify_infrastructure`.
       — done in `5391a51`; `missing_settings` strips the API's generated `suggestedValue` secret.
-- [ ] 10. Client tests (vitest) for every new client method: request built, response parsed.
+- [x] 10. Client tests (vitest) for every new client method: request built, response parsed.
+      — done in `4c4602b`: every client method, old and new, now has a boundary test (63 tests).
 - [ ] 11. Rewrite `INSTRUCTIONS.md` and `README.md` for the current product (Coolify, compose,
       platform mode, releases, fleet), monitoring workflows first. Update `docs/mcp/README.md`
       and `docs/mcp/mcp.json.example`.
