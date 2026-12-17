@@ -674,4 +674,46 @@ public class DetectionPlanProjectorTests
 
     private static DetectionResult WithProcesses(params DeclaredProcess[]? processes) =>
         new("abc123", 14, [], [], [], [], [], false, [], Processes: processes);
+
+    /// <summary>
+    /// The iDaara repository: <c>iDaara.Server</c> builds and serves its own Angular app (<c>SpaRoot</c> is
+    /// <c>..\idaara.client</c>), and a second, unrelated Angular site lives elsewhere in the repository.
+    /// The plan paired the server with that other site as "site and API together", deploying a website
+    /// that never calls this server and wiring the server's CORS and API URL to it.
+    /// </summary>
+    private static RepositorySnapshot ServerThatServesItsOwnSpa_BesideAnotherSite() => SnapshotFixture.Repo("o/r")
+        .File("App.Server/App.Server.csproj", DotnetSpaClientMapperTests.SpaProxyCsproj(spaRoot: @"..\app.client\"))
+        .Path("App.Server/Program.cs")
+        .File("app.client/package.json", """
+            {"name":"app-client","scripts":{"build":"ng build"},"dependencies":{"@angular/core":"^18.0.0"},
+             "devDependencies":{"@angular/cli":"^18.0.0","@angular-devkit/build-angular":"^18.0.0"}}
+            """)
+        .Path("app.client/package-lock.json")
+        .File("marketing/package.json", """
+            {"name":"marketing","scripts":{"build":"ng build"},"dependencies":{"@angular/core":"^18.0.0"},
+             "devDependencies":{"@angular/cli":"^18.0.0","@angular-devkit/build-angular":"^18.0.0"}}
+            """)
+        .Path("marketing/package-lock.json")
+        .File("marketing/angular.json", """
+            {"version":1,"projects":{"marketing":{"projectType":"application","root":"","sourceRoot":"src",
+             "architect":{"build":{"builder":"@angular-devkit/build-angular:application","options":{"outputPath":"dist/marketing"}}}}}}
+            """)
+        .Build();
+
+    [Fact]
+    public void AServerThatServesItsOwnSpa_IsNotPairedWithAnotherWebsite()
+    {
+        var result = Pipeline.Detect(ServerThatServesItsOwnSpa_BesideAnotherSite(), []);
+        var projection = DetectionPlanProjector.Project(result, NoDatabase, preferCoolify: true);
+
+        Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
+        Assert.Empty(result.Ambiguities);
+        var server = Assert.Single(projection.Plan.Parts);
+        Assert.Equal(DeploymentPartRoles.Server, server.Role);
+        Assert.Equal("App.Server", server.RootDirectory);
+        Assert.Equal("app.client/package.json",
+            Assert.Single(result.Units, u => u.AppRoot == "app.client").ManifestPath);
+        Assert.Equal("App.Server/App.Server.csproj",
+            Assert.Single(result.Units, u => u.AppRoot == "app.client").BuiltByManifest);
+    }
 }

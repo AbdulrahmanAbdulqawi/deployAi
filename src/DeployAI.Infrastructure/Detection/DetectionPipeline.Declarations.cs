@@ -48,7 +48,7 @@ public sealed partial class DetectionPipeline
         IReadOnlyList<ExplicitDockerfile> dockerfiles)
     {
         var applying = new Dictionary<int, List<ExplicitServiceDeclaration>>();
-        foreach (var declaration in declarations.Select(d => BindProcfileProcess(run, d)))
+        foreach (var declaration in declarations.Select(d => BindProcfileProcess(run, RebaseToRailwayServiceRoot(run, d))))
         {
             var appRoot = RepositoryPath.Normalize(declaration.AppRoot) ?? declaration.AppRoot;
             var what = $"{declaration.SourcePath} declares {ServiceLabel(declaration)} in {Label(appRoot)}";
@@ -125,7 +125,13 @@ public sealed partial class DetectionPipeline
                 .OrderBy(d => Precedence(d.Source))
                 .ThenBy(d => d.SourcePath, StringComparer.Ordinal)
                 .ToList();
-            run.Deployables[index] = ApplyDeclared(run, run.Deployables[index], ordered, dockerfiles);
+            var applied = ApplyDeclared(run, run.Deployables[index], ordered, dockerfiles);
+            // A file that chose this unit by its Dockerfile out of several says it is the one the repository
+            // deploys. Confidence cannot say so: the iDaara repository's three .NET web projects were all
+            // detected at 1, and "which server?" was asked after its railway.toml had answered it.
+            if (ordered.Any(d => NamesByDockerfile(d, applied)))
+                applied = applied with { NamedByDeployConfig = true };
+            run.Deployables[index] = applied;
         }
 
         for (var i = 0; i < run.Deployables.Count; i++)
@@ -170,6 +176,71 @@ public sealed partial class DetectionPipeline
     /// could not be imported — every pattern that bound a process was the one that broke it, and fixture
     /// 15 would have crash-looped on deploy while reporting nothing to ask.
     /// </remarks>
+    /// <summary>
+    /// A Railway file's <c>dockerfilePath</c> is relative to the service's root directory, which is set in
+    /// Railway's dashboard and is not in the repository: the reader takes the file's own folder, which is
+    /// right only when the file sits in that root. When the path is missing from the file's folder but
+    /// present under exactly one folder below it that is or holds an app, that folder is the service root:
+    /// the declaration is moved there, building with that Dockerfile from that folder, as Railway does.
+    /// </summary>
+    /// <remarks>
+    /// The YemeniCommunity repository (2026-12-17): a root <c>railway.json</c> naming
+    /// <c>YemeniCommunity.Api/Dockerfile</c>, which exists only as <c>backend/YemeniCommunity.Api/Dockerfile</c>,
+    /// and both Dockerfiles copy paths relative to <c>backend/</c>. DeployAt looked for the file at the root,
+    /// found nothing, and asked which of three folders the file was for — as a start command, so the
+    /// folder picked would have been run as the container's command. A path that fits under two folders is
+    /// still asked: which of them Railway was pointed at is not in the repository.
+    /// </remarks>
+    private static ExplicitServiceDeclaration RebaseToRailwayServiceRoot(Run run, ExplicitServiceDeclaration declaration)
+    {
+        if (declaration.Source != ExplicitSource.RailwayConfig
+            || RepositoryPath.Normalize(declaration.DockerfilePath) is not { } declared
+            || ExplicitConfig.Presence(run.Snapshot, declared) != PathPresence.Missing)
+            return declaration;
+
+        var fileRoot = RepositoryPath.Normalize(declaration.AppRoot) ?? declaration.AppRoot;
+        if (fileRoot.Length > 0 && !RepositoryPath.IsUnder(declared, fileRoot))
+            return declaration;
+        var relative = fileRoot.Length == 0 ? declared : declared[(fileRoot.Length + 1)..];
+
+        // Every folder strictly below the file's that is an app or holds one: where a service root can be.
+        var roots = run.Deployables
+            .Select(d => d.AppRoot)
+            .Where(root => root != fileRoot && RepositoryPath.IsUnder(root, fileRoot))
+            .SelectMany(root => FoldersFrom(fileRoot, root))
+            .Distinct(StringComparer.Ordinal)
+            .Where(root => RepositoryPath.Combine(root, relative) is { } candidate
+                           && ExplicitConfig.Presence(run.Snapshot, candidate) == PathPresence.Exists)
+            .ToList();
+        if (roots.Count != 1)
+            return declaration;
+
+        var serviceRoot = roots[0];
+        var dockerfile = RepositoryPath.Combine(serviceRoot, relative)!;
+        var template = declaration.Evidence.FirstOrDefault();
+        var moved = new Evidence(
+            declaration.SourcePath,
+            $"build.dockerfilePath {relative} is not in {Label(fileRoot)} but is {dockerfile}: {Label(serviceRoot)} is the Railway service's root, so the image builds there",
+            template?.Detector ?? "platform-config",
+            template?.Tier ?? 1);
+        return declaration with
+        {
+            AppRoot = serviceRoot,
+            DockerfilePath = dockerfile,
+            DockerContext = declaration.DockerContext ?? serviceRoot,
+            Evidence = [.. declaration.Evidence, moved],
+        };
+    }
+
+    /// <summary>The folders from just below <paramref name="top"/> down to <paramref name="root"/>, inclusive.</summary>
+    private static IEnumerable<string> FoldersFrom(string top, string root)
+    {
+        var rest = top.Length == 0 ? root : root[(top.Length + 1)..];
+        var parts = rest.Split('/');
+        for (var i = 1; i <= parts.Length; i++)
+            yield return RepositoryPath.Combine(top, string.Join('/', parts[..i]))!;
+    }
+
     private static ExplicitServiceDeclaration BindProcfileProcess(Run run, ExplicitServiceDeclaration declaration)
     {
         if (declaration.Source != ExplicitSource.Procfile || declaration.StartCommand is not { } command)
@@ -341,7 +412,45 @@ public sealed partial class DetectionPipeline
         }
 
         var below = deployables.Select((d, i) => (d, i)).Where(x => RepositoryPath.IsUnder(x.d.AppRoot, appRoot)).ToList();
-        return below.Select(x => x.d.AppRoot).Distinct(StringComparer.Ordinal).Count() == 1 ? below[0].i : -1;
+        if (below.Select(x => x.d.AppRoot).Distinct(StringComparer.Ordinal).Count() == 1)
+            return below[0].i;
+
+        // Railway's monorepo layout: one file at the root, building with the Dockerfile of the one app it
+        // deploys. A .NET repository with three web projects was asked which of eight folders the root's
+        // railway.toml was for, though its dockerfilePath named iDaara.Server/Dockerfile. The deepest app
+        // holding that Dockerfile is the answer; a Dockerfile in no app leaves the question open.
+        var owner = DockerfileOwner(below, declaration);
+        return owner?.i ?? -1;
+    }
+
+    private static (DeployableUnit d, int i)? DockerfileOwner(
+        IEnumerable<(DeployableUnit d, int i)> candidates, ExplicitServiceDeclaration declaration)
+    {
+        if (RepositoryPath.Normalize(declaration.DockerfilePath) is not { } dockerfile)
+            return null;
+        var holding = candidates
+            .Where(x => x.d.AppRoot.Length > 0 && RepositoryPath.IsUnder(dockerfile, x.d.AppRoot))
+            .OrderByDescending(x => x.d.AppRoot.Length)
+            .ToList();
+        if (holding.Count == 0)
+            return null;
+        var deepest = holding[0].d.AppRoot;
+        return holding.TakeWhile(x => x.d.AppRoot == deepest).Select(x => x.d.AppRoot).Distinct(StringComparer.Ordinal).Count() == 1
+            ? holding[0]
+            : null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="declaration"/> picked <paramref name="deployable"/> out by its Dockerfile
+    /// from a directory that holds more than it: the file naming which app the repository deploys.
+    /// </summary>
+    private static bool NamesByDockerfile(ExplicitServiceDeclaration declaration, DeployableUnit deployable)
+    {
+        var declaredRoot = RepositoryPath.Normalize(declaration.AppRoot) ?? declaration.AppRoot;
+        return declaredRoot != deployable.AppRoot
+               && deployable.AppRoot.Length > 0
+               && RepositoryPath.Normalize(declaration.DockerfilePath) is { } dockerfile
+               && RepositoryPath.IsUnder(dockerfile, deployable.AppRoot);
     }
 
     /// <summary>

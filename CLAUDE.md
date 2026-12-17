@@ -611,6 +611,7 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - `README.md` and `docs/00-README.md` describe a Vercel+Railway product still in "planning phase"; nothing keeps them honest as the code moves.
 
 ### Repository scanning — [docs/12-repository-scanning.md](docs/12-repository-scanning.md)
+- "Which app is this deploy file for?" cannot be answered: it is asked as a `startCommand` of a folder that is no app, so a picked folder is refused and the question comes back. A root Railway file whose Dockerfile path settles the app — from the root, or from the one folder Railway's service root must be — no longer asks it.
 - ~~Ranking which sibling directory is the server was a separate answer from the shared resolver~~ —
   closed in plan 1.45: the ranking and the resolver are both deleted, detection answers every role,
   and `LayoutAnswerArchitectureTests` holds it at zero — see the doc's "What did not move".

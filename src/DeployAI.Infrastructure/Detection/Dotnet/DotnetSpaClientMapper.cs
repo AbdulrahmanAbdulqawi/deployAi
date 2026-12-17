@@ -84,7 +84,8 @@ internal sealed class DotnetSpaClientMapper : IWorkspaceMapper
                 [],
                 SnapshotManifests.IsInExampleDirectory(spaDir),
                 snapshot.TryReadText(manifest, out _),
-                $"built by MSBuild as part of {project} ({why}), not deployed on its own"));
+                $"built by MSBuild as part of {project} ({why}), not deployed on its own",
+                project));
             claimedManifests.Add(manifest);
         }
 

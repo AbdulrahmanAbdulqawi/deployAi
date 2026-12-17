@@ -428,7 +428,13 @@ public static class DetectionPlanProjector
             return new DeploymentPlanProjection(plan, details, summary);
         }
 
-        var finalParts = Parts(PickOnePerRole(members.Select(m => (m, m.Role))));
+        var picked = PickOnePerRole(members.Select(m => (m, m.Role)));
+        // The server serves its own SPA (DetectionPlan.ServesOwnWebsite): another website is another app.
+        if (picked.FirstOrDefault(c => c.Role == UnitRole.Server).Unit is { } plannedServer
+            && DetectionPlan.ServesOwnWebsite(plannedServer, result.Units)
+            && !picked.Any(c => c.Role == UnitRole.Website && ChosenByUser(result).Contains(c.Unit.AppRoot)))
+            picked = picked.Where(c => c.Role != UnitRole.Website).ToList();
+        var finalParts = Parts(picked);
         var websitePart = finalParts.FirstOrDefault(p => p.Role == DeploymentPartRoles.Website);
         var serverPart = finalParts.FirstOrDefault(p => p.Role == DeploymentPartRoles.Server);
         var hasWebsite = websitePart is not null;
@@ -593,6 +599,7 @@ public static class DetectionPlanProjector
             .GroupBy(c => c.Role)
             .Select(g => g
                 .OrderByDescending(c => ReferenceEquals(c.Unit, preferred))
+                .ThenByDescending(c => c.Unit.NamedByDeployConfig)
                 .ThenByDescending(c => c.Unit.Confidence)
                 .First())
             .ToList();

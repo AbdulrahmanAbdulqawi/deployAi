@@ -202,6 +202,10 @@ public sealed record WorkspaceRoot(
 /// result from a pipeline that did not say (version 2 and earlier). A "found nothing to deploy here",
 /// kept apart from "could not look", which is an inconclusive reason instead.
 /// </param>
+/// <param name="BuiltByManifest">
+/// The project that builds this unit as part of itself (an ASP.NET project whose <c>SpaRoot</c> is this
+/// folder), when one does. That project's server then serves this unit's pages, so it is a website too.
+/// </param>
 public sealed record Unit(
     string AppRoot,
     string? Name,
@@ -212,7 +216,8 @@ public sealed record Unit(
     IReadOnlyList<string> DependsOn,
     bool InExampleDirectory,
     bool ManifestReadable,
-    string? NotDeployedReason = null);
+    string? NotDeployedReason = null,
+    string? BuiltByManifest = null);
 
 /// <summary>
 /// How a deployable unit is built. Named so the Phase 3 <c>AppSpec</c> can keep <c>BuildSpec</c>.
@@ -265,6 +270,11 @@ public sealed record DetectedRun(
 /// test project beside the app), so the directory alone does not say which project to publish. Null
 /// only for a deployable that exists because of a user's Dockerfile whose entry project could not be read.
 /// </param>
+/// <param name="NamedByDeployConfig">
+/// A deploy config file in a directory holding several apps picked this one out by its Dockerfile (a root
+/// <c>railway.toml</c> whose <c>dockerfilePath</c> is inside it): the repository's own answer to which
+/// app of its role deploys, which the plan takes when the user has given none.
+/// </param>
 public sealed record DeployableUnit(
     string AppRoot,
     UnitRole Role,
@@ -273,7 +283,8 @@ public sealed record DeployableUnit(
     DetectedBuild Build,
     DetectedRun Run,
     double Confidence,
-    string? ManifestPath = null);
+    string? ManifestPath = null,
+    bool NamedByDeployConfig = false);
 
 /// <summary>A field detection could not decide alone, offered to the user as a choice.</summary>
 /// <param name="Field">Which field; one of <see cref="SpecOverrideFields"/>.</param>

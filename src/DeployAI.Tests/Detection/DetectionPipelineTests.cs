@@ -555,7 +555,7 @@ public class DetectionPipelineTests
             .Path("config/application.rb")
             .Build());
 
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         Assert.Equal("rails", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -589,7 +589,7 @@ public class DetectionPipelineTests
             .Path("main.ts")
             .Build());
 
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         Assert.Equal("fresh", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -605,7 +605,7 @@ public class DetectionPipelineTests
             .Path("src/index.ts")
             .Build());
 
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         var server = Assert.Single(result.Deployables);
         Assert.Equal(UnitRole.Server, server.Role);
         Assert.Equal("elysia", server.Framework.Value);
@@ -635,7 +635,7 @@ public class DetectionPipelineTests
             .File("mix.exs", "defmodule Hello.MixProject do\n  use Mix.Project\n  def project, do: [app: :hello, deps: deps()]\n  defp deps, do: [{:phoenix, \"~> 1.7\"}]\nend\n")
             .Build());
 
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         Assert.Equal("phoenix", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -653,7 +653,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         Assert.Equal("spring-boot", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -672,7 +672,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         var app = Assert.Single(result.Deployables);
         Assert.Equal("api", app.AppRoot);
         Assert.Equal("", app.Build.BuildContext.Value);
@@ -712,7 +712,7 @@ public class DetectionPipelineTests
         Assert.Equal(UnitKind.Tooling, node.Kind);
         Assert.Equal("builds the Laravel app's front-end assets; the PHP app's build runs it", node.NotDeployedReason);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         AssertSettled(result);
     }
 
@@ -1064,7 +1064,7 @@ public class DetectionPipelineTests
         var result = Detect(Fixture35WithMigrations("web: node server.js\n").Build());
 
         var app = Assert.Single(result.Deployables);
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         Assert.NotNull(app.Run.ReleaseCommand);
         AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
         Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "package.json");
@@ -1300,7 +1300,7 @@ public class DetectionPipelineTests
         var without = Detect(Repo(services + "\n").Build());
         var result = Detect(Repo(services + datastores + "\n").Build());
 
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         Assert.Equal(
             [("cache", DeclaredDatastoreEngines.Redis, (string?)null, "render.yaml"), ("main-db", DeclaredDatastoreEngines.Postgres, "16", "render.yaml")],
             result.Datastores!.Select(d => (d.Name, d.Engine, d.Version, d.SourcePath)));
@@ -1331,7 +1331,7 @@ public class DetectionPipelineTests
     {
         var result = Detect(Fixture35("web: node server.js\n").Build());
 
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         Assert.NotNull(result.Volumes);
         Assert.Empty(result.Volumes!);
     }
@@ -1454,6 +1454,120 @@ public class DetectionPipelineTests
         AssertValue(api.Run.StartCommand, "node dist/main.js", DetectionStatus.Detected);
         Assert.Contains(api.Run.StartCommand.Evidence, e => e.Path == "render.yaml");
         Assert.DoesNotContain(Deployable(result, "web").Run.StartCommand.Evidence, e => e.Path == "api/railway.json");
+    }
+
+    /// <summary>
+    /// Railway's monorepo layout: one <c>railway.toml</c> at the root, which holds no app, whose
+    /// <c>dockerfilePath</c> names the Dockerfile of the one server it deploys. A real .NET repository
+    /// with this file and three web projects was asked "which startCommand should the repository root
+    /// use?" across eight folders, then "which server?" — though the file had answered both.
+    /// </summary>
+    private static RepositorySnapshot RootRailwayTomlNamingOneServersDockerfile() => SnapshotFixture.Repo("o/r")
+        .File("railway.toml", """
+            [build]
+            builder = "DOCKERFILE"
+            dockerfilePath = "App.Server/Dockerfile"
+
+            [deploy]
+            restartPolicyType = "ON_FAILURE"
+            """)
+        .File("App.Server/App.Server.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+        .File("App.Server/Dockerfile",
+            "FROM mcr.microsoft.com/dotnet/sdk:9.0 AS build\nWORKDIR /src\nCOPY [\"App.Server/App.Server.csproj\", \"App.Server/\"]\nCOPY . .\nRUN dotnet publish App.Server/App.Server.csproj -c Release -o /app\nFROM mcr.microsoft.com/dotnet/aspnet:9.0\nWORKDIR /app\nCOPY --from=build /app .\nENTRYPOINT [\"dotnet\", \"App.Server.dll\"]\n")
+        .File("site/site.server/site.server.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+        .File("tools/DevHarness/DevHarness.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+        .Build();
+
+    [Fact]
+    public void ARootRailwayToml_WhoseDockerfilePathIsInsideOneServer_IsThatServersDeclaration_AndAsksNothing()
+    {
+        var result = Detect(RootRailwayTomlNamingOneServersDockerfile());
+
+        Assert.Empty(result.Ambiguities);
+        var server = Deployable(result, "App.Server");
+        AssertValue(server.Build.DockerfilePath, "App.Server/Dockerfile", DetectionStatus.Detected);
+        Assert.True(server.NamedByDeployConfig);
+        Assert.False(Deployable(result, "tools/DevHarness").NamedByDeployConfig);
+        Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
+    }
+
+    /// <summary>
+    /// The YemeniCommunity repository (2026-12-17): a root <c>railway.json</c> whose
+    /// <c>dockerfilePath</c> is <c>YemeniCommunity.Api/Dockerfile</c>, a path that exists only under
+    /// <c>backend/</c> — the Railway service's root directory, set in Railway's dashboard and nowhere in
+    /// the repository. Both Dockerfiles copy <c>YemeniCommunity.Api/…</c> relative to <c>backend/</c>.
+    /// DeployAt read the path from the repository root, found nothing, and asked "which startCommand
+    /// should the repository root use?" offering three folders.
+    /// </summary>
+    private static RepositorySnapshot RootRailwayJsonWithDockerfileRelativeToItsServiceRoot()
+    {
+        const string dockerfile =
+            "FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build\nWORKDIR /src\nCOPY YemeniCommunity.Api/*.csproj ./YemeniCommunity.Api/\nRUN dotnet restore YemeniCommunity.Api/YemeniCommunity.Api.csproj\nCOPY . .\nWORKDIR /src/YemeniCommunity.Api\nRUN dotnet publish -c Release -o /app/publish --no-restore\nFROM mcr.microsoft.com/dotnet/aspnet:8.0 AS runtime\nWORKDIR /app\nCOPY --from=build /app/publish .\nEXPOSE 8080\nENTRYPOINT [\"dotnet\", \"YemeniCommunity.Api.dll\"]\n";
+        return SnapshotFixture.Repo("o/r")
+            .File("railway.json", """
+                {
+                  "build": { "builder": "DOCKERFILE", "dockerfilePath": "YemeniCommunity.Api/Dockerfile" },
+                  "deploy": { "restartPolicyType": "ON_FAILURE", "healthcheckPath": "/api/health" }
+                }
+                """)
+            .File("backend/Dockerfile", dockerfile)
+            .File("backend/YemeniCommunity.Backend.sln", "Microsoft Visual Studio Solution File, Format Version 12.00\n")
+            .File("backend/YemeniCommunity.Api/YemeniCommunity.Api.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"><ItemGroup><ProjectReference Include="..\YemeniCommunity.Domain\YemeniCommunity.Domain.csproj" /></ItemGroup></Project>""")
+            .File("backend/YemeniCommunity.Api/Dockerfile", dockerfile)
+            .File("backend/YemeniCommunity.Domain/YemeniCommunity.Domain.csproj", """<Project Sdk="Microsoft.NET.Sdk"></Project>""")
+            .File("frontend/package.json", """{ "scripts": { "build": "ng build" }, "dependencies": { "@angular/core": "^18.0.0" }, "devDependencies": { "@angular/cli": "^18.0.0" } }""")
+            .File("frontend/angular.json", """{ "projects": { "frontend": { "architect": { "build": { "options": { "outputPath": "dist/frontend" } } } } } }""")
+            .Build();
+    }
+
+    [Fact]
+    public void ARootRailwayJson_WhoseDockerfilePathIsRelativeToOneFoldersRoot_IsReadFromThere_AndAsksNothingAboutIt()
+    {
+        var result = Detect(RootRailwayJsonWithDockerfileRelativeToItsServiceRoot());
+
+        Assert.DoesNotContain(result.Ambiguities, a => a.Reason.Contains("railway.json", StringComparison.Ordinal));
+        var server = Assert.Single(result.Deployables,
+            d => d.Build.DockerfilePath.Value == "backend/YemeniCommunity.Api/Dockerfile");
+        AssertValue(server.Build.DockerfilePath, "backend/YemeniCommunity.Api/Dockerfile", DetectionStatus.Detected);
+        // Railway builds from the service root, and both Dockerfiles copy paths relative to backend/.
+        AssertValue(server.Build.BuildContext, "backend", DetectionStatus.Detected);
+        Assert.True(server.NamedByDeployConfig);
+        Assert.Equal("backend/YemeniCommunity.Api", server.AppRoot);
+        // Nothing left to ask: the file answered which app it builds, and with it which server deploys.
+        Assert.Empty(result.Ambiguities);
+        Assert.Equal(DeploymentPlanKind.CoolifyFullStack, result.PlanShape);
+    }
+
+    [Fact]
+    public void ARootRailwayJson_WhoseDockerfilePathFitsUnderTwoFolders_StillAsks()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("railway.json", """{ "build": { "builder": "DOCKERFILE", "dockerfilePath": "Dockerfile" } }""")
+            .File("a/a.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+            .File("a/Dockerfile", "FROM mcr.microsoft.com/dotnet/aspnet:8.0\n")
+            .File("b/b.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+            .File("b/Dockerfile", "FROM mcr.microsoft.com/dotnet/aspnet:8.0\n")
+            .Build();
+
+        var result = Detect(snapshot);
+
+        Assert.Contains(result.Ambiguities, a => a.Reason.Contains("railway.json", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ARootRailwayToml_ThatNamesNoDockerfile_StillAsksWhichAppItIsFor()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("railway.toml", "[deploy]\nstartCommand = \"dotnet run\"\n")
+            .File("a/a.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+            .File("b/b.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+            .Build();
+
+        var result = Detect(snapshot);
+
+        Assert.Contains(result.Ambiguities, a => a.Reason.Contains("railway.toml", StringComparison.Ordinal));
+        Assert.Contains(result.Ambiguities, a => a.Reason == DetectionPlan.MoreThanOneServer);
+        Assert.DoesNotContain(result.Deployables, d => d.NamedByDeployConfig);
     }
 
     [Fact]
@@ -1789,7 +1903,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(17, result.PipelineVersion);
+        Assert.Equal(18, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -1889,7 +2003,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(17, pipeline.Version);
+        Assert.Equal(18, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 

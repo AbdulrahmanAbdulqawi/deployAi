@@ -115,8 +115,16 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// result never looked, so it could not tell a repository with none from one it did not read, so it is stale.
     /// 17: a .NET project that sets no TargetFramework takes the one its nearest Directory.Build.props declares,
     /// with that file as evidence; a version-16 result called Applyat's net10.0 API "could not tell", so it is stale.
+    /// 18: a deploy config file in a directory holding several apps is bound to the one its Dockerfile path is in,
+    /// and the plan takes that app as the repository's choice; an SPA folder records the project that builds it,
+    /// and a server that serves its own SPA is not paired with another website. A version-17 result asked iDaara
+    /// which app its root railway.toml was for and which server to deploy, then paired iDaara.Server with an
+    /// unrelated site, so it is stale. Changed first without this bump, the fix was invisible in the app: the
+    /// cached version-17 answer for that commit kept being served. Also in 18: a Railway file whose
+    /// <c>dockerfilePath</c> exists only under one app folder below it builds from that folder, Railway's
+    /// service root; a version-17 result asked YemeniCommunity which folder its root railway.json was for.
     /// </remarks>
-    public int Version => 17;
+    public int Version => 18;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a

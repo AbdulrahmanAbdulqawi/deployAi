@@ -175,6 +175,43 @@ rule (take a `package.json` outside the configured directory only when it declar
 framework) is now detection's: a unit is identified by its manifest and its framework records, never
 by being the nearest manifest found.
 
+## A deploy file DeployAt cannot place (open, 2026-12-17)
+
+A Railway, Render or Procfile declaration in a directory that holds no app of its own is matched to
+the app beneath it. When several apps are beneath it, DeployAt asks which one the file is for
+(`DetectionPipeline.AskWhereItIsFor`).
+
+**Closed for Railway's monorepo layout.** A root `railway.toml` whose `dockerfilePath` points inside one
+app is that app's declaration, and the plan takes it as the repository's own answer to "which server?"
+(`DeployableUnit.NamedByDeployConfig`). The iDaara repository had a root `railway.toml` naming
+`iDaara.Server/Dockerfile` and three .NET web projects all detected at confidence 1, so it was asked
+both questions, though the file answered both. Pinned in
+`DetectionPipelineTests.ARootRailwayToml_WhoseDockerfilePathIsInsideOneServer_IsThatServersDeclaration_AndAsksNothing`.
+
+**Closed for a Dockerfile path relative to Railway's service root.** Railway reads `dockerfilePath`
+from the service's root directory, which is set in Railway's dashboard and not in the repository. The
+YemeniCommunity repository (2026-12-17) has a root `railway.json` naming `YemeniCommunity.Api/Dockerfile`,
+which exists only as `backend/YemeniCommunity.Api/Dockerfile`; it was asked which of `backend`,
+`backend/YemeniCommunity.Api` and `frontend` the file was for. When the path is missing from the file's
+folder but present under exactly one app folder below it, that folder is taken as the service root and the
+image builds from there (`DetectionPipeline.RebaseToRailwayServiceRoot`). A path present under two folders
+is still asked. Pinned in
+`DetectionPipelineTests.ARootRailwayJson_WhoseDockerfilePathIsRelativeToOneFoldersRoot_IsReadFromThere_AndAsksNothingAboutIt`.
+
+**A server that serves its own website is the app's website too.** The same repository's
+`iDaara.Server` builds `../idaara.client` through `SpaRoot`, and the plan paired it with
+`idaara.website.client`, a separate site that calls a different server. `Unit.BuiltByManifest` now
+records which project builds an SPA folder, and `DetectionPlan.ServesOwnWebsite` keeps another website
+out of that server's plan unless the user chose it. Pinned in
+`DetectionPlanProjectorTests.AServerThatServesItsOwnSpa_IsNotPairedWithAnotherWebsite`.
+
+**Still open: the question cannot be answered.** It is raised on the `startCommand` field of the
+directory the file is in, with app folders as its candidates. So the wizard heads it "Which
+startCommand should the repository root use?", and a picked folder is saved as a start command for a
+directory with no app, which the next scan refuses ("no longer in the repository") and asks again.
+Nothing links the declaration to the chosen app. It needs
+a field of its own whose answer re-runs `ApplyDeclarations` with that app as the target.
+
 ## What this unlocked
 
 The check that would have prevented the outage on 2026-07-28: **compare the configuration the

@@ -73,8 +73,16 @@ public static class DetectionPlan
             return new PlanChoice(DeploymentPlanKind.CoolifyCompose, composePath, []);
 
         var asked = new List<Ambiguity>();
-        var website = ChooseOne(members, UnitRole.Website, chosenByUser, MoreThanOneWebsite, asked);
-        var server = ChooseOne(members, UnitRole.Server, chosenByUser, MoreThanOneServer, asked);
+        var askedAboutServer = new List<Ambiguity>();
+        var server = ChooseOne(members, UnitRole.Server, chosenByUser, MoreThanOneServer, askedAboutServer);
+        // A server that builds and serves its own SPA is the app's website as well; another website in
+        // the repository is a different app. iDaara.Server serves ../idaara.client, and the plan paired it
+        // with idaara.website.client, a separate site that never calls it. A website the user chose is kept.
+        var website = server is not null && ServesOwnWebsite(server, units)
+                      && !members.Any(d => d.Role == UnitRole.Website && chosenByUser.Contains(d.AppRoot))
+            ? null
+            : ChooseOne(members, UnitRole.Website, chosenByUser, MoreThanOneWebsite, asked);
+        asked.AddRange(askedAboutServer);
         if (asked.Count > 0)
             return new PlanChoice(DeploymentPlanKind.Default, null, asked);
 
@@ -112,6 +120,15 @@ public static class DetectionPlan
         return settled.Count > 0 ? settled : primary;
     }
 
+    /// <summary>
+    /// Whether <paramref name="server"/>'s project builds a website as part of itself (an ASP.NET SPA
+    /// template's <c>SpaRoot</c>), so the server serves that website's pages.
+    /// </summary>
+    public static bool ServesOwnWebsite(DeployableUnit server, IReadOnlyList<Unit> units) =>
+        server.Role == UnitRole.Server
+        && server.ManifestPath is { } manifest
+        && units.Any(u => SamePath(u.BuiltByManifest, manifest));
+
     private static bool Tentative(DeployableUnit deployable, IReadOnlyList<Unit> units, IReadOnlySet<string> chosenByUser)
     {
         if (chosenByUser.Contains(deployable.AppRoot) || deployable.Confidence >= 1)
@@ -140,6 +157,9 @@ public static class DetectionPlan
             return null;
 
         var chosen = group.Where(d => chosenByUser.Contains(d.AppRoot)).ToList();
+        // The user's answer first; failing one, the repository's own deploy config naming one of them.
+        if (chosen.Count == 0)
+            chosen = group.Where(d => d.NamedByDeployConfig).ToList();
         var contenders = chosen.Count > 0
             ? chosen
             // The epsilon keeps 0.5 - 0.3, which is 0.19999999999999998 in binary, on the side of "apart".
