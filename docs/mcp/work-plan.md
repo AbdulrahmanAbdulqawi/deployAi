@@ -52,8 +52,9 @@ Ground rules for every iteration:
       Found on the way, for item 19: `/api/health/db` is unauthenticated and returns migration names
       and row counts for every table — more than an uptime monitor needs; and provider health checks
       nothing for Railway or Coolify (hard-coded "unknown" / "self-hosted").
-- [ ] 6. Fleet tools: `fleet_health` (failing first; failed vs inconclusive kept apart),
+- [x] 6. Fleet tools: `fleet_health` (failing first; failed vs inconclusive kept apart),
       `check_history`, `verify_project_now`, `sweep_now`.
+      — done in `685312f`. Boundary-tested only; live run needs sign-in (item 18).
 - [ ] 7. Service tools: `service_status`, `runtime_logs` (`/api/projects/{id}/services/{targetId}/…`),
       `project_health`.
 - [ ] 8. Release tools: `list_releases`, `rollback_release`, `publish_branch_check`, `publish`
