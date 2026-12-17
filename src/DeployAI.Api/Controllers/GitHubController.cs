@@ -513,7 +513,7 @@ public sealed class GitHubController : ControllerBase
         var suggestions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var sources = new Dictionary<string, EnvSuggestion>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var env in detected.Where(e => e.IsSecret && !e.HasDefault && !IsUnguessableCredential(e.Name)))
+        foreach (var env in detected.Where(e => e.IsSecret && !e.HasDefault && !GeneratedSecrets.IsIssuedElsewhere(e.Name)))
         {
             // Long enough for JWT signing keys; users shouldn't have to invent secrets.
             // Passwords get every character class — ASP.NET Identity's default policy
@@ -684,12 +684,6 @@ public sealed class GitHubController : ControllerBase
     /// a container that starts, answers /health, and fails every GitHub call it makes — the failure
     /// shape this codebase has spent a long time removing. An empty box is the honest answer.
     /// </remarks>
-    private static bool IsUnguessableCredential(string name)
-    {
-        var upper = name.ToUpperInvariant();
-        return upper.EndsWith("PRIVATE_KEY", StringComparison.Ordinal) ||
-               upper.EndsWith("PRIVATEKEY", StringComparison.Ordinal);
-    }
 
     private static string GenerateSecret(int length) => GeneratedSecrets.Secret(length);
 
