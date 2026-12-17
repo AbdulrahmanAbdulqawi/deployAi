@@ -45,6 +45,18 @@ describe('signInThroughLoopback', () => {
     expect(tokens).toEqual({ accessToken: 'real', refreshToken: 'real2' });
   });
 
+  it('ends at once with GitHub\'s reason when the API sends the refusal back, instead of waiting out the timeout', async () => {
+    const started = Date.now();
+    await expect(
+      signInThroughLoopback({
+        apiUrl: 'http://localhost:5000',
+        timeoutMs: 5000,
+        openBrowser: apiThatRedirectsTo((l) => `${l}?error=github_incorrect_client_credentials`),
+      })
+    ).rejects.toMatchObject({ code: 'github_incorrect_client_credentials' });
+    expect(Date.now() - started).toBeLessThan(4000);
+  });
+
   it('gives up with a plain error when sign-in is never finished, and frees the port', async () => {
     let loopback = '';
 

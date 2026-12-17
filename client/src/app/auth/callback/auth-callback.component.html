@@ -1,3 +1,6 @@
 <div class="callback">
   <p>{{ message }}</p>
+  @if (failed) {
+    <a routerLink="/login">Try again</a>
+  }
 </div>

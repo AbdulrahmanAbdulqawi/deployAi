@@ -62,6 +62,29 @@ unencrypted file that co-locates every provider secret means any read of it, by 
 agent, is a full compromise rather than a partial one. Guidance to "be careful what you cat" is
 a design smell by this project's own standard.
 
+## The first production sign-in answered a bare 500 (2026-12-17)
+
+The first sign-in on app.deployat.com, minutes after DeployAt was published to itself, answered
+`500 internal_error` on `/api/auth/github/callback`. Read from the deployed commit (`218027e`), the
+failure sat between the state check (passed) and the database save (`users` was still 0): GitHub
+refused the code exchange. GitHub says so with HTTP 200 and an `error` field, and
+`GitHubService.ExchangeCodeForTokenAsync` discarded it and threw "GitHub did not return an access
+token". Nothing could tell a wrong client secret from a spent code — and the API container's log was
+out of reach anyway, because `runtime_logs` reads only a compose app's first container (`web`).
+
+Production uses its own OAuth app (client id `Ov23li79b…`, not the local one). GitHub accepted the
+`redirect_uri` and returned a code, which leaves the client secret the likeliest cause: one secret
+copied between two apps is exactly the mistake a store would refuse. Not confirmed.
+
+**Closed for the silence:** the exchange now throws `GitHubOAuthException` with GitHub's code and
+description and logs them; the callback redirects to `/auth/callback?error=github_<code>` (or to the
+MCP's loopback, which now ends at once with that code instead of timing out); the screen says
+whether it is DeployAt's credential or the user's spent link, and stays up with "Try again".
+Tests seen red first. **Still open:** the credential itself — nothing checks at boot that
+`GitHub__ClientSecret` belongs to `GitHub__ClientId`. A boot-time check cannot exchange a code, but
+GitHub's `POST /applications/{client_id}/token` with basic auth answers 401 for a wrong secret and 404
+for a made-up token with a right one, which is enough to fail boot naming the key.
+
 ## A read-only provider token validates green, then fails at the first write
 
 Found live on 2026-09-22, on the first real use of the new Coolify-project flow. A Coolify API

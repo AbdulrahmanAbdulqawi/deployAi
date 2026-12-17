@@ -479,6 +479,8 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - An app is handed account-wide storage credentials far wider than it needs.
 
 ### Domains & certificates — [docs/gaps/domains-and-certificates.md](docs/gaps/domains-and-certificates.md)
+- app.deployat.com serves Traefik's self-signed default certificate (found 2026-12-17); nothing flagged it,
+  because the sweep checks certificates only for `Active` domain records and this domain is not one.
 - ~~A user-typed domain was discarded, and every app came up on plain-HTTP sslip.io~~ — closed; an
   `https://` FQDN is now written only after DNS is proven to reach the server.
 - ~~Buying a domain is not implemented~~ — closed; a domain can be bought end to end, verified
@@ -510,6 +512,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 ### Operator credentials — [docs/gaps/operator-credentials.md](docs/gaps/operator-credentials.md)
 - DeployAI's own provider secrets live in plaintext in a gitignored file, with no store, no validity check and no rotation path — the "nothing pasted" rule is delivered for users' credentials and not for ours.
 - An OAuth *client secret* can never be re-acquired by running the OAuth flow; only a secret store fixes it, not a re-auth.
+- Nothing checks at boot that `GitHub__ClientSecret` belongs to `GitHub__ClientId`. The first production
+  sign-in (2026-12-17) answered a bare 500; GitHub's refusal is now reported to the user, the MCP and the
+  log (`GitHubOAuthException`), but the likely wrong secret itself is unconfirmed and still set by hand.
 - Options bind with no `ValidateOnStart`, so a blank or revoked secret fails at first use inside a feature rather than at boot. Closed for the platform settings only (plan 6.1): a partial `Platform__*` set fails boot naming the key.
 - A read-only provider token validates green and says CONNECTED — validation only authenticates,
   it never proves the writes the credential exists to perform. Cost one failed deploy on 2026-09-22. Closed for
@@ -598,8 +603,17 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   Doc 13's §3.2 matrix tracks each.
 
 ### MCP server & monitoring — [docs/gaps/mcp-and-monitoring.md](docs/gaps/mcp-and-monitoring.md)
-- The MCP's signed-in tools have never answered from a real account: tested at the HTTP boundary and the
-  operator endpoints through the host, but the live run waits on one `mcp_auth` sign-in and an API restart.
+- The MCP's signed-in tools answered from a real account (2026-12-17, publishing DeployAt); the operator tools
+  have not. `mcp_auth` never shows its login link when the browser fails to open, a finished sign-in needs an
+  MCP restart, and there is no DNS-zones tool.
+- ~~The MCP could not create, configure or delete a project, so a test through it stalled~~ — closed and run
+  live 2026-12-17 (`create_coolify_app`, `create_project`, `set_settings`, `delete_project`). A setting still
+  cannot be removed (no per-key delete in the API), and `set_settings` takes secrets only as values it generates.
+- On Coolify a "provider project" is an existing *application*: `list_provider_projects` lists apps and
+  `from-plan` binds one, so binding a running app hands it to the new project's teardown. The tools say so; the API's naming does not.
+- Creating a project provisions every database the repo is detected to need; `includePostgres: false` is not an
+  opt-out (a real Postgres was made on Coolify in the live run). The server's config stores the Coolify project
+  uuid under `railwayProjectId`, and the environment list shows `POSTGRES_URL` unmasked.
 - `/api/health/db` answers anyone, with every migration name and a row count for every table (users,
   provider credentials, refresh tokens…); the names and counts belong behind the operator gate.
 - `/api/health/providers` checks only Vercel: Railway is hard-coded `unknown`, Coolify `self-hosted`, so

@@ -16,6 +16,10 @@ import type {
   CheckHistoryEntry,
   CoolifyInventory,
   CredentialSummary,
+  CreateProjectFromPlanRequest,
+  CreateCoolifyAppRequest,
+  CreateCoolifyAppResult,
+  EnvironmentVariableInput,
   DeploymentDetail,
   DeploymentFixResult,
   DeploymentFixStreamEvent,
@@ -103,6 +107,39 @@ export class DeployAIApiClient {
 
   async getProject(id: string): Promise<ProjectDetail> {
     return this.request(`/api/projects/${id}`);
+  }
+
+  /** Makes a new application on Coolify — the step before create_project, whose id it binds to. */
+  async createCoolifyApp(request: CreateCoolifyAppRequest): Promise<CreateCoolifyAppResult> {
+    return this.request('/api/credentials/coolify/projects', { method: 'POST', body: request });
+  }
+
+  /** POST /api/projects/from-plan: records the project and its services; deploys nothing. */
+  async createProjectFromPlan(request: CreateProjectFromPlanRequest): Promise<ProjectDetail> {
+    return this.request('/api/projects/from-plan', { method: 'POST', body: request });
+  }
+
+  /**
+   * Writes settings onto one service and DeployAI's own store in one batch. The route says
+   * "compose" for history; it serves every Coolify, Railway and Vercel service. Answers key names only.
+   */
+  async setEnvironmentVariables(
+    projectId: string,
+    targetId: string,
+    variables: EnvironmentVariableInput[]
+  ): Promise<{ applied: string[] }> {
+    return this.request(
+      `/api/projects/${projectId}/environment/compose?targetId=${encodeURIComponent(targetId)}`,
+      { method: 'POST', body: { variables } }
+    );
+  }
+
+  /**
+   * Tears the project down on its providers, then forgets it. Without force, a resource that could
+   * not be removed answers teardown_incomplete and DeployAI keeps the project.
+   */
+  async deleteProject(projectId: string, force: boolean): Promise<void> {
+    return this.request(`/api/projects/${projectId}?force=${force}`, { method: 'DELETE' });
   }
 
   async listDeployments(
