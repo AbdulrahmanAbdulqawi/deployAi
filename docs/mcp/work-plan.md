@@ -58,8 +58,10 @@ Ground rules for every iteration:
 - [x] 7. Service tools: `service_status`, `runtime_logs` (`/api/projects/{id}/services/{targetId}/…`),
       `project_health`.
       — done in `2b98ba4`; `runtime_logs` has a `problems_only` filter. Boundary-tested; live in item 18.
-- [ ] 8. Release tools: `list_releases`, `rollback_release`, `publish_branch_check`, `publish`
+- [x] 8. Release tools: `list_releases`, `rollback_release`, `publish_branch_check`, `publish`
       (writes clearly labelled as writes in their descriptions).
+      — done in `3f0b050`, plus `resume_auto_deploy` (a rollback holds pushes). Boundary-tested; item 18
+      must not call the writes against real apps.
 - [ ] 9. Config tools: `missing_settings` (`/environment/missing`), `coolify_infrastructure`.
 - [ ] 10. Client tests (vitest) for every new client method: request built, response parsed.
 - [ ] 11. Rewrite `INSTRUCTIONS.md` and `README.md` for the current product (Coolify, compose,
