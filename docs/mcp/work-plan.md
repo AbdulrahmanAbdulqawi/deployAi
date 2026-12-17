@@ -40,9 +40,12 @@ Ground rules for every iteration:
       Note for later iterations: a DeployAI.Api someone else started locks `bin/`; build tests with
       `--artifacts-path src/DeployAI.Tests/bin/isolated` (inside the repo, or the architecture tests
       cannot find the source).
-- [ ] 4. Loopback sign-in (MCP): `mcp_auth` starts a one-shot listener on a random localhost port,
+- [x] 4. Loopback sign-in (MCP): `mcp_auth` starts a one-shot listener on a random localhost port,
       opens the login URL, receives the tokens, stores them, closes. Remove the `access_token`,
       `refresh_token` and `callback_url` parameters. Tests for the listener.
+      — done in `f8fbbb6`. `DEPLOYAI_ACCESS_TOKEN`/`_REFRESH_TOKEN` env vars still read (a store,
+      not a paste); item 11 should stop documenting them as the way in. Not yet tried against a
+      running API in a real browser — item 18.
 - [ ] 5. Platform status tool `deployai_status`: `/api/health`, `/api/health/db`,
       `/api/health/providers` in one answer, each part saying ok / failed / could-not-check.
 - [ ] 6. Fleet tools: `fleet_health` (failing first; failed vs inconclusive kept apart),
