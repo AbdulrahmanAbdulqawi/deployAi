@@ -1,141 +1,109 @@
 # DeployAI MCP
 
-Architecture and tool reference for the DeployAI Model Context Protocol server.
-
-## Overview
-
-The DeployAI MCP server (`mcp/deployai-mcp/`) enables AI agents in Cursor, Claude Desktop, and other MCP clients to orchestrate split-origin deployments without reimplementing DeployAI business logic.
+Architecture and tool reference for the DeployAI Model Context Protocol server in
+`mcp/deployai-mcp/`. How to run it is in that folder's README; what agents are told is its
+`INSTRUCTIONS.md`.
 
 ```mermaid
 flowchart LR
-  MCPClient[MCP Client] -->|stdio| MCPServer[deployai-mcp]
-  MCPServer -->|REST + NDJSON| API[DeployAI.Api]
-  API --> Services[Setup / Fix / Orchestrator]
-  Services --> Claude[AnthropicMessageClient]
-  API --> Providers[Vercel + Railway]
+  Client[MCP client] -->|stdio| MCP[deployai-mcp]
+  MCP -->|REST + NDJSON, user's session| API[DeployAI.Api]
+  API --> Coolify & Railway & Vercel
+  API --> Fleet[Hourly sweep: ProjectCheckState]
 ```
 
-## Design principles
+## Design rules
 
-1. **Thin adapter** — MCP tools map 1:1 to existing REST endpoints in [`docs/04-api-spec.md`](../04-api-spec.md).
-2. **No provider bypass** — never call Vercel/Railway APIs directly; DeployAI handles credential encryption and scoping.
-3. **Poll over push** — MCP clients use `get_deployment` + `get_deployment_logs` instead of SignalR.
-4. **Stream aggregation** — long-running Claude operations consume NDJSON server-side and return `{ progress, result }`.
+1. **Thin adapter.** Every tool is an API call (plus, at most, shaping its answer for reading). No
+   deployment logic lives here; anything an MCP tool would have to work out belongs in the API, where
+   the web app gets it too.
+2. **No provider access of its own.** The server holds only the user's DeployAI session. Provider
+   tokens stay in DeployAI's store; Coolify, Railway and Vercel are reached only through the API.
+3. **Nothing pasted, in either direction.** Sign-in is a loopback redirect (below), so no token
+   passes through a chat. The reverse holds too: `missing_settings` drops the generated secret the API
+   offers the Settings page, because a tool result lands in the transcript.
+4. **Absence says which absence.** "Could not check" is reported as itself — `inconclusive` on a
+   check, `could_not_check` in `deployai_status`, `readable: false` on `missing_settings` — never as a
+   pass.
+5. **Writes are labelled.** A tool that changes a live app or a repository says WRITES in its
+   description and asks for the user's go-ahead.
+6. **Poll, don't push.** MCP clients poll `get_deployment`; SignalR is for the web app.
 
-## Authentication flows
+## Sign-in
 
-### Phase 1 (current): JWT env vars
-
+```mermaid
+sequenceDiagram
+  participant MCP as deployai-mcp
+  participant B as Browser
+  participant API as DeployAI.Api
+  participant GH as GitHub
+  MCP->>MCP: listen on 127.0.0.1:<random>/deployai/<nonce>
+  MCP->>B: open /api/auth/github/login?loopback=http://127.0.0.1:<port>/deployai/<nonce>
+  B->>API: login (loopback checked: http, loopback host, port, no query)
+  API->>GH: authorize (loopback kept in the OAuth state)
+  GH->>API: /api/auth/github/callback?code&state
+  API->>B: redirect to the loopback with accessToken & refreshToken
+  B->>MCP: GET /deployai/<nonce>?accessToken…
+  MCP->>MCP: store in ~/.deployai/mcp-tokens.json, close the port
 ```
-DEPLOYAI_API_URL=http://localhost:5000
-DEPLOYAI_ACCESS_TOKEN=<jwt>
-DEPLOYAI_REFRESH_TOKEN=<jwt>
-```
 
-The API client auto-refreshes on `401` via `POST /api/auth/refresh`.
+`AuthController.GitHubLogin` refuses anything that is not a bare loopback address
+(`LoopbackRedirect`), and the address travels only in the state DeployAI issued, so a forged callback
+cannot name its own destination. The nonce means a local process that guesses the port gets a 404.
+`DEPLOYAI_ACCESS_TOKEN` / `DEPLOYAI_REFRESH_TOKEN` are still read if set (for unattended use), but are
+no longer how a person signs in.
 
-### Phase 2 (current): mcp_auth tool
+## Tool → endpoint map
 
-1. Opens browser → `GET /api/auth/github/login`
-2. User completes GitHub OAuth
-3. Tokens appear in frontend callback URL query params
-4. User passes `callback_url` to `mcp_auth` or pastes tokens directly
-5. Tokens persisted to `~/.deployai/mcp-tokens.json`
-
-### Phase 3 (planned): API keys + remote HTTP MCP
-
-- Long-lived `da_...` API keys with scoped permissions
-- Hosted HTTP MCP endpoint for multi-app access without local stdio
-- See plan todo `phase3-api-keys`
-
-## Tool → API mapping
-
-| MCP Tool | HTTP Endpoint |
-|----------|---------------|
+| Tool | Endpoint |
+|---|---|
+| `deployai_status` | `GET /api/health`, `/api/health/db`, `/api/health/providers` (no sign-in) |
 | `health_check` | `GET /api/health` |
-| `list_projects` | `GET /api/projects` |
-| `get_project` | `GET /api/projects/{id}` |
-| `list_deployments` | `GET /api/projects/{id}/deployments` |
-| `get_deployment` | `GET /api/deployments/{id}` |
+| `mcp_auth` | loopback sign-in above |
+| `fleet_health` | `GET /api/fleet/health` |
+| `check_history` | `GET /api/fleet/projects/{id}/history?checkId&limit` |
+| `verify_project_now` | `POST /api/fleet/projects/{id}/verify` |
+| `sweep_now` | `POST /api/fleet/sweep` |
+| `list_projects` / `get_project` | `GET /api/projects`, `/api/projects/{id}` |
+| `project_health` | `GET /api/projects/{id}/health` |
+| `service_status` | `GET /api/projects/{id}/services/{targetId}/status` |
+| `runtime_logs` | `GET /api/projects/{id}/services/{targetId}/runtime-logs?lines` |
+| `missing_settings` | `GET /api/projects/{id}/environment/missing?targetId&lines` |
+| `list_deployments` | `GET /api/projects/{id}/deployments?page` |
+| `get_deployment` / `get_deployment_logs` | `GET /api/deployments/{id}`, `/api/deployments/{id}/logs?target` |
+| `verify_deployment` | `POST /api/deployments/{id}/verify?scope` |
 | `trigger_deployment` | `POST /api/projects/{id}/deployments` |
-| `get_deployment_logs` | `GET /api/deployments/{id}/logs` |
-| `verify_deployment` | `POST /api/deployments/{id}/verify?scope=` |
+| `list_releases` | `GET /api/projects/{id}/releases` |
+| `rollback_release` | `POST /api/releases/{deploymentTargetId}/rollback` |
+| `resume_auto_deploy` | `POST /api/projects/{id}/auto-deploy/resume` |
+| `publish_branch_check` / `publish` | `GET /api/projects/{id}/publish/branch-check`, `POST /api/projects/{id}/publish` |
 | `list_github_repos` | `GET /api/github/repos` |
-| `get_deployment_plan` | `GET /api/github/repos/{o}/{r}/deployment-plan` |
-| `scan_deployment_readiness` | `POST .../deployment-readiness` |
-| `generate_deployment_setup` | `POST .../deployment-setup` (NDJSON) |
-| `merge_deployment_setup` | `POST .../deployment-setup/merge` |
-| `generate_deployment_fix` | `POST /api/deployments/{id}/targets/{targetId}/fix` (NDJSON) |
-| `generate_verification_fix` | `POST /api/deployments/{id}/verification-fix` (NDJSON) |
-| `merge_deployment_fix` | `POST .../deployment-fix/merge` |
-| `list_credentials` | `GET /api/credentials` |
-| `list_provider_projects` | `GET /api/credentials/{id}/projects` |
-| `coolify_inventory` | `GET /api/credentials/{id}/coolify/inventory` — read-only: projects → environments → apps (build pack, status, domains) and databases |
+| `get_deployment_plan` | `GET /api/github/repos/{o}/{r}/deployment-plan?ref` |
+| `scan_deployment_readiness` | `POST /api/github/repos/{o}/{r}/deployment-readiness` |
+| `generate_deployment_setup` / `merge_deployment_setup` | `POST …/deployment-setup` (NDJSON), `…/deployment-setup/merge` |
+| `generate_deployment_fix` / `generate_verification_fix` | `POST /api/deployments/{id}/targets/{t}/fix`, `…/verification-fix` (NDJSON) |
+| `merge_deployment_fix` | `POST /api/github/repos/{o}/{r}/deployment-fix/merge` |
+| `list_credentials` / `list_provider_projects` | `GET /api/credentials`, `/api/credentials/{id}/projects` |
+| `coolify_inventory` / `coolify_infrastructure` | `GET /api/credentials/{id}/coolify/inventory`, `…/coolify/infrastructure` |
 
-## Streaming endpoints
+`src/api/client.routes.test.ts` and its siblings assert each of these routes, methods and bodies.
 
-Setup and fix tools call NDJSON endpoints with a 45-minute timeout. Events:
+## Streaming
 
-| Event | Meaning |
-|-------|---------|
-| `started` | Operation began |
-| `log` | Progress message (aggregated into `progress[]`) |
-| `complete` | Final result (PR URL, committed files) |
-| `error` | Failure with `code` + `message` |
+Setup and fix tools read NDJSON (`started`, `log`, `complete`, `error`) and return
+`{ progress, result }`; an `error` event becomes the tool's error. Timeout 45 minutes.
 
-## Relationship to other MCP servers
+## Errors
 
-| Server | Role |
-|--------|------|
-| **deployai** (this) | High-level orchestration, Claude agents, verification |
-| **railway** | Low-level Railway ops (env vars, domains, raw deploys) |
-| **vercel** | Low-level Vercel ops (projects, env, deployments) |
-
-Agents should prefer **deployai** for project-scoped workflows and fall back to provider MCP for infrastructure debugging.
-
-## Cursor configuration example
+API errors come back as the tool result with `isError: true` and the API's own code:
 
 ```json
-{
-  "mcpServers": {
-    "deployai": {
-      "command": "node",
-      "args": ["mcp/deployai-mcp/dist/index.js"],
-      "env": {
-        "DEPLOYAI_API_URL": "http://localhost:5000",
-        "DEPLOYAI_ACCESS_TOKEN": "<paste-after-login>",
-        "DEPLOYAI_REFRESH_TOKEN": "<paste-after-login>"
-      }
-    }
-  }
-}
+{ "code": "deploy_running", "message": "A deploy of this app is running." }
 ```
 
-**Do not commit tokens.** `.cursor/mcp.json` is gitignored.
+## Not yet
 
-## Error handling
-
-API errors return MCP tool results with `isError: true`:
-
-```json
-{
-  "code": "provider_token_invalid",
-  "message": "Your Vercel token is no longer valid. Reconnect it in settings."
-}
-```
-
-## Source of truth files
-
-| File | Purpose |
-|------|---------|
-| `mcp/deployai-mcp/src/api/client.ts` | HTTP client |
-| `mcp/deployai-mcp/src/api/types.ts` | DTOs (mirrors `client/.../api.models.ts`) |
-| `client/src/app/core/services/api.service.ts` | Angular API facade (reference) |
-| `docs/04-api-spec.md` | Canonical REST contract |
-
-## Future work
-
-- API keys entity + auth middleware in `DeployAI.Api`
-- Remote HTTP MCP transport (hosted endpoint)
-- MCP prompts: `split_origin_setup`, `fix_failed_deployment`
-- MCP resources: split-origin playbook content
+- An operator view across every user's apps (status only) — plan items 13–17 in
+  [work-plan.md](work-plan.md).
+- Railway and a user's own Coolify have no status source in `/api/health/providers`; they report
+  `could_not_check`.

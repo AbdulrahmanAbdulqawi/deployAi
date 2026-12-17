@@ -1,66 +1,81 @@
-# DeployAI MCP — Agent Instructions
+# DeployAI MCP — agent instructions
 
-DeployAI orchestrates **split-origin deployments**: Angular/React frontends on **Vercel** and .NET/Node backends on **Railway**, wired together via environment variables and proxy config.
+DeployAI publishes a user's app from their GitHub repository to a hosting provider — mostly
+**Coolify** (their own server, or DeployAt's shared servers in platform mode), also **Railway** and
+**Vercel** — and then keeps checking that it still works. These tools act through DeployAI's API as
+the signed-in user; they never call a provider directly and never hold a provider token.
 
-## When to use DeployAI MCP vs provider MCP
+## Rules that always apply
 
-| Use **DeployAI MCP** for | Use **Railway/Vercel MCP** for |
-|--------------------------|--------------------------------|
-| Project-scoped deploy workflows | Raw provider debugging |
-| GitHub repo classification & readiness | Listing env vars / domains directly |
-| Claude setup & fix agents | Low-level provider deploys |
-| Post-deploy verification (CORS, split-origin) | Infrastructure inspection |
+1. **Never ask the user to paste a token, password, key or URL carrying one.** To sign in, call
+   `mcp_auth`: it opens GitHub login in the browser. A missing secret is set in DeployAI's Settings
+   page, never through chat.
+2. **Tools marked WRITES change something real** — a live app, a repository, a pull request. Call
+   them only after the user has said yes to that specific action. Reading tools are always fine.
+3. **"failed" and "could not check" are different answers.** A check is `passed`, `failed`,
+   `warning`, `skipped` or `inconclusive` (`could_not_check` in `deployai_status`). Inconclusive means
+   nothing was learned — never report it as healthy, and never as broken. Say which it is.
+4. **Diagnose from what is deployed, not from a local repository.** Local code is usually not the
+   commit that is running. Use `get_deployment` (which commit), `service_status`, `runtime_logs` and
+   `check_history` before reading any source.
 
-## Core concepts
+## Terms
 
-- **Project** — links a GitHub repo to one or more **deploy targets** (Vercel website, Railway server).
-- **Deployment** — a single deploy run across all targets for a branch/commit.
-- **Deployment target** — per-provider run with its own status, logs, and optional `failureAnalysis`.
-- **Verification** — HTTP probes after deploy (`website.reachable`, `server.health`, `connection.cors`, etc.).
+| Term | Meaning |
+|---|---|
+| Project | One app: a GitHub repo linked to its services (`get_project` → `targets[]`). |
+| Target / service | One deployable part: role `website`, `server`, `database` or `storage`. Its `id` is the `target_id` the service tools take. |
+| Deployment | One deploy run; each target's part of it has its own status, stage and `failureAnalysis`. |
+| Release | A deployment target that went live; `list_releases` shows the recent ones per service. |
+| Check | One thing the hourly sweep verifies (app exists, URLs answer, TLS, runtime exceptions, required settings…). |
 
-## Typical workflows
+## Monitoring workflows
 
-### Deploy and monitor
+### "Is everything OK?" (start here)
 
-1. `list_projects` or `get_project`
-2. `trigger_deployment` → note `deploymentId`
-3. Poll `get_deployment` until status is terminal (`succeeded`, `failed`, `partial`)
-4. `get_deployment_logs` for build output
+1. `deployai_status` — is DeployAI itself up (API, database, migrations, providers)?
+2. `fleet_health` — every app, failing ones first. Report failing apps, then warnings, then apps that
+   could not be checked; summarise healthy ones as a count.
+3. For each failing app, `check_history` with the failing `check_id` — did it break just now or has it
+   been failing for days? Is it flapping?
 
-### Setup a new repo
+### One app is broken
 
-1. `get_deployment_plan` — classify repo structure
-2. `scan_deployment_readiness` — find missing files
-3. `generate_deployment_setup` — Claude/template generates `vercel.json`, `write-api-env.mjs`, etc.
-4. `merge_deployment_setup` — merge PR and sync env URLs
+1. `get_project` → its targets. `list_deployments` + `get_deployment` → the latest deploy and which
+   commit is live.
+2. `service_status` for the failing service — running, exited, restarting?
+3. `runtime_logs` with `problems_only: true` — what the running app printed. A crash, an unhandled
+   exception or a missing setting usually shows here. (Coolify only.)
+4. `missing_settings` — settings the app asked for at startup and does not have.
+5. After any fix, `verify_project_now` instead of waiting for the hourly sweep.
 
-### Fix a failed build
+### A deploy failed
 
-1. `get_deployment` — check `targets[].failureAnalysis.canRequestClaudeFix`
-2. If true: `generate_deployment_fix` with `deployment_id` and `target_id`
-3. `merge_deployment_fix`
+1. `get_deployment` → `targets[].failureAnalysis` (category, reason, excerpt).
+2. `get_deployment_logs` for the build output.
+3. If `canRequestClaudeFix` is true and the user agrees: `generate_deployment_fix` (opens a PR),
+   then `merge_deployment_fix` once they have approved it.
 
-### Fix verification failure
+### Go back to an earlier version
 
-1. `verify_deployment` with scope `both`
-2. Find failed checks where `canRequestClaudeFix` is true
-3. `generate_verification_fix` with `check_id`
-4. `merge_deployment_fix`
+1. `list_releases` — which releases exist and how each would be restored (`restoreKind`).
+2. With the user's choice: `rollback_release`. Automatic deploys are then held.
+3. When the user is ready for pushes to deploy again: `resume_auto_deploy`.
 
-## Authentication
+### Publish
 
-Call `mcp_auth` if tools return `not_authenticated`. Options:
+1. `publish_branch_check` — show its warning ("5 ahead and 22 behind main") to the user.
+2. With their go-ahead: `publish`. If it lists `filesToAdd`, show them; only with the user's
+   agreement call `publish` again with `approve_setup_files: true`.
 
-1. Pass `access_token` + `refresh_token` from DeployAI web app localStorage
-2. Complete GitHub login in browser, then pass `callback_url` (full redirect URL with tokens)
-3. Set `DEPLOYAI_ACCESS_TOKEN` and `DEPLOYAI_REFRESH_TOKEN` env vars
+### Set up a new repository
 
-## Verification scopes
+1. `list_github_repos` → `get_deployment_plan` (check `detection.inconclusive` first: an unread
+   repository is not an empty one).
+2. `scan_deployment_readiness` with the plan's `parts`.
+3. With the user's go-ahead: `generate_deployment_setup` (opens a PR), then `merge_deployment_setup`.
 
-- `website` — frontend reachability, SPA shell, split-origin wiring
-- `server` — API reachability, health endpoint
-- `both` — all checks including CORS and API proxy
+## Polling
 
-## Polling guidance
-
-Deployments are async. After `trigger_deployment`, poll `get_deployment` every 10–30 seconds. Use `get_deployment_logs` for detailed build output.
+Deployments run in the background. After `publish` or `trigger_deployment`, poll `get_deployment`
+every 15–30 seconds until the status is `succeeded`, `failed` or `partial`.
