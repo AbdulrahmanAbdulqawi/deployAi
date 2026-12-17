@@ -78,9 +78,11 @@ Ground rules for every iteration:
 
 ## Stage 2 — operator view across all users (status only)
 
-- [ ] 13. `GET /api/operator/fleet`: every user's projects with owner (id + GitHub login only),
+- [x] 13. `GET /api/operator/fleet`: every user's projects with owner (id + GitHub login only),
       project health status, per-check counts and failing checks; sorted failing first. 404 for
       non-operators. Integration tests: operator sees two users' projects; non-operator gets 404.
+      — done in `9fb47d7` (`OperatorController`); failing, warning and inconclusive checks are listed with
+      `since`; 3 integration tests, red first; full suite 5541 passed.
 - [ ] 14. `GET /api/operator/deployments/failures?since=`: recent failed/partial deployments across
       all users with failure classification, no log lines. Same gating and tests.
 - [ ] 15. `GET /api/operator/jobs`: Hangfire state (failed jobs, last run of
