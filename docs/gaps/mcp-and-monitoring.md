@@ -5,21 +5,24 @@ on it are doing. It was rebuilt on 2026-12-17 (`docs/mcp/work-plan.md`, items 1�
 a browser with nothing pasted, monitoring tools for one account, and a status-only operator view
 across every user. This doc records what that work left unverified and what it found along the way.
 
-## Unverified: the signed-in tools against a live API
+## The signed-in tools answered from a real account; the operator tools have not
 
-Every tool is tested at the HTTP boundary (vitest, the route, method and body it sends), the operator
-endpoints have integration tests through the real host, and an end-to-end run over stdio against the
-local API (work-plan item 18) confirmed the tools that need no session, the first leg of the sign-in
-redirect, and that every signed-in tool says "not signed in" plainly.
+Publishing DeployAt itself (2026-12-17) was watched through the MCP signed in as a real user:
+`list_projects`, `list_credentials`, `get_deployment_plan`, `get_project`, `get_deployment`,
+`get_deployment_logs`, `service_status`, `runtime_logs`, `coolify_inventory` and `trigger_deployment`
+all answered from the live API. The `operator_*` tools were not run: the local API had no
+`Platform__OperatorUserIds`.
 
-Not confirmed: what any signed-in tool returns from a real account. Two steps only a person can do:
+The sign-in itself needed two workarounds, both still open:
 
-1. Sign in once through `mcp_auth` (finish the GitHub login in the browser).
-2. Restart the local API so it serves `/api/operator/*` (the process running during item 18 predated
-   them), with the operator's user id in `Platform__OperatorUserIds`.
+- **The login link is never shown when the browser does not open.** `mcp_auth` opens it with the
+  system handler and writes it only to the MCP's stderr, which no client shows; the first attempt timed
+  out with nothing to click. The link had to be printed by a script that runs the same sign-in.
+- **A finished sign-in is not picked up until the MCP restarts.** Tokens saved by another process are
+  read only at startup, so the client had to reconnect the server before any signed-in tool worked.
 
-The loopback leg of the sign-in — GitHub calling back, DeployAI redirecting to `127.0.0.1` — is covered
-by `GitHubLoopbackSignInTests` with GitHub faked, never by a real login.
+The MCP also has no tool for a DNS connection's zones: whether a domain could be pointed had to be
+asked of the API directly.
 
 ## `/api/health/db` is public and says too much
 
