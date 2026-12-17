@@ -83,8 +83,9 @@ Ground rules for every iteration:
       non-operators. Integration tests: operator sees two users' projects; non-operator gets 404.
       — done in `9fb47d7` (`OperatorController`); failing, warning and inconclusive checks are listed with
       `since`; 3 integration tests, red first; full suite 5541 passed.
-- [ ] 14. `GET /api/operator/deployments/failures?since=`: recent failed/partial deployments across
+- [x] 14. `GET /api/operator/deployments/failures?since=`: recent failed/partial deployments across
       all users with failure classification, no log lines. Same gating and tests.
+      — done in `957e283`; default window 7 days, cap 200; error excerpt and referenced files withheld.
 - [ ] 15. `GET /api/operator/jobs`: Hangfire state (failed jobs, last run of
       `ProjectHealthMonitorJob` and `EnvironmentDriftCheckJob`, stuck `in_progress` deployments older
       than the stale window). Same gating and tests.
