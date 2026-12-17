@@ -86,9 +86,10 @@ Ground rules for every iteration:
 - [x] 14. `GET /api/operator/deployments/failures?since=`: recent failed/partial deployments across
       all users with failure classification, no log lines. Same gating and tests.
       — done in `957e283`; default window 7 days, cap 200; error excerpt and referenced files withheld.
-- [ ] 15. `GET /api/operator/jobs`: Hangfire state (failed jobs, last run of
+- [x] 15. `GET /api/operator/jobs`: Hangfire state (failed jobs, last run of
       `ProjectHealthMonitorJob` and `EnvironmentDriftCheckJob`, stuck `in_progress` deployments older
       than the stale window). Same gating and tests.
+      — done in `dfcaa0b`; every recurring job Program.cs registers is named even when missing.
 - [ ] 16. MCP tools `operator_fleet`, `operator_failures`, `operator_jobs`, each answering
       "not an operator" plainly on 404. Client tests.
 - [ ] 17. Instructions: an "operator morning check" workflow in `INSTRUCTIONS.md`.
