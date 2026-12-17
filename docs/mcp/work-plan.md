@@ -27,9 +27,11 @@ Ground rules for every iteration:
 - [x] 1. Install and build: `npm install`, `npm run build`, `npm test` in `mcp/deployai-mcp`; fix
       anything that no longer compiles against the current SDK. Add `dist/` and `node_modules/` to
       `.gitignore` if not ignored. — done: builds clean on the current SDK, 13/13 tests pass; `dist/` and `node_modules/` were already ignored. Ticked in the commit that adds this plan.
-- [ ] 2. Clean up: one shared `deploymentPlanPartSchema` (currently duplicated in `github.ts` and
+- [x] 2. Clean up: one shared `deploymentPlanPartSchema` (currently duplicated in `github.ts` and
       `setup.ts`); check every `types.ts` shape against the current API responses and fix drift;
       rewrite tool descriptions that still say "Vercel frontend + Railway backend" or "auto-classify".
+      — done in `b6b47d2`. Left out on purpose: `deployAnyway` on trigger, which overrides a stop the
+      user must choose (D-I); not something an agent should set.
 - [ ] 3. Loopback sign-in (backend): `AuthController` accepts an optional loopback return address on
       `github/login` (only `http://127.0.0.1:<port>/…` or `http://localhost:<port>/…`, carried in the
       OAuth state, never trusted from the callback) and redirects tokens there instead of the SPA.
