@@ -5,7 +5,12 @@ using System.Text.Json;
 namespace DeployAI.Api.Services;
 
 /// <summary>Data an OAuth state value carries through the redirect round-trip (which user initiated it, where to send them back).</summary>
-public sealed record OAuthStatePayload(Guid? UserId = null, string? ReturnUrl = null);
+/// <param name="LoopbackRedirect">
+/// GitHub sign-in only: a loopback address already checked by <see cref="Services.LoopbackRedirect"/>,
+/// where a local tool waits for the tokens. Carried in the state, never read from the callback, so a
+/// forged callback cannot name its own destination.
+/// </param>
+public sealed record OAuthStatePayload(Guid? UserId = null, string? ReturnUrl = null, string? LoopbackRedirect = null);
 
 /// <summary>Anti-CSRF state values for OAuth flows (GitHub login, Railway/Vercel connect) - one-time-use, expiring tokens tying a callback back to who started the flow.</summary>
 public interface IOAuthStateStore
