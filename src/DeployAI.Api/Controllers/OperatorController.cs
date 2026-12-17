@@ -3,6 +3,8 @@ using DeployAI.Core.Deployments;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
 using DeployAI.Infrastructure.Options;
+using Hangfire;
+using Hangfire.Storage;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -28,12 +30,34 @@ public sealed class OperatorController : ControllerBase
     private readonly DeployAIDbContext _db;
     private readonly ICurrentUserService _currentUser;
     private readonly PlatformOptions _options;
+    private readonly JobStorage _jobs;
+    private readonly DeployRunGateOptions _runGate;
 
-    public OperatorController(DeployAIDbContext db, ICurrentUserService currentUser, IOptions<PlatformOptions> options)
+    /// <summary>
+    /// The recurring jobs Program.cs registers. Named here so one that is missing is reported as missing
+    /// rather than simply absent from the list — a sweep that stopped being scheduled looks, in a list of
+    /// what exists, exactly like nothing.
+    /// </summary>
+    internal static readonly IReadOnlyList<string> ExpectedRecurringJobs =
+    [
+        "project-health-monitor",
+        "environment-drift-check",
+        "preview-teardown",
+        "dedicated-server-provisioning",
+    ];
+
+    public OperatorController(
+        DeployAIDbContext db,
+        ICurrentUserService currentUser,
+        IOptions<PlatformOptions> options,
+        JobStorage jobs,
+        IOptions<DeployRunGateOptions> runGate)
     {
         _db = db;
         _currentUser = currentUser;
         _options = options.Value;
+        _jobs = jobs;
+        _runGate = runGate.Value;
     }
 
     /// <summary>Every user's apps, failing first, with the checks that are not passing.</summary>
@@ -192,6 +216,97 @@ public sealed class OperatorController : ControllerBase
                 }),
             }),
         });
+    }
+
+    /// <summary>
+    /// Whether DeployAt's own background work is running: each recurring job (registered or not, last
+    /// and next run, last state), the 50 most recent failed jobs (job name, exception type, first line of
+    /// the message), and deploys still pending or in progress past the run gate's stale window — the ones
+    /// whose worker died and that now block their app.
+    /// </summary>
+    [HttpGet("jobs")]
+    public async Task<IActionResult> Jobs(CancellationToken cancellationToken)
+    {
+        if (!_options.IsOperator(_currentUser.UserId))
+        {
+            return NotFound();
+        }
+
+        List<RecurringJobDto> registered;
+        using (var connection = _jobs.GetConnection())
+        {
+            registered = connection.GetRecurringJobs();
+        }
+
+        var recurring = ExpectedRecurringJobs
+            .Concat(registered.Select(r => r.Id).Where(id => !ExpectedRecurringJobs.Contains(id)))
+            .Select(id =>
+            {
+                var job = registered.FirstOrDefault(r => r.Id == id);
+                return new
+                {
+                    id,
+                    registered = job is not null && !job.Removed,
+                    cron = job?.Cron,
+                    lastRunAt = Utc(job?.LastExecution),
+                    lastState = job?.LastJobState,
+                    nextRunAt = Utc(job?.NextExecution),
+                    error = job?.Error,
+                };
+            })
+            .ToList();
+
+        var monitoring = _jobs.GetMonitoringApi();
+        var failedJobs = monitoring.FailedJobs(0, 50)
+            .Select(j => new
+            {
+                jobId = j.Key,
+                job = j.Value?.Job is { } call ? $"{call.Type.Name}.{call.Method.Name}" : null,
+                exceptionType = j.Value?.ExceptionType,
+                message = FirstLine(j.Value?.ExceptionMessage),
+                failedAt = Utc(j.Value?.FailedAt),
+            })
+            .ToList();
+
+        var staleBefore = DateTimeOffset.UtcNow - _runGate.StaleAfter;
+        var stuck = await _db.Deployments
+            .AsNoTracking()
+            .Where(d => (d.Status == DeploymentStatuses.InProgress || d.Status == DeploymentStatuses.Pending)
+                        && (d.StartedAt ?? d.CreatedAt) < staleBefore)
+            .OrderBy(d => d.StartedAt ?? d.CreatedAt)
+            .Select(d => new
+            {
+                deploymentId = d.Id,
+                projectId = d.ProjectId,
+                projectName = d.Project.Name,
+                owner = new { userId = d.Project.UserId, gitHubLogin = d.Project.User.GitHubLogin },
+                status = d.Status,
+                startedAt = d.StartedAt ?? d.CreatedAt,
+            })
+            .ToListAsync(cancellationToken);
+
+        return Ok(new
+        {
+            recurring,
+            failedJobCount = monitoring.FailedCount(),
+            failedJobs,
+            staleAfterHours = _runGate.StaleAfter.TotalHours,
+            stuckDeployments = stuck,
+        });
+    }
+
+    private static DateTimeOffset? Utc(DateTime? value) =>
+        value is { } v ? new DateTimeOffset(DateTime.SpecifyKind(v, DateTimeKind.Utc)) : null;
+
+    private static string? FirstLine(string? message)
+    {
+        if (string.IsNullOrEmpty(message))
+        {
+            return message;
+        }
+
+        var line = message.Split('\n', 2)[0].TrimEnd('\r');
+        return line.Length <= 300 ? line : line[..300] + "…";
     }
 
     // Down before degraded before never-checked before healthy: what needs looking at comes first.
