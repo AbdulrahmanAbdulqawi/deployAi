@@ -98,8 +98,27 @@ Ground rules for every iteration:
 
 ## Finish
 
-- [ ] 18. End to end against the local API (`docker compose up -d`, `dotnet run`): every read tool
+- [~] 18. End to end against the local API (`docker compose up -d`, `dotnet run`): every read tool
       called once; record what each returned or why it could not run. Do not trigger deploys,
       rollbacks or merges against real apps.
+      — run 2026-12-17 over stdio against http://localhost:5080 (API process started 16:30):
+        - `initialize`: instructions sent (incl. the operator morning check); 38 tools listed, the 9
+          that change things labelled WRITES.
+        - `deployai_status`: ok — API ok, database ok (33 migrations, none pending), Vercel ok,
+          Railway and Coolify could_not_check (no status source; finding for item 19).
+        - `health_check`: ok.
+        - Sign-in, first leg: `/api/auth/github/login?loopback=http://127.0.0.1:…` → 302 to GitHub
+          carrying only client id and state; a non-loopback address → 400.
+        - The 13 signed-in read tools (list_projects, get_project, fleet_health, check_history,
+          project_health, list_deployments, list_releases, publish_branch_check, list_github_repos,
+          list_credentials, operator_fleet, operator_failures, operator_jobs): each answered
+          `not_authenticated` with "Call mcp_auth … Never paste a token" — the no-session path works.
+      **Blocked** for their real answers, on two things only a person can do:
+        1. Sign in once: call `mcp_auth` (Claude Code, this repo's `.mcp.json`) and finish the GitHub
+           login in the browser. Nothing is pasted; the session lands in ~/.deployai/mcp-tokens.json.
+        2. Restart the local API: the running process predates `OperatorController` (9fb47d7) and
+           answers 404 on /api/operator/*, which the tools would report as "not an operator". Its
+           user's id must also be in `Platform__OperatorUserIds` for the operator tools.
+      Then call each read tool once more and replace this block with what they returned.
 - [ ] 19. Update CLAUDE.md (paths table mentions `mcp/`; known gap for anything left unverified)
       and remove this plan's unchecked items or mark the plan done.
