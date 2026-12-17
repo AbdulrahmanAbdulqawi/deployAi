@@ -407,6 +407,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   or timestamps, a missing designer file or `migration.sql`; advisory except duplicate EF migration ids or class names, which stop the deploy before it builds with a "Deploy anyway" override (4.33); Coolify non-compose only).
   Order against what the database already applied, duplicate tables, and a database from another
   lineage are not checked.
+- The first deploy of a new compose app is called `live` while its address answers the proxy's 503: the
+  containers are labelled before the domain exists, and a second deploy is what routes (DeployAt itself,
+  2026-12-17). Nothing deploys again or checks the address before saying live.
 - An app whose every deploy has failed for weeks still reports healthy — it is serving a container
   built before the repo stopped compiling (`yemeni-breeze`, observed 2026-09-22). "Is it serving"
   and "can what is in the repo still be deployed" are different questions; only the first is asked.

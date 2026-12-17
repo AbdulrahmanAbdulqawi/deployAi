@@ -229,6 +229,36 @@ Still open from the same run:
 - **A website workspace member gets no migration.** The release command reaches a website unit's
   generated Dockerfile only when the site is its own package, not a member of a workspace.
 
+## What publishing DeployAt itself found (2026-12-17)
+
+DeployAt's own repository (Angular client, .NET API built from `src/`, Postgres) taken through its own
+wizard onto a Coolify server as one compose app, with the MCP server used to watch it. Fixed along the
+way, each with a test seen red first: a root `railway.toml` naming `src/Dockerfile` asked which of three
+apps it was for, though detection already built the API from that Dockerfile (`f4a27ce`, pipeline 20);
+and the wizard prefilled `Anthropic__ApiKey` and three OAuth client secrets with random strings, which
+only the issuing service can supply (`d6bdc4f`).
+
+Still open from the same run:
+
+- **The first deploy of a new compose app is called live while nothing routes to it.** The deploy
+  finished `success`, stage `live`, and "logged no errors of its own"; every path on its address
+  answered Coolify's proxy 503, the same page an unknown hostname gets. The web service had its domain
+  in Coolify, but the containers were labelled before it was assigned — the two-deploy lag in
+  [compose-deployments.md](compose-deployments.md). A second, unchanged deploy made `/` and
+  `/api/health` answer 200. A first compose deploy should deploy again itself, and no deploy should be
+  `live` until its own address has answered.
+- **The first deploy's log opens with a warning nobody can act on**: "Cannot make sure the environment
+  'production' exists, because no project is known for this app yet".
+- **The MCP's own folder is detected as a deployable server.** `mcp/deployai-mcp` is a stdio tool run on
+  a developer's machine; the plan for this repository lists it as a Nixpacks server.
+- **GitHub's default for a new OAuth app is expiring user tokens, and DeployAt cannot refresh one.** An
+  OAuth app registered with GitHub's defaults would stop every background deploy eight hours after each
+  sign-in. The app here was registered with expiry off; nothing in DeployAt says so or checks it.
+- **Watching it needed the API directly in two places.** The MCP has no tool for a DNS connection's
+  zones, and `mcp_auth`'s sign-in link goes only to the MCP's stderr when the browser does not open —
+  the link had to be printed by a script. A finished sign-in is also not picked up until the MCP is
+  reconnected (see [mcp-and-monitoring.md](mcp-and-monitoring.md)).
+
 ## Nothing requires a change to arrive with tests
 
 CI runs the suite but does not fail a PR that adds behaviour without covering it, so the testing
