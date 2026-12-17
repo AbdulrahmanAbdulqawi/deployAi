@@ -11,6 +11,7 @@ import { registerCoolifyTools } from './tools/coolify.js';
 import { registerCredentialTools } from './tools/credentials.js';
 import { registerDeploymentTools } from './tools/deployments.js';
 import { registerFixTools } from './tools/fixes.js';
+import { registerFleetTools } from './tools/fleet.js';
 import { registerGitHubTools } from './tools/github.js';
 import { registerHealthTools } from './tools/health.js';
 import { registerProjectTools } from './tools/projects.js';
@@ -42,6 +43,7 @@ async function main(): Promise<void> {
   );
 
   registerHealthTools(server, client);
+  registerFleetTools(server, client);
   registerAuthTools(server, client);
   registerProjectTools(server, client);
   registerDeploymentTools(server, client);

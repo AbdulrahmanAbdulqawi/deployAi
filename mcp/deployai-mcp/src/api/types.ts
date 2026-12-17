@@ -329,3 +329,12 @@ export interface CoolifyInventory {
   unplacedApplications: CoolifyInventoryApplication[];
   unplacedDatabases: CoolifyInventoryDatabase[];
 }
+
+/** One observation of one check, from GET /api/fleet/projects/{id}/history. */
+export interface CheckHistoryEntry {
+  checkId: string;
+  label: string;
+  status: string;
+  message?: string | null;
+  observedAt: string;
+}

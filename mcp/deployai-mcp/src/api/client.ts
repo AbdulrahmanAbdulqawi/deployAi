@@ -3,8 +3,10 @@ import { DeployAIApiError } from '../errors.js';
 import { TokenStore } from '../auth/token-store.js';
 import { consumeNdjsonStream } from './stream.js';
 import type { ProbeResult } from '../monitoring/platform-status.js';
+import type { FleetHealth } from '../monitoring/fleet.js';
 import type {
   ApiErrorBody,
+  CheckHistoryEntry,
   CoolifyInventory,
   CredentialSummary,
   DeploymentDetail,
@@ -232,6 +234,33 @@ export class DeployAIApiClient {
       method: 'POST',
       body: { pullRequestNumber },
     });
+  }
+
+  /** Every project the caller owns with the recorded state of each check. Reads, never probes. */
+  async getFleetHealth(): Promise<FleetHealth> {
+    return this.request('/api/fleet/health');
+  }
+
+  async getCheckHistory(
+    projectId: string,
+    checkId?: string,
+    limit = 50
+  ): Promise<{ projectId: string; checkId: string | null; history: CheckHistoryEntry[] }> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (checkId) {
+      params.set('checkId', checkId);
+    }
+    return this.request(`/api/fleet/projects/${projectId}/history?${params}`);
+  }
+
+  /** Re-checks one project now and returns the outcome. */
+  async verifyProjectNow(projectId: string): Promise<{ runId: string; status: string; summary?: string | null }> {
+    return this.request(`/api/fleet/projects/${projectId}/verify`, { method: 'POST', body: {} });
+  }
+
+  /** Queues a re-check of every project the caller owns; returns the Hangfire job id. */
+  async sweepNow(): Promise<{ jobId: string; scope: string }> {
+    return this.request('/api/fleet/sweep', { method: 'POST', body: {} });
   }
 
   async listCredentials(): Promise<{ credentials: CredentialSummary[] }> {
