@@ -73,9 +73,7 @@ internal static class DeploymentVerificationCheckMetadata
 
         if (checkId.StartsWith("server.", StringComparison.Ordinal))
         {
-            return coolifyFullStack
-                ? ["Program.cs", "appsettings.json"]
-                : ["Program.cs", "appsettings.json", "railway.toml"];
+            return ["Program.cs", "appsettings.json"];
         }
 
         return coolifyFullStack

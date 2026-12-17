@@ -1,16 +1,19 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { ApiService } from '../services/api.service';
 import { SignalRService } from '../services/signalr.service';
-import { DeploymentDetail } from '../models/api.models';
+import { DeploymentDetail, DeploymentStatus } from '../models/api.models';
 import { ActivityLine } from '../../shared/live-log-panel/live-log-panel.component';
 import { ProjectsStore } from './projects.store';
 import { computeDeploymentProgress } from '../utils/deployment-progress';
+import { RESTORE_GO_BACK_MESSAGE, restoreGoesBackByRelease } from '../utils/go-back-warning';
+import { ConfirmService } from '../../shared/ui/confirm/confirm.service';
 
 @Injectable({ providedIn: 'root' })
 export class DeploymentStore {
   private readonly api = inject(ApiService);
   private readonly signalR = inject(SignalRService);
   private readonly projectsStore = inject(ProjectsStore);
+  private readonly confirm = inject(ConfirmService);
 
   readonly deployment = signal<DeploymentDetail | null>(null);
   readonly activity = signal<ActivityLine[]>([]);
@@ -24,9 +27,16 @@ export class DeploymentStore {
     return status === 'failed' || status === 'partial';
   });
 
+  // Plan item 4.30: a push with nothing to deploy (D-B) and a deployment waiting on the user's merge
+  // (D-C) are finished too. Left out, their page sat on "In progress" with a spinner for good.
   readonly isComplete = computed(() => {
     const status = this.deployment()?.status;
-    return status === 'success' || status === 'failed' || status === 'partial';
+    return status === DeploymentStatus.Success
+      || status === DeploymentStatus.Failed
+      || status === DeploymentStatus.Partial
+      || status === DeploymentStatus.Skipped
+      || status === DeploymentStatus.WaitingForYou
+      || status === DeploymentStatus.NeedsSettings;
   });
 
   readonly overallStatus = computed(() => this.deployment()?.status ?? 'pending');
@@ -108,6 +118,7 @@ export class DeploymentStore {
                     ...target,
                     failureAnalysis: {
                       category: analysis.category as 'code_build' | 'infrastructure' | 'unknown',
+                      reason: analysis.reason ?? null,
                       summary: analysis.summary,
                       errorExcerpt: analysis.errorExcerpt,
                       referencedFiles: analysis.referencedFiles,
@@ -135,10 +146,23 @@ export class DeploymentStore {
     this.connectingLogs.set(true);
   }
 
-  restore(): void {
+  async restore(): Promise<void> {
     const deploymentId = this.activeDeploymentId;
     if (!deploymentId || this.restoring()) {
       return;
+    }
+
+    // Plan 4.39: on Coolify this is the release rollback, which undoes newer settings and holds pushes;
+    // it says so with the same words as Activity before anything changes.
+    if (restoreGoesBackByRelease(this.deployment()?.targets)) {
+      const confirmed = await this.confirm.ask({
+        title: 'Restore the previous version?',
+        message: RESTORE_GO_BACK_MESSAGE,
+        confirmLabel: 'Restore'
+      });
+      if (!confirmed || this.activeDeploymentId !== deploymentId) {
+        return;
+      }
     }
 
     this.restoring.set(true);

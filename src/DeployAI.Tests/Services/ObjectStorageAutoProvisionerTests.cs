@@ -1,4 +1,6 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Security;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
@@ -21,6 +23,9 @@ public class ObjectStorageAutoProvisionerTests
           "Storage": { "Bucket": "yemenhub-media", "AccessKey": "", "SecretKey": "" }
         }
         """;
+
+    private const string S3Csproj =
+        """<Project><ItemGroup><PackageReference Include="AWSSDK.S3" Version="3.7.0" /></ItemGroup></Project>""";
 
     [Fact]
     public async Task EnsureAsync_FindsTheNeed_WhenTheApiIsNestedUnderTheServiceDirectory()
@@ -115,6 +120,64 @@ public class ObjectStorageAutoProvisionerTests
         Assert.Null(outcome.Message);
     }
 
+    [Fact]
+    public async Task EnsureAsync_ReadsTheBoundUnitsOwnCsprojFirst_EvenWhenItsDirectoryCannotBeListed()
+    {
+        // The unit's manifest is a known path, not something to rediscover by listing: detection named
+        // it at the pinned ref. Listing the directory is the step that fails on a rate limit or a
+        // truncated tree, and a swallowed listing failure used to leave the S3 package unseen -- an
+        // app that stores files, reported as one that does not.
+        const string api = "backend/src/YemenHub.Api";
+        const string manifest = api + "/YemenHub.Api.csproj";
+        var github = new Mock<IGitHubService>();
+        var reads = new List<string>();
+        github.Setup(g => g.ListAllContentsAsync(
+                It.IsAny<string>(), "tester", "yemenConnect", It.IsAny<string?>(), "main", It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("API rate limit exceeded"));
+        github.Setup(g => g.GetFileContentAsync(
+                It.IsAny<string>(), "tester", "yemenConnect", It.IsAny<string>(), "main", It.IsAny<CancellationToken>()))
+            .Callback((string _, string _, string _, string path, string? _, CancellationToken _) => reads.Add(path))
+            .ReturnsAsync((string _, string _, string _, string path, string? _, CancellationToken _) =>
+                path == manifest
+                    ? S3Csproj
+                    : null);
+
+        var unit = DetectionUnitBindingTests.Deployable(api, UnitRole.Server) with { ManifestPath = manifest };
+        var bound = new BoundUnitLayout(
+            new RepositoryLayout("backend/src", api, manifest, [api, "backend/src", ""], [api]),
+            BoundLayoutSource.Detection, unit, null);
+
+        var (provisioner, project, target, _) = Create(github, bound: bound);
+        var outcome = await provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.True(outcome.Needed, outcome.Message);
+        Assert.Equal(manifest, reads.First(r => r.EndsWith(".csproj", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task EnsureAsync_AnUnboundTarget_SaysItCannotTell_AndWhy_RatherThanThatNothingIsNeeded()
+    {
+        // Plan item 1.41: with no unit there is no layout to read through. The resolver used to supply
+        // one by guessing, and a guess that missed the app read as "this app stores no files".
+        var github = new Mock<IGitHubService>(MockBehavior.Strict);
+        var unbound = new BoundUnitLayout(
+            new RepositoryLayout("backend/src", "backend/src", null, ["backend/src"], []),
+            BoundLayoutSource.Unbound,
+            null,
+            "Two apps could be this target: 'api-one' (server), 'api-two' (server). Choose which one it deploys.");
+
+        var (provisioner, project, target, provisioning) = Create(github, bound: unbound);
+        var outcome = await provisioner.EnsureAsync(project, target, "main", CancellationToken.None);
+
+        Assert.False(outcome.Needed);
+        Assert.NotNull(outcome.Message);
+        Assert.Contains("DeployAt could not tell which app this target is", outcome.Message);
+        Assert.Contains("Choose which one it deploys", outcome.Message);
+        Assert.Contains("needs storage", outcome.Message);
+        github.VerifyNoOtherCalls();
+        provisioning.Verify(p => p.ProvisionAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     /// <summary>backend/src holds only directories; the API's files live one level down.</summary>
     private static Mock<IGitHubService> MonorepoRepository()
     {
@@ -130,7 +193,7 @@ public class ObjectStorageAutoProvisionerTests
 
         StubFile(github, "backend/src/YemenHub.Api/appsettings.json", AppsettingsWithStorage);
         StubFile(github, "backend/src/YemenHub.Api/YemenHub.Api.csproj",
-            """<Project><ItemGroup><PackageReference Include="AWSSDK.S3" Version="3.7.0" /></ItemGroup></Project>""");
+            S3Csproj);
         StubFile(github, "backend/src/YemenHub.Persistence/YemenHub.Persistence.csproj", "<Project />");
         return github;
     }
@@ -138,7 +201,8 @@ public class ObjectStorageAutoProvisionerTests
     private static (ObjectStorageAutoProvisioner Provisioner, Project Project, DeployTarget Target, Mock<IObjectStorageProvisioningService> Provisioning) Create(
         Mock<IGitHubService> github,
         bool withStorageConnection = true,
-        bool alreadyLinked = false)
+        bool alreadyLinked = false,
+        BoundUnitLayout? bound = null)
     {
         var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -201,7 +265,8 @@ public class ObjectStorageAutoProvisionerTests
             });
         }
 
-        var resolver = new RepositoryLayoutResolver(github.Object);
+        var reader = new RepositoryFileReader(github.Object);
+        var source = BoundSource(target, bound);
 
         var encryption = new Mock<IEncryptionService>();
         encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("gh-token");
@@ -213,10 +278,10 @@ public class ObjectStorageAutoProvisionerTests
         return (
             new ObjectStorageAutoProvisioner(
                 db,
-                // The real resolver over the mocked GitHub service: these tests exist to prove the
-                // monorepo descent works, so stubbing the resolver would remove what they check.
-                resolver,
-                resolver,
+                // The real reader over the mocked GitHub service: these tests exist to prove the reads
+                // find the app, so stubbing the reads away would remove what they check.
+                source,
+                reader,
                 encryption.Object,
                 new ObjectStorageNeedDetector(),
                 provisioning.Object,
@@ -225,6 +290,29 @@ public class ObjectStorageAutoProvisionerTests
             target,
             provisioning);
     }
+
+    /// <summary>
+    /// The source as the deploy sees it: by default <see cref="YemenHubLayout"/>, the API one level
+    /// below the configured <c>backend/src</c>; <paramref name="bound"/> is a detected unit's layout
+    /// handed back as-is.
+    /// </summary>
+    private static IBoundUnitLayoutSource BoundSource(DeployTarget target, BoundUnitLayout? bound)
+    {
+        var source = new Mock<IBoundUnitLayoutSource>();
+        source.Setup(s => s.ResolveAsync(It.IsAny<Project>(), target, "main", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(bound ?? new BoundUnitLayout(YemenHubLayout, BoundLayoutSource.Detection, null, "no unit in this test"));
+        return source.Object;
+    }
+
+    /// <summary>
+    /// The layout these tests read through unless one binds a unit: the API's own folder, then
+    /// <c>backend/src</c>, then the root, with no entry project named -- so the manifests are found by
+    /// listing, as they were when the deleted layout resolver produced this layout from the mocked
+    /// listings (the API's csproj declares no web SDK, so it named none).
+    /// </summary>
+    private static readonly RepositoryLayout YemenHubLayout = new(
+        "backend/src", "backend/src/YemenHub.Api", null,
+        ["backend/src/YemenHub.Api", "backend/src", ""], ["backend/src", "backend/src/YemenHub.Api"]);
 
     private static GitHubContentItem Dir(string path) => new(Path.GetFileName(path), path, "dir");
 

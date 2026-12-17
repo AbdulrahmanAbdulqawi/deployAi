@@ -3,11 +3,31 @@
 **Status:** the shape that keeps recurring — a compose target standing for two roles (website +
 server) in one persisted record, and Coolify's own compose-specific behavior being different
 enough from a single-app deploy that code written for one silently mishandles the other. Two
-instances closed 2026-07-31/08-01 while deploying Mirqab end to end; three still open.
+instances closed 2026-07-31/08-01 while deploying Mirqab end to end; four still open (the fourth, container limits on DeployAt's servers, opened by plan item 6.3).
 
-## Coolify's proxy labels are managed by Coolify, and DeployAI must not write them
+## Coolify's proxy labels are managed by Coolify; DeployAI corrects only their port
 
-Writing `custom_labels` at all is what left two apps unroutable; the field is no longer sent.
+Writing `custom_labels` wholesale is what left two apps unroutable: an empty set to make Coolify
+regenerate them stripped every router label. The config sync still never sends the field.
+
+**Since 2026-12-15 DeployAI corrects the port, and only the port** (`IProviderProxyPortRepair`,
+`CoolifyProvider.ProxyPort.cs`). Before every non-compose Coolify deploy it reads the saved labels and,
+where a `loadbalancer.server.port` or Caddy `{{upstreams N}}` differs from the app's single
+`ports_exposes`, rewrites that number and keeps every other line byte for byte. The deploy log says
+when it corrected one and when it could not check. A site is also now created on the port DeployAt's
+generated Dockerfile serves on, when its build inlines its settings, so a new app has no stale port to
+keep. The incident: the notes test app's Vite site was created on the static pack's 80, its first deploy
+moved it onto the generated Dockerfile on 3000, Coolify kept the labels for 80, and the site ran healthy
+while answering 502 to every visitor. **Verified live 2026-12-15** on that app (deploy 945f5a2b): the
+labels were corrected (Traefik and Caddy's `handle_path` form), the deploy log said so, the rebuilt
+site answered 200, and a note added in the browser survived a reload. The first live try found two more
+bugs, both fixed in f1dd75e: the Caddy `handle_path` form was missed, and the corrected release was then
+skipped as unchanged (plan 4.36), so the running container kept its old labels. A release whose port was
+corrected is never skipped now. One preflight to the API answered 502 for a few seconds while the site's
+new container came up, then 204 on every retry; not investigated further. Compose apps are not touched (their labels come from the
+compose file).
+
+The older history follows.
 The stale-label problem is still open and has a worked example. Mirqab's app carried a *custom*
 label set pinned to `loadbalancer.server.port=80` from the day it was created. Every later
 correction — build pack, Node version, port — reached Coolify and none reached the proxy, so the
@@ -19,9 +39,7 @@ each deploy, and the app that works has nothing in that box. A custom set is wha
 port. Recovery took Coolify's own "Reset Labels to Defaults" *and* a redeploy — one deploy after
 the reset was not enough, and the labels stayed empty until the deploy after that.
 
-What DeployAI could do without writing labels itself: notice that the port it just set differs
-from the one the proxy is using and say so, rather than reporting a green deploy for an
-unreachable site.
+That recovery is what the port correction above now does on every deploy, without the reset.
 
 ## A compose deploy is announced, then quietly reduced to its frontend — closed for the silence, open for the automation
 
@@ -113,6 +131,25 @@ attaches `docker_compose_domains`, but that deploy's own Traefik labels were alr
 before the domain existed; deploy N+1 is the one that actually routes. Verified live against
 Mirqab: deploy 1 attached the domain, deploy 2 came up with Traefik correctly serving the app —
 the site went from a flat 404 to rendering its full Angular login page, all assets 200. (`5967a81`)
+
+## A compose app on DeployAt's servers runs without the container limits
+
+Plan item 6.3 (owner decision D-T) holds every container on DeployAt's shared servers to 1 CPU and
+1 GB of memory, by default (`Platform__DefaultCpus`, `Platform__DefaultMemory`). Coolify writes an
+application's `limits_cpus` and `limits_memory` straight into its container, on create and on
+every deploy's config sync, and DeployAt sends them there and on every database it creates or
+ensures. A compose application is the exception: Coolify takes a compose app's limits from the
+compose file, not from the application (docs/research/coolify-api.md §5 item 5), so the same
+fields on it would read as applied and change nothing. DeployAt therefore sends none for compose,
+and the deploy log says plainly that this app's containers are not limited yet.
+
+This matters only on the shared servers, where one compose stack can starve every other tenant on
+the box. Closing it means DeployAt writes `deploy.resources.limits` (or `cpus` / `mem_limit`) onto
+each built service of the compose file it generates, idempotently, on every deploy — the same
+"DeployAI writes it" kind as the generated Dockerfile. Unverified: whether Coolify keeps a
+compose file's own limits when it rewrites the file with its labels, and whether a user's own
+compose file (which DeployAt does not regenerate) should be refused on the platform or patched
+through a pull request.
 
 ## Non-goals
 

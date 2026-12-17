@@ -7,7 +7,8 @@ export function registerCredentialTools(server: McpServer, client: DeployAIApiCl
   registerTool(
     server,
     'list_credentials',
-    'List stored provider credentials (Vercel, Railway). Tokens are never returned.',
+    'List provider connections (Coolify, Railway, Vercel, and the DeployAt platform connection, ' +
+      'isPlatform). Tokens are never returned.',
     {},
     async () => client.listCredentials()
   );

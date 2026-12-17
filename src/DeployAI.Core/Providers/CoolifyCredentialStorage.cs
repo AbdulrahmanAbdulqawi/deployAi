@@ -28,6 +28,59 @@ public static class CoolifyCredentialStorage
             ApiToken = apiToken.Trim()
         }, JsonOptions);
 
+    /// <summary>
+    /// As <see cref="Serialize(string, string)"/>, marking a Coolify shared by several DeployAt users
+    /// (DeployAt's own servers, plan item 6.1), where a resource found by name may be another tenant's.
+    /// </summary>
+    public static string Serialize(string instanceUrl, string apiToken, bool shared) =>
+        JsonSerializer.Serialize(new StoredCoolifyCredentials
+        {
+            InstanceUrl = NormalizeInstanceUrl(instanceUrl),
+            ApiToken = apiToken.Trim(),
+            Shared = shared
+        }, JsonOptions);
+
+    /// <summary>
+    /// As <see cref="Serialize(string, string, bool)"/>, carrying the container limits DeployAt puts on
+    /// everything it runs there (plan item 6.3). Written only by the platform resolver, so a Coolify a
+    /// user connected never has its limits touched.
+    /// </summary>
+    public static string Serialize(string instanceUrl, string apiToken, bool shared, ContainerLimits? limits) =>
+        Serialize(instanceUrl, apiToken, shared, limits, destinationUuid: null);
+
+    /// <summary>
+    /// As <see cref="Serialize(string, string, bool)"/>, also naming the destination (private Docker
+    /// network) every resource created through this payload is placed on (plan item 6.2): the user's
+    /// own network on DeployAt's servers.
+    /// </summary>
+    public static string Serialize(string instanceUrl, string apiToken, bool shared, string? destinationUuid) =>
+        Serialize(instanceUrl, apiToken, shared, limits: null, destinationUuid);
+
+    /// <summary>
+    /// The platform payload in full: DeployAt's container limits (6.3) and the user's own destination
+    /// (6.2), both carried so every create read through it applies both.
+    /// </summary>
+    public static string Serialize(
+        string instanceUrl, string apiToken, bool shared, ContainerLimits? limits, string? destinationUuid) =>
+        JsonSerializer.Serialize(new StoredCoolifyCredentials
+        {
+            InstanceUrl = NormalizeInstanceUrl(instanceUrl),
+            ApiToken = apiToken.Trim(),
+            Shared = shared,
+            Limits = limits,
+            DestinationUuid = string.IsNullOrWhiteSpace(destinationUuid) ? null : destinationUuid.Trim()
+        }, JsonOptions);
+
+    /// <summary>
+    /// The limits to put on every container this connection creates or deploys: those of DeployAt's
+    /// own servers, or null for any other Coolify — including one whose payload names limits without
+    /// being shared, because a Coolify the user connected is theirs to size.
+    /// </summary>
+    public static ContainerLimits? PlatformLimitsOf(string? token) =>
+        string.IsNullOrWhiteSpace(token) || TryParse(token) is not { Shared: true, Limits: { } limits }
+            ? null
+            : limits;
+
     /// <summary>Parses a stored token string back into instance URL + API token, or null if it isn't a valid Coolify payload.</summary>
     public static StoredCoolifyCredentials? TryParse(string token)
     {
@@ -76,5 +129,29 @@ public static class CoolifyCredentialStorage
 
         [JsonPropertyName("apiToken")]
         public string ApiToken { get; set; } = string.Empty;
+
+        /// <summary>
+        /// Several DeployAt users share this Coolify. Never stored in a user's row: only the platform
+        /// resolver writes it, from configuration. Omitted when false, so every stored payload is unchanged.
+        /// </summary>
+        [JsonPropertyName("shared")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Shared { get; set; }
+
+        /// <summary>
+        /// The container limits of DeployAt's own servers (plan item 6.3); null, and omitted, everywhere
+        /// else. Read through <see cref="PlatformLimitsOf"/>, which ignores it unless <see cref="Shared"/>.
+        /// </summary>
+        [JsonPropertyName("limits")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ContainerLimits? Limits { get; set; }
+
+        /// <summary>
+        /// The destination new resources go on when nothing beside them says otherwise (plan item 6.2).
+        /// Like <see cref="Shared"/>, written only by the platform resolver; omitted when null.
+        /// </summary>
+        [JsonPropertyName("destinationUuid")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string? DestinationUuid { get; set; }
     }
 }

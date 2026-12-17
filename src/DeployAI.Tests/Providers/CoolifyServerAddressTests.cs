@@ -54,8 +54,9 @@ public class CoolifyServerAddressTests
     }
 
     // Sending someone to point DNS at the wrong host is worse than telling them we cannot say which
-    // host to use, so an ambiguous answer falls back to the instance address rather than guessing
-    // between servers.
+    // host to use, so an ambiguous answer is no answer. It used to be the instance address, which is a
+    // guess too: Applyat (2026-12-10) ran on a second server, and the instance's address reached a proxy
+    // with no route for it.
     [Fact]
     public async Task TryGetServerAddressAsync_DoesNotChooseBetweenServers_WhenNoneIsNamed()
     {
@@ -71,7 +72,7 @@ public class CoolifyServerAddressTests
         var address = await provider.TryGetServerAddressAsync(
             CredentialsFor(InstanceUrl), serverUuid: null, CancellationToken.None);
 
-        Assert.Equal("46.225.80.188", address);
+        Assert.Null(address);
     }
 
     // Coolify's own localhost server reports its "ip" as host.docker.internal, and a real instance

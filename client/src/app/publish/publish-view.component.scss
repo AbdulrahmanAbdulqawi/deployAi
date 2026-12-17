@@ -192,6 +192,39 @@
   background: var(--status-warning-bg);
 }
 
+// Owner decision D-I: a deploy DeployAt stopped as certain to fail, why, and the way past it.
+.preflight-blocked {
+  margin: 0 0 var(--space-4);
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--status-danger-border);
+  background: var(--status-danger-bg);
+}
+
+.preflight-blocked__title {
+  margin: 0 0 var(--space-2);
+  font-size: 1rem;
+  color: var(--status-danger-strong);
+}
+
+.preflight-blocked__summary {
+  margin: 0 0 var(--space-2);
+  font-size: 0.875rem;
+  color: var(--text-primary);
+}
+
+.preflight-blocked__reason {
+  margin: 0 0 var(--space-3);
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.preflight-blocked__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .sync-bar {
   display: flex;
   flex-wrap: wrap;

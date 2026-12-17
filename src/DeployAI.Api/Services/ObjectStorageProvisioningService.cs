@@ -44,6 +44,7 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
     private readonly IProviderManagementFactory _managementFactory;
     private readonly IEncryptionService _encryption;
     private readonly IObjectStorageVerifier _verifier;
+    private readonly IProviderCredentialTokenService _tokens;
     private readonly ILogger<ObjectStorageProvisioningService> _logger;
 
     public ObjectStorageProvisioningService(
@@ -52,8 +53,10 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
         IProviderManagementFactory managementFactory,
         IEncryptionService encryption,
         IObjectStorageVerifier verifier,
+        IProviderCredentialTokenService tokens,
         ILogger<ObjectStorageProvisioningService> logger)
     {
+        _tokens = tokens;
         _db = db;
         _storageFactory = storageFactory;
         _managementFactory = managementFactory;
@@ -83,9 +86,9 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
         var storage = targets.FirstOrDefault(t => t.Config.IsStorageTarget);
 
         // Keyed off role, not provider name: under a single-origin compose plan both halves
-        // share the Coolify provider, so matching on provider would pick the wrong target.
-        var server = targets.FirstOrDefault(t =>
-            DeploymentPartRoles.Is(t.Config.Role, DeploymentPartRoles.Server));
+        // share the Coolify provider, so matching on provider would pick the wrong target. The app's
+        // data owner, so a website that renders on a server and has no server beside it gets the bucket.
+        var server = DatastoreOwner.Pick(targets, t => t.Config);
 
         if (server.Target is null)
         {
@@ -133,7 +136,7 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
                 "storage_provider_unavailable",
                 $"No storage provider is registered for {connectionCredential.ProviderName}.");
 
-        var storageCredentials = new ProviderCredentials(_encryption.Decrypt(connectionCredential.TokenEncrypted));
+        var storageCredentials = new ProviderCredentials(await _tokens.GetTokenAsync(connectionCredential, cancellationToken));
         var payload = StorageCredentialStorage.TryParse(storageCredentials.Token)
             ?? throw new DeployAIException(
                 "storage_credentials_invalid",
@@ -236,7 +239,13 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
                 "unsupported_provider",
                 $"{serverTarget.ProviderName} can't have environment variables set from here.");
 
+        // The server's own connection first: with DeployAt's servers beside a Coolify the user brought
+        // (plan item 6.1), the first Coolify connection is a guess at which one holds the app.
         var credential = await _db.ProviderCredentials
+            .FirstOrDefaultAsync(
+                c => c.Id == serverTarget.CredentialId && c.UserId == userId && c.Kind == CredentialKind.Deployment,
+                cancellationToken)
+            ?? await _db.ProviderCredentials
             .FirstOrDefaultAsync(
                 c => c.UserId == userId &&
                      c.ProviderName == serverTarget.ProviderName &&
@@ -246,27 +255,26 @@ public sealed class ObjectStorageProvisioningService : IObjectStorageProvisionin
                 "credential_missing",
                 $"Connect {serverTarget.ProviderName} before provisioning storage.");
 
-        var providerCredentials = new ProviderCredentials(_encryption.Decrypt(credential.TokenEncrypted));
+        var providerCredentials = new ProviderCredentials(await _tokens.GetTokenAsync(credential, cancellationToken));
         var assignments = ObjectStorageEnvironmentWiring.BuildAssignments(serverConfig.Framework, connection);
-        var applied = new List<string>();
-
-        foreach (var assignment in assignments)
-        {
-            await management.UpsertEnvVarAsync(
-                providerCredentials,
-                serverTarget.ProviderProjectId!,
-                new UpsertProviderEnvVarRequest(
+        // One write for the whole set (plan item 3.48). The per-key loop was a round trip per key on
+        // every provisioning, and a failure partway through left the app holding half its storage
+        // settings. Coolify sends it as one bulk PATCH; Railway and Vercel keep the interface's
+        // per-key default.
+        await management.UpsertEnvVarsAsync(
+            providerCredentials,
+            serverTarget.ProviderProjectId!,
+            assignments
+                .Select(assignment => new UpsertProviderEnvVarRequest(
                     assignment.Key,
                     assignment.Value,
                     // Access keys must not be readable back out of the platform's UI.
                     assignment.IsSecret ? ProviderEnvVarTypes.Secret : ProviderEnvVarTypes.Plain,
-                    []),
-                cancellationToken);
+                    []))
+                .ToList(),
+            cancellationToken);
 
-            applied.Add(assignment.Key);
-        }
-
-        return applied;
+        return assignments.Select(assignment => assignment.Key).ToList();
     }
 
     private async Task<ProviderCredential> ResolveStorageCredentialAsync(

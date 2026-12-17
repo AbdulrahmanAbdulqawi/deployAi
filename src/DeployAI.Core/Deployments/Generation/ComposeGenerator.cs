@@ -28,9 +28,12 @@ public sealed class ComposeGenerator : IDeploymentGenerator
             var dockerfile = node.Source.Dockerfile;
             if (dockerfile?.Content is not null)
             {
+                // Marked here rather than in each adapter, so no adapter can forget: whatever this
+                // writes into a repository is DeployAt's, and has to say so to be told apart from a
+                // Dockerfile the user wrote.
                 files.Add(new GeneratedArtifact(
                     CombinePath(node.Source.BuildContext!, "Dockerfile"),
-                    dockerfile.Content));
+                    GeneratedDockerfile.WithMarker(dockerfile.Content)));
             }
 
             if (node.Capabilities.HasCapability(ServiceCapability.ReverseProxy))
@@ -105,7 +108,7 @@ public sealed class ComposeGenerator : IDeploymentGenerator
             }
         }
 
-        return builder.ToString().TrimEnd() + "\n";
+        return builder.ToString().Replace("\r\n", "\n", StringComparison.Ordinal).TrimEnd() + "\n";
     }
 
     private static void AppendEnvironment(StringBuilder builder, DeploymentGraph graph, ServiceNode node)
@@ -239,7 +242,9 @@ public sealed class ComposeGenerator : IDeploymentGenerator
         builder.AppendLine("  gzip on;");
         builder.AppendLine("  gzip_types text/css application/javascript application/json image/svg+xml;");
         builder.AppendLine("}");
-        return builder.ToString();
+        // AppendLine writes the host's newline; a file committed into a user's repository must not
+        // depend on which OS DeployAt ran on.
+        return builder.ToString().Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
     private static string CombinePath(string context, string fileName)

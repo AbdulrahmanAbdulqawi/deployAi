@@ -1,4 +1,6 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Detection;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -191,16 +193,169 @@ public class RequiredConfigurationCheckTests
         Assert.Contains("could not read", result.Message);
     }
 
+    private const string PinnedSha = "4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39";
+
+    [Fact]
+    public async Task ReadsTheAppsettingsAtTheBoundUnitsAppRoot_TwoLevelsDown_AtThePinnedSha()
+    {
+        // TicketHub's shape: the target is configured as "backend" and the API is backend/src/Api. The
+        // resolver looks one level down, found backend/src holding only directories, and the check
+        // said it could not check. Detection bound the unit; the check reads where the unit is, and at
+        // the commit being deployed rather than at whatever the branch head has become.
+        const string api = "backend/src/Api";
+        var github = new Mock<IGitHubService>();
+        github.Setup(g => g.GetFileContentAsync(
+                It.IsAny<string>(), Owner, Repo, api + "/appsettings.json", PinnedSha, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Appsettings);
+
+        var unit = DetectionUnitBindingTests.Deployable(api, UnitRole.Server) with { ManifestPath = api + "/Api.csproj" };
+        var bound = new BoundUnitLayout(
+            new RepositoryLayout("backend/src", api, api + "/Api.csproj", [api, "backend/src", ""], [api]),
+            BoundLayoutSource.Detection, unit, null);
+
+        var result = await Check(present: [], github: github, bound: bound, gitRef: PinnedSha, configJson: BackendConfig);
+
+        Assert.False(result.Inconclusive, result.Message);
+        Assert.Contains("Jwt__SigningKey", result.Missing);
+        github.Verify(g => g.GetFileContentAsync(
+            It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), Branch, It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RecordsThatABlindAnswerHadNoDetectedUnitToReadThrough()
+    {
+        // Two different problems to chase: no unit was read through and the configured folder could not
+        // be read, versus a bound unit whose directory could not be read. The stored reason says which.
+        var db = NewDatabase();
+        var result = await Check(present: [], repositoryUnreadable: true, db: db);
+
+        Assert.True(result.Inconclusive);
+        var manifest = await db.TargetConfigManifests.SingleAsync();
+        Assert.True(manifest.WasInconclusive);
+        Assert.Contains("no detected unit", manifest.InconclusiveReason);
+        Assert.Contains("'backend/src'", manifest.InconclusiveReason);
+    }
+
+    [Fact]
+    public async Task AnUnboundTarget_CouldNotCheck_AndSaysWhy_RatherThanReportingNothingMissing()
+    {
+        // Plan item 1.41: with no unit there is no layout to read through. The resolver used to supply
+        // one by guessing, and a guess that missed the app read as "this code needs no settings".
+        var github = new Mock<IGitHubService>(MockBehavior.Strict);
+        var unbound = new BoundUnitLayout(
+            new RepositoryLayout("backend", "backend", null, ["backend"], []),
+            BoundLayoutSource.Unbound,
+            null,
+            "Two apps could be this target: 'api-one' (server), 'api-two' (server). Choose which one it deploys.");
+
+        var result = await Check(present: [], github: github, bound: unbound, configJson: BackendConfig);
+
+        Assert.True(result.Inconclusive);
+        Assert.Empty(result.Missing);
+        Assert.Contains("DeployAt could not tell which app this target is", result.Message);
+        Assert.Contains("Choose which one it deploys", result.Message);
+        github.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public async Task AStoredBlindReasonFitsItsColumn_WhateverTheFallbackSaid()
+    {
+        // The fallback reason is built from detection's own messages -- every inconclusive reason
+        // joined, every deployable it found listed, or a raw exception message -- and has no bound.
+        // Appended to the blind reason it overran InconclusiveReason's 512 characters; on PostgreSQL
+        // the save threw, the catch only logged, and the sweep went on comparing against the previous
+        // deploy's manifest: "could not look" silently kept the last good answer. The in-memory
+        // database enforces no length, so the bound is asserted here rather than trusted to the column.
+        var db = NewDatabase();
+        var longFallback = "Detection failed: " + string.Concat(Enumerable.Repeat("'some/unit' (server), ", 40));
+        Assert.True(longFallback.Length > 600);
+
+        var result = await Check(present: [], repositoryUnreadable: true, db: db, fallbackReason: longFallback);
+
+        Assert.True(result.Inconclusive);
+        var manifest = await db.TargetConfigManifests.SingleAsync();
+        Assert.True(manifest.WasInconclusive);
+        Assert.NotNull(manifest.InconclusiveReason);
+        Assert.True(manifest.InconclusiveReason!.Length <= 512, $"stored {manifest.InconclusiveReason.Length} characters");
+        Assert.StartsWith($"could not read {Owner}/{Repo}@{Branch}", manifest.InconclusiveReason);
+        // The raw fallback reason -- possibly an exception message -- is logged, not shown to the user
+        // by the sweep's message.
+        Assert.DoesNotContain("Detection failed", manifest.InconclusiveReason);
+    }
+
+    private const string BackendConfig = """{"role":"server","rootDirectory":"backend"}""";
+
+    // ---- What the framework itself requires (plan item 2.20) -------------------------------------
+
+    /// <summary>
+    /// A Phoenix app bound at the repository root. Phoenix reads its settings in config/runtime.exs, which
+    /// the env scan does not read, so nothing but the framework says SECRET_KEY_BASE is required -- and a
+    /// release without it raises at boot, every time.
+    /// </summary>
+    private static BoundUnitLayout BoundAt(string framework)
+    {
+        var unit = DetectionUnitBindingTests.Deployable("", UnitRole.Server) with
+        {
+            ManifestPath = "mix.exs",
+            Framework = DetectedValue<string>.Detected(framework, 0.9,
+                new Evidence("mix.exs", "test", "test", EvidenceTiers.OwnManifest)),
+        };
+        return new BoundUnitLayout(new RepositoryLayout("", "", "mix.exs", [""], [""]), BoundLayoutSource.Detection, unit, null);
+    }
+
+    [Fact]
+    public async Task APhoenixAppWithoutSecretKeyBase_ListsItAsMissing_WithWhy()
+    {
+        var result = await Check(present: ["DATABASE_URL"], github: new Mock<IGitHubService>(), bound: BoundAt("phoenix"));
+
+        Assert.Equal(["SECRET_KEY_BASE"], result.Missing);
+        Assert.False(result.Inconclusive, result.Message);
+        Assert.Contains("Phoenix refuses to start in production without SECRET_KEY_BASE", result.Message);
+    }
+
+    [Fact]
+    public async Task APhoenixAppWithSecretKeyBase_IsMissingNothing()
+    {
+        var result = await Check(present: ["SECRET_KEY_BASE"], github: new Mock<IGitHubService>(), bound: BoundAt("phoenix"));
+
+        Assert.Empty(result.Missing);
+        // SECRET_KEY_BASE is there, but no configuration file was read: "could not check the rest", never
+        // "nothing missing".
+        Assert.True(result.Inconclusive, result.Message);
+    }
+
+    [Fact]
+    public async Task ANonPhoenixApp_IsNeverAskedForSecretKeyBase()
+    {
+        var plug = await Check(present: [], github: new Mock<IGitHubService>(), bound: BoundAt("plug"));
+        var rails = await Check(present: [], github: new Mock<IGitHubService>(), bound: BoundAt("rails"));
+        var dotnet = await Check(present: []);
+
+        Assert.DoesNotContain("SECRET_KEY_BASE", plug.Missing);
+        Assert.DoesNotContain("SECRET_KEY_BASE", rails.Missing);
+        Assert.DoesNotContain("SECRET_KEY_BASE", dotnet.Missing);
+        // Nothing read and nothing the framework requires is still "could not check", never "nothing missing".
+        Assert.True(plug.Inconclusive);
+    }
+
+    private static DeployAIDbContext NewDatabase() => new(new DbContextOptionsBuilder<DeployAIDbContext>()
+        .UseInMemoryDatabase(Guid.NewGuid().ToString())
+        .Options);
+
     private static async Task<RequiredConfigurationResult> Check(
         string[] present,
         string? appsettings = null,
         Exception? listThrows = null,
         bool repositoryUnreadable = false,
-        string? developmentAppsettings = null)
+        string? developmentAppsettings = null,
+        Mock<IGitHubService>? github = null,
+        BoundUnitLayout? bound = null,
+        string gitRef = Branch,
+        string configJson = """{"role":"server","serviceDirectory":"backend/src"}""",
+        DeployAIDbContext? db = null,
+        string fallbackReason = "no unit in this test")
     {
-        var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .Options);
+        db ??= NewDatabase();
 
         var userId = Guid.NewGuid();
         db.Users.Add(new User
@@ -230,15 +385,16 @@ public class RequiredConfigurationCheckTests
             ProjectId = project.Id,
             ProviderName = "coolify",
             ProviderProjectId = "api-uuid",
-            ConfigJson = """{"role":"server","serviceDirectory":"backend/src"}""",
+            ConfigJson = configJson,
             CreatedAt = DateTimeOffset.UtcNow
         };
         project.DeployTargets.Add(target);
 
-        var github = new Mock<IGitHubService>();
-        if (!repositoryUnreadable)
+        var repository = github is not null;
+        github ??= new Mock<IGitHubService>();
+        if (!repositoryUnreadable && !repository)
         {
-            // The nested shape the resolver exists for: backend/src holds project directories.
+            // The nested shape: backend/src holds project directories, the API one level down.
             github.Setup(g => g.ListAllContentsAsync(
                     It.IsAny<string>(), Owner, Repo, "backend/src", Branch, It.IsAny<CancellationToken>()))
                 .ReturnsAsync([new GitHubContentItem("YemenHub.Api", "backend/src/YemenHub.Api", "dir")]);
@@ -264,7 +420,20 @@ public class RequiredConfigurationCheckTests
                 .ReturnsAsync(appsettings ?? Appsettings);
         }
 
-        var resolver = new RepositoryLayoutResolver(github.Object);
+        var reader = new RepositoryFileReader(github.Object);
+
+        // The source as the deploy sees it. Unless a test binds a unit, it is the layout these tests
+        // always read through: the API one level below the configured backend/src, or -- when the
+        // repository cannot be read -- a layout that read nothing. These were produced by the layout
+        // resolver over the mocked listings until plan item 1.45 deleted it; they are written out now.
+        var layout = repositoryUnreadable
+            ? new RepositoryLayout("backend/src", "backend/src", null, ["backend/src", ""], [])
+            : new RepositoryLayout(
+                "backend/src", "backend/src/YemenHub.Api", "backend/src/YemenHub.Api/YemenHub.Api.csproj",
+                ["backend/src/YemenHub.Api", "backend/src", ""], ["backend/src", "backend/src/YemenHub.Api"]);
+        var source = new Mock<IBoundUnitLayoutSource>();
+        source.Setup(s => s.ResolveAsync(It.IsAny<Project>(), target, gitRef, "gh-token", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(bound ?? new BoundUnitLayout(layout, BoundLayoutSource.Detection, null, fallbackReason));
 
         var encryption = new Mock<IEncryptionService>();
         encryption.Setup(e => e.Decrypt(It.IsAny<byte[]>())).Returns("gh-token");
@@ -291,10 +460,10 @@ public class RequiredConfigurationCheckTests
             .ReturnsAsync("token");
 
         var check = new RequiredConfigurationCheck(
-            db, resolver, resolver, new EnvVarDetector(),
+            db, source.Object, reader, new EnvVarDetector(),
             factory.Object, tokens.Object, encryption.Object,
             NullLogger<RequiredConfigurationCheck>.Instance);
 
-        return await check.CheckAsync(project, target, Branch, CancellationToken.None);
+        return await check.CheckAsync(project, target, gitRef, CancellationToken.None);
     }
 }

@@ -140,15 +140,46 @@ public static partial class ComposeFileReader
     }
 
     /// <summary>
-    /// Named volumes only. A bind mount (<c>./src:/app</c>) is a development convenience that does
-    /// not survive a deploy, so reporting it as storage would be misleading.
+    /// Named volumes only. A bind mount (<c>./src:/app</c>, <c>/srv/x:/app</c>, <c>~/x:/app</c>) is a
+    /// development convenience that does not survive a deploy, and an anonymous volume (<c>/app/node_modules</c>)
+    /// has no name to keep, so reporting either as storage would be misleading. The long syntax counts only
+    /// as <c>type: volume</c> with a <c>source</c> (plan item 3.41: before it, every long-syntax entry was
+    /// dropped, so a volume declared that way read as none).
     /// </summary>
-    private static IReadOnlyList<ComposeVolume> ReadVolumes(YamlMappingNode definition) =>
-        ReadSequence(definition, "volumes")
-            .Select(entry => entry.Split(':'))
-            .Where(parts => parts.Length >= 2 && !parts[0].StartsWith('.') && !parts[0].StartsWith('/'))
-            .Select(parts => new ComposeVolume(parts[0], parts[1]))
-            .ToList();
+    private static IReadOnlyList<ComposeVolume> ReadVolumes(YamlMappingNode definition)
+    {
+        if (TryGet(definition, "volumes") is not YamlSequenceNode entries)
+            return [];
+
+        var volumes = new List<ComposeVolume>();
+        foreach (var entry in entries.Children)
+        {
+            switch (entry)
+            {
+                case YamlScalarNode { Value: { } shortSyntax }:
+                    var parts = shortSyntax.Split(':');
+                    if (parts.Length >= 2 && IsVolumeName(parts[0]) && parts[1].Length > 0)
+                        volumes.Add(new ComposeVolume(parts[0], parts[1]));
+                    break;
+                case YamlMappingNode longSyntax
+                    when string.Equals(Scalar(TryGet(longSyntax, "type")), "volume", StringComparison.Ordinal)
+                         && Scalar(TryGet(longSyntax, "source")) is { } source && IsVolumeName(source)
+                         && Scalar(TryGet(longSyntax, "target")) is { Length: > 0 } target:
+                    volumes.Add(new ComposeVolume(source, target));
+                    break;
+            }
+        }
+
+        return volumes;
+    }
+
+    /// <summary>
+    /// Whether a mount's source is a volume's name rather than a host path: not relative, absolute or
+    /// home-relative, and not a variable DeployAt does not resolve (which could be either).
+    /// </summary>
+    private static bool IsVolumeName(string source) =>
+        source.Length > 0 && !source.StartsWith('.') && !source.StartsWith('/') && !source.StartsWith('~')
+        && !source.Contains('$') && !source.Contains('\\');
 
     /// <summary>
     /// `depends_on` is a list in the short form and a mapping in the long form

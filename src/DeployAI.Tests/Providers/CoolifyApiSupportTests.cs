@@ -1,3 +1,4 @@
+using DeployAI.Core.Providers;
 using DeployAI.Providers.Coolify;
 
 namespace DeployAI.Tests.Providers;
@@ -41,5 +42,26 @@ public class CoolifyApiSupportTests
         var domain = CoolifyApiSupport.TryBuildSslipDomain("not-a-url", "app-uuid");
 
         Assert.Null(domain);
+    }
+
+    /// <summary>
+    /// Plan item 2.23: a Deno or Fresh server listens on 8000 (<c>Deno.serve</c>'s default, which does not read
+    /// <c>PORT</c>). Without this it fell through to Nixpacks' 3000, and Coolify routed to a port nothing served.
+    /// </summary>
+    [Theory]
+    [InlineData("deno")]
+    [InlineData("fresh")]
+    [InlineData("Fresh")]
+    public void ResolveExposedPort_RoutesDenoAndFreshTo8000(string framework)
+    {
+        Assert.Equal("8000", CoolifyApiSupport.ResolveExposedPort(CoolifyBuildPackValues.Nixpacks, exposedPort: null, framework));
+    }
+
+    [Theory]
+    [InlineData("deno")]
+    [InlineData("fresh")]
+    public void ResolveExposedPort_AStoredPortStillWinsOverTheDenoDefault(string framework)
+    {
+        Assert.Equal("3001", CoolifyApiSupport.ResolveExposedPort(CoolifyBuildPackValues.Nixpacks, exposedPort: "3001", framework));
     }
 }

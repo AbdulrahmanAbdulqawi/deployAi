@@ -47,10 +47,31 @@ public static class SingleOriginGraphBuilder
         IReadOnlyDictionary<string, RepositorySignals> signalsByDirectory,
         IReadOnlyList<IFrameworkAdapter> adapters,
         IReadOnlyCollection<string>? realtimePaths = null,
+        IReadOnlyList<DetectedEnvVar>? apiEnvironment = null) =>
+        Build(websitePart.RootDirectory ?? string.Empty, serverPart.RootDirectory ?? string.Empty,
+            signalsByDirectory, adapters, realtimePaths, apiEnvironment);
+
+    /// <summary>
+    /// The same graph from two build contexts rather than two plan parts. The contexts come from
+    /// detection (plan item 1.32): the plan part's root is where the user pointed, which for an API
+    /// whose sibling projects sit beside it (D14) is not where it can be built from.
+    /// </summary>
+    /// <param name="realtimePaths">Hub paths the API maps for itself (see <see cref="RealtimeEndpoints"/>).
+    /// The proxy routed <c>/api</c> and nothing else, so a hub anywhere else fell through to the
+    /// SPA's index.html — a 200 with HTML, which no client reports as an error.</param>
+    /// <param name="apiEnvironment">Settings the API reads from its environment. A compose container
+    /// receives only the variables its compose file names; without these the api service starts
+    /// with none of its configuration.</param>
+    public static DeploymentGraph Build(
+        string webContext,
+        string apiContext,
+        IReadOnlyDictionary<string, RepositorySignals> signalsByDirectory,
+        IReadOnlyList<IFrameworkAdapter> adapters,
+        IReadOnlyCollection<string>? realtimePaths = null,
         IReadOnlyList<DetectedEnvVar>? apiEnvironment = null)
     {
         var api = ComposeGraphBuilder.BuildNodeForDirectory(
-            ApiServiceId, serverPart.RootDirectory, signalsByDirectory, adapters);
+            ApiServiceId, apiContext, signalsByDirectory, adapters);
         if (apiEnvironment is { Count: > 0 })
         {
             api = api with { EnvRequirements = apiEnvironment };
@@ -58,7 +79,7 @@ public static class SingleOriginGraphBuilder
 
         var graph = DeploymentGraph.Empty
             .WithService(ComposeGraphBuilder.BuildNodeForDirectory(
-                WebServiceId, websitePart.RootDirectory, signalsByDirectory, adapters))
+                WebServiceId, webContext, signalsByDirectory, adapters))
             .WithService(api);
 
         var apiPrefix = SingleOriginTransform.DefaultPathPrefix;

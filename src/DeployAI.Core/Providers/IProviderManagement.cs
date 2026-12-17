@@ -18,6 +18,13 @@ public interface IProviderManagement
         CancellationToken cancellationToken);
 
     /// <summary>Lists environment variables set on a provider project.</summary>
+    /// <remarks>
+    /// One entry per record. A provider that keeps a separate preview copy of each variable
+    /// (Coolify creates an <c>is_preview</c> twin of every one) leaves those copies out, so a key is
+    /// never reported twice because of its twin and an id returned here never names a preview row.
+    /// A provider whose records carry their own scopes reports those in
+    /// <see cref="ProviderEnvVar.Targets"/> instead.
+    /// </remarks>
     /// <param name="credentials">The connection to authenticate with.</param>
     /// <param name="providerProjectId">The provider-side project/service id.</param>
     Task<IReadOnlyList<ProviderEnvVar>> ListEnvVarsAsync(
@@ -34,6 +41,35 @@ public interface IProviderManagement
         string providerProjectId,
         UpsertProviderEnvVarRequest request,
         CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Creates or updates every supplied environment variable on a provider project, returning one
+    /// entry per request in request order. An empty list makes no request.
+    /// </summary>
+    /// <remarks>
+    /// A provider with a collection write (Coolify's <c>/envs/bulk</c>, Railway's
+    /// <c>variableCollectionUpsert</c>) sends the whole set in one call. Two callers used to loop
+    /// <see cref="UpsertEnvVarAsync"/> one key at a time: N round trips per deploy, and on Railway a
+    /// set of writes that could interleave with a concurrent sync partway through. The default
+    /// loops, so a provider without a collection write (Vercel) need not think about it.
+    /// </remarks>
+    /// <param name="credentials">The connection to authenticate with.</param>
+    /// <param name="providerProjectId">The provider-side project/service id.</param>
+    /// <param name="requests">The variables to set; a provider may refuse a key repeated in one batch.</param>
+    async Task<IReadOnlyList<ProviderEnvVar>> UpsertEnvVarsAsync(
+        ProviderCredentials credentials,
+        string providerProjectId,
+        IReadOnlyList<UpsertProviderEnvVarRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        var applied = new List<ProviderEnvVar>(requests.Count);
+        foreach (var request in requests)
+        {
+            applied.Add(await UpsertEnvVarAsync(credentials, providerProjectId, request, cancellationToken));
+        }
+
+        return applied;
+    }
 
     /// <summary>Deletes an environment variable from a provider project.</summary>
     /// <param name="credentials">The connection to authenticate with.</param>

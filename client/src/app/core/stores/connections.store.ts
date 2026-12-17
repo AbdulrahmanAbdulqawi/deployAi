@@ -17,7 +17,9 @@ export class ConnectionsStore {
 
     this.api.getCredentials().subscribe({
       next: (response) => {
-        this.credentials.set(response.credentials);
+        // Settings lists the connections the user brought. DeployAt's own servers (plan item 6.1) are
+        // not one: counting them would show Coolify as "connected" to a user who connected nothing.
+        this.credentials.set(response.credentials.filter(c => !c.isPlatform));
         this.loading.set(false);
       },
       error: (err) => {

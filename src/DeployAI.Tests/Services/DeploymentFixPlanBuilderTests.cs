@@ -92,7 +92,8 @@ public class DeploymentFixPlanBuilderTests
             {
                 Role = "website",
                 RootDirectory = "client",
-                Framework = "angular"
+                Framework = "angular",
+                ComposeFileLocation = "docker-compose.coolify.yml"
             });
 
         var references = resolver.ResolveForSplitOriginFix(
@@ -168,7 +169,7 @@ public class DeploymentTargetResolutionTests
         {
             Id = Guid.NewGuid(),
             ProviderName = ProviderNameValues.Coolify,
-            ConfigJson = """{"role":"website","framework":"angular"}"""
+            ConfigJson = """{"role":"website","framework":"angular","composeFileLocation":"docker-compose.coolify.yml"}"""
         };
         var coolifyServerDeployTarget = new DeployTarget
         {

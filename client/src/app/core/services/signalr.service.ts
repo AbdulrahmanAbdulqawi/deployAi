@@ -2,6 +2,18 @@ import { Injectable } from '@angular/core';
 import * as signalR from '@microsoft/signalr';
 import { API_BASE_URL } from '../api-base';
 import { AuthService } from './auth.service';
+import { ReleaseFailureReason } from '../models/api.models';
+
+/** The failure analysis the API broadcasts as `FailureAnalysisReady`. */
+export interface LiveFailureAnalysis {
+  category: string;
+  /** Why the release did not go live; null when the analysis has none. */
+  reason?: ReleaseFailureReason | null;
+  summary: string;
+  errorExcerpt?: string;
+  referencedFiles: string[];
+  canRequestClaudeFix: boolean;
+}
 
 export interface DeploymentEventHandlers {
   onLogLine?: (deploymentId: string, providerName: string, sequence: number, line: string) => void;
@@ -11,13 +23,7 @@ export interface DeploymentEventHandlers {
     deploymentId: string,
     targetId: string,
     providerName: string,
-    analysis: {
-      category: string;
-      summary: string;
-      errorExcerpt?: string;
-      referencedFiles: string[];
-      canRequestClaudeFix: boolean;
-    }
+    analysis: LiveFailureAnalysis
   ) => void;
 }
 
@@ -57,13 +63,7 @@ export class SignalRService {
         deploymentId: string,
         targetId: string,
         providerName: string,
-        analysis: {
-          category: string;
-          summary: string;
-          errorExcerpt?: string;
-          referencedFiles: string[];
-          canRequestClaudeFix: boolean;
-        }
+        analysis: LiveFailureAnalysis
       ) => {
         handlers.onFailureAnalysisReady?.(deploymentId, targetId, providerName, analysis);
       }

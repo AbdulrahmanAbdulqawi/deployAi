@@ -170,6 +170,56 @@ public class DeploymentEndpointProbesTests
 public class DeploymentVerificationServiceTests
 {
     [Fact]
+    public async Task VerifyAsync_ServerSkippedByAScopedPush_VerifiesTheServerItsLastDeployBuilt()
+    {
+        // A website-only push (plan 3.46) writes the server's row as skipped with no URL. The
+        // server is still serving its earlier build; verification has to keep exercising it.
+        await using var db = CreateDb();
+        var fullId = await SeedDeploymentAsync(
+            db,
+            websiteUrl: "https://app.vercel.app",
+            serverUrl: "https://api.example.com");
+        var full = await db.Deployments.Include(d => d.Targets).SingleAsync(d => d.Id == fullId);
+        full.CreatedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        foreach (var row in full.Targets)
+        {
+            row.CompletedAt = DateTimeOffset.UtcNow.AddHours(-1);
+        }
+
+        var scopedId = Guid.NewGuid();
+        db.Deployments.Add(new Deployment
+        {
+            Id = scopedId,
+            ProjectId = full.ProjectId,
+            Branch = "main",
+            TriggeredBy = "github-push",
+            Status = DeploymentStatuses.Success,
+            CreatedAt = DateTimeOffset.UtcNow,
+            Targets = full.Targets.Select(row => new DeploymentTarget
+            {
+                Id = Guid.NewGuid(),
+                DeploymentId = scopedId,
+                DeployTargetId = row.DeployTargetId,
+                ProviderName = row.ProviderName,
+                Status = row.ProviderName == "railway" ? DeploymentStatuses.Skipped : DeploymentStatuses.Success,
+                DeployUrl = row.ProviderName == "railway" ? null : row.DeployUrl,
+                CompletedAt = DateTimeOffset.UtcNow
+            }).ToList()
+        });
+        await db.SaveChangesAsync();
+
+        var service = CreateService(db, CreateSplitOriginHandler());
+        var result = await service.VerifyAsync(scopedId, DeploymentVerificationScope.Both, CancellationToken.None);
+
+        Assert.DoesNotContain(result.Checks, check => check.Id == "server.not_deployed");
+        Assert.Contains(result.Checks, check => check.Id == "server.health" && check.Status == "passed");
+        Assert.Contains(result.Checks, check => check.Id == "connection.cors" && check.Status == "passed");
+        Assert.Equal(
+            DeploymentStatuses.Skipped,
+            (await db.DeploymentTargets.SingleAsync(t => t.DeploymentId == scopedId && t.ProviderName == "railway")).Status);
+    }
+
+    [Fact]
     public async Task VerifyAsync_WebsiteScope_SkipsServerChecksButRunsConnection()
     {
         await using var db = CreateDb();
@@ -484,6 +534,97 @@ public class DeploymentVerificationServiceTests
         Assert.True(result.Success);
     }
 
+    /// <summary>
+    /// The Next.js test app's website is on Coolify. Every check of it asked Vercel for the website's
+    /// address with the Coolify token, Vercel answered "Not authorized", and the live-URL checks never
+    /// ran (2026-12-15). Only a website on Vercel is Vercel's to answer for.
+    /// </summary>
+    [Fact]
+    public async Task VerifyAsync_AWebsiteOnCoolify_IsNeverLookedUpOnVercel()
+    {
+        await using var db = CreateDb();
+        var userId = Guid.NewGuid();
+        var projectId = Guid.NewGuid();
+        var targetId = Guid.NewGuid();
+        var deploymentId = Guid.NewGuid();
+        var credential = new ProviderCredential
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            ProviderName = "coolify",
+            TokenEncrypted = [1],
+            Label = "Coolify",
+            IsValid = true,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.ProviderCredentials.Add(credential);
+        db.Users.Add(new User { Id = userId, GitHubId = 1, GitHubLogin = "tester", CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow });
+        db.Projects.Add(new Project
+        {
+            Id = projectId,
+            UserId = userId,
+            Name = "Next",
+            GitHubRepoFullName = "tester/next",
+            DefaultBranch = "main",
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow,
+            DeployTargets =
+            [
+                new DeployTarget
+                {
+                    Id = targetId,
+                    ProjectId = projectId,
+                    ProviderName = "coolify",
+                    ProviderProjectId = "3ikpxufrrdo4joj7guzl0co6",
+                    CredentialId = credential.Id,
+                    Credential = credential,
+                    ConfigJson = """{"role":"website","framework":"nextjs"}""",
+                    CreatedAt = DateTimeOffset.UtcNow
+                }
+            ]
+        });
+        db.Deployments.Add(new Deployment
+        {
+            Id = deploymentId,
+            ProjectId = projectId,
+            Branch = "main",
+            TriggeredBy = "user",
+            Status = DeploymentStatuses.Success,
+            CreatedAt = DateTimeOffset.UtcNow,
+            Targets =
+            [
+                new DeploymentTarget
+                {
+                    Id = Guid.NewGuid(),
+                    DeploymentId = deploymentId,
+                    DeployTargetId = targetId,
+                    ProviderName = "coolify",
+                    Status = DeploymentStatuses.Success,
+                    DeployUrl = "http://next.example.sslip.io",
+                    CompletedAt = DateTimeOffset.UtcNow
+                }
+            ]
+        });
+        await db.SaveChangesAsync();
+
+        var vercel = new Mock<IProviderManagement>();
+        var proxy = vercel.As<IWebsiteApiProxySupport>();
+        proxy.Setup(p => p.ResolvePublicWebsiteUrlAsync(
+                It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new DeployAI.Core.Exceptions.DeployAIException("unauthorized", "Not authorized"));
+        var managementFactory = new Mock<IProviderManagementFactory>();
+        managementFactory.Setup(f => f.GetManagement("vercel")).Returns(vercel.Object);
+
+        var handler = new RecordingHttpMessageHandler(_ => HtmlResponse("<!doctype html><html><body>Next</body></html>"));
+        var service = CreateService(db, handler, managementFactory: managementFactory);
+
+        var result = await service.VerifyAsync(deploymentId, DeploymentVerificationScope.Website, CancellationToken.None);
+
+        Assert.Contains(result.Checks, check => check.Id == "website.reachable" && check.Status == "passed");
+        proxy.Verify(p => p.ResolvePublicWebsiteUrlAsync(
+            It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     private static RecordingHttpMessageHandler CreateSplitOriginHandler(string apiOrigin = "https://api.example.com")
     {
         return new RecordingHttpMessageHandler(request =>
@@ -748,9 +889,10 @@ public class DeploymentVerificationServiceTests
     private static DeploymentVerificationService CreateService(
         DeployAIDbContext db,
         HttpMessageHandler handler,
-        IProviderServiceOperations? railwayOperations = null)
+        IProviderServiceOperations? railwayOperations = null,
+        Mock<IProviderManagementFactory>? managementFactory = null)
     {
-        var managementFactory = new Mock<IProviderManagementFactory>();
+        managementFactory ??= new Mock<IProviderManagementFactory>();
         var serviceOperationsFactory = new Mock<IProviderServiceOperationsFactory>();
         serviceOperationsFactory
             .Setup(f => f.GetServiceOperations("railway"))

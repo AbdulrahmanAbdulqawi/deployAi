@@ -18,8 +18,9 @@ before proposing one.
 | `src/DeployAI.Providers` | Provider implementations: Coolify, Railway, Vercel, and Hetzner object storage |
 | `src/DeployAI.Providers.Railway.GraphQL` | Strawberry Shake typed Railway client, generated at build time from committed `Operations/**/*.graphql` + `schema.graphql` |
 | `src/DeployAI.Data` | EF Core entities, `DeployAIDbContext`, migrations |
-| `src/DeployAI.Tests` | xUnit — 103 test classes, just over 750 facts |
+| `src/DeployAI.Tests` | xUnit — about 200 test files, 4649 tests, 4646 executed (2026-12-10) |
 | `client/` | Angular 18 SPA |
+| `mcp/deployai-mcp/` | The DeployAI MCP server (TypeScript, stdio): monitoring and operating DeployAI from an agent, thin over the API; started by the root `.mcp.json`. `docs/mcp/README.md` maps every tool to its endpoint |
 | `docs/` | Planning docs (`00-README.md` is the index), `gaps/` narratives, the Coolify smoke test, the split-origin playbook |
 | `.claude/skills/` | `diagnose-coolify-deploy`, `verify-deploy`, `curate-project-knowledge` — invoke these rather than re-deriving what they encode |
 | `.cursor/rules/` | Four always-on conventions, summarised under "Code conventions" below |
@@ -58,10 +59,11 @@ vars, so it must never appear in provider pickers or progress bars.
 
 ## How a deploy actually flows
 
-1. **Scan** — `GET /api/github/repos/{owner}/{repo}/deployment-plan`. `RepositoryLayoutResolver`
-   establishes where in the repo the app actually lives (see `docs/12-repository-scanning.md`);
-   `FrontendBuildDetector`, `ServerBuildDetector`, `EnvVarDetector`, `DatabaseRequirementDetector`
-   and `ObjectStorageNeedDetector` fill in what it needs. Every scan reports what it managed to
+1. **Scan** — `GET /api/github/repos/{owner}/{repo}/deployment-plan`. The detection pipeline
+   (`IDetectionService` over one repository snapshot, `docs/14-hosting-platform-design.md` Phase 1)
+   establishes where in the repo each app lives, its role and its build; nothing else may answer that
+   (`LayoutAnswerArchitectureTests`). `EnvVarDetector`, `DatabaseRequirementDetector` and
+   `ObjectStorageNeedDetector` read what it needs from the files of the unit detection found. Every scan reports what it managed to
    read — `IsInconclusive` exists so "found nothing" and "could not look" stay distinguishable.
 2. **Readiness and setup** — `DeploymentReadinessService` scores the repo against the chosen
    shape (`SplitOriginReadinessEvaluator` or `SingleOriginComposeReadinessEvaluator`).
@@ -123,8 +125,9 @@ migration with:
 dotnet ef migrations add <Name> --project src/DeployAI.Data --startup-project src/DeployAI.Api
 ```
 
-Migrations are few and long-lived (9 as of writing). Before adding one, check the standing rule
-on validating the chain — a migration that duplicates a table or lands out of order applies to
+Migrations are few and long-lived (22 as of writing). `MigrationChainTests` fails CI on a
+duplicated table, an out-of-order id, or a model change no migration captures. Before adding one,
+check the standing rule on validating the chain — a migration that duplicates a table or lands out of order applies to
 no database at all.
 
 ### Frontend
@@ -356,23 +359,35 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~Duplicate env-var repair only runs on the database-linking path~~ — closed in `511db92`
   (`DeploymentOrchestrator` reconciles every target on every deploy); this line outlived the fix by
   seven weeks, the same way the env-scan bullet did.
-- Env-var upserts still loop one key at a time in two callers instead of batching.
-- A brand-new app is born with duplicate variables — 14 on one created 2026-09-22 — so a second
-  writer exists, and the every-deploy repair is what keeps it invisible.
+- ~~Env-var upserts still loop one key at a time in two callers instead of batching~~ — closed (plan 3.4,
+  tests `facb02d`); one `UpsertEnvVarsAsync` per service, unverified against a live Coolify or Railway.
+  Object-storage provisioning and the compose env endpoint batch too (3.48); one conditional per-key
+  port-routing loop remains in `DeploymentOrchestrator`.
+- A brand-new app is born with duplicate variables — 14 on one created 2026-09-22. Probably
+  Coolify's `is_preview` twins (14 keys, each with its twin), which env reads and the every-deploy
+  repair now honour instead of deleting; a second writer is ruled out only once a live app is checked.
 - ~~The managed environment store was project-wide~~ — closed; a secret on a website-only project still has nowhere else to go.
-- CORS wiring is a guessed key-name list with nothing checking whether the guess was right.
+- CORS wiring is a guessed key-name list with nothing checking whether the guess was right — on Railway,
+  Vercel, and where a server's configuration could not be read. A Coolify service the app model knows
+  now gets the key it reads, from references, in one batch per deploy (plan 3.9), and a Coolify compose
+  app gets its settings from references read out of the compose file at the repository root (plan 3.47);
+  both unverified live.
 - Secrets DeployAI generates exist only in DeployAI's own database, with no export path.
 
 ### Compose deployments — [docs/gaps/compose-deployments.md](docs/gaps/compose-deployments.md)
-- Coolify's proxy labels freeze a stale port if ever custom-written; DeployAI must never write them.
+- Coolify's proxy labels freeze a stale port. DeployAI never writes them wholesale; since 2026-12-15 it
+  corrects only the port in saved labels before every non-compose deploy, and creates an inlining site on
+  the generated Dockerfile's port. Verified live on the notes test app (2026-12-15); a corrected release is
+  never skipped as unchanged.
 - A compose deploy could silently collapse to just its frontend — closed for the silence, open for the manual "set up deployment files" step.
 - Two unfinished implementations of compose generation exist side by side; neither is chosen.
+- A compose app on DeployAt's own servers runs without the 1 CPU / 1 GB limits (plan 6.3): Coolify reads compose limits from the compose file, so DeployAt sends none and the deploy log says so.
 - ~~Connection-string keys declared only in a compose environment block were invisible to detection~~ — closed (`e6e181e`).
 - ~~A compose app never received a domain, so its Traefik route never existed~~ — closed (`5967a81`).
 
 ### Runtime diagnostics — [docs/gaps/runtime-diagnostics.md](docs/gaps/runtime-diagnostics.md)
-- `runtime-logs` can't read a stopped container's crash — the exact case it exists for.
-- Coolify's logs API only ever returns one container's output, with no way to pick another — a compose app's non-primary service is invisible to it.
+- `runtime-logs` can't read a stopped container's crash on older Coolify instances (current source reads one; the version it changed in is unconfirmed, assumed v4.4); on any version, a container removed after failing its deploy health check survives only in that deploy's log, which `runtime-logs` never consults. Since plan 4.37 the first two minutes of runtime output are saved with each Coolify release and `RuntimeExceptionCheck` reads them, and the "Container logs:" block, when the live read fails; after a health-check rollback the live read succeeds on the old container, so that case is still missed.
+- A compose app's non-primary service is invisible to `runtime-logs` — Coolify v4.4+ accepts `service_name` to pick one, but DeployAI never sends it, so it still reads only the first container.
 
 ### Verification & required config — [docs/gaps/verification-and-config-checks.md](docs/gaps/verification-and-config-checks.md)
 - ~~The wizard shows nothing different for an inconclusive env scan vs. a genuinely empty one~~ —
@@ -384,9 +399,14 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~Project status is never revalidated against the provider~~ — closed; `IProviderApplicationExistence`
   asks every sweep, and the first live run found a real deleted app (`yemeni-breeze`) that the dashboard
   had been reporting as deployed.
-- No divergence warning, and no migration-chain validation, before a deploy. The migration case is
+- ~~No divergence warning before a deploy~~ — closed in code (plan 5.2, unverified against real GitHub): the deploy is compared with the default branch (and the live commit) and the user is asked before publishing. No migration-chain validation against the database before a deploy. The migration case is
   no longer hypothetical: a developer database here already collides with the committed chain, and
-  `Program.cs` calls `Migrate()` with no pre-check, so it fails partway through.
+  `Program.cs` calls `Migrate()` with no pre-check, so it fails partway through. DeployAI's own
+  committed chain is now guarded in CI (`MigrationChainTests`), and since plan 2.9 a deployed app's
+  EF Core or Prisma chain is checked from the repository tree before the build (duplicate ids, names
+  or timestamps, a missing designer file or `migration.sql`; advisory except duplicate EF migration ids or class names, which stop the deploy before it builds with a "Deploy anyway" override (4.33); Coolify non-compose only).
+  Order against what the database already applied, duplicate tables, and a database from another
+  lineage are not checked.
 - An app whose every deploy has failed for weeks still reports healthy — it is serving a container
   built before the repo stopped compiling (`yemeni-breeze`, observed 2026-09-22). "Is it serving"
   and "can what is in the repo still be deployed" are different questions; only the first is asked.
@@ -399,19 +419,63 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   TLS failure and a broken app are the same answer to them. Everything above it now distinguishes the two.
 - `runtime.exceptions` is Coolify-only: Railway and Vercel expose no container output, so those targets
   report skipped rather than a silent pass.
+- `platform.isolation` (plan 6.8) makes a real connection attempt from a platform app's container at another
+  user's running resource, once a day per app, and tells only the operator (`Platform__OperatorEmail`). Per-user
+  networks (6.2) are now in, so it should pass; none of its Coolify calls is verified live — the
+  on-demand `execute`, execution output, or that a container answers on its bare uuid. Source and canary
+  must share a server (else skipped). It runs inside the tenant's own container, so a hostile tenant can
+  read the canary's name or forge a pass; an operator-owned canary per tenant network is an open product question.
 - One provider error costs a whole family of checks. `DeploymentVerificationService` throws rather than
   degrading, so an unauthorized Vercel token collapsed all eight live-URL checks on two projects into a
   single `contributor.live_urls` inconclusive row. Isolated and recorded, but far coarser than it needs
   to be.
+- Settings and the hourly required-settings check disagree on what an app needs (the Next.js test app,
+  2026-12-15): Settings asks for five `S3_*`/`SESSION_SECRET` keys, the check fails only on `S3_REGION`,
+  which the code reads with a fallback. Settings' list also has no Generate button for a secret.
+- A deploy job Hangfire requeues after an API restart "succeeds" without running, leaving the deployment
+  `in_progress` and blocking that app's deploys for the three-hour stale window; the run gate has no heartbeat.
 - Nothing requires a change to arrive with tests; CI runs the suite but doesn't gate on coverage.
 
 ### Database provisioning — [docs/gaps/database-provisioning.md](docs/gaps/database-provisioning.md)
-- DeployAI can't create a Coolify project, only deploy into one that already exists.
-- Only .NET apps get their schema/migrations applied automatically.
-- A provisioned Coolify database is reachable from nothing outside its own container network.
+- ~~DeployAI can't create a Coolify project~~ — closed in `7b23dff`; `CreateCoolifyProjectAsync` POSTs `projects`, and the wizard names a new one. This line outlived the fix.
+- Outside .NET, migrations run automatically only where release command detection settled — Prisma,
+  Django, Alembic, Laravel's artisan, Rails — and only on a Coolify Nixpacks app (plans 2.4, 2.5, 2.8,
+  2.11) or a Railway server, where it goes out as the service's `preDeployCommand` every deploy (2.12);
+  neither is verified live. On Coolify the wrapper keys off the build pack the config sync resolves, so a
+  Defaulted-Nixpacks unit is wrapped (2.19, assumed default, owner may overturn). Compose apps and
+  Dockerfile-built non-.NET apps on Coolify still meet an empty database.
+- Coolify can create MySQL, MariaDB and MongoDB (plan 3.27, `EnsureDatastoreAsync`) and render.yaml datastores are read (3.29), but no wizard or settings path calls the provisioner yet, so a user cannot get one without it being wired (plan item e).
+- A provisioned Coolify database is reachable from outside only after a human turns on Coolify's public access; `data-info` now answers for it (`6a67d38`), but DeployAI never turns that on.
+
+### Persistent volumes (Coolify) — plans 3.40-3.45, [docs/14-hosting-platform-design.md](docs/14-hosting-platform-design.md)
+- Volumes an app declares (compose named volumes on built services, render.yaml `disk`) are detected, recorded
+  as rows (migration 21), shown in Settings and ensured on every Coolify deploy as `persistent` storages, never
+  `fs_path`; removals go through consent and never delete data; a plain warning says a volume blocks
+  zero-downtime and object storage is preferred. All unverified live (storages response shape, whether a
+  storage made before `/deploy` is mounted). Open: Coolify volume backups, per-environment preview volumes
+  (Phase 5), a volume created with no stored id then removed before the next deploy can orphan, and whether a
+  declared volume needs the user's confirmation or is created automatically (product question).
+
+### Platform mode (DeployAt's own servers) — plans 6.1-6.8, [docs/platform-operator-setup.md](docs/platform-operator-setup.md)
+- A user with no Coolify of their own publishes to DeployAt's: one platform connection per user, no stored
+  token, ownership recorded for every app and datastore DeployAt makes there, a Docker network per user,
+  1 CPU / 1 GB per container, builds not handed other users' addresses, `<app>.deployat.com` per app, one
+  DeployAt GitHub App as source, a daily isolation probe, and operator-switched dedicated servers. All of it
+  unverified against a live Coolify. Open: a GitHub App source builds only its one installation's
+  repositories; compose apps get no limits; apps made before 6.2/6.7 keep their old network or source
+  (flagged in the deploy log, not moved); builds still run with `--network host` (Phase 7); the isolation
+  probe runs inside the tenant's own container (an operator canary is the proper fix); a dedicated server
+  cannot be switched off and a deleted user orphans one.
+
+### Watch paths — plan 3.46
+- A push deploys only the services whose files changed (plus what they reference) and records each skipped one
+  with a reason; any push that cannot say what changed deploys everything and says why. More than 20 commits
+  deploys everything (no compare-API fallback yet). Unverified live.
 
 ### Object storage — [docs/gaps/object-storage.md](docs/gaps/object-storage.md)
 - The file-storage layer is still hand-written per app, though it is platform code.
+- DeployAt's own servers have no object storage: a platform app that stores files has its `S3_*`
+  settings asked of the user (Next.js test app, 2026-12-15).
 - An app is handed account-wide storage credentials far wider than it needs.
 
 ### Domains & certificates — [docs/gaps/domains-and-certificates.md](docs/gaps/domains-and-certificates.md)
@@ -429,7 +493,15 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   against the live provider: requested, approved, retrieved, validated and stored, nothing pasted.
 - ~~Nothing re-checks a domain once it is live~~ — closed; the sweep re-inspects every `Active` domain's
   certificate and DNS record, warning while a certificate is inside its last 14 days.
-- The platform wildcard subdomain serves one server; a second needs per-app records.
+- ~~The platform wildcard subdomain serves one server; a second needs per-app records~~ — closed for
+  DeployAt's own servers (plan 6.6): each platform app gets `<slug>[-api]-<suffix>.deployat.com`, an A record
+  written through the operator DNS account (`Platform__DnsProvider`, `Platform__DnsCredentials__*`) at the
+  target's own server on every deploy, https only after the DNS proof, released on teardown and by the hourly
+  sweep. Unverified live; which provider hosts deployat.com is an open product question. A user's own Coolify
+  still has only the wildcard (`App__PlatformDomain`).
+- Unverified live: whether a per-user network made through Coolify's API (plan 6.2) has Coolify's proxy
+  attached. If not, every platform app deploys green and answers 502/404 through its domain; DeployAI would
+  have to attach it on every deploy.
 - A TLS handshake failure still reports as "redeploy the server", which cannot fix a missing cert.
 - ~~Nothing configures enum-as-string~~ — closed; a global `JsonStringEnumConverter` is configured once in
   `Program.cs` and guarded by a test that asserts the converter is present rather than any one enum's
@@ -438,14 +510,109 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 ### Operator credentials — [docs/gaps/operator-credentials.md](docs/gaps/operator-credentials.md)
 - DeployAI's own provider secrets live in plaintext in a gitignored file, with no store, no validity check and no rotation path — the "nothing pasted" rule is delivered for users' credentials and not for ours.
 - An OAuth *client secret* can never be re-acquired by running the OAuth flow; only a secret store fixes it, not a re-auth.
-- Options bind with no `ValidateOnStart`, so a blank or revoked secret fails at first use inside a feature rather than at boot.
+- Options bind with no `ValidateOnStart`, so a blank or revoked secret fails at first use inside a feature rather than at boot. Closed for the platform settings only (plan 6.1): a partial `Platform__*` set fails boot naming the key.
 - A read-only provider token validates green and says CONNECTED — validation only authenticates,
-  it never proves the writes the credential exists to perform. Cost one failed deploy on 2026-09-22.
+  it never proves the writes the credential exists to perform. Cost one failed deploy on 2026-09-22. Closed for
+  the platform Coolify token only (plan 6.1 creates and deletes a project at startup); the platform DNS credential
+  (6.6) is checked for presence, not writes.
+- DeployAt's GitHub App (platform source, plan 6.7) is registered in Coolify by hand and its uuid
+  copied into `Platform__GithubAppUuid` ([platform-operator-setup.md](docs/platform-operator-setup.md));
+  and Coolify builds through one installation per source, so a user installing the app on their own
+  account is not yet enough — per-installation sources via `POST /github-apps` are not built. Apps made
+  on the platform before 6.7 keep their old source (Coolify's PATCH has no source field); each deploy
+  log names it, nothing moves it.
+
+### Hosting parity — [docs/14-hosting-platform-design.md](docs/14-hosting-platform-design.md) (plan), [docs/13-hosting-parity-plan.md](docs/13-hosting-parity-plan.md) (overview)
+- ~~The server Dockerfile provisioner overwrites a user's own Dockerfile on every Coolify deploy~~ —
+  closed (plan 0.1); every generated Dockerfile starts with `GeneratedDockerfile.Marker`, and an
+  unmarked one that is not the old generators' output is kept, built from, and named in the deploy log.
+- ~~A server built from the user's own Dockerfile never had its `EXPOSE` port pushed to Coolify on
+  deploy, and the port reader ignored an `EXPOSE` inherited from an earlier stage~~ — closed (plan
+  1.12, 1.15); every Coolify server deploy reads the scan's Dockerfile at the pinned commit and routes
+  to its `EXPOSE`, inherited through `FROM <stage>`. Unverified against a live Coolify.
+- ~~An app created on Coolify's static build pack keeps `is_static=true` after moving to a Dockerfile,
+  so Coolify wraps the image in nginx over `publish_directory` on port 80~~ — closed (plan 1.22); the
+  sync sends `is_static: false` whenever it resolves the dockerfile build pack. Unverified against a
+  live Coolify, including whether its PATCH accepts the field (`docs/research/coolify-api.md` §7.16).
+- A user Dockerfile built from the unit (plan 1.22) keeps a port the target already stored over the
+  Dockerfile's `EXPOSE`, so a wizard-default port can route a server that listens elsewhere to a 502
+  (since plan 2.6 the deploy names that mismatch when the started app logs its own port);
+  and a declined unit build (context not settled) is logged only to the server log, not the deploy log.
+- ~~Coolify always built HEAD of the branch chosen at creation~~ — closed (plan 0.3); every Coolify
+  deploy PATCHes `git_branch` + `git_commit_sha` just before `/deploy` and resets the commit to `HEAD`
+  in a `finally`, and a restore pins the old deployment's SHA (`CommitPinReleaseJob` releases it).
+  Overlapping deployments of one app are now serialised by a run gate (plan 2.2), and a restore
+  skips while a deploy of the app is running (2.18), but it checks rather than claims, so a deploy
+  claimed or still queued in that window can race on the pin; and
+  restoring a deployment recorded before this change pins the commit the scan read, which may
+  predate the Dockerfile Coolify actually built then. Unverified against a live Coolify.
+- ~~"Change how this deploys" replaced a target's stored config wholesale, and a folder pick set the
+  root of every target on the same provider~~ — closed; the save is merged through
+  `DeployTargetConfig.MergeUpdate` (null or `""` clears a field, role never changes), the page sends
+  only changed fields with the target's id, and a folder pick moves one target.
+- ~~Where an app lives and what its build context still had two or three independent answers each,
+  re-derived at deploy time~~ — closed (plan 1.16, 1.17, 1.22, 1.25–1.29, 1.31, 1.32, 1.34, 1.35,
+  1.39, 1.41, 1.43, 1.45; `docs/research/deployat-current-detection.md` §3). Every scan and deploy
+  consumer reads the one detection result at the pinned commit; with no bound unit a deploy builds on
+  the target's current settings and the readers report could-not-check with the reason, and an
+  unreadable repository's plan is `detection.source = "unread"`. 1.45 deleted the classifier, both
+  build-profile discoveries and their rankers, the project locator, the layout resolver's
+  `ResolveAsync`, the compose signals reader and the Dockerfile/csproj analysers;
+  `LayoutAnswerArchitectureTests` fails CI if one comes back or a new GitHub directory listing appears
+  outside its named allowlist. The Coolify Dockerfile build context is persisted
+  (`buildContextDirectory`) and the config sync sends it (D9, D11). Railway's
+  `DetachAllDeployTargetChanges` no longer restores job-start values (plan item 1.6), and keys
+  `DeployTargetConfig` does not model (`coolifyGitBranch`, `coolifyBuildPack`) now survive every
+  round-trip writer.
+- Releases and rollback (plan 4.1-4.9, unverified live): every Coolify deploy records a release (stage, settings and env hashes, env snapshot, image tag, failure reason) and moves the target's current-release pointer only on success; a service can go back to a retained release from Activity (rollback depth is about the last 2 images Coolify keeps), and a push arriving during a running deploy now replaces the older pending one instead of being dropped. A crash loop or early exit after a Coolify deploy now fails the release with that reason (4.35, from `restart_count`/`restart_limit_reached`, confirmed by a second read), and a newer pipeline deploy cancels an older queued one on 4.7+ (4.32); both unverified live. A deploy identical to the live release (commit, settings and env hashes) is skipped (4.36), Restore goes through the release rollback (4.39), and a rollback reports to GitHub (4.38); all unverified live. Open: manual UI deploys are not coalesced, a manual Publish cannot force a recorded rebuild (Restart in Settings rebuilds without a release), and exit codes and OOM kills are not reported by Coolify at all (only `docker inspect` over SSH has them).
+- PR previews (plans 5.4-5.8, unverified live, opt-in per project, D-O): a pull request gets a Coolify environment `pr-<n>` with copies of the apps at `pr-<n>-<app>.<server-ip>.sslip.io`, production's non-secret settings with references answered against the preview's hosts, and no production secrets; it is torn down when the PR closes or after 7 idle days, and counted gone only when Coolify lists nothing left. Each preview gets its own empty database of the engines production uses (5.5), never production's data; a preview whose Coolify project was deleted is marked removed after three runs in a row (D-P). Open: object storage is not created for previews, and a preview Redis is named by app and PR number only, so two projects sharing both on one Coolify could share it.
+- Coolify health checks are now set every deploy for non-compose apps on a Dockerfile DeployAt
+  generated (.NET with the generated `/api/v1/health`, SSR/static sites on `/`), on a Nixpacks app
+  whose repository declares a health path or whose user set one (curl added to `NIXPACKS_APT_PKGS`
+  every deploy), and on a user's own Dockerfile only for a path the user set (plan 2.7, unverified
+  against a live Coolify). A user's own Dockerfile with no user-set path is gated by its own
+  `HEALTHCHECK` when its final stage declares one — Coolify's check is sent off so Coolify waits on
+  Docker's — and the deploy log says which of declared, `HEALTHCHECK NONE`, none, or unreadable it
+  found (plan 2.17, unverified against a live Coolify). Still off — and the deploy log says why — for
+  compose, Coolify's static build pack, and any other app with no declared or user-set path.
+- A generated Dockerfile left behind when its build context moves is now deleted in the commit that
+  moves it (plan 2.15), but only where the old place was recorded; a move made before 2.15 left an
+  orphan nothing will find. Unverified against real GitHub.
+- Coolify creates a preview twin of every env var. Reads now return production rows only and the
+  duplicate repair groups by key and `is_preview`, so twins are no longer deleted (the old repair
+  could delete the production row); confirming twins are the whole duplicate cause needs a live app.
+- ~~The split-origin template writes `railway.toml`, which Railway stops reading on 2027-01-01~~ —
+  closed; the Dockerfile path and restart policy go on the service instance through
+  `serviceInstanceUpdate` on every deploy, and the path rules refuse `railway.toml`/`railway.json`.
+- A worker on a Dockerfile build is now deployed from its own Dockerfile stage (plans 3.31-3.35: stages written into the generated server Dockerfile, a PR for a user's own Dockerfile, `dockerfile_target_build` on Coolify 4.6+), and MySQL, MariaDB and MongoDB are requested from the wizard or Settings and ensured every deploy (3.36-3.39); all unverified on a live Coolify. Open: the create path writes no worker stages until the next deploy, a worker waiting on its stage PR is now "waiting for you" with the PR link and no longer makes the deployment `partial` (4.30), and crons get no stage (Coolify runs them in the owning app's container).
+- No standalone workers, cron jobs, MySQL/Mongo, or migrations for
+  non-.NET stacks outside Coolify Nixpacks builds and Railway servers (plans 2.5, 2.12); Elixir (Phoenix, since 2.20), Deno (since 2.23) and Bun servers (since 2.25) are detected, all unverified live (Python, Go and Rust are, since plan
+  1.37/1.40; PHP — Laravel, Symfony, plain — since 2.8; Ruby — Rails and Rack — since 2.11; Java — single-module
+  Spring Boot on Maven or Gradle — since 2.13, all three unverified on a live Coolify Nixpacks build; and an
+  undetectable server is now a `deploy` question, 1.43). A multi-module Maven or Gradle Spring Boot module is now built from the
+  root (plan 2.27, `-pl … -am` / `:x:bootJar`, unverified live); a module outside the aggregator's directory stays undecided. Spring
+  Boot reads `SERVER_PORT`, not `PORT`, and Coolify refuses the `-Dserver.port=$PORT` start, so a Spring server
+  routes to 8080 and relies on Nixpacks' own start. Every detector
+  defaults its Nixpacks builder, and `CoolifyUnitBuild.From` acts only on a Detected or user-set builder, so a
+  detected release command (Rails, Laravel, Prisma, Django) does not yet reach 2.5's wrapper on Coolify.
+  Doc 13's §3.2 matrix tracks each.
+
+### MCP server & monitoring — [docs/gaps/mcp-and-monitoring.md](docs/gaps/mcp-and-monitoring.md)
+- The MCP's signed-in tools have never answered from a real account: tested at the HTTP boundary and the
+  operator endpoints through the host, but the live run waits on one `mcp_auth` sign-in and an API restart.
+- `/api/health/db` answers anyone, with every migration name and a row count for every table (users,
+  provider credentials, refresh tokens…); the names and counts belong behind the operator gate.
+- `/api/health/providers` checks only Vercel: Railway is hard-coded `unknown`, Coolify `self-hosted`, so
+  nothing says whether DeployAt's own Coolify is answering.
+- `launchSettings.json` and this file say the API runs on `:5000`; the client proxy and `.mcp.json` use `:5080`.
 
 ### Process — [docs/gaps/process.md](docs/gaps/process.md)
 - ~~Generated commit messages were generic~~ — closed; the real cause was silently-failing no-op detection.
 - `README.md` and `docs/00-README.md` describe a Vercel+Railway product still in "planning phase"; nothing keeps them honest as the code moves.
 - Regenerating setup opens a new PR and leaves every earlier setup PR open beside it; nothing in DeployAt closes them.
 
-### Repository scanning
-- Ranking which sibling directory is the server (`ServerBuildProfileDiscovery`'s whole-repository case) is still a separate answer from the shared resolver — see `docs/12-repository-scanning.md`'s "What did not move" section directly rather than a copy here.
+### Repository scanning — [docs/12-repository-scanning.md](docs/12-repository-scanning.md)
+- "Which app is this deploy file for?" cannot be answered: it is asked as a `startCommand` of a folder that is no app, so a picked folder is refused and the question comes back. A root Railway file whose Dockerfile path settles the app — from the root, from the one folder Railway's service root must be, or as the Dockerfile that already builds one app — no longer asks it, nor a root render.yaml whose start command changes into one app.
+- ~~Ranking which sibling directory is the server was a separate answer from the shared resolver~~ —
+  closed in plan 1.45: the ranking and the resolver are both deleted, detection answers every role,
+  and `LayoutAnswerArchitectureTests` holds it at zero — see the doc's "What did not move".

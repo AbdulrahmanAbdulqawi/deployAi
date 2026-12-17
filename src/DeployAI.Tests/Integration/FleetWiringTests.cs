@@ -79,6 +79,28 @@ public class FleetWiringTests : IClassFixture<DeployAIWebApplicationFactory>
         Assert.Contains("runtime", names);
         Assert.Contains("domains", names);
         Assert.Contains("configuration", names);
+        Assert.Contains("isolation", names);
+    }
+
+    /// <summary>
+    /// The isolation check needs the platform's provider to run a probe; registered without it, the
+    /// check would answer inconclusive forever and nobody would learn why from the code.
+    /// </summary>
+    [Fact]
+    public void TheCoolifyProvider_CanRunTheIsolationProbe()
+    {
+        var factory = _factory.Services.GetRequiredService<IProviderFactory>();
+
+        Assert.IsAssignableFrom<IProviderIsolationProbe>(factory.GetProvider(ProviderNameValues.Coolify));
+    }
+
+    [Fact]
+    public void TheOperatorAlerts_Resolve()
+    {
+        using var scope = _factory.Services.CreateScope();
+
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<DeployAI.Api.Services.Platform.IPlatformOperatorAlerts>());
+        Assert.NotNull(scope.ServiceProvider.GetRequiredService<IFleetHealthNotificationService>());
     }
 
     /// <summary>

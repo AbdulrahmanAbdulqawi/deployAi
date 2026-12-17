@@ -29,6 +29,9 @@ public sealed class RailwayGraphQlSession : IAsyncDisposable
         var services = new ServiceCollection();
         services.AddSingleton<IHttpClientFactory>(
             testHttpClientFactory ?? new RailwayGraphQlHttpClientFactory(credentials));
+        // Registered on the outer collection, which the generated resolver reads ahead of its own
+        // fallback string serializer for this scalar.
+        services.AddSingleton<StrawberryShake.Serialization.ISerializer>(new RailwayEnvironmentVariablesSerializer());
         services.AddRailwayClient();
 
         _serviceProvider = services.BuildServiceProvider();

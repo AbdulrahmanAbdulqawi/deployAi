@@ -82,6 +82,41 @@ public class CoolifyProviderComposeTests
         Assert.False(body.TryGetProperty("dockerfile_location", out _));
     }
 
+    /// <summary>
+    /// Internhub (2026-12-15): a compose app's containers sat on a network of their own and could not
+    /// resolve the database DeployAt made for it on the server's network, so its API crash-looped.
+    /// </summary>
+    [Fact]
+    public async Task ConnectComposeToServerNetworkAsync_TurnsOnConnectToDockerNetwork_AndNothingElse()
+    {
+        var handler = new MockHttpMessageHandler();
+        var patchBody = CaptureJson(
+            handler.When(HttpMethod.Patch, $"{InstanceUrl}/api/v1/applications/app-compose"),
+            HttpStatusCode.OK,
+            "{}");
+
+        var reason = await new CoolifyProvider(handler.ToHttpClient())
+            .ConnectComposeToServerNetworkAsync(Credentials, "app-compose", CancellationToken.None);
+
+        Assert.Null(reason);
+        Assert.True(patchBody.Value.GetProperty("connect_to_docker_network").GetBoolean());
+        Assert.Single(patchBody.Value.EnumerateObject());
+    }
+
+    [Fact]
+    public async Task ConnectComposeToServerNetworkAsync_SaysWhyWhenCoolifyRefuses()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Patch, $"{InstanceUrl}/api/v1/applications/app-compose")
+            .Respond(HttpStatusCode.UnprocessableEntity, "application/json",
+                """{"message":"Validation failed.","errors":{"connect_to_docker_network":["This field is not allowed."]}}""");
+
+        var reason = await new CoolifyProvider(handler.ToHttpClient())
+            .ConnectComposeToServerNetworkAsync(Credentials, "app-compose", CancellationToken.None);
+
+        Assert.NotNull(reason);
+    }
+
     [Fact]
     public async Task UpdateApplicationConfigAsync_ForASingleApp_StillSendsThePort()
     {
@@ -150,7 +185,7 @@ public class CoolifyProviderComposeTests
 
         var provider = new CoolifyProvider(handler.ToHttpClient());
         await provider.AssignComposeDomainAsync(
-            Credentials, "app-compose", "breeze.example.com", "web", CancellationToken.None);
+            Credentials, "app-compose", "breeze.example.com", "web", serverUuid: null, CancellationToken.None);
 
         var web = patchBody.Value.GetProperty("docker_compose_domains").GetProperty("web");
         Assert.Equal("https://breeze.example.com", web.GetProperty("domain").GetString());
@@ -179,12 +214,66 @@ public class CoolifyProviderComposeTests
         var provider = new CoolifyProvider(handler.ToHttpClient());
 
         var assigned = await provider.AssignComposeDomainAsync(
-            credentials, "app-compose", domain: null, "web", CancellationToken.None);
+            credentials, "app-compose", domain: null, "web", serverUuid: null, CancellationToken.None);
 
         Assert.Equal("http://app-compose.46.225.80.188.sslip.io", assigned);
         var web = patchBody.Value.GetProperty("docker_compose_domains").GetProperty("web");
         Assert.Equal("http://app-compose.46.225.80.188.sslip.io", web.GetProperty("domain").GetString());
     }
+
+    // Applyat live run, 2026-12-10: the app ran on hetzner-hel1-small (204.168.141.198), but its
+    // domain encoded the Coolify host's address (46.225.80.188), taken from the instance URL. Every
+    // request reached a proxy with no route for it, and the user got Coolify's "Site not available"
+    // page from an app that was running fine on the other machine. The address has to be the one of
+    // the server the app was deployed to.
+    [Fact]
+    public async Task AssignComposeDomainAsync_EncodesTheAddressOfTheServerTheAppRunsOn_NotTheInstance()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, "https://46.225.80.188:8000/api/v1/servers")
+            .Respond("application/json", TwoServers);
+        var patchBody = CaptureJson(
+            handler.When(HttpMethod.Patch, "https://46.225.80.188:8000/api/v1/applications/app-compose"),
+            HttpStatusCode.OK,
+            """{ "uuid": "app-compose" }""");
+
+        var credentials = new ProviderCredentials(
+            CoolifyCredentialStorage.Serialize("https://46.225.80.188:8000", "coolify-token"));
+        var provider = new CoolifyProvider(handler.ToHttpClient());
+
+        var assigned = await provider.AssignComposeDomainAsync(
+            credentials, "app-compose", domain: null, "web", serverUuid: "hel1", CancellationToken.None);
+
+        Assert.Equal("http://app-compose.204.168.141.198.sslip.io", assigned);
+        var web = patchBody.Value.GetProperty("docker_compose_domains").GetProperty("web");
+        Assert.Equal("http://app-compose.204.168.141.198.sslip.io", web.GetProperty("domain").GetString());
+    }
+
+    // The same run's DNS instructions: with no server named and two to choose from, the old answer was
+    // the instance's address, which is the wrong machine for every app on the second server. Not knowing
+    // is the honest answer there.
+    [Fact]
+    public async Task TryGetServerAddressAsync_ReturnsNull_WhenNoServerIsNamedAndThereAreSeveral()
+    {
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Get, "https://46.225.80.188:8000/api/v1/servers")
+            .Respond("application/json", TwoServers);
+        var credentials = new ProviderCredentials(
+            CoolifyCredentialStorage.Serialize("https://46.225.80.188:8000", "coolify-token"));
+        var provider = new CoolifyProvider(handler.ToHttpClient());
+
+        Assert.Null(await provider.TryGetServerAddressAsync(credentials, null, CancellationToken.None));
+        Assert.Equal("204.168.141.198", await provider.TryGetServerAddressAsync(credentials, "hel1", CancellationToken.None));
+        // Coolify's own server reports host.docker.internal; its public address is the instance's.
+        Assert.Equal("46.225.80.188", await provider.TryGetServerAddressAsync(credentials, "localhost-uuid", CancellationToken.None));
+    }
+
+    private const string TwoServers = """
+        [
+          { "uuid": "localhost-uuid", "name": "localhost", "ip": "host.docker.internal" },
+          { "uuid": "hel1", "name": "hetzner-hel1-small", "ip": "204.168.141.198" }
+        ]
+        """;
 
     // The Coolify instance this account uses is IP-addressed, but a future one might not be.
     // Guessing a domain for a hostname-addressed instance would be worse than doing nothing.
@@ -201,7 +290,7 @@ public class CoolifyProviderComposeTests
         var provider = new CoolifyProvider(handler.ToHttpClient());
 
         var assigned = await provider.AssignComposeDomainAsync(
-            credentials, "app-compose", domain: null, "web", CancellationToken.None);
+            credentials, "app-compose", domain: null, "web", serverUuid: null, CancellationToken.None);
 
         Assert.Null(assigned);
         Assert.False(patched);
@@ -218,7 +307,7 @@ public class CoolifyProviderComposeTests
 
         var provider = new CoolifyProvider(handler.ToHttpClient());
         await provider.AssignComposeDomainAsync(
-            Credentials, "app-compose", "breeze.example.com", serviceName: null, CancellationToken.None);
+            Credentials, "app-compose", "breeze.example.com", serviceName: null, serverUuid: null, CancellationToken.None);
 
         Assert.True(patchBody.Value.GetProperty("docker_compose_domains").TryGetProperty("web", out _));
     }
@@ -278,7 +367,7 @@ public class CoolifyProviderComposeTests
 
         var provider = new CoolifyProvider(handler.ToHttpClient());
         var error = await Assert.ThrowsAsync<DeployAIException>(() => provider.AssignComposeDomainAsync(
-            Credentials, "app-compose", "breeze.example.com", "web", CancellationToken.None));
+            Credentials, "app-compose", "breeze.example.com", "web", serverUuid: null, CancellationToken.None));
 
         Assert.Equal("coolify_domain_failed", error.ErrorCode);
         Assert.Contains("Domain already in use.", error.Message, StringComparison.Ordinal);
@@ -294,6 +383,9 @@ public class CoolifyProviderComposeTests
             .Respond(HttpStatusCode.OK, "application/json", """
             [{ "uuid": "proj-1", "name": "Staging" }, { "uuid": "proj-2", "name": "Production" }]
             """);
+        // The server is read before the project, so a refused create leaves nothing made.
+        handler.When(HttpMethod.Get, $"{InstanceUrl}/api/v1/servers")
+            .Respond(HttpStatusCode.OK, "application/json", """[{ "uuid": "server-1", "name": "localhost" }]""");
 
         var provider = new CoolifyProvider(handler.ToHttpClient());
         var error = await Assert.ThrowsAsync<DeployAIException>(() => provider.CreateProjectAsync(

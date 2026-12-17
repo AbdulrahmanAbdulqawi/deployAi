@@ -46,6 +46,14 @@
   font-size: var(--font-size-sm);
 }
 
+.workspace__notice--action {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
 .workspace__header {
   display: flex;
   flex-wrap: wrap;

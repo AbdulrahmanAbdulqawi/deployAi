@@ -27,18 +27,6 @@
   ],
   "templates": [
     {
-      "id": "split-origin.angular.vercel.railway.railway-toml",
-      "scenarioId": "split-origin.angular.vercel.dotnet.railway",
-      "fileName": "railway.toml",
-      "kind": "full-file",
-      "resourcePath": "split-origin/angular-vercel-dotnet-railway/railway.toml.tpl",
-      "aiReference": { "includeInPrompt": true, "priority": 1 },
-      "constraints": [
-        "Use dockerfilePath from the deployment plan server part.",
-        "Do not add custom build commands unless the plan specifies them."
-      ]
-    },
-    {
       "id": "split-origin.angular.vercel.railway.vercel-json",
       "scenarioId": "split-origin.angular.vercel.dotnet.railway",
       "fileName": "vercel.json",

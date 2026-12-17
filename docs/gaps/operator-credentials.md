@@ -90,3 +90,50 @@ in a way a user's would not — which is precisely how it stays unexamined. The 
 roughly in order of cost: bind the options with `ValidateOnStart` so a blank or malformed secret
 fails at boot; give the credentials a health answer the way deployed apps have one; and move the
 store off plaintext-on-disk so that reading one secret is not reading all of them.
+
+## DeployAt's GitHub App is registered in Coolify by hand, and builds through one installation
+
+Plan item 6.7 (`38520fd`) makes every app on DeployAt's servers build through one operator-owned
+GitHub App, named by `Platform__GithubAppUuid`. Getting that uuid is a manual step, documented in
+[platform-operator-setup.md](../platform-operator-setup.md): register the app from Coolify's Sources
+page (GitHub's manifest flow, a click-through by a signed-in GitHub user), make it public on GitHub,
+install it once, and copy the uuid and install URL into the environment. By the core rule that is a
+gap, recorded rather than absorbed:
+
+- **The registration itself.** Coolify's `POST /github-apps` registers an app that already exists on
+  GitHub; nothing in Coolify's API creates one. DeployAt could run GitHub's manifest flow itself
+  (one operator click, then `POST /security/keys` and `POST /github-apps`), which would remove the
+  uuid copy and the install-URL copy. Not built. Making the app public has no GitHub API at all.
+- **One installation per source.** Coolify's source holds a single `installation_id` (from Coolify's
+  source, unverified live with a second installation), so the platform source reads only the
+  repositories of the installation made at registration. A user who follows the wizard's install link
+  creates an installation of their own that Coolify never uses, and the wizard's check (which asks
+  Coolify) keeps saying "not installed". The fix is DeployAt registering a Coolify source per user
+  installation through `POST /github-apps`, which needs the app's client secret and private key
+  available to DeployAt and the installation id from GitHub's `installation` webhook. Until then the
+  platform works only for repositories inside the operator's installation. Open product question:
+  whether that per-installation registration is wanted, or users should instead be added to an
+  operator-owned installation.
+- **Apps made before 6.7 keep their old source.** The source is forced only at create
+  (`POST /applications/private-github-app`). Coolify's `PATCH /applications/{uuid}` takes no
+  `github_app_uuid` or source field (docs/research/coolify-api.md §2.1; unverified whether the
+  controller accepts one anyway), so DeployAt cannot move an existing app. Since the review of 6.7
+  (2026-12-11) every platform deploy reads the app's `source_type`/`source_id` (unverified live) and the
+  deploy log names the old source ("still built from Coolify's Public GitHub source"), or says it could
+  not check. Closing it needs either a live-verified PATCH field, or re-creating the app on the new source
+  (a new uuid, so env, domains and storages would have to move with it).
+
+What is no longer manual: whether the configured app exists. `GET /api/platform` reports
+`GithubAppNotConfigured` or `GithubAppNotListed` with the setting to fix, and the platform is not
+offered to users until Coolify lists the app.
+
+## Platform settings (plan 6.1) — partly closed
+
+DeployAt's own Coolify for platform mode is the first operator credential that follows the "nothing
+pasted" rule end to end: `Platform__CoolifyUrl`, `Platform__CoolifyToken` and `Platform__ServerUuid`
+come from environment variables, a partial set fails startup naming the missing key (never the value),
+and a background check proves the token can write by creating and deleting a throwaway Coolify
+project, reporting read-only, rejected and unreachable as different answers. The token is never stored
+in DeployAt's database: each user's platform connection carries none, and `ProviderCredentialTokenService`
+supplies it at use. Still open: the DNS credential for the platform domain (`Platform__DnsCredentials__*`,
+plan 6.6) is checked for presence only, not writes; and the rest of DeployAt's own secrets are unchanged.

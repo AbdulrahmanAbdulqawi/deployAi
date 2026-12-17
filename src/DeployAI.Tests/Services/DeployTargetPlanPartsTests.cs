@@ -101,6 +101,49 @@ public class DeployTargetPlanPartsTests
         Assert.Null(SplitOriginDetection.FindServerPart(parts));
     }
 
+    [Fact]
+    public void TwoPlainCoolifyTargets_AreNotACompose_WhateverTheirFrameworks()
+    {
+        // Applyat (2026-12-10): the project was saved as a website and a server target, neither a
+        // compose target, yet readiness called it compose because the frameworks were Angular and
+        // .NET on Coolify. It then refused the website Dockerfile DeployAt's own deploy had written,
+        // and the project could never deploy again. The stored shape answers; the frameworks do not.
+        var parts = DeployTargetPlanParts.FromTargets([PlainTarget("website", "angular"), PlainTarget("server", "dotnet")]);
+
+        Assert.False(SplitOriginDetection.PlanUsesSingleOriginCompose(parts));
+    }
+
+    [Fact]
+    public void BothHalvesOfAComposeTarget_CarryItsComposeFile()
+    {
+        var parts = DeployTargetPlanParts.FromTargets([ComposeTarget()]);
+
+        Assert.All(parts, part => Assert.Equal("docker-compose.coolify.yml", part.ComposeFileLocation));
+    }
+
+    [Fact]
+    public void PartsWithNoComposeMarker_AreNotACompose()
+    {
+        // A wizard plan the user turned into two apps keeps the frameworks of a compose pair; only
+        // the marker the shape decision sets may make it compose.
+        DeploymentPlanPart[] parts =
+        [
+            new("website", "coolify", "web", Framework: "angular"),
+            new("server", "coolify", "", "src/Api", Framework: "dotnet")
+        ];
+
+        Assert.False(SplitOriginDetection.PlanUsesSingleOriginCompose(parts));
+        Assert.True(SplitOriginDetection.PlanUsesSingleOriginCompose(
+            parts.Select(part => part with { ComposeFileLocation = "docker-compose.coolify.yml" }).ToArray()));
+    }
+
+    private static DeployTarget PlainTarget(string role, string framework) => new()
+    {
+        Id = Guid.NewGuid(),
+        ProviderName = "coolify",
+        ConfigJson = $$"""{"role":"{{role}}","framework":"{{framework}}","rootDirectory":"{{(role == "website" ? "web" : "")}}"}"""
+    };
+
     private static DeployTarget ComposeTarget() => new()
     {
         Id = Guid.NewGuid(),

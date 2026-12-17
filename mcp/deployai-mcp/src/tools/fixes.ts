@@ -8,7 +8,8 @@ export function registerFixTools(server: McpServer, client: DeployAIApiClient): 
   registerTool(
     server,
     'generate_deployment_fix',
-    'Generate a Claude fix for a failed build deployment target. Requires failureAnalysis.canRequestClaudeFix.',
+    'WRITES: has Claude write a fix for a failed build and open a pull request on the user\'s repo. ' +
+      'Only for targets whose failureAnalysis.canRequestClaudeFix is true (category code_build).',
     {
       deployment_id: z.string().describe('The deployment UUID.'),
       target_id: z.string().describe('The failed deployment target UUID.'),
@@ -32,7 +33,8 @@ export function registerFixTools(server: McpServer, client: DeployAIApiClient): 
   registerTool(
     server,
     'generate_verification_fix',
-    'Generate a Claude fix for a failed verification check. Requires check.canRequestClaudeFix.',
+    'WRITES: has Claude write a fix for a failed verification check and open a pull request. ' +
+      'Only for checks whose canRequestClaudeFix is true.',
     {
       deployment_id: z.string().describe('The deployment UUID.'),
       check_id: z.string().describe('Verification check ID (e.g. connection.cors).'),
@@ -48,7 +50,7 @@ export function registerFixTools(server: McpServer, client: DeployAIApiClient): 
   registerTool(
     server,
     'merge_deployment_fix',
-    'Merge a deployment fix pull request.',
+    'WRITES: merges a fix pull request into the user\'s repo. Confirm with the user first.',
     {
       owner: z.string().describe('GitHub repository owner.'),
       repo: z.string().describe('GitHub repository name.'),

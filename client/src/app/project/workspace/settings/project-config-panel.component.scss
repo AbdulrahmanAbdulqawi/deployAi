@@ -85,6 +85,13 @@
   gap: var(--space-1);
 }
 
+// The global form rule gives every input width: 100%; on a checkbox that stretched it over the
+// space its text left, so each switch's box landed at a different place across the row.
+.edit__toggle input[type='checkbox'] {
+  flex: none;
+  width: auto;
+}
+
 .edit__toggle-hint {
   font-size: var(--font-size-sm);
   line-height: 1.45;
@@ -251,6 +258,11 @@
   gap: var(--space-3);
 }
 
+.edit__evidence {
+  margin-top: var(--space-2);
+  font-size: var(--font-size-sm);
+}
+
 .edit__warning {
   margin: 0;
   padding: var(--space-3) var(--space-4);
@@ -346,4 +358,44 @@
     height: 1px;
     background: var(--border-default);
   }
+}
+
+.edit__release {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.edit__input--code {
+  font-family: var(--font-mono);
+}
+
+.edit__field-error {
+  color: var(--status-danger);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+}
+
+.edit__field-note {
+  color: var(--status-warning);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+}
+
+.edit__shape {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.edit__shape-now {
+  margin: 0;
+  font-weight: 600;
+}
+
+.edit__shape-list {
+  margin: 0;
+  padding-left: var(--space-4);
+  display: grid;
+  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
 }

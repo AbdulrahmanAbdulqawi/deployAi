@@ -76,6 +76,18 @@ describe('ProjectWizardComponent Coolify project selection', () => {
     expect(options.coolifyProjectUuid).toBeUndefined();
   });
 
+  // The API binds the app to a detected unit by role. Inferred instead, a server with no service
+  // folder of its own was bound to the repository's only website and created in that website's folder.
+  it('names the part it creates, so a server is never bound to the website', () => {
+    const options = (role: 'website' | 'server') =>
+      (component as unknown as {
+        buildCoolifyCreateOptions(isPrivate: boolean, role: 'website' | 'server'): { role?: string };
+      }).buildCoolifyCreateOptions(false, role);
+
+    expect(options('server').role).toBe('server');
+    expect(options('website').role).toBe('website');
+  });
+
   it('sends an existing project as a uuid, with no name', () => {
     component.selectedCoolifyProjectUuid = 'proj-b';
 

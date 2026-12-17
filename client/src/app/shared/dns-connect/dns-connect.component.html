@@ -87,7 +87,7 @@
           <app-ui-input
             [type]="field.secret ? 'password' : 'text'"
             [placeholder]="field.placeholder ?? ''"
-            [ngModel]="values()[field.key] ?? ''"
+            [ngModel]="valueOf(field.key)"
             (ngModelChange)="setValue(field.key, $event)"
             [ngModelOptions]="{ standalone: true }"
             [disabled]="saving()" />

@@ -91,7 +91,8 @@ public sealed class VercelOAuthWebApplicationFactory : WebApplicationFactory<Pro
         {
             services.RemoveAll(typeof(DbContextOptions<DeployAIDbContext>));
             services.AddDbContext<DeployAIDbContext>(options =>
-                options.UseInMemoryDatabase(_databaseName));
+                DeployAIWebApplicationFactory.IgnoreOneProviderPerHost(
+                    options.UseInMemoryDatabase(_databaseName)));
 
             services.RemoveAll<IVercelOAuthService>();
             services.AddSingleton<IVercelOAuthService, FakeVercelOAuthService>();

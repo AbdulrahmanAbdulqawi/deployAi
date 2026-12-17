@@ -42,10 +42,10 @@ public class FrontendEnvironmentWiringServiceTests
 
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, websiteTarget, CancellationToken.None);
 
-        coolifyManagement.Verify(m => m.UpsertEnvVarAsync(
+        coolifyManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "app_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "API_URL" && r.Value == "https://api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "API_URL" && r.Value == "https://api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -84,20 +84,20 @@ public class FrontendEnvironmentWiringServiceTests
 
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, websiteTarget, CancellationToken.None);
 
-        vercelManagement.Verify(m => m.UpsertEnvVarAsync(
+        vercelManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "prj_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "DEPLOYAI_API_URL" && r.Value == "https://api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "DEPLOYAI_API_URL" && r.Value == "https://api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
-        vercelManagement.Verify(m => m.UpsertEnvVarAsync(
+        vercelManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "prj_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "API_BASE_URL" && r.Value == "https://api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "API_BASE_URL" && r.Value == "https://api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
-        vercelManagement.Verify(m => m.UpsertEnvVarAsync(
+        vercelManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "prj_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "NG_APP_API_URL" && r.Value == "https://api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "NG_APP_API_URL" && r.Value == "https://api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
         proxy.Verify(p => p.EnsureApiProxyRoutesAsync(
             It.IsAny<ProviderCredentials>(),
@@ -167,20 +167,20 @@ public class FrontendEnvironmentWiringServiceTests
 
         await service.WireServerTargetAfterWebsiteDeployAsync(deploymentId, websiteTarget, CancellationToken.None);
 
-        railwayManagement.Verify(m => m.UpsertEnvVarAsync(
+        railwayManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "svc_api|env_1",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "App__FrontendUrl" && r.Value == "https://deployai-mu.vercel.app"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "App__FrontendUrl" && r.Value == "https://deployai-mu.vercel.app")),
             It.IsAny<CancellationToken>()), Times.Once);
-        railwayManagement.Verify(m => m.UpsertEnvVarAsync(
+        railwayManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "svc_api|env_1",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "AllowedOrigins__0" && r.Value == "https://deployai-mu.vercel.app"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "AllowedOrigins__0" && r.Value == "https://deployai-mu.vercel.app")),
             It.IsAny<CancellationToken>()), Times.Once);
-        railwayManagement.Verify(m => m.UpsertEnvVarAsync(
+        railwayManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "svc_api|env_1",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "App__BaseUrl" && r.Value == "https://deployai-mu.vercel.app"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "App__BaseUrl" && r.Value == "https://deployai-mu.vercel.app")),
             It.IsAny<CancellationToken>()), Times.Once);
         railwayOperations.Verify(o => o.RedeployServiceAsync(
             It.IsAny<ProviderCredentials>(),
@@ -242,10 +242,10 @@ public class FrontendEnvironmentWiringServiceTests
 
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, websiteTarget, CancellationToken.None);
 
-        vercelManagement.Verify(m => m.UpsertEnvVarAsync(
+        vercelManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "prj_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "NG_APP_API_URL" && r.Value == "https://live-api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "NG_APP_API_URL" && r.Value == "https://live-api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
         proxy.Verify(p => p.EnsureApiProxyRoutesAsync(
             It.IsAny<ProviderCredentials>(),
@@ -337,15 +337,15 @@ public class FrontendEnvironmentWiringServiceTests
 
         await service.WireServerTargetBeforeRailwayDeployAsync(deploymentId, railwayTarget, CancellationToken.None);
 
-        railwayManagement.Verify(m => m.UpsertEnvVarAsync(
+        railwayManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "svc_api|env_1",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "AllowedOrigins__0" && r.Value == "https://idaara-livid.vercel.app"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "AllowedOrigins__0" && r.Value == "https://idaara-livid.vercel.app")),
             It.IsAny<CancellationToken>()), Times.Once);
-        railwayManagement.Verify(m => m.UpsertEnvVarAsync(
+        railwayManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "svc_api|env_1",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "App__BaseUrl" && r.Value == "https://idaara-livid.vercel.app"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "App__BaseUrl" && r.Value == "https://idaara-livid.vercel.app")),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -451,10 +451,10 @@ public class FrontendEnvironmentWiringServiceTests
         Assert.Contains("API_BASE_URL", result.VercelKeysApplied);
         Assert.Contains("NG_APP_API_URL", result.VercelKeysApplied);
         Assert.Contains("App__FrontendUrl", result.RailwayKeysApplied);
-        vercelManagement.Verify(m => m.UpsertEnvVarAsync(
+        vercelManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "prj_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "API_URL" && r.Value == "https://api.example.com"),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "API_URL" && r.Value == "https://api.example.com")),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -749,6 +749,287 @@ public class FrontendEnvironmentWiringServiceTests
             message.Contains("Coolify website redeploy triggered", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// The notes test app, created again on 2026-12-15: the API finished first, the wiring after it saw the
+    /// site's API address missing -- the site had not deployed yet -- and asked Coolify to rebuild the site.
+    /// The site's own deploy then built it again, so every new app built its site twice, and the first build
+    /// appeared nowhere in DeployAt.
+    /// </summary>
+    [Fact]
+    public async Task WireAfterDeploy_DoesNotRebuildASiteWhoseOwnDeployInThisRunHasNotFinished()
+    {
+        await using var db = CreateDb();
+        var projectId = await SeedCoolifyDualTargetProjectAsync(db);
+        var deployment = await db.Deployments.Include(d => d.Targets).ThenInclude(t => t.DeployTarget).SingleAsync();
+        var site = deployment.Targets.Single(t => t.DeployTarget!.ProviderProjectId == "app_web");
+        site.Status = DeploymentStatuses.Pending;
+        site.DeployUrl = null;
+        await db.SaveChangesAsync();
+        var api = deployment.Targets.Single(t => t.DeployTarget!.ProviderProjectId == "app_api");
+
+        var coolifyManagement = new Mock<IProviderManagement>();
+        coolifyManagement.SetupGet(m => m.ProviderName).Returns("coolify");
+        coolifyManagement.Setup(m => m.ListEnvVarsAsync(
+                It.IsAny<ProviderCredentials>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new ProviderEnvVar("env_1", "API_URL", "https://api.example.com", "plain", [], false)
+            ]);
+
+        var coolifyOperations = new Mock<IProviderServiceOperations>();
+        coolifyOperations.SetupGet(o => o.ProviderName).Returns("coolify");
+        coolifyOperations.Setup(o => o.RedeployServiceAsync(
+                It.IsAny<ProviderCredentials>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var urlResolver = new Mock<IProviderApplicationUrlResolver>();
+        urlResolver.SetupGet(r => r.ProviderName).Returns("coolify");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(
+                It.IsAny<ProviderCredentials>(),
+                "app_api",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://api.example.com");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(
+                It.IsAny<ProviderCredentials>(),
+                "app_web",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://web.example.com");
+
+        var resolverFactory = new Mock<IProviderApplicationUrlResolverFactory>();
+        resolverFactory.Setup(f => f.GetResolver("coolify")).Returns(urlResolver.Object);
+
+        var factory = new Mock<IProviderManagementFactory>();
+        factory.Setup(f => f.GetManagement("coolify")).Returns(coolifyManagement.Object);
+
+        var serviceOperationsFactory = new Mock<IProviderServiceOperationsFactory>();
+        serviceOperationsFactory.Setup(f => f.GetServiceOperations("coolify")).Returns(coolifyOperations.Object);
+
+        var readiness = new Mock<IDeploymentReadinessService>();
+        readiness.Setup(r => r.ScanProjectAsync(projectId, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentReadinessResult(true, "sha", true, [], []));
+
+        var http = new StubHttpMessageHandler();
+        http.SetResponse(
+            "https://web.example.com/",
+            """<html><head><script src="main-abc123.js" type="module"></script></head><body></body></html>""",
+            "text/html");
+        http.SetResponse(
+            "https://web.example.com/main-abc123.js",
+            "console.log('no api url baked in');",
+            "application/javascript");
+
+        var tokens = new Mock<IProviderCredentialTokenService>();
+        tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("token");
+
+        var service = CreateService(
+            db,
+            factory,
+            serviceOperationsFactory,
+            tokens,
+            applicationUrlResolverFactory: resolverFactory,
+            deploymentReadiness: readiness,
+            httpClientFactory: new StubHttpClientFactory(http));
+
+        await service.WireServerTargetAfterWebsiteDeployAsync(deployment.Id, api, CancellationToken.None);
+
+        coolifyOperations.Verify(o => o.RedeployServiceAsync(
+            It.IsAny<ProviderCredentials>(),
+            "app_web",
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// The same app's live recheck: the rebuild that actually fired came from the wiring that runs before the
+    /// API deploys, which ran the same sync and asked Coolify to rebuild the site whose own deploy was queued.
+    /// </summary>
+    [Fact]
+    public async Task WireBeforeServerDeploy_DoesNotRebuildASiteWhoseOwnDeployInThisRunHasNotFinished()
+    {
+        await using var db = CreateDb();
+        var projectId = await SeedCoolifyDualTargetProjectAsync(db);
+        var deployment = await db.Deployments.Include(d => d.Targets).ThenInclude(t => t.DeployTarget).SingleAsync();
+        var site = deployment.Targets.Single(t => t.DeployTarget!.ProviderProjectId == "app_web");
+        site.Status = DeploymentStatuses.Pending;
+        site.DeployUrl = null;
+        await db.SaveChangesAsync();
+        var api = deployment.Targets.Single(t => t.DeployTarget!.ProviderProjectId == "app_api");
+
+        var coolifyManagement = new Mock<IProviderManagement>();
+        coolifyManagement.SetupGet(m => m.ProviderName).Returns("coolify");
+        coolifyManagement.Setup(m => m.ListEnvVarsAsync(
+                It.IsAny<ProviderCredentials>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new ProviderEnvVar("env_1", "API_URL", "https://api.example.com", "plain", [], false)
+            ]);
+
+        var coolifyOperations = new Mock<IProviderServiceOperations>();
+        coolifyOperations.SetupGet(o => o.ProviderName).Returns("coolify");
+        coolifyOperations.Setup(o => o.RedeployServiceAsync(
+                It.IsAny<ProviderCredentials>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var urlResolver = new Mock<IProviderApplicationUrlResolver>();
+        urlResolver.SetupGet(r => r.ProviderName).Returns("coolify");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(
+                It.IsAny<ProviderCredentials>(),
+                "app_api",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://api.example.com");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(
+                It.IsAny<ProviderCredentials>(),
+                "app_web",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://web.example.com");
+
+        var resolverFactory = new Mock<IProviderApplicationUrlResolverFactory>();
+        resolverFactory.Setup(f => f.GetResolver("coolify")).Returns(urlResolver.Object);
+
+        var factory = new Mock<IProviderManagementFactory>();
+        factory.Setup(f => f.GetManagement("coolify")).Returns(coolifyManagement.Object);
+
+        var serviceOperationsFactory = new Mock<IProviderServiceOperationsFactory>();
+        serviceOperationsFactory.Setup(f => f.GetServiceOperations("coolify")).Returns(coolifyOperations.Object);
+
+        var readiness = new Mock<IDeploymentReadinessService>();
+        readiness.Setup(r => r.ScanProjectAsync(projectId, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentReadinessResult(true, "sha", true, [], []));
+
+        var http = new StubHttpMessageHandler();
+        http.SetResponse(
+            "https://web.example.com/",
+            """<html><head><script src="main-abc123.js" type="module"></script></head><body></body></html>""",
+            "text/html");
+        http.SetResponse(
+            "https://web.example.com/main-abc123.js",
+            "console.log('no api url baked in');",
+            "application/javascript");
+
+        var tokens = new Mock<IProviderCredentialTokenService>();
+        tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("token");
+
+        var service = CreateService(
+            db,
+            factory,
+            serviceOperationsFactory,
+            tokens,
+            applicationUrlResolverFactory: resolverFactory,
+            deploymentReadiness: readiness,
+            httpClientFactory: new StubHttpClientFactory(http));
+
+        await service.WireServerTargetBeforeRailwayDeployAsync(deployment.Id, api, CancellationToken.None);
+
+        coolifyOperations.Verify(o => o.RedeployServiceAsync(
+            It.IsAny<ProviderCredentials>(),
+            "app_web",
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    /// The notes test app's third creation (2026-12-15): after the site deployed, the wiring rebuilt the API,
+    /// though references own the API's settings and the sync wrote nothing to it. Every site deploy cost an
+    /// API rebuild for nothing.
+    /// </summary>
+    [Fact]
+    public async Task ASyncThatWroteNothingToACoolifyServer_DoesNotRebuildIt()
+    {
+        await using var db = CreateDb();
+        var projectId = await SeedCoolifyDualTargetProjectAsync(db);
+        var serverId = (await db.DeployTargets.SingleAsync(t => t.ProviderProjectId == "app_api")).Id;
+
+        var coolifyManagement = new Mock<IProviderManagement>();
+        coolifyManagement.SetupGet(m => m.ProviderName).Returns("coolify");
+        coolifyManagement.Setup(m => m.ListEnvVarsAsync(
+                It.IsAny<ProviderCredentials>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new ProviderEnvVar("env_1", "API_URL", "https://api.example.com", "plain", [], false)
+            ]);
+
+        var coolifyOperations = new Mock<IProviderServiceOperations>();
+        coolifyOperations.SetupGet(o => o.ProviderName).Returns("coolify");
+        coolifyOperations.Setup(o => o.RedeployServiceAsync(
+                It.IsAny<ProviderCredentials>(),
+                It.IsAny<string>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(Task.CompletedTask);
+
+        var urlResolver = new Mock<IProviderApplicationUrlResolver>();
+        urlResolver.SetupGet(r => r.ProviderName).Returns("coolify");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(
+                It.IsAny<ProviderCredentials>(),
+                "app_api",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://api.example.com");
+        urlResolver.Setup(r => r.ResolveApplicationUrlAsync(
+                It.IsAny<ProviderCredentials>(),
+                "app_web",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync("https://web.example.com");
+
+        var resolverFactory = new Mock<IProviderApplicationUrlResolverFactory>();
+        resolverFactory.Setup(f => f.GetResolver("coolify")).Returns(urlResolver.Object);
+
+        var factory = new Mock<IProviderManagementFactory>();
+        factory.Setup(f => f.GetManagement("coolify")).Returns(coolifyManagement.Object);
+
+        var serviceOperationsFactory = new Mock<IProviderServiceOperationsFactory>();
+        serviceOperationsFactory.Setup(f => f.GetServiceOperations("coolify")).Returns(coolifyOperations.Object);
+
+        var readiness = new Mock<IDeploymentReadinessService>();
+        readiness.Setup(r => r.ScanProjectAsync(projectId, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new DeploymentReadinessResult(true, "sha", true, [], []));
+
+        var http = new StubHttpMessageHandler();
+        http.SetResponse(
+            "https://web.example.com/",
+            """<html><head><script src="main-abc123.js" type="module"></script></head><body></body></html>""",
+            "text/html");
+        http.SetResponse(
+            "https://web.example.com/main-abc123.js",
+            "console.log('no api url baked in');",
+            "application/javascript");
+
+        var tokens = new Mock<IProviderCredentialTokenService>();
+        tokens.Setup(t => t.GetTokenAsync(It.IsAny<ProviderCredential>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync("token");
+
+        var service = CreateService(
+            db,
+            factory,
+            serviceOperationsFactory,
+            tokens,
+            applicationUrlResolverFactory: resolverFactory,
+            deploymentReadiness: readiness,
+            httpClientFactory: new StubHttpClientFactory(http));
+
+        await service.SyncCrossProviderEnvironmentAsync(
+            projectId,
+            new EnvironmentSyncOptions(
+                RedeployRailwayAfterUpdate: true,
+                RunVerification: false,
+                Source: "deploy",
+                SkipCoolifyServerEnvWritesForTargetId: serverId),
+            CancellationToken.None);
+
+        coolifyOperations.Verify(o => o.RedeployServiceAsync(
+            It.IsAny<ProviderCredentials>(),
+            "app_api",
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     [Fact]
     public async Task SyncCrossProviderEnvironmentAsync_DetectsCoolifyDriftBeforeApply()
     {
@@ -1041,7 +1322,7 @@ public class FrontendEnvironmentWiringServiceTests
         return projectId;
     }
 
-    private static async Task<Guid> SeedCoolifyDualTargetProjectAsync(DeployAIDbContext db)
+    internal static async Task<Guid> SeedCoolifyDualTargetProjectAsync(DeployAIDbContext db)
     {
         var userId = Guid.NewGuid();
         var projectId = Guid.NewGuid();
@@ -1207,7 +1488,7 @@ public class FrontendEnvironmentWiringServiceTests
         managementFactory.Verify(f => f.GetManagement(It.IsAny<string>()), Times.Never);
     }
 
-    private static DeployAIDbContext CreateDb()
+    internal static DeployAIDbContext CreateDb()
     {
         var options = new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -1403,7 +1684,7 @@ public class FrontendEnvironmentWiringServiceTests
         return deploymentId;
     }
 
-    private static async Task<Guid> SeedCoolifyDualTargetDeploymentAsync(DeployAIDbContext db)
+    internal static async Task<Guid> SeedCoolifyDualTargetDeploymentAsync(DeployAIDbContext db)
     {
         var userId = Guid.NewGuid();
         var projectId = Guid.NewGuid();
@@ -1495,7 +1776,7 @@ public class FrontendEnvironmentWiringServiceTests
         return deploymentId;
     }
 
-    private static FrontendEnvironmentWiringService CreateService(
+    internal static FrontendEnvironmentWiringService CreateService(
         DeployAIDbContext db,
         Mock<IProviderManagementFactory> managementFactory,
         Mock<IProviderServiceOperationsFactory> serviceOperationsFactory,
@@ -1833,10 +2114,10 @@ public class FrontendEnvironmentWiringServiceTests
         var service = CreateService(db, factory, new Mock<IProviderServiceOperationsFactory>(), tokens);
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, websiteTarget, CancellationToken.None);
 
-        coolifyManagement.Verify(m => m.UpsertEnvVarAsync(
+        coolifyManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "app_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "API_URL" && r.Type == ProviderEnvVarTypes.BuildTime),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "API_URL" && r.Type == ProviderEnvVarTypes.BuildTime)),
             It.IsAny<CancellationToken>()), Times.Once);
         coolifyManagement.Verify(m => m.DeleteEnvVarAsync(
             It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
@@ -1874,10 +2155,10 @@ public class FrontendEnvironmentWiringServiceTests
         // The runtime-only record is removed and rewritten as build-time...
         coolifyManagement.Verify(m => m.DeleteEnvVarAsync(
             It.IsAny<ProviderCredentials>(), "app_web", "env_runtime", It.IsAny<CancellationToken>()), Times.Once);
-        coolifyManagement.Verify(m => m.UpsertEnvVarAsync(
+        coolifyManagement.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "app_web",
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Key == "API_URL" && r.Type == ProviderEnvVarTypes.BuildTime),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Key == "API_URL" && r.Type == ProviderEnvVarTypes.BuildTime)),
             It.IsAny<CancellationToken>()), Times.Once);
         // ...while one that is already build-time is only updated.
         coolifyManagement.Verify(m => m.DeleteEnvVarAsync(
@@ -1923,14 +2204,42 @@ public class FrontendEnvironmentWiringServiceTests
 
         // The key Vite actually reads, the path the generated nginx actually serves, and present
         // at build time — a runtime-only variable reaches a bundle that was already compiled.
-        management.Verify(m => m.UpsertEnvVarAsync(
+        management.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             "app_compose",
-            It.Is<UpsertProviderEnvVarRequest>(r =>
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r =>
                 r.Key == "VITE_API_URL" &&
                 r.Value == "/api" &&
-                r.Type == ProviderEnvVarTypes.BuildTime),
+                r.Type == ProviderEnvVarTypes.BuildTime)),
             It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    /// Plan item 3.47: once references wrote the compose app's settings this deploy, the guessed list must not
+    /// be written on top of them — onto keys the compose file may never pass to a container. The test above
+    /// is the other half: without the flag (the reference write did not go through) the legacy write runs.
+    /// </summary>
+    [Fact]
+    public async Task WireWebsiteTargetBeforeDeployAsync_SkipsTheComposeProxyPathWrite_WhenReferencesWroteTheSettings()
+    {
+        await using var db = CreateDb();
+        var deploymentId = await SeedComposeDeploymentAsync(db, "vite");
+        var target = await db.DeploymentTargets.Include(t => t.DeployTarget).FirstAsync();
+        var (management, factory, tokens) = ComposeProviderMocks();
+
+        var service = CreateService(db, factory, new Mock<IProviderServiceOperationsFactory>(), tokens);
+        await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, target, CancellationToken.None, skipCoolifyEnvWrites: true);
+
+        management.Verify(m => m.UpsertEnvVarsAsync(
+            It.IsAny<ProviderCredentials>(),
+            It.IsAny<string>(),
+            It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+        management.Verify(m => m.UpsertEnvVarAsync(
+            It.IsAny<ProviderCredentials>(),
+            It.IsAny<string>(),
+            It.IsAny<UpsertProviderEnvVarRequest>(),
+            It.IsAny<CancellationToken>()), Times.Never);
     }
 
     /// <summary>
@@ -1948,10 +2257,10 @@ public class FrontendEnvironmentWiringServiceTests
         var service = CreateService(db, factory, new Mock<IProviderServiceOperationsFactory>(), tokens);
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, target, CancellationToken.None);
 
-        management.Verify(m => m.UpsertEnvVarAsync(
+        management.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             It.IsAny<string>(),
-            It.Is<UpsertProviderEnvVarRequest>(r => r.Value!.Contains("http")),
+            It.Is<IReadOnlyList<UpsertProviderEnvVarRequest>>(rs => rs.Any(r => r.Value!.Contains("http"))),
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -1970,10 +2279,10 @@ public class FrontendEnvironmentWiringServiceTests
         var service = CreateService(db, factory, new Mock<IProviderServiceOperationsFactory>(), tokens);
         await service.WireWebsiteTargetBeforeDeployAsync(deploymentId, target, CancellationToken.None);
 
-        management.Verify(m => m.UpsertEnvVarAsync(
+        management.Verify(m => m.UpsertEnvVarsAsync(
             It.IsAny<ProviderCredentials>(),
             It.IsAny<string>(),
-            It.IsAny<UpsertProviderEnvVarRequest>(),
+            It.IsAny<IReadOnlyList<UpsertProviderEnvVarRequest>>(),
             It.IsAny<CancellationToken>()), Times.Never);
     }
 }

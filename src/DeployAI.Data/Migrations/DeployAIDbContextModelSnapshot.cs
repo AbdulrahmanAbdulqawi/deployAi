@@ -50,6 +50,202 @@ namespace DeployAI.Data.Migrations
                     b.ToTable("agent_memory_files", (string)null);
                 });
 
+            modelBuilder.Entity("DeployAI.Data.Entities.Datastore", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeclaredIn")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<Guid?>("DeployTargetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Engine")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid?>("EnvironmentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Origin")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("RequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Version")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeployTargetId");
+
+                    b.HasIndex("EnvironmentId");
+
+                    b.HasIndex("ProjectId", "DeployTargetId");
+
+                    b.HasIndex("ProjectId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("datastores", (string)null);
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.DedicatedServer", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("LastCheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("LastNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset?>("ProvisioningStartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ReadyAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("RequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("RequestedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ServerName")
+                        .IsRequired()
+                        .HasMaxLength(63)
+                        .HasColumnType("character varying(63)");
+
+                    b.Property<string>("ServerUuid")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId")
+                        .IsUnique();
+
+                    b.ToTable("dedicated_servers", (string)null);
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.DeployEnvironment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CoolifyEnvironmentName")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("CoolifyEnvironmentUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("ExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("HeadBranch")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("HeadSha")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(63)
+                        .HasColumnType("character varying(63)");
+
+                    b.Property<string>("PreviewUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("PullRequestNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("StateReason")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<DateTimeOffset?>("TeardownAttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("TeardownNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<int>("TeardownProjectMissingRuns")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProjectId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("environments", (string)null);
+                });
+
             modelBuilder.Entity("DeployAI.Data.Entities.DeployTarget", b =>
                 {
                     b.Property<Guid>("Id")
@@ -60,10 +256,32 @@ namespace DeployAI.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<string>("CoolifyDestinationUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("CoolifyEnvironmentUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("CoolifyProjectUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("CoolifyServerUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("CredentialId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("CurrentReleaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("EnvironmentId")
                         .HasColumnType("uuid");
 
                     b.Property<Guid>("ProjectId")
@@ -77,11 +295,23 @@ namespace DeployAI.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateTimeOffset?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ServiceId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CredentialId");
 
+                    b.HasIndex("CurrentReleaseId");
+
+                    b.HasIndex("EnvironmentId");
+
                     b.HasIndex("ProjectId");
+
+                    b.HasIndex("ServiceId");
 
                     b.ToTable("deploy_targets", (string)null);
                 });
@@ -102,11 +332,17 @@ namespace DeployAI.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("EnvironmentId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("GitCommitMessage")
                         .HasColumnType("text");
 
                     b.Property<string>("GitCommitSha")
                         .HasColumnType("text");
+
+                    b.Property<bool>("PreflightOverride")
+                        .HasColumnType("boolean");
 
                     b.Property<Guid>("ProjectId")
                         .HasColumnType("uuid");
@@ -123,6 +359,8 @@ namespace DeployAI.Data.Migrations
                         .HasColumnType("text");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("EnvironmentId");
 
                     b.HasIndex("ProjectId", "CreatedAt");
 
@@ -163,6 +401,10 @@ namespace DeployAI.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ActionUrl")
+                        .HasMaxLength(2048)
+                        .HasColumnType("character varying(2048)");
+
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -175,7 +417,22 @@ namespace DeployAI.Data.Migrations
                     b.Property<Guid>("DeploymentId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("EnvHash")
+                        .HasColumnType("text");
+
+                    b.Property<byte[]>("EnvSnapshotEncrypted")
+                        .HasColumnType("bytea");
+
                     b.Property<string>("FailureAnalysisJson")
+                        .HasColumnType("text");
+
+                    b.Property<string>("FailureReason")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ImageTag")
+                        .HasColumnType("text");
+
+                    b.Property<string>("ProvenanceJson")
                         .HasColumnType("text");
 
                     b.Property<string>("ProviderDeploymentId")
@@ -183,6 +440,15 @@ namespace DeployAI.Data.Migrations
 
                     b.Property<string>("ProviderName")
                         .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("SettingsHash")
+                        .HasColumnType("text");
+
+                    b.Property<string>("SkipReason")
+                        .HasColumnType("text");
+
+                    b.Property<string>("Stage")
                         .HasColumnType("text");
 
                     b.Property<DateTimeOffset?>("StartedAt")
@@ -194,9 +460,9 @@ namespace DeployAI.Data.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("DeployTargetId");
-
                     b.HasIndex("DeploymentId");
+
+                    b.HasIndex("DeployTargetId", "Stage");
 
                     b.ToTable("deployment_targets", (string)null);
                 });
@@ -294,6 +560,87 @@ namespace DeployAI.Data.Migrations
                     b.ToTable("notification_preferences", (string)null);
                 });
 
+            modelBuilder.Entity("DeployAI.Data.Entities.PlatformApplication", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ApplicationUuid")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ApplicationUuid")
+                        .IsUnique();
+
+                    b.HasIndex("UserId");
+
+                    b.ToTable("platform_applications", (string)null);
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.PlatformDnsRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Address")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("DeployTargetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Hostname")
+                        .IsRequired()
+                        .HasMaxLength(253)
+                        .HasColumnType("character varying(253)");
+
+                    b.Property<string>("Label")
+                        .IsRequired()
+                        .HasMaxLength(63)
+                        .HasColumnType("character varying(63)");
+
+                    b.Property<string>("RecordId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ZoneId")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeployTargetId")
+                        .IsUnique();
+
+                    b.HasIndex("Hostname")
+                        .IsUnique();
+
+                    b.HasIndex("Label")
+                        .IsUnique();
+
+                    b.ToTable("platform_dns_records", (string)null);
+                });
+
             modelBuilder.Entity("DeployAI.Data.Entities.Project", b =>
                 {
                     b.Property<Guid>("Id")
@@ -301,6 +648,12 @@ namespace DeployAI.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.Property<bool>("AutoDeployEnabled")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateTimeOffset?>("AutoDeployPausedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<bool>("AutoDeployPausedByRollback")
                         .HasColumnType("boolean");
 
                     b.Property<DateTimeOffset>("CreatedAt")
@@ -336,11 +689,17 @@ namespace DeployAI.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<bool>("PreviewsEnabled")
+                        .HasColumnType("boolean");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
+
+                    b.Property<bool>("WaitForChecksBeforeDeploy")
+                        .HasColumnType("boolean");
 
                     b.HasKey("Id");
 
@@ -519,6 +878,50 @@ namespace DeployAI.Data.Migrations
                     b.ToTable("project_domains", (string)null);
                 });
 
+            modelBuilder.Entity("DeployAI.Data.Entities.ProjectSpecOverride", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("EvidenceFingerprint")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Field")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("SetAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SetBy")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("UnitPath")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("Value")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProjectId", "UnitPath", "Field")
+                        .IsUnique();
+
+                    b.ToTable("spec_overrides", (string)null);
+                });
+
             modelBuilder.Entity("DeployAI.Data.Entities.ProjectVerificationCheckResult", b =>
                 {
                     b.Property<Guid>("Id")
@@ -652,6 +1055,9 @@ namespace DeployAI.Data.Migrations
                     b.Property<DateTimeOffset?>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("IsPlatform")
+                        .HasColumnType("boolean");
+
                     b.Property<bool>("IsValid")
                         .HasColumnType("boolean");
 
@@ -669,9 +1075,21 @@ namespace DeployAI.Data.Migrations
                     b.Property<DateTimeOffset?>("LastValidatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<string>("PlatformDestinationUuid")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
                     b.Property<string>("ProviderName")
                         .IsRequired()
                         .HasColumnType("text");
+
+                    b.Property<string>("RememberedGithubAppUuid")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("RememberedServerUuid")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<byte[]>("TokenEncrypted")
                         .IsRequired()
@@ -714,6 +1132,202 @@ namespace DeployAI.Data.Migrations
                     b.HasIndex("UserId");
 
                     b.ToTable("refresh_tokens", (string)null);
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.RemovalProposal", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("AppliedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset?>("DecidedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("DecidedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("DeployTargetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("LastProposedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Outcome")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("ProposedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<Guid?>("ServiceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Subject")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DecidedByUserId");
+
+                    b.HasIndex("DeployTargetId");
+
+                    b.HasIndex("ServiceId");
+
+                    b.HasIndex("ProjectId", "Status");
+
+                    b.HasIndex("ProjectId", "Kind", "DeployTargetId", "Subject")
+                        .IsUnique();
+
+                    b.ToTable("removal_proposals", (string)null);
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.RepositorySnapshotRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CommitSha")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DetectionPipelineVersion")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("DetectionResultJson")
+                        .HasColumnType("text");
+
+                    b.Property<DateTimeOffset>("LastUsedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RepoFullName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("RequestedRef")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<int>("RequestsSpent")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("SnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<bool>("Truncated")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("LastUsedAt");
+
+                    b.HasIndex("RepoFullName", "CommitSha")
+                        .IsUnique();
+
+                    b.ToTable("repository_snapshots", (string)null);
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.Service", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("CronSchedule")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("EnvBindingsJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("[]");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("KindNotice")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(63)
+                        .HasColumnType("character varying(63)");
+
+                    b.Property<string>("Origin")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("ProcessName")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("StartCommand")
+                        .HasColumnType("text");
+
+                    b.Property<string>("UnitPath")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("UserKind")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ProjectId", "Name")
+                        .IsUnique();
+
+                    b.HasIndex("ProjectId", "UnitPath", "ProcessName");
+
+                    b.ToTable("services", (string)null);
                 });
 
             modelBuilder.Entity("DeployAI.Data.Entities.TargetConfigManifest", b =>
@@ -791,10 +1405,121 @@ namespace DeployAI.Data.Migrations
                     b.ToTable("users", (string)null);
                 });
 
+            modelBuilder.Entity("DeployAI.Data.Entities.Volume", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("ConfirmedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("DeclaredIn")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<Guid?>("DeployTargetId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("MountPath")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Origin")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ProjectId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ProviderStorageId")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<DateTimeOffset?>("RemovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ServiceId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DeployTargetId");
+
+                    b.HasIndex("ProjectId");
+
+                    b.HasIndex("ServiceId");
+
+                    b.HasIndex("ProjectId", "ServiceId", "MountPath")
+                        .IsUnique();
+
+                    b.ToTable("volumes", (string)null);
+                });
+
             modelBuilder.Entity("DeployAI.Data.Entities.AgentMemoryFile", b =>
                 {
                     b.HasOne("DeployAI.Data.Entities.Project", "Project")
                         .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Project");
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.Datastore", b =>
+                {
+                    b.HasOne("DeployAI.Data.Entities.DeployTarget", "DeployTarget")
+                        .WithMany()
+                        .HasForeignKey("DeployTargetId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("DeployAI.Data.Entities.DeployEnvironment", "Environment")
+                        .WithMany()
+                        .HasForeignKey("EnvironmentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("DeployAI.Data.Entities.Project", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("DeployTarget");
+
+                    b.Navigation("Environment");
+
+                    b.Navigation("Project");
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.DedicatedServer", b =>
+                {
+                    b.HasOne("DeployAI.Data.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.DeployEnvironment", b =>
+                {
+                    b.HasOne("DeployAI.Data.Entities.Project", "Project")
+                        .WithMany("Environments")
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
@@ -810,24 +1535,52 @@ namespace DeployAI.Data.Migrations
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("DeployAI.Data.Entities.DeploymentTarget", "CurrentRelease")
+                        .WithMany()
+                        .HasForeignKey("CurrentReleaseId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("DeployAI.Data.Entities.DeployEnvironment", "Environment")
+                        .WithMany("DeployTargets")
+                        .HasForeignKey("EnvironmentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("DeployAI.Data.Entities.Project", "Project")
                         .WithMany("DeployTargets")
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
 
+                    b.HasOne("DeployAI.Data.Entities.Service", "Service")
+                        .WithMany("DeployTargets")
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Credential");
 
+                    b.Navigation("CurrentRelease");
+
+                    b.Navigation("Environment");
+
                     b.Navigation("Project");
+
+                    b.Navigation("Service");
                 });
 
             modelBuilder.Entity("DeployAI.Data.Entities.Deployment", b =>
                 {
+                    b.HasOne("DeployAI.Data.Entities.DeployEnvironment", "Environment")
+                        .WithMany()
+                        .HasForeignKey("EnvironmentId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.HasOne("DeployAI.Data.Entities.Project", "Project")
                         .WithMany("Deployments")
                         .HasForeignKey("ProjectId")
                         .OnDelete(DeleteBehavior.Cascade)
                         .IsRequired();
+
+                    b.Navigation("Environment");
 
                     b.Navigation("Project");
                 });
@@ -884,6 +1637,17 @@ namespace DeployAI.Data.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("DeployAI.Data.Entities.PlatformApplication", b =>
+                {
+                    b.HasOne("DeployAI.Data.Entities.User", "User")
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("User");
+                });
+
             modelBuilder.Entity("DeployAI.Data.Entities.Project", b =>
                 {
                     b.HasOne("DeployAI.Data.Entities.User", "User")
@@ -921,6 +1685,17 @@ namespace DeployAI.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("DeployTarget");
+
+                    b.Navigation("Project");
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.ProjectSpecOverride", b =>
+                {
+                    b.HasOne("DeployAI.Data.Entities.Project", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
 
                     b.Navigation("Project");
                 });
@@ -969,6 +1744,49 @@ namespace DeployAI.Data.Migrations
                     b.Navigation("User");
                 });
 
+            modelBuilder.Entity("DeployAI.Data.Entities.RemovalProposal", b =>
+                {
+                    b.HasOne("DeployAI.Data.Entities.User", "DecidedByUser")
+                        .WithMany()
+                        .HasForeignKey("DecidedByUserId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("DeployAI.Data.Entities.DeployTarget", "DeployTarget")
+                        .WithMany()
+                        .HasForeignKey("DeployTargetId")
+                        .OnDelete(DeleteBehavior.Cascade);
+
+                    b.HasOne("DeployAI.Data.Entities.Project", "Project")
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("DeployAI.Data.Entities.Service", "Service")
+                        .WithMany()
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("DecidedByUser");
+
+                    b.Navigation("DeployTarget");
+
+                    b.Navigation("Project");
+
+                    b.Navigation("Service");
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.Service", b =>
+                {
+                    b.HasOne("DeployAI.Data.Entities.Project", "Project")
+                        .WithMany("Services")
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Project");
+                });
+
             modelBuilder.Entity("DeployAI.Data.Entities.TargetConfigManifest", b =>
                 {
                     b.HasOne("DeployAI.Data.Entities.DeployTarget", "DeployTarget")
@@ -978,6 +1796,36 @@ namespace DeployAI.Data.Migrations
                         .IsRequired();
 
                     b.Navigation("DeployTarget");
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.Volume", b =>
+                {
+                    b.HasOne("DeployAI.Data.Entities.DeployTarget", "DeployTarget")
+                        .WithMany()
+                        .HasForeignKey("DeployTargetId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.HasOne("DeployAI.Data.Entities.Project", "Project")
+                        .WithMany("Volumes")
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("DeployAI.Data.Entities.Service", "Service")
+                        .WithMany()
+                        .HasForeignKey("ServiceId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
+                    b.Navigation("DeployTarget");
+
+                    b.Navigation("Project");
+
+                    b.Navigation("Service");
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.DeployEnvironment", b =>
+                {
+                    b.Navigation("DeployTargets");
                 });
 
             modelBuilder.Entity("DeployAI.Data.Entities.DeployTarget", b =>
@@ -1000,6 +1848,12 @@ namespace DeployAI.Data.Migrations
                     b.Navigation("DeployTargets");
 
                     b.Navigation("Deployments");
+
+                    b.Navigation("Environments");
+
+                    b.Navigation("Services");
+
+                    b.Navigation("Volumes");
                 });
 
             modelBuilder.Entity("DeployAI.Data.Entities.ProjectVerificationRun", b =>
@@ -1008,6 +1862,11 @@ namespace DeployAI.Data.Migrations
                 });
 
             modelBuilder.Entity("DeployAI.Data.Entities.ProviderCredential", b =>
+                {
+                    b.Navigation("DeployTargets");
+                });
+
+            modelBuilder.Entity("DeployAI.Data.Entities.Service", b =>
                 {
                     b.Navigation("DeployTargets");
                 });

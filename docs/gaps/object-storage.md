@@ -3,6 +3,13 @@
 **Status:** both open; the first is the clearest outstanding case of the project's second core
 rule ("if we fix it in one app, DeployAI should fix it for every app").
 
+## DeployAt's own servers offer no object storage (2026-12-15)
+
+An app published to DeployAt's servers that stores files gets no bucket: the Next.js test app was
+detected as storing files and its `S3_*` settings were simply asked of the user, who has no storage
+to point them at. Uploads stay off until a user brings their own S3 account. Platform mode needs an
+operator storage account and per-app buckets, provisioned the way a user's own Hetzner storage is.
+
 ## The file-storage layer is still hand-written per app, and it is platform code
 
 DeployAI provisions the bucket, wires the five keys, and verifies the round trip — then every

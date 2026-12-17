@@ -1,10 +1,13 @@
 export class DeployAIApiError extends Error {
   readonly code: string;
+  /** The HTTP status the API answered, when the error came from one. */
+  readonly httpStatus?: number;
 
-  constructor(code: string, message: string) {
+  constructor(code: string, message: string, httpStatus?: number) {
     super(message);
     this.name = 'DeployAIApiError';
     this.code = code;
+    this.httpStatus = httpStatus;
   }
 }
 

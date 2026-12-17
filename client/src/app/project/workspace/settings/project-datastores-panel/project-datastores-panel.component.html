@@ -1,0 +1,82 @@
+<section class="datastores u-glass-panel">
+  <h2 class="datastores__label u-label-caps">Databases</h2>
+
+  @if (loading() && !loaded()) {
+    <p class="datastores__muted">Loading databases…</p>
+  } @else if (loadError()) {
+    <div class="datastores__retry">
+      <p class="datastores__error">{{ loadError() }}</p>
+      <app-ui-button variant="secondary" (click)="load()">Try again</app-ui-button>
+    </div>
+  } @else if (loaded()) {
+    @if (!canProvision()) {
+      <p class="datastores__muted">{{ reason() || "DeployAt can't create databases for this app." }}</p>
+    }
+
+    @if (notice()) {
+      <p class="datastores__error" role="alert">{{ notice() }}</p>
+    }
+
+    @if (lines().length > 0) {
+      <ul class="datastores__lines" aria-live="polite">
+        @for (line of lines(); track $index) {
+          <li>{{ line }}</li>
+        }
+      </ul>
+    }
+
+    @if (datastores().length > 0) {
+      <ul class="datastores__list">
+        @for (datastore of datastores(); track datastore.id) {
+          <li class="datastore" [attr.data-datastore-id]="datastore.id">
+            <div class="datastore__head">
+              <span class="datastore__engine">{{ engineLabel(datastore.engine) }}</span>
+              <code class="datastore__name">{{ datastore.name }}</code>
+              <span class="datastore__meta">{{ version(datastore) }}</span>
+              <span class="datastore__meta">{{ origin(datastore) }}</span>
+            </div>
+            <div class="datastore__state">
+              @if (datastore.provisioned) {
+                <span class="datastore__status datastore__status--running">running</span>
+              } @else if (!canProvision()) {
+                <!-- A request cannot be honoured with nowhere to create it; do not promise the next deploy. -->
+                <span class="datastore__status">not created</span>
+              } @else if (datastore.requested) {
+                <span class="datastore__status">will be created on the next deploy</span>
+              } @else {
+                <app-ui-button
+                  variant="secondary"
+                  [loading]="isActing(datastore)"
+                  [disabled]="isActing(datastore)"
+                  (click)="create(datastore)"
+                >Create</app-ui-button>
+              }
+            </div>
+          </li>
+        }
+      </ul>
+    } @else if (canProvision()) {
+      <p class="datastores__muted">This app has no databases besides the ones set up automatically.</p>
+    }
+
+    @if (canProvision()) {
+      <form class="datastores__add" (submit)="$event.preventDefault(); add()">
+        <label class="datastores__field">
+          <span>Engine</span>
+          <select name="datastoreEngine" (change)="setEngine($any($event.target).value)">
+            @for (engine of engines; track engine) {
+              <option [value]="engine" [selected]="engine === newEngine()">{{ engineLabel(engine) }}</option>
+            }
+          </select>
+        </label>
+        <label class="datastores__field">
+          <span>Version (optional)</span>
+          <input name="datastoreVersion" type="text" placeholder="Coolify's default"
+            [value]="newVersion()"
+            (input)="newVersion.set($any($event.target).value)" />
+        </label>
+        <app-ui-button type="submit" [loading]="adding()" [disabled]="adding()">Add database</app-ui-button>
+      </form>
+    }
+  }
+</section>

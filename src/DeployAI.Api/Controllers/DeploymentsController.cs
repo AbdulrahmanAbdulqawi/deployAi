@@ -1,4 +1,5 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Releases;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Data;
@@ -26,15 +27,18 @@ public sealed class DeploymentsController : ControllerBase
     private readonly IDeploymentOrchestrator _orchestrator;
     private readonly IDeploymentFixService _fixService;
     private readonly IDeploymentVerificationService _deploymentVerification;
+    private readonly IPublishService _publish;
 
     public DeploymentsController(
         DeployAIDbContext db,
         ICurrentUserService currentUser,
         IDeploymentOrchestrator orchestrator,
         IDeploymentFixService fixService,
-        IDeploymentVerificationService deploymentVerification)
+        IDeploymentVerificationService deploymentVerification,
+        IPublishService publish)
     {
         _db = db;
+        _publish = publish;
         _currentUser = currentUser;
         _orchestrator = orchestrator;
         _fixService = fixService;
@@ -42,11 +46,31 @@ public sealed class DeploymentsController : ControllerBase
     }
 
     /// <summary>
+    /// Publish in one step (plan item 4.21): deploys, or answers which files DeployAt has to add first;
+    /// sent again with <c>approveSetupFiles</c>, adds them through its own setup pull request, merges it and
+    /// deploys. What DeployAt cannot write is the only thing that stops it.
+    /// </summary>
+    [HttpPost("projects/{projectId:guid}/publish")]
+    public async Task<ActionResult<PublishResult>> Publish(Guid projectId, [FromBody] PublishRequest request, CancellationToken cancellationToken) =>
+        Ok(await _publish.PublishAsync(projectId, RequireUserId(), request.ApproveSetupFiles, cancellationToken));
+
+    /// <summary>
+    /// What publishing this project now would deploy, compared with the repository's default branch, or with
+    /// the version live now when it is the default branch (plan item 5.2). Asked before Publish, so the user
+    /// reads it in the confirm step; deploys nothing. "Could not compare" is an answer, never an error.
+    /// </summary>
+    [HttpGet("projects/{projectId:guid}/publish/branch-check")]
+    public async Task<ActionResult<BranchDivergence>> CheckPublishBranch(Guid projectId, CancellationToken cancellationToken) =>
+        Ok(await _publish.CheckBranchAsync(projectId, RequireUserId(), cancellationToken));
+
+    /// <summary>
     /// Triggers a deployment of every deploy target on a project. Returns immediately (202) with
     /// the deployment's initial status - the actual deploy runs asynchronously in the background.
     /// </summary>
     /// <param name="projectId">The project to deploy.</param>
-    /// <param name="request">Branch to deploy; defaults to the project's default branch if omitted.</param>
+    /// <param name="request">
+    /// Branch to deploy (the project's default branch if omitted), and whether the user chose "Deploy anyway".
+    /// </param>
     [HttpPost("projects/{projectId:guid}/deployments")]
     public async Task<IActionResult> Trigger(Guid projectId, [FromBody] TriggerDeploymentRequest request, CancellationToken cancellationToken)
     {
@@ -58,7 +82,8 @@ public sealed class DeploymentsController : ControllerBase
         }
 
         var branch = string.IsNullOrWhiteSpace(request.Branch) ? project.DefaultBranch : request.Branch;
-        var result = await _orchestrator.TriggerAsync(projectId, userId, branch, cancellationToken);
+        var result = await _orchestrator.TriggerAsync(
+            projectId, userId, branch, null, DeploymentTriggeredBy.User, request.DeployAnyway, cancellationToken);
 
         return Accepted(new
         {
@@ -118,6 +143,8 @@ public sealed class DeploymentsController : ControllerBase
             .Where(d => d.ProjectId == projectId)
             .Include(d => d.Targets)
                 .ThenInclude(t => t.DeployTarget)
+            // History keeps a removed target's runs (D-G): the filter would drop them from the join.
+            .IgnoreQueryFilters()
             .OrderByDescending(d => d.CreatedAt);
 
         var total = await query.CountAsync(cancellationToken);
@@ -143,6 +170,8 @@ public sealed class DeploymentsController : ControllerBase
         var deployment = await _db.Deployments
             .Include(d => d.Targets)
                 .ThenInclude(t => t.DeployTarget)
+            // History keeps a removed target's runs (D-G): the filter would drop them from the join.
+            .IgnoreQueryFilters()
             .Include(d => d.Project)
             .FirstOrDefaultAsync(d => d.Id == id && d.Project.UserId == userId, cancellationToken);
 
@@ -212,6 +241,8 @@ public sealed class DeploymentsController : ControllerBase
         var deployment = await _db.Deployments
             .Include(d => d.Targets)
                 .ThenInclude(t => t.DeployTarget)
+            // History keeps a removed target's runs (D-G): the filter would drop them from the join.
+            .IgnoreQueryFilters()
             .Include(d => d.Project)
             .FirstOrDefaultAsync(d => d.Id == id && d.Project.UserId == userId, cancellationToken);
 
@@ -389,7 +420,9 @@ public sealed class DeploymentsController : ControllerBase
 
     /// <summary>
     /// Re-triggers the project's most recent previously-successful deployment as a way to roll
-    /// back after a bad deploy at <paramref name="id"/>.
+    /// back after a bad deploy at <paramref name="id"/>. A Coolify target whose earlier release the
+    /// ledger recorded goes back through the release rollback instead (plan item 4.39) and reports
+    /// <c>going_back</c>.
     /// </summary>
     /// <param name="id">The (typically failed) deployment to roll back from.</param>
     [HttpPost("deployments/{id:guid}/restore")]
@@ -410,6 +443,90 @@ public sealed class DeploymentsController : ControllerBase
                 message = t.Message
             })
         });
+    }
+
+    /// <summary>
+    /// The last live releases of each deployable service, newest first, with how going back to each would
+    /// work (plan item 4.7): <c>instant</c> from the image the provider kept, <c>rebuild</c>, <c>unknown</c>
+    /// when the kept images could not be read, <c>unavailable</c> with the reason.
+    /// </summary>
+    [HttpGet("projects/{projectId:guid}/releases")]
+    public async Task<IActionResult> ListReleases(Guid projectId, CancellationToken cancellationToken)
+    {
+        var userId = RequireUserId();
+        var rollback = HttpContext.RequestServices.GetRequiredService<IReleaseRollbackService>();
+        var releases = await rollback.ListReleasesAsync(projectId, userId, cancellationToken);
+
+        return Ok(new
+        {
+            projectId = releases.ProjectId,
+            autoDeployPausedByRollback = releases.AutoDeployPausedByRollback,
+            autoDeployPausedAt = releases.AutoDeployPausedAt,
+            services = releases.Services.Select(s => new
+            {
+                deployTargetId = s.DeployTargetId,
+                role = s.Role,
+                providerName = s.ProviderName,
+                releases = s.Releases.Select(r => new
+                {
+                    deploymentId = r.DeploymentId,
+                    deploymentTargetId = r.DeploymentTargetId,
+                    commitSha = r.CommitSha,
+                    commitMessage = r.CommitMessage,
+                    createdAt = r.CreatedAt,
+                    isCurrent = r.IsCurrent,
+                    hasEnvSnapshot = r.HasEnvSnapshot,
+                    restoreKind = ReleaseRestoreKindValues.ToValue(r.RestoreKind),
+                    restoreReason = r.RestoreReason
+                })
+            })
+        });
+    }
+
+    /// <summary>
+    /// Goes back to the release <paramref name="deploymentTargetId"/> names and holds automatic deploys
+    /// until they are resumed. 409 when a deploy of the app is running: nothing was changed. 502 when the
+    /// rollback was recorded but could not be started: the version that was live stays live.
+    /// </summary>
+    [HttpPost("releases/{deploymentTargetId:guid}/rollback")]
+    public async Task<IActionResult> Rollback(Guid deploymentTargetId, CancellationToken cancellationToken)
+    {
+        var userId = RequireUserId();
+        var rollback = HttpContext.RequestServices.GetRequiredService<IReleaseRollbackService>();
+        var outcome = await rollback.RollbackAsync(deploymentTargetId, userId, cancellationToken);
+        if (!outcome.Started)
+        {
+            return Conflict(new { error = new { code = "deploy_running", message = outcome.Message } });
+        }
+
+        if (outcome.CouldNotStart)
+        {
+            // Recorded, but nothing was started: not a success the caller should show as "going back".
+            return StatusCode(StatusCodes.Status502BadGateway, new
+            {
+                error = new { code = "rollback_not_started", message = outcome.Message },
+                deploymentId = outcome.DeploymentId,
+                deploymentTargetId = outcome.DeploymentTargetId
+            });
+        }
+
+        return Ok(new
+        {
+            deploymentId = outcome.DeploymentId,
+            deploymentTargetId = outcome.DeploymentTargetId,
+            restoreKind = outcome.RestoreKind is { } kind ? ReleaseRestoreKindValues.ToValue(kind) : null,
+            message = outcome.Message
+        });
+    }
+
+    /// <summary>Lets pushes deploy again after a rollback held them.</summary>
+    [HttpPost("projects/{projectId:guid}/auto-deploy/resume")]
+    public async Task<IActionResult> ResumeAutoDeploy(Guid projectId, CancellationToken cancellationToken)
+    {
+        var userId = RequireUserId();
+        var rollback = HttpContext.RequestServices.GetRequiredService<IReleaseRollbackService>();
+        await rollback.ResumeAutoDeployAsync(projectId, userId, cancellationToken);
+        return Ok(new { autoDeployPausedByRollback = false });
     }
 
     private Guid RequireUserId()
@@ -441,10 +558,28 @@ public sealed class DeploymentsController : ControllerBase
                 // full-stack app on one server has both halves under the same provider name.
                 role = ResolveTargetRole(t),
                 status = t.Status,
-                deployUrl = t.DeployUrl
+                deployUrl = t.DeployUrl,
+                stage = t.Stage,
+                failureReason = t.FailureReason,
+                isCurrent = IsCurrentRelease(t),
+                imageTag = t.ImageTag,
+                skipReason = t.SkipReason,
+                actionUrl = t.ActionUrl,
+                removed = IsRemoved(t)
             })
         };
     }
+
+    /// <summary>
+    /// Whether this service release is the one its deploy target runs now (plan item 4.4, DD-8). The
+    /// release's environment snapshot is deliberately never mapped: it holds the app's secrets.
+    /// </summary>
+    private static bool IsCurrentRelease(Data.Entities.DeploymentTarget target) =>
+        target.DeployTarget?.CurrentReleaseId == target.Id;
+
+    /// <summary>Whether the app this run deployed has since been removed (owner decision D-G); false when the target was not loaded.</summary>
+    private static bool IsRemoved(Data.Entities.DeploymentTarget target) =>
+        target.DeployTarget?.RemovedAt is not null;
 
     /// <summary>
     /// The role lives in the linked DeployTarget's config rather than on the deployment target
@@ -487,6 +622,13 @@ public sealed class DeploymentsController : ControllerBase
                     deployUrl = t.DeployUrl,
                     startedAt = t.StartedAt,
                     completedAt = t.CompletedAt,
+                    stage = t.Stage,
+                    failureReason = t.FailureReason,
+                    isCurrent = IsCurrentRelease(t),
+                    imageTag = t.ImageTag,
+                    skipReason = t.SkipReason,
+                    actionUrl = t.ActionUrl,
+                    removed = IsRemoved(t),
                     failureAnalysis = analysis is null
                         ? null
                         : new
@@ -497,6 +639,8 @@ public sealed class DeploymentsController : ControllerBase
                                 DeploymentFailureCategory.Infrastructure => "infrastructure",
                                 _ => "unknown"
                             },
+                            // Null for an analysis stored before reasons existed (plan item 2.1).
+                            reason = ReleaseFailureReasonValues.ToValue(analysis.Reason),
                             summary = analysis.Summary,
                             errorExcerpt = analysis.ErrorExcerpt,
                             referencedFiles = analysis.ReferencedFiles,
@@ -508,7 +652,15 @@ public sealed class DeploymentsController : ControllerBase
         };
     }
 
-    public sealed record TriggerDeploymentRequest(string? Branch);
+    /// <param name="Branch">Branch to deploy; the project's default branch when omitted.</param>
+    /// <param name="DeployAnyway">
+    /// The user chose "Deploy anyway" over a deploy DeployAt stopped as certain to fail (owner decision D-I):
+    /// kept on the deployment, which builds past such a finding and says so in its log. Ignored by the
+    /// single-target redeploy.
+    /// </param>
+    public sealed record TriggerDeploymentRequest(string? Branch, bool DeployAnyway = false);
+
+    public sealed record PublishRequest(bool ApproveSetupFiles);
 
     public sealed record VerificationFixRequest(string CheckId, Guid? TargetId);
 }

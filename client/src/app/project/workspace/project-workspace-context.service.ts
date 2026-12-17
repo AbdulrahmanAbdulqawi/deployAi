@@ -1,6 +1,5 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { ApiService } from '../../core/services/api.service';
-import { AiSetupPreferenceService } from '../../core/services/ai-setup-preference.service';
 import { ProjectsStore } from '../../core/stores/projects.store';
 import { ToastService } from '../../shared/ui/toast/toast.service';
 import {
@@ -26,7 +25,6 @@ export interface LiveUrl {
 export class ProjectWorkspaceContext {
   private readonly api = inject(ApiService);
   private readonly toast = inject(ToastService);
-  private readonly aiSetup = inject(AiSetupPreferenceService);
   private readonly projectsStore = inject(ProjectsStore);
 
   readonly projectId = signal<string | null>(null);
@@ -39,7 +37,6 @@ export class ProjectWorkspaceContext {
 
   readonly overallStatus = computed(() => this.latestDeployment()?.status ?? 'idle');
   readonly hasSplitOrigin = computed(() => this.deploymentReadiness()?.usesSplitOrigin ?? false);
-  readonly aiSetupEnabled = computed(() => this.aiSetup.enabled());
   readonly publishing = computed(() => this.projectsStore.deployingProjectId() === this.projectId());
 
   readonly lastDeployedLabel = computed<string | null>(() => {
@@ -61,7 +58,8 @@ export class ProjectWorkspaceContext {
       const config = parseTargetConfig(target.config);
       const coolifyBranch = config.coolifyGitBranch;
       if (coolifyBranch && coolifyBranch !== project.defaultBranch) {
-        return `Coolify rebuilds from branch "${coolifyBranch}", but this app uses "${project.defaultBranch}".`;
+        // Stale until the next publish, which sends Coolify the branch and commit (plan 0.3).
+        return `Coolify is still set to "${coolifyBranch}"; the next publish switches it to "${project.defaultBranch}".`;
       }
     }
     return null;
@@ -116,15 +114,13 @@ export class ProjectWorkspaceContext {
     this.deploymentReadiness.set(null);
     this.loading.set(true);
 
-    this.aiSetup.hydrateForProject(projectId);
-
     this.api.getProject(projectId).subscribe({
       next: (project) => {
         this.project.set(project);
         this.loading.set(false);
-        if (this.aiSetup.enabled()) {
-          this.loadDeploymentReadiness(projectId, project.defaultBranch);
-        }
+        // Read for every app: it was gated on the AI switch (removed, D-L), which left the drift banner
+        // and the setup strip blind to split origin on every device that had never turned it on.
+        this.loadDeploymentReadiness(projectId, project.defaultBranch);
       },
       error: (err) => {
         this.loading.set(false);
@@ -157,12 +153,11 @@ export class ProjectWorkspaceContext {
     if (!projectId) {
       return;
     }
-    const readiness = this.deploymentReadiness();
-    if (this.aiSetupEnabled() && readiness?.usesSplitOrigin && !readiness.isReady) {
-      this.toast.error('Generate split-origin deployment files before publishing.');
-      return;
-    }
-    this.projectsStore.triggerDeploy(projectId);
+    // No readiness gate here (Applyat live run, 2026-12-10): one toasted "Generate split-origin
+    // deployment files" and never reached Publish, which adds the files DeployAt writes after one
+    // approval (plan item 4.21) and repairs a project stored in the wrong shape before it reads
+    // readiness (4.19). This page's readiness is from before that repair, so it cannot decide.
+    void this.projectsStore.triggerDeploy(projectId);
   }
 
   private relativeTime(value: string): string {

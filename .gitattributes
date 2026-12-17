@@ -1,0 +1,6 @@
+# Files DeployAt commits into users' repositories are LF, whatever OS DeployAt runs on. The C# raw
+# strings that hold generated Dockerfiles take their line endings from the checkout, so a Windows
+# checkout under core.autocrlf generated CRLF files and failed the byte-identical tests that pass on
+# CI (2026-12-10). The templates are read from disk and committed as they are.
+*.cs  text eol=lf
+*.tpl text eol=lf

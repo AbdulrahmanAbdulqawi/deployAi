@@ -11,6 +11,10 @@ namespace DeployAI.Core.Deployments;
 /// pair, matching what <c>DeploymentVerificationService</c> already does.
 /// </param>
 /// <param name="DeployTargetId">Which part of the project this was about; null for project-wide checks.</param>
+/// <param name="OperatorDetail">
+/// What only DeployAt's operator may be told — another tenant's resource, say (plan item 6.8). Never
+/// persisted and never shown to the user: it rides to this run's notification and is gone.
+/// </param>
 public sealed record ProjectVerificationCheck(
     string CheckId,
     string Target,
@@ -19,7 +23,8 @@ public sealed record ProjectVerificationCheck(
     string Message,
     string? Url = null,
     string? SuggestedAction = null,
-    Guid? DeployTargetId = null);
+    Guid? DeployTargetId = null,
+    string? OperatorDetail = null);
 
 /// <summary>How a set of check answers becomes one word for the project.</summary>
 /// <remarks>

@@ -45,10 +45,33 @@ public sealed class AuthController : ControllerBase
     }
 
     /// <summary>Starts GitHub OAuth login by redirecting to GitHub's authorization page.</summary>
+    /// <param name="loopback">
+    /// Optional: a loopback address (<c>http://127.0.0.1:&lt;port&gt;/…</c>) where a tool on the user's
+    /// own machine, such as the DeployAI MCP server, waits for the tokens instead of the web app.
+    /// Anything that is not a bare loopback address is refused before GitHub is involved.
+    /// </param>
     [HttpGet("github/login")]
-    public IActionResult GitHubLogin()
+    public IActionResult GitHubLogin([FromQuery] string? loopback = null)
     {
-        var state = _stateStore.CreateState();
+        string? loopbackRedirect = null;
+        if (loopback is not null)
+        {
+            if (!LoopbackRedirect.TryParse(loopback, out var parsed))
+            {
+                return BadRequest(new
+                {
+                    error = new
+                    {
+                        code = "invalid_loopback",
+                        message = "Sign-in can only hand tokens to a port on this machine, such as http://127.0.0.1:53123/callback."
+                    }
+                });
+            }
+
+            loopbackRedirect = parsed!.ToString();
+        }
+
+        var state = _stateStore.CreateState(new OAuthStatePayload(LoopbackRedirect: loopbackRedirect));
         var url = _gitHubService.BuildAuthorizationUrl(state);
         return Redirect(url);
     }
@@ -64,7 +87,7 @@ public sealed class AuthController : ControllerBase
     [HttpGet("github/callback")]
     public async Task<IActionResult> GitHubCallback([FromQuery] string code, [FromQuery] string state, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(code) || !_stateStore.ValidateAndConsume(state))
+        if (string.IsNullOrWhiteSpace(code) || !_stateStore.TryValidateAndConsume(state, out var statePayload))
         {
             return Redirect($"{_appOptions.FrontendUrl}/auth/callback?error=invalid_state");
         }
@@ -103,7 +126,9 @@ public sealed class AuthController : ControllerBase
 
         await _db.SaveChangesAsync(cancellationToken);
 
-        var redirect = $"{_appOptions.FrontendUrl}/auth/callback" +
+        // A loopback address reaches here only through the state DeployAI issued, already checked.
+        var destination = statePayload?.LoopbackRedirect ?? $"{_appOptions.FrontendUrl}/auth/callback";
+        var redirect = destination +
                        $"?accessToken={Uri.EscapeDataString(tokenPair.AccessToken)}" +
                        $"&refreshToken={Uri.EscapeDataString(tokenPair.RefreshToken)}" +
                        $"&expiresIn={tokenPair.ExpiresIn}";

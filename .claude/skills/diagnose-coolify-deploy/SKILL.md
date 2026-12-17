@@ -29,10 +29,10 @@ Per `CLAUDE.md`'s standing rule, diagnose from the deployed artifact, not the lo
   `RuntimeExceptionCheck` found before and after the build.
 - `GET /api/projects/{id}/services/{targetId}/runtime-logs` — container stdout.
 
-**Know its limit before trusting it**: for a Docker Compose app, this endpoint (and Coolify's
-own `GET applications/{uuid}/logs` API underneath it) always returns exactly one container's
-output — whichever Coolify's own container-status query lists first, with no parameter to
-choose another. If the app has multiple services (e.g. `api` + `web`), this may be showing you
+**Know its limit before trusting it**: for a Docker Compose app, this endpoint always returns
+exactly one container's output — whichever Coolify's own container-status query lists first.
+Coolify v4.4+ accepts `service_name` on `GET applications/{uuid}/logs` to pick another, but
+DeployAI's endpoint never sends it. If the app has multiple services (e.g. `api` + `web`), this may be showing you
 the *healthy* one while the *other* one is what's actually crash-looping. Don't conclude "no
 errors" from this alone for a multi-container app — it may simply never have read the container
 that's failing.

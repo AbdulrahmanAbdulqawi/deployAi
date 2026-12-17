@@ -24,16 +24,26 @@ public interface IFrontendEnvironmentWiringService
         CancellationToken cancellationToken);
 
     /// <summary>Called before deploying a website target: applies the API URL env var so the build bakes in the correct backend origin. Returns a commit SHA if a repo file (e.g. vercel.json) had to be updated first.</summary>
+    /// <param name="skipCoolifyEnvWrites">
+    /// True when the target's settings are written from references (plan item 3.9): the split-origin
+    /// Coolify API-address write is skipped, and so is a compose app's proxy-path write (plan item 3.47).
+    /// </param>
     Task<string?> WireWebsiteTargetBeforeDeployAsync(
         Guid deploymentId,
         DeploymentTarget websiteTarget,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool skipCoolifyEnvWrites = false);
 
     /// <summary>Called before deploying a Railway server target: applies CORS/frontend-URL env vars so the server accepts requests from the website once it comes up.</summary>
+    /// <param name="skipCoolifyEnvWrites">
+    /// True when this Coolify server's settings are written from references (plan item 3.9): its guessed
+    /// CORS and URL keys are not written. Other pairs in the project are synced as before.
+    /// </param>
     Task WireServerTargetBeforeRailwayDeployAsync(
         Guid deploymentId,
         DeploymentTarget railwayTarget,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool skipCoolifyEnvWrites = false);
 
     /// <summary>Called after a website target deploys successfully: re-wires the server side now that the website's final URL is known, and verifies the pair.</summary>
     Task WireServerTargetAfterWebsiteDeployAsync(
@@ -337,6 +347,13 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             }
         }
 
+        // The site's own deploy in this run has not finished, so it will build with the settings just
+        // written. Rebuilding it here built every new app's site twice (the notes test app, 2026-12-15).
+        if (options.WebsiteDeployStillToRun)
+        {
+            shouldRedeployWebsite = false;
+        }
+
         if (shouldRedeployWebsite && isCoolifyStack)
         {
             coolifyWebsiteRedeployTriggered = await TriggerCoolifyWebsiteRedeployAsync(
@@ -361,9 +378,17 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                 cancellationToken);
         }
 
+        var serverSettingsWritten = false;
         if (options.ApplyRailwayEnv)
         {
-            if (string.Equals(serverDeployTarget.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
+            serverSettingsWritten = true;
+            if (options.SkipCoolifyServerEnvWritesForTargetId is { } skipped && skipped == serverDeployTarget.Id)
+            {
+                serverSettingsWritten = false;
+                // References set these settings (plan item 3.9): the guessed list would write App__BaseUrl,
+                // App__FrontendUrl and two CORS names over an app that reads none of them.
+            }
+            else if (string.Equals(serverDeployTarget.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
             {
                 railwayKeysApplied.AddRange(await ApplyCoolifyServerEnvironmentAsync(
                     serverDeployTarget,
@@ -387,7 +412,9 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             }
         }
 
-        if (options.RedeployRailwayAfterUpdate)
+        // Only a server this sync wrote to needs a rebuild. The notes test app's API was rebuilt after every
+        // site deploy although references own its settings and nothing had been written (2026-12-15).
+        if (options.RedeployRailwayAfterUpdate && serverSettingsWritten)
         {
             var serviceOperations = _serviceOperationsFactory.GetServiceOperations(serverDeployTarget.ProviderName);
             if (serviceOperations is not null)
@@ -492,7 +519,8 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
     public async Task<string?> WireWebsiteTargetBeforeDeployAsync(
         Guid deploymentId,
         DeploymentTarget websiteTarget,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool skipCoolifyEnvWrites = false)
     {
         if (!IsWebsiteProvider(websiteTarget.ProviderName))
         {
@@ -507,6 +535,14 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
         var composeTarget = await LoadComposeWebsiteTargetAsync(deploymentId, websiteTarget, cancellationToken);
         if (composeTarget is not null)
         {
+            if (skipCoolifyEnvWrites)
+            {
+                // References set this compose app's settings (plan item 3.47), only the keys its compose file
+                // passes. The guessed list below wrote names the file never mentioned, which reached no
+                // container; it stays only for the deploy whose reference write did not go through.
+                return null;
+            }
+
             await ApplyComposeApiEnvironmentAsync(
                 composeTarget,
                 DeployTargetConfig.Parse(composeTarget.ConfigJson).Framework,
@@ -526,6 +562,13 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
 
         if (string.Equals(websiteTarget.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase))
         {
+            if (skipCoolifyEnvWrites)
+            {
+                // References set these settings (plan item 3.9), as a build-time value read from the API's
+                // live address this deploy.
+                return null;
+            }
+
             await ApplyCoolifyApiEnvironmentAsync(
                 context.WebsiteDeployTarget,
                 websiteConfig.Framework,
@@ -552,7 +595,8 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
     public async Task WireServerTargetBeforeRailwayDeployAsync(
         Guid deploymentId,
         DeploymentTarget railwayTarget,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool skipCoolifyEnvWrites = false)
     {
         if (!IsServerProvider(railwayTarget.ProviderName))
         {
@@ -575,7 +619,12 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                 ApplyVercelEnv: false,
                 ApplyRailwayEnv: true,
                 RunVerification: false,
-                Source: "deploy"),
+                Source: "deploy",
+                SkipCoolifyServerEnvWritesForTargetId: skipCoolifyEnvWrites ? railwayTarget.DeployTargetId : null,
+                WebsiteDeployStillToRun: await WebsiteDeployStillToRunAsync(
+                    deploymentId,
+                    railwayTarget.Id,
+                    cancellationToken)),
             cancellationToken);
     }
 
@@ -607,8 +656,64 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                 ApplyVercelEnv: true,
                 ApplyRailwayEnv: true,
                 RunVerification: true,
-                Source: "deploy"),
+                Source: "deploy",
+                SkipCoolifyServerEnvWritesForTargetId: await ServerSetFromReferencesAsync(
+                    deployment.ProjectId,
+                    websiteTarget.DeployTargetId,
+                    cancellationToken),
+                WebsiteDeployStillToRun: await WebsiteDeployStillToRunAsync(
+                    deploymentId,
+                    websiteTarget.Id,
+                    cancellationToken)),
             cancellationToken);
+    }
+
+    /// <summary>Whether another website in this deployment has yet to finish its own deploy.</summary>
+    private async Task<bool> WebsiteDeployStillToRunAsync(
+        Guid deploymentId,
+        Guid finishedTargetId,
+        CancellationToken cancellationToken)
+    {
+        var others = await _db.DeploymentTargets
+            .AsNoTracking()
+            .Where(t => t.DeploymentId == deploymentId &&
+                        t.Id != finishedTargetId &&
+                        (t.Status == DeploymentStatuses.Pending || t.Status == DeploymentStatuses.InProgress))
+            .Select(t => t.DeployTarget!.ConfigJson)
+            .ToListAsync(cancellationToken);
+        return others.Any(config => string.Equals(
+            DeployTargetConfig.Parse(config).Role,
+            DeploymentPartRoles.Website,
+            StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// The website's paired server, when references write its settings (plan item 3.9). Every Coolify
+    /// website deploy re-ran this sync with the guessed list, so App__BaseUrl, App__FrontendUrl and two
+    /// CORS names landed on a server the reference writer owns. Mirrors the writer's own refusal: an app
+    /// with any part off Coolify keeps the previous wiring, so its server is not skipped.
+    /// </summary>
+    private async Task<Guid?> ServerSetFromReferencesAsync(
+        Guid projectId,
+        Guid websiteDeployTargetId,
+        CancellationToken cancellationToken)
+    {
+        var targets = await _db.DeployTargets
+            .AsNoTracking()
+            .Where(t => t.ProjectId == projectId)
+            .ToListAsync(cancellationToken);
+        if (targets.Any(t => t.ServiceId is not null
+                && DeployTargetConfig.Parse(t.ConfigJson).IsDeployableTarget
+                && !string.Equals(t.ProviderName, ProviderNameValues.Coolify, StringComparison.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        var server = DeploymentTargetResolution.ResolveProviderPairs(targets)
+            .Where(pair => pair.Website.Id == websiteDeployTargetId && pair.Website.Id != pair.Server.Id)
+            .Select(pair => pair.Server)
+            .FirstOrDefault();
+        return server is not null && AppModel.ServiceEnvironmentWriter.Applies(server) ? server.Id : null;
     }
 
     public Task SyncRailwayServerRuntimeEnvAsync(
@@ -989,7 +1094,8 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             }
         }
 
-        foreach (var key in CrossProviderUrlWiring.ResolveApiEnvKeys(websiteFramework))
+        var keys = CrossProviderUrlWiring.ResolveApiEnvKeys(websiteFramework);
+        foreach (var key in keys)
         {
             if (runtimeOnly.TryGetValue(key, out var staleRecordId))
             {
@@ -999,14 +1105,16 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
                     staleRecordId,
                     cancellationToken);
             }
-
-            await management.UpsertEnvVarAsync(
-                credentials,
-                websiteDeployTarget.ProviderProjectId,
-                new UpsertProviderEnvVarRequest(key, apiBase, type, []),
-                cancellationToken);
-            appliedKeys.Add(key);
         }
+
+        // One write for every key, after the stale runtime-only records are gone, so the create
+        // path marks each of them build-time.
+        await management.UpsertEnvVarsAsync(
+            credentials,
+            websiteDeployTarget.ProviderProjectId,
+            keys.Select(key => new UpsertProviderEnvVarRequest(key, apiBase, type, [])).ToList(),
+            cancellationToken);
+        appliedKeys.AddRange(keys);
 
         return appliedKeys;
     }
@@ -1058,15 +1166,15 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             websiteOrigins,
             apiUrl);
 
-        foreach (var (key, value) in assignments)
-        {
-            await coolifyManagement.UpsertEnvVarAsync(
-                serverCredentials,
-                serverDeployTarget.ProviderProjectId,
-                new UpsertProviderEnvVarRequest(key, value, "plain", []),
-                cancellationToken);
-            appliedKeys.Add(key);
-        }
+        await coolifyManagement.UpsertEnvVarsAsync(
+            serverCredentials,
+            serverDeployTarget.ProviderProjectId,
+            assignments
+                .Select(assignment => new UpsertProviderEnvVarRequest(
+                    assignment.Key, assignment.Value, ProviderEnvVarTypes.Plain, []))
+                .ToList(),
+            cancellationToken);
+        appliedKeys.AddRange(assignments.Select(assignment => assignment.Key));
 
         return appliedKeys;
     }
@@ -1082,19 +1190,18 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
         var credentials = await GetCredentialsAsync(websiteDeployTarget, cancellationToken);
         var normalizedApiUrl = CrossProviderUrlWiring.NormalizeOrigin(apiUrl);
 
-        foreach (var key in CrossProviderUrlWiring.ResolveApiEnvKeys(websiteFramework))
-        {
-            await management.UpsertEnvVarAsync(
-                credentials,
-                websiteDeployTarget.ProviderProjectId,
-                new UpsertProviderEnvVarRequest(
+        var keys = CrossProviderUrlWiring.ResolveApiEnvKeys(websiteFramework);
+        await management.UpsertEnvVarsAsync(
+            credentials,
+            websiteDeployTarget.ProviderProjectId,
+            keys.Select(key => new UpsertProviderEnvVarRequest(
                     key,
                     normalizedApiUrl,
                     "encrypted",
-                    ["production", "preview", "development"]),
-                cancellationToken);
-            appliedKeys.Add(key);
-        }
+                    ["production", "preview", "development"]))
+                .ToList(),
+            cancellationToken);
+        appliedKeys.AddRange(keys);
 
         return appliedKeys;
     }
@@ -1118,19 +1225,15 @@ public sealed class FrontendEnvironmentWiringService : IFrontendEnvironmentWirin
             websiteOrigins,
             apiUrl);
 
-        foreach (var assignment in assignments)
-        {
-            await railwayManagement.UpsertEnvVarAsync(
-                serverCredentials,
-                serverDeployTarget.ProviderProjectId,
-                new UpsertProviderEnvVarRequest(
-                    assignment.Key,
-                    assignment.Value,
-                    "plain",
-                    []),
-                cancellationToken);
-            appliedKeys.Add(assignment.Key);
-        }
+        await railwayManagement.UpsertEnvVarsAsync(
+            serverCredentials,
+            serverDeployTarget.ProviderProjectId,
+            assignments
+                .Select(assignment => new UpsertProviderEnvVarRequest(
+                    assignment.Key, assignment.Value, ProviderEnvVarTypes.Plain, []))
+                .ToList(),
+            cancellationToken);
+        appliedKeys.AddRange(assignments.Select(assignment => assignment.Key));
 
         return appliedKeys;
     }

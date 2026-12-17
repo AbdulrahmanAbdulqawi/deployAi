@@ -13,9 +13,12 @@ flowchart LR
 
 ## Required repository files (blocking)
 
+No `railway.toml`: Railway stops reading config-as-code on 2027-01-01, so DeployAt sets the
+Railway service's Dockerfile path and restart policy (`ON_FAILURE`) through Railway's API on every
+deploy instead. An existing `railway.toml` in a repository is left alone.
+
 | File | Purpose |
 |------|---------|
-| `railway.toml` | Dockerfile-based Railway deploy |
 | `{client}/vercel.json` | SPA-only rewrites (no `/api` proxy) |
 | `{client}/scripts/write-api-env.mjs` | Injects `apiBaseUrl` at build time |
 | `{client}/src/app/core/interceptors/api-base.interceptor.ts` | Rewrites `/api/` and `/hubs/` to Railway |

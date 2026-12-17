@@ -1,5 +1,7 @@
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DeployAI.Providers.Railway;
 
@@ -13,15 +15,18 @@ namespace DeployAI.Providers.Railway;
 /// <c>RailwayProvider.Networking</c> has public domain assignment; <c>RailwayProvider.Settings</c>
 /// has build config; <c>RailwayProvider.Volumes</c> has volume mounts;
 /// <c>RailwayProvider.Workspaces</c>/<c>.ListProjects</c> have project/workspace listing; and
-/// <c>RailwayProvider.Logs</c> has deployment log streaming.
+/// <c>RailwayProvider.Logs</c> has deployment log streaming; and <c>RailwayProvider.Reconcile</c>
+/// reads the live state of an app's services and databases.
 /// </summary>
 public sealed partial class RailwayProvider : IDeploymentProvider, IProviderManagement
 {
     private readonly RailwayGraphQlClientFactory _graphQl;
+    private readonly ILogger<RailwayProvider> _logger;
 
-    public RailwayProvider(RailwayGraphQlClientFactory graphQl)
+    public RailwayProvider(RailwayGraphQlClientFactory graphQl, ILogger<RailwayProvider>? logger = null)
     {
         _graphQl = graphQl;
+        _logger = logger ?? NullLogger<RailwayProvider>.Instance;
     }
 
     public string ProviderName => "railway";

@@ -242,34 +242,10 @@ public sealed class ProjectServicesController : ControllerBase
         return Ok(info);
     }
 
-    private static object MapServicesResponse(Project project)
-    {
-        var services = ProjectServiceMapper.MapProjectServices(project);
-        return new
-        {
-            applicationServices = services.ApplicationServices.Select(MapService),
-            dataServices = services.DataServices.Select(MapService),
-            hasManagedServer = services.HasManagedServer,
-            includePostgres = services.IncludePostgres,
-            includeRedis = services.IncludeRedis
-        };
-    }
-
-    private static object MapService(ProjectServiceView service) => new
-    {
-        id = service.Id,
-        providerName = service.ProviderName,
-        credentialId = service.CredentialId,
-        providerProjectId = service.ProviderProjectId,
-        role = service.Role,
-        databaseEngine = service.DatabaseEngine,
-        displayName = service.DisplayName,
-        railwayProjectId = service.RailwayProjectId,
-        linkedConnectionKeys = service.LinkedConnectionKeys,
-        canManage = service.CanManage,
-        serviceDirectory = service.ServiceDirectory,
-        rootDirectory = service.RootDirectory
-    };
+    // The record itself, camel-cased by the serializer. Each field used to be copied by hand, and a new
+    // one (ownsData, 2026-12-15) never reached Settings until the copy was extended too.
+    internal static ProjectServicesResponse MapServicesResponse(Project project) =>
+        ProjectServiceMapper.MapProjectServices(project);
 
     private async Task<Project> GetOwnedProjectAsync(Guid projectId, CancellationToken cancellationToken)
     {

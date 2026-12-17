@@ -4,7 +4,6 @@ import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
 import { of } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
-import { AiSetupPreferenceService } from '../../core/services/ai-setup-preference.service';
 import { ProjectsStore } from '../../core/stores/projects.store';
 import { ToastService } from '../../shared/ui/toast/toast.service';
 import { ProjectWorkspaceComponent } from './project-workspace.component';
@@ -31,11 +30,13 @@ describe('ProjectWorkspaceComponent routing', () => {
       'getProject',
       'getProjectServices',
       'listDeployments',
-      'getProjectDeploymentReadiness'
+      'getProjectDeploymentReadiness',
+      'resumeAutoDeploy'
     ]);
     api.getProject.and.callFake((id: string) => of(project(id)) as any);
     api.getProjectServices.and.returnValue(of({ applicationServices: [], dataServices: [], hasManagedServer: false }) as any);
     api.listDeployments.and.returnValue(of({ deployments: [] }) as any);
+    api.getProjectDeploymentReadiness.and.returnValue(of(null) as any);
 
     TestBed.configureTestingModule({
       providers: [
@@ -51,10 +52,6 @@ describe('ProjectWorkspaceComponent routing', () => {
           }
         ]),
         { provide: ApiService, useValue: api },
-        {
-          provide: AiSetupPreferenceService,
-          useValue: { enabled: () => false, hydrateForProject: jasmine.createSpy('hydrateForProject') }
-        },
         {
           provide: ProjectsStore,
           useValue: { deployingProjectId: () => null, triggerDeploy: jasmine.createSpy('triggerDeploy') }
@@ -90,5 +87,63 @@ describe('ProjectWorkspaceComponent routing', () => {
     await harness.navigateByUrl('/projects/proj-2/overview');
     expect(api.getProject).toHaveBeenCalledTimes(2);
     expect(api.getProject).toHaveBeenCalledWith('proj-2');
+  });
+
+  describe('auto-deploy held by a rollback (plan 4.8)', () => {
+    let paused: boolean;
+
+    beforeEach(() => {
+      paused = true;
+      api.getProject.and.callFake((id: string) =>
+        of({
+          ...project(id),
+          autoDeployPausedByRollback: paused,
+          autoDeployPausedAt: paused ? '2026-12-08T10:00:00Z' : null
+        }) as any
+      );
+      api.resumeAutoDeploy.and.callFake(() => {
+        paused = false;
+        return of(undefined) as any;
+      });
+    });
+
+    const banner = (harness: RouterTestingHarness): HTMLElement | null =>
+      (harness.fixture.nativeElement as HTMLElement).querySelector('[data-test="auto-deploy-held"]');
+
+    it('shows the banner with the date and a Resume button only while paused', async () => {
+      const harness = await RouterTestingHarness.create();
+      await harness.navigateByUrl('/projects/proj-1/overview');
+      harness.detectChanges();
+
+      const shown = banner(harness);
+      expect(shown).not.toBeNull();
+      expect(shown!.textContent).toContain(
+        'Automatic deploys are held because you went back to an earlier version on'
+      );
+      expect(shown!.textContent).toContain(new Date('2026-12-08T10:00:00Z').toLocaleDateString());
+      expect(shown!.textContent).toContain('Resume');
+    });
+
+    it('does not show the banner when deploys are not held', async () => {
+      paused = false;
+      const harness = await RouterTestingHarness.create();
+      await harness.navigateByUrl('/projects/proj-1/overview');
+      harness.detectChanges();
+      expect(banner(harness)).toBeNull();
+    });
+
+    it('Resume calls the API, refreshes the project and hides the banner', async () => {
+      const harness = await RouterTestingHarness.create();
+      await harness.navigateByUrl('/projects/proj-1/overview');
+      harness.detectChanges();
+
+      banner(harness)!.querySelector<HTMLElement>('[data-test="resume-auto-deploy"] button')!.click();
+      await harness.fixture.whenStable();
+      harness.detectChanges();
+
+      expect(api.resumeAutoDeploy).toHaveBeenCalledOnceWith('proj-1');
+      expect(api.getProject).toHaveBeenCalledTimes(2);
+      expect(banner(harness)).toBeNull();
+    });
   });
 });

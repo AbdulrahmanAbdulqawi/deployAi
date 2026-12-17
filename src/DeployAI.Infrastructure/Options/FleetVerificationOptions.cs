@@ -43,4 +43,15 @@ public class FleetVerificationOptions
     /// A monitor that quietly goes blind is worse than one that reports a failure.
     /// </summary>
     public int InconclusiveRunsBeforeNotify { get; set; } = 3;
+
+    /// <summary>
+    /// How often each app on DeployAt's own servers gets a real connection attempt at another user's app
+    /// (plan item 6.8). Each app has a fixed hour within the interval, so one sweep probes about
+    /// 1/<c>N</c> of them rather than all at once; every probe creates and removes a task in a tenant's
+    /// container, which is not something to do to every app every hour.
+    /// </summary>
+    public int IsolationProbeIntervalHours { get; set; } = 24;
+
+    /// <summary>How many other users' resources are read, at most, looking for a running one to aim at.</summary>
+    public int IsolationCanaryAttempts { get; set; } = 3;
 }

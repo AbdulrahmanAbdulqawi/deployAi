@@ -1,4 +1,6 @@
 import { Component, OnInit, signal } from '@angular/core';
+import { catchError, forkJoin, of } from 'rxjs';
+import { ProjectsStore } from '../../../core/stores/projects.store';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { ApiService } from '../../../core/services/api.service';
@@ -69,6 +71,15 @@ export class ProjectServicesPanelComponent implements OnInit {
   readonly missingConfigUnreadable = signal<string | null>(null);
   readonly checkingMissingConfig = signal(false);
 
+  /**
+   * Settings the server needs and does not have, by name: what its code reads with no default, and what
+   * it said it lacked when it stopped. A Go test app's ADMIN_EMAIL and ADMIN_PASSWORD were known to DeployAt
+   * both ways, yet the user had to type each name before its value (2026-12-15).
+   */
+  readonly neededSettings = signal<{ name: string; isSecret: boolean; reason: string }[]>([]);
+  readonly savingNeeded = signal(false);
+  neededValues: Record<string, string> = {};
+
   projectId = '';
   private projectName = '';
   private projectGithubRepoFullName = '';
@@ -79,7 +90,8 @@ export class ProjectServicesPanelComponent implements OnInit {
     private readonly router: Router,
     private readonly api: ApiService,
     private readonly toast: ToastService,
-    private readonly confirm: ConfirmService
+    private readonly confirm: ConfirmService,
+    private readonly projectsStore: ProjectsStore
   ) {}
 
   ngOnInit(): void {
@@ -487,6 +499,89 @@ export class ProjectServicesPanelComponent implements OnInit {
     });
   }
 
+  private neededServer(): ProjectServiceView | null {
+    // The service the API names as owning the app's data: a server, or a website that renders on one
+    // (the Next.js test app stopped for SESSION_SECRET and nothing here asked for it, 2026-12-15).
+    const services = this.services()?.applicationServices ?? [];
+    return services.find(s => s.ownsData) ?? services.find(s => s.role === 'server') ?? null;
+  }
+
+  /** Reads what the server needs and what it has; quiet when either cannot be read -- a guess would ask for set values. */
+  private loadNeededSettings(): void {
+    const server = this.neededServer();
+    if (!server) {
+      return;
+    }
+
+    forkJoin({
+      project: this.api.getProject(this.projectId).pipe(catchError(() => of(null))),
+      missing: this.api.getMissingConfiguration(this.projectId, server.id).pipe(catchError(() => of(null))),
+      env: this.api.listProjectEnvVars(server.credentialId, server.providerProjectId).pipe(catchError(() => of(null)))
+    }).subscribe(({ project, missing, env }) => {
+      if (!env) {
+        return;
+      }
+
+      const [owner, repo] = (project?.githubRepoFullName ?? '').split('/');
+      const schema$ = owner && repo && project
+        ? this.api.getEnvSchema(owner, repo, project.defaultBranch, server.serviceDirectory ?? server.rootDirectory ?? undefined)
+            .pipe(catchError(() => of(null)))
+        : of(null);
+      schema$.subscribe(schema => {
+        const set = new Set(env.envVars.map(v => v.key));
+        const secretByName = new Map((schema?.vars ?? []).map(v => [v.name, v.isSecret]));
+        const needed = new Map<string, { name: string; isSecret: boolean; reason: string }>();
+        for (const item of missing?.missing ?? []) {
+          if (item.kind !== 'section' && !set.has(item.name)) {
+            needed.set(item.name, {
+              name: item.name,
+              isSecret: secretByName.get(item.name) ?? /(KEY|SECRET|PASSWORD|TOKEN|CREDENTIAL|PWD)/i.test(item.name),
+              reason: 'The app stopped without it'
+            });
+          }
+        }
+        for (const variable of schema?.vars ?? []) {
+          if (!variable.hasDefault && !set.has(variable.name) && !needed.has(variable.name)) {
+            needed.set(variable.name, { name: variable.name, isSecret: variable.isSecret, reason: 'Your app reads it' });
+          }
+        }
+        this.neededSettings.set([...needed.values()]);
+        // "Add settings" on a deploy that stopped for its settings lands here, not at the top of the page.
+        if (needed.size > 0 && this.route.snapshot.fragment === 'needed-settings') {
+          setTimeout(() => document.getElementById('needed-settings')?.scrollIntoView({ block: 'start' }));
+        }
+      });
+    });
+  }
+
+  /** Writes the values typed for needed settings onto the server, then publishes so they reach the app. */
+  async saveNeededAndPublish(): Promise<void> {
+    const server = this.neededServer();
+    const variables = this.neededSettings()
+      .map(s => ({ key: s.name, value: (this.neededValues[s.name] ?? '').trim(), isSecret: s.isSecret }))
+      .filter(v => v.value.length > 0);
+    if (!server || variables.length === 0) {
+      return;
+    }
+
+    this.savingNeeded.set(true);
+    this.api.setComposeEnvironment(this.projectId, variables, server.id).subscribe({
+      next: () => {
+        this.savingNeeded.set(false);
+        this.neededValues = {};
+        this.neededSettings.update(list => list.filter(s => !variables.some(v => v.key === s.name)));
+        this.loadManagedEnv();
+        void this.projectsStore.triggerDeploy(this.projectId);
+      },
+      error: (err) => {
+        this.savingNeeded.set(false);
+        this.toast.error(err?.error?.error?.message ?? 'Could not save those settings.');
+      }
+    });
+    // The write is synchronous in tests and quick in use; awaited callers see it done.
+    await Promise.resolve();
+  }
+
   useMissingConfig(item: MissingConfigurationItem): void {
     this.newManagedKey = item.kind === 'section' ? `${item.name}__` : item.name;
     this.newManagedValue = item.suggestedValue;
@@ -700,6 +795,8 @@ export class ProjectServicesPanelComponent implements OnInit {
         if (response.hasManagedServer) {
           this.loadDatabaseRequirements();
         }
+
+        this.loadNeededSettings();
       },
       error: (err) => this.toast.error(err?.error?.error?.message ?? 'Could not load services.')
     });

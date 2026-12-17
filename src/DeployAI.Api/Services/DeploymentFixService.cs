@@ -1,4 +1,6 @@
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -18,6 +20,8 @@ public sealed class DeploymentFixService : IDeploymentFixService
     private readonly IDeploymentFailureAnalyzer _failureAnalyzer;
     private readonly IDeploymentVerificationService _verificationService;
     private readonly IEncryptionService _encryption;
+    private readonly IDetectionService _detection;
+    private readonly ILogger<DeploymentFixService> _logger;
 
     public DeploymentFixService(
         DeployAIDbContext db,
@@ -25,8 +29,12 @@ public sealed class DeploymentFixService : IDeploymentFixService
         IDeploymentFixGenerator fixGenerator,
         IDeploymentFailureAnalyzer failureAnalyzer,
         IDeploymentVerificationService verificationService,
-        IEncryptionService encryption)
+        IEncryptionService encryption,
+        IDetectionService detection,
+        ILogger<DeploymentFixService> logger)
     {
+        _detection = detection;
+        _logger = logger;
         _db = db;
         _gitHubService = gitHubService;
         _fixGenerator = fixGenerator;
@@ -187,6 +195,96 @@ public sealed class DeploymentFixService : IDeploymentFixService
         };
     }
 
+    /// <summary>
+    /// The unit detection binds the failed target to at <paramref name="gitRef"/>, for the fix's
+    /// verification build (plan item 1.28, D20), or <c>null</c> — and the generator falls back to its
+    /// role-based guess — when detection could not read the repository, threw, or bound nothing.
+    /// </summary>
+    /// <remarks>
+    /// Read-only, like <see cref="BoundUnitLayoutSource"/>: <c>DetectAsync</c> then
+    /// <see cref="DetectionUnitBinding.Bind"/>, never <c>DetectForTargetAsync</c>. The fix flow runs
+    /// outside a deploy, and on a compose target it may bind the server half from a copy of the config;
+    /// storing that binding would point the website half at the server's code.
+    /// </remarks>
+    private async Task<DeployableUnit?> BindUnitAsync(
+        Project project,
+        DeploymentTarget target,
+        DeployTargetConfig stored,
+        string gitRef,
+        DeploymentFailureAnalysis analysis,
+        DeploymentVerificationFixContext? verificationContext,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var detection = await _detection.DetectAsync(project, gitRef, cancellationToken);
+            if (detection.Result is null)
+            {
+                _logger.LogInformation(
+                    "Fix for deployment target {TargetId}: no detected unit at {Ref} ({Reason}); the verification build falls back to the target's role",
+                    target.Id, gitRef, detection.FailureReason ?? "detection could not read the repository");
+                return null;
+            }
+
+            var binding = TargetsComposeServer(stored, analysis, verificationContext)
+                ? BoundUnitLayoutSource.ServerBinding(stored)
+                : stored;
+            var (unit, reason) = DetectionUnitBinding.Bind(binding, detection.Result);
+            if (unit is null)
+            {
+                _logger.LogInformation(
+                    "Fix for deployment target {TargetId}: no detected unit at {Ref} ({Reason}); the verification build falls back to the target's role",
+                    target.Id, gitRef, reason ?? "detection bound no unit to this target");
+            }
+
+            return unit;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogInformation(
+                ex,
+                "Fix for deployment target {TargetId}: detection failed at {Ref}; the verification build falls back to the target's role",
+                target.Id, gitRef);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether a compose target's fix is about its server half. A compose target's stored root is the
+    /// website — the folder that faces the browser — so binding it as stored gives the website unit even
+    /// when the failing code is the API it deploys alongside.
+    /// </summary>
+    /// <remarks>
+    /// With no verification context this is a heuristic of plan item 1.28's own, not a rule from docs/14:
+    /// any referenced file under the server directory binds the server half, so a failure spanning both
+    /// halves verifies the server, and one with no referenced files verifies the website. A wrong pick
+    /// costs a verification build of the other half, not a wrong commit — the fix itself is unchanged.
+    /// </remarks>
+    private static bool TargetsComposeServer(
+        DeployTargetConfig stored,
+        DeploymentFailureAnalysis analysis,
+        DeploymentVerificationFixContext? verificationContext)
+    {
+        if (!stored.IsComposeTarget)
+        {
+            return false;
+        }
+
+        if (verificationContext is not null)
+        {
+            return string.Equals(verificationContext.CheckTarget, DeploymentPartRoles.Server, StringComparison.OrdinalIgnoreCase);
+        }
+
+        var serverDirectory = RepositoryPath.Normalize(stored.ComposeServerDirectory ?? stored.ComposeServerRootDirectory);
+        if (string.IsNullOrEmpty(serverDirectory))
+        {
+            return false;
+        }
+
+        return (analysis.ReferencedFiles ?? []).Any(file =>
+            RepositoryPath.Normalize(file) is { } path && RepositoryPath.IsUnder(path, serverDirectory));
+    }
+
     private async Task<DeploymentFixResult> CreateFixPullRequestAsync(
         Deployment deployment,
         DeploymentTarget target,
@@ -205,6 +303,7 @@ public sealed class DeploymentFixService : IDeploymentFixService
         var token = await GetGitHubTokenAsync(userId, cancellationToken);
         var gitRef = deployment.GitCommitSha ?? deployment.Branch;
         var targetConfig = DeployTargetConfig.Parse(target.DeployTarget.ConfigJson);
+        var unit = await BindUnitAsync(deployment.Project, target, targetConfig, gitRef, analysis, verificationContext, cancellationToken);
 
         var generated = await _fixGenerator.GenerateFixFilesAsync(
             deployment.ProjectId,
@@ -218,7 +317,8 @@ public sealed class DeploymentFixService : IDeploymentFixService
             analysis,
             reportActivity,
             cancellationToken,
-            verificationContext);
+            verificationContext,
+            unit);
 
         if (generated is null || generated.Count == 0)
         {

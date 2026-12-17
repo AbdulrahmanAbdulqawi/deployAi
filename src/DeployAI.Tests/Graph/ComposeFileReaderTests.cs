@@ -229,4 +229,41 @@ public class ComposeFileReaderTests
         Assert.False(compose.IsInconclusive);
         Assert.Empty(compose.Services);
     }
+
+    // ---- networks outside the compose project (review of 6.2) ----
+
+    [Theory]
+    [InlineData("networks:\n  shared:\n    external: true\n", "'shared' is external")]
+    [InlineData("networks:\n  shared:\n    external: true\n    name: coolify\n", "'coolify'")]
+    [InlineData("networks:\n  other:\n    external:\n      name: deployat-u0123456789ab\n", "'deployat-u0123456789ab'")]
+    [InlineData("networks:\n  other:\n    name: deployat-u0123456789ab\n", "Docker name 'deployat-u0123456789ab'")]
+    [InlineData("services:\n  web:\n    image: nginx\n    network_mode: host\n", "'web' sets network_mode: host")]
+    [InlineData("services:\n  web:\n    image: nginx\n    network_mode: \"container:abc\"\n", "network_mode: container:abc")]
+    [InlineData("services:\n  web:\n    image: nginx\n    network_mode: bridge\n", "network_mode: bridge")]
+    public void NetworkEscapes_NameEachWayOut(string compose, string expected)
+    {
+        var read = ComposeFileReader.ReadNetworkEscapes(compose);
+
+        Assert.False(read.IsInconclusive);
+        Assert.Contains(read.Escapes, e => e.Contains(expected, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("services:\n  web:\n    build: .\n")]
+    [InlineData("services:\n  web:\n    build: .\n    networks: [back]\nnetworks:\n  back: {}\n")]
+    [InlineData("services:\n  web:\n    build: .\nnetworks:\n  back:\n    driver: bridge\n    external: false\n")]
+    [InlineData("services:\n  web:\n    image: nginx\n    network_mode: none\n  sidecar:\n    image: x\n    network_mode: \"service:web\"\n")]
+    public void NetworkEscapes_AreNone_ForNetworksTheFileOwns(string compose)
+    {
+        var read = ComposeFileReader.ReadNetworkEscapes(compose);
+
+        Assert.False(read.IsInconclusive);
+        Assert.Empty(read.Escapes);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("services: [unclosed")]
+    public void NetworkEscapes_OfAnUnreadableFile_AreInconclusive_NotNone(string compose) =>
+        Assert.True(ComposeFileReader.ReadNetworkEscapes(compose).IsInconclusive);
 }

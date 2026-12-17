@@ -1,8 +1,8 @@
 <section class="wizard">
   <div class="wizard-stepper" role="status" [attr.aria-label]="'Step ' + step() + ' of ' + stepTotal() + ' — ' + currentStepLabel()">
     <div class="wizard-stepper__segments" aria-hidden="true">
-      @for (segment of [1, 2, 3, 4]; track segment) {
-        <div class="wizard-stepper__segment" [class.wizard-stepper__segment--filled]="segment <= displaySegment()"></div>
+      @for (segment of wizardSteps(); track segment.num) {
+        <div class="wizard-stepper__segment" [class.wizard-stepper__segment--filled]="segment.num <= step()"></div>
       }
     </div>
     <span class="wizard-stepper__caption">Step {{ step() }} of {{ stepTotal() }} — {{ currentStepLabel() }}</span>
@@ -15,6 +15,23 @@
 
   @if (error()) {
     <p class="wizard__error">{{ error() }}</p>
+  }
+
+  <!-- DeployAt's servers fetch code through DeployAt's GitHub App (plan item 6.7); asked before anything is created. -->
+  @if (platformGithubAppInstall(); as install) {
+    <div class="wizard__install" [class.wizard__install--blocking]="install.blocking" role="status">
+      @if (install.blocking) {
+        <p>DeployAt's GitHub App isn't installed on <strong>{{ install.repository }}</strong> yet, so DeployAt's servers can't fetch your code. Install it on this repository, then check again.</p>
+      } @else {
+        <p>We couldn't confirm DeployAt's GitHub App can read <strong>{{ install.repository }}</strong>. If the build can't fetch your code, install the app on this repository.</p>
+      }
+      <div class="wizard__install-actions">
+        @if (install.url) {
+          <a class="wizard__link" [href]="install.url" target="_blank" rel="noopener noreferrer">Install DeployAt's GitHub App</a>
+        }
+        <button type="button" class="wizard__link" data-test="platform-github-app-recheck" (click)="loadCoolifyInfrastructure()">I've installed it, check again</button>
+      </div>
+    </div>
   }
 
   @switch (step()) {
@@ -93,7 +110,27 @@
         <app-app-logo-picker [(selectedLogoKey)]="selectedLogoKey" [compact]="true" />
       </div>
 
-      @if (showEnvStep()) {
+      @if (deployedWithNotices()) {
+        <!--
+          The deploy has started and the project exists; an answer that was not saved only matters to
+          later re-detection. Shown before leaving so it is read rather than navigated past.
+        -->
+        <div class="wizard__panel u-glass-panel">
+          <div class="wizard__section-header">
+            <app-ui-icon name="info" size="sm" statusClass="accent" />
+            <h2>Your app is deploying</h2>
+          </div>
+          <p class="wizard__hint">This deploy uses your answers, but not all of them were saved for later deploys:</p>
+          <ul class="wizard__notices">
+            @for (notice of specOverrideNotices(); track notice) {
+              <li>{{ notice }}</li>
+            }
+          </ul>
+          <div class="wizard__actions">
+            <app-ui-button variant="primary" icon="arrow-right" (click)="goToStartedDeploy()">Go to your deploy</app-ui-button>
+          </div>
+        </div>
+      } @else if (showEnvStep()) {
         <!--
           Env collection sits between accepting the plan and deploying, because a compose app
           boots straight into its env — deployed without it, the API crash-loops on missing
@@ -136,8 +173,20 @@
           } @else if (envSchema().length === 0) {
             <p class="wizard__hint">No settings detected — your app should run as-is.</p>
           } @else {
+            @if (databaseFilledEnvVars().length > 0) {
+              <p class="wizard__hint">
+                @for (variable of databaseFilledEnvVars(); track variable.name) {
+                  <code>{{ variable.name }}</code>{{ $last ? '' : ', ' }}
+                }
+                {{ databaseFilledEnvVars().length === 1 ? 'is' : 'are' }} set for you from the database DeployAt creates.
+              </p>
+            }
             @if (requiredEnvVars().length > 0) {
               <p class="u-label-caps">Required</p>
+              <p class="wizard__hint">
+                Your app reads these. Fill in what you have now; anything left empty can be added later in
+                Settings. If the app stops because one is missing, DeployAt will say which.
+              </p>
               @for (variable of requiredEnvVars(); track variable.name) {
                 <label class="wizard__env-field">
                   <span class="wizard__env-name">
@@ -218,39 +267,151 @@
         [newDestinationId]="newCoolifyProjectId"
         [newDestinationName]="coolifyProjectToCreate"
         (newDestinationNameChange)="coolifyProjectToCreate = $event"
-        [showDomainField]="isSingleOriginComposePlan()"
-        [customDomain]="customDomain"
         [githubApps]="coolifyInfrastructure()?.githubApps ?? []"
         [selectedGithubAppId]="selectedCoolifyGithubAppId"
         [requireGithubApp]="requiresCoolifyGithubApp()"
         [readiness]="deploymentReadiness()"
+        [connections]="planConnections()"
+        [selectedConnectionId]="selectedCoolifyCredentialId"
+        (connectionChange)="onPlanConnectionChange($event)"
         [servers]="coolifyInfrastructure()?.servers ?? []"
         [selectedServerId]="selectedCoolifyServerUuid"
         (serverChange)="selectedCoolifyServerUuid = $event"
         [canSetUpFiles]="canSetUpFilesFromPlan()"
-        (customDomainChange)="customDomain = $event"
         (githubAppChange)="selectedCoolifyGithubAppId = $event"
         (destinationChange)="onPlanDestinationChange($event)"
         (accept)="acceptDeploymentPlan()"
         (override)="showManualConfiguration()"
         (selectOption)="selectClarifyingOption($event)"
         (connectProviders)="goToConnections()"
-        (back)="step.set(2)">
-        @if (canSetUpFilesFromPlan() && repoOwner() && repoName() && selectedBranch()) {
-          <app-deployment-setup-panel
-            planSetup
-            [owner]="repoOwner()!"
-            [repo]="repoName()!"
-            [gitRef]="selectedBranch()!"
-            [parts]="activePlanParts().length ? activePlanParts() : deploymentPlan()?.parts ?? []"
-            [readiness]="deploymentReadiness()"
-            (setupComplete)="onSetupComplete()" />
-        }
+        (back)="step.set(2)"
+        [reviewable]="detectionReviewable()"
+        [acceptBlocked]="unansweredDetectionQuestions().length > 0">
+        <!--
+          Why each part was chosen, and one question per thing detection could not decide alone.
+          An unread plan carries neither, and this renders nothing for it.
+        -->
+        <div planDetection class="wizard__detection">
+          <!-- Plan item 4.22: the reasons are there for whoever asks, not a screen everyone reads. -->
+          @if (planDetection() && evidenceParts().length > 0) {
+            <details class="wizard__evidence">
+              <summary class="u-label-caps">Why DeployAt chose this</summary>
+              @for (part of evidenceParts(); track part.role) {
+                <div class="wizard__evidence-part">
+                  <p class="wizard__evidence-title">
+                    <strong>{{ part.role === 'website' ? 'Your site' : 'Your API' }}</strong>
+                    @if (part.unitPath !== null && part.unitPath !== undefined) {
+                      <code>{{ part.unitPath || '/' }}</code>
+                    }
+                  </p>
+                  <app-detection-evidence [part]="part" />
+                </div>
+              }
+            </details>
+          }
+          @if (detectionQuestions().length > 0 && repoOwner() && repoName()) {
+            <div class="wizard__questions">
+              <p class="u-label-caps">Before deploying, tell us</p>
+              @for (question of detectionQuestions(); track question.field + ':' + question.unitPath) {
+                <app-detection-question
+                  [ambiguity]="question"
+                  [owner]="repoOwner()!"
+                  [repo]="repoName()!"
+                  [gitRef]="scannedRef()"
+                  [value]="detectionAnswer(question)"
+                  [problem]="detectionProblem(question)"
+                  [checking]="detectionCheckingFolder(question)"
+                  (answered)="answerDetectionQuestion(question, $event)" />
+              }
+            </div>
+          }
+          <!--
+            Declared is not confirmed (plan item 3.28): every row starts unticked, and only the rows
+            ticked here are sent with the project, so nothing runs that the user did not choose.
+          -->
+          @if (declaredProcesses().length > 0) {
+            <div class="wizard__processes">
+              <p class="u-label-caps">Background workers and scheduled jobs found in your repository</p>
+              @if (!processesRunnable()) {
+                <p>Workers and cron jobs run only on Coolify for now.</p>
+              }
+              <ul class="wizard__processes-list">
+                @for (process of declaredProcesses(); track process.unitPath + ':' + process.name) {
+                  <li>
+                    <label
+                      class="wizard__process"
+                      [class.wizard__process--disabled]="!canSelectProcess(process)">
+                      <input
+                        type="checkbox"
+                        [checked]="isProcessSelected(process)"
+                        [disabled]="!canSelectProcess(process)"
+                        (change)="toggleProcess(process, $any($event.target).checked)" />
+                      <span class="wizard__process-body">
+                        <strong>{{ process.name }}</strong>
+                        <span class="wizard__process-meta">
+                          {{ processKindLabel(process) }} · {{ process.declaredIn }}
+                        </span>
+                        <code>{{ process.command }}</code>
+                        @if (process.schedule) {
+                          <span class="wizard__process-meta">Runs on <code>{{ process.schedule }}</code></span>
+                        }
+                        @if (!process.schedulable) {
+                          <span class="wizard__process-meta">Add a schedule in {{ process.declaredIn }} to run it as a cron job.</span>
+                        }
+                      </span>
+                    </label>
+                  </li>
+                }
+              </ul>
+              <p>You can confirm these later in Settings, Services.</p>
+            </div>
+          }
+          <!--
+            Plan item 3.39: a declared MySQL, MariaDB or MongoDB starts ticked; Postgres and Redis
+            stay with the database-profile flow so the project never gets a second Postgres.
+          -->
+          @if (deploymentPlan()) {
+            <app-wizard-datastores
+              [declared]="declaredDatastores()"
+              [coolify]="processesRunnable()"
+              (selectionChange)="onDatastoresChange($event)" />
+          }
+        </div>
         <div class="wizard__panel u-glass-panel">
           <div class="wizard__section-header">
             <app-ui-icon name="rocket" size="sm" statusClass="accent" />
             <h2>What to deploy</h2>
           </div>
+
+          <!--
+            "Found nothing" and "could not look" are different answers: a plan built from a partial
+            read says which folders it could not read instead of passing for a complete one.
+          -->
+          @if (planUnread(); as unread) {
+            <!--
+              Unread: detection could not read the repository at all, so there is no plan to review
+              and nothing can be deployed from here. Until plan item 1.43 the classifier answered
+              instead, with a plan read a different way from what the deploy then did.
+            -->
+            <div class="wizard__detection-inconclusive">
+              <p>DeployAt could not read your repository, so it cannot plan or deploy it yet.</p>
+              <ul>
+                @for (reason of unread.reasons; track reason) {
+                  <li>{{ reason }}</li>
+                }
+              </ul>
+            </div>
+          }
+          @if (planDetection()?.inconclusive) {
+            <div class="wizard__detection-inconclusive">
+              <p>We could not read all of your repository; check these folders.</p>
+              <ul>
+                @for (reason of planDetection()!.reasons; track reason) {
+                  <li>{{ reason }}</li>
+                }
+              </ul>
+            </div>
+          }
 
           <!--
             Ordered and described by deployment shape rather than provider name: the same repo
@@ -515,11 +676,18 @@
           </section>
 
           <section class="wizard__host-block">
-            <h3 class="wizard__host-title">Your site on Coolify</h3>
-            <div class="wizard__mode-toggle">
-              <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'existing'" (click)="setCoolifyWebsiteHostingMode('existing')">Use existing</button>
-              <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'create'" (click)="setCoolifyWebsiteHostingMode('create')">Create new</button>
-            </div>
+            <h3 class="wizard__host-title">{{ isSingleOriginComposePlan() ? 'Your site and API on Coolify' : 'Your site on Coolify' }}</h3>
+            @if (coolifyChoicesOpen()) {
+              <div class="wizard__mode-toggle">
+                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'existing'" (click)="setCoolifyWebsiteHostingMode('existing')">Use existing</button>
+                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'create'" (click)="setCoolifyWebsiteHostingMode('create')">Create new</button>
+              </div>
+            } @else if (coolifyProjectSummary()) {
+              <p class="wizard__default-choice">
+                <span>{{ coolifyProjectSummary() }}</span>
+                @if (!usesPlatform()) {<button type="button" class="wizard__link" (click)="openCoolifyChoices()">Change</button>}
+              </p>
+            }
             @if (coolifyWebsiteHostingMode() === 'existing') {
               @if (loadingCoolifyProjects()) {
                 <p class="wizard__muted">Loading…</p>
@@ -540,9 +708,11 @@
               @if (loadingCoolifyInfrastructure()) {
                 <p class="wizard__muted">Loading Coolify servers…</p>
               } @else if (coolifyInfrastructure()) {
+                @if (coolifyChoicesOpen() || !selectedCoolifyProjectUuid) {
                 <label class="wizard__field">
                   <span class="u-label-caps">Coolify project</span>
                   <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
+                    <option value="" disabled>Choose a project…</option>
                     @for (project of coolifyDestinations(); track project.id) {
                       <option [value]="project.id">{{ project.name }}</option>
                     }
@@ -555,10 +725,12 @@
                     <span class="wizard__hint">Created in Coolify on publish, with a <code>production</code> environment. Reused if a project with this name already exists.</span>
                   </label>
                 }
+                }
                 @if (coolifyInfrastructure()!.servers.length > 1) {
                   <label class="wizard__field">
                     <span class="u-label-caps">Server</span>
-                    <select [(ngModel)]="selectedCoolifyServerUuid">
+                    <select aria-label="Server" [(ngModel)]="selectedCoolifyServerUuid">
+                      <option value="" disabled>Choose a server…</option>
                       @for (server of coolifyInfrastructure()!.servers; track server.id) {
                         <option [value]="server.id">{{ server.name }}</option>
                       }
@@ -577,7 +749,7 @@
                     </select>
                   </label>
                 }
-                @if (selectedRepo()?.private) {
+                @if (selectedRepo()?.private && !usesPlatform()) {
                   @if (coolifyInfrastructure()!.githubApps.length === 0) {
                     <p class="wizard__muted">Private repos need a GitHub App configured in Coolify.</p>
                   } @else {
@@ -603,12 +775,16 @@
             }
           </section>
 
+          <!-- A compose plan's API runs inside the one compose app chosen above. -->
+          @if (!isSingleOriginComposePlan()) {
           <section class="wizard__host-block">
             <h3 class="wizard__host-title">Your API on Coolify</h3>
-            <div class="wizard__mode-toggle">
-              <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyServerHostingMode() === 'existing'" (click)="setCoolifyServerHostingMode('existing')">Use existing</button>
-              <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyServerHostingMode() === 'create'" (click)="setCoolifyServerHostingMode('create')">Create new</button>
-            </div>
+            @if (coolifyChoicesOpen()) {
+              <div class="wizard__mode-toggle">
+                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyServerHostingMode() === 'existing'" (click)="setCoolifyServerHostingMode('existing')">Use existing</button>
+                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyServerHostingMode() === 'create'" (click)="setCoolifyServerHostingMode('create')">Create new</button>
+              </div>
+            }
             @if (coolifyServerHostingMode() === 'existing') {
               @if (loadingCoolifyProjects()) {
                 <p class="wizard__muted">Loading…</p>
@@ -629,9 +805,11 @@
               @if (loadingCoolifyInfrastructure()) {
                 <p class="wizard__muted">Loading Coolify servers…</p>
               } @else if (coolifyInfrastructure()) {
+                @if (coolifyChoicesOpen() || !selectedCoolifyProjectUuid) {
                 <label class="wizard__field">
                   <span class="u-label-caps">Coolify project</span>
                   <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
+                    <option value="" disabled>Choose a project…</option>
                     @for (project of coolifyDestinations(); track project.id) {
                       <option [value]="project.id">{{ project.name }}</option>
                     }
@@ -644,10 +822,12 @@
                     <span class="wizard__hint">Created in Coolify on publish, with a <code>production</code> environment. Reused if a project with this name already exists.</span>
                   </label>
                 }
+                }
                 @if (coolifyInfrastructure()!.servers.length > 1) {
                   <label class="wizard__field">
                     <span class="u-label-caps">Server</span>
-                    <select [(ngModel)]="selectedCoolifyServerUuid">
+                    <select aria-label="Server" [(ngModel)]="selectedCoolifyServerUuid">
+                      <option value="" disabled>Choose a server…</option>
                       @for (server of coolifyInfrastructure()!.servers; track server.id) {
                         <option [value]="server.id">{{ server.name }}</option>
                       }
@@ -666,7 +846,7 @@
                     </select>
                   </label>
                 }
-                @if (selectedRepo()?.private) {
+                @if (selectedRepo()?.private && !usesPlatform()) {
                   @if (coolifyInfrastructure()!.githubApps.length === 0) {
                     <p class="wizard__muted">Private repos need a GitHub App configured in Coolify.</p>
                   } @else {
@@ -697,6 +877,15 @@
               <p class="wizard__detected">{{ detectedDatabaseSummary() }}</p>
             }
           </section>
+          } @else if (detectingDatabaseRequirements() || detectedDatabaseSummary()) {
+            <section class="wizard__host-block">
+              @if (detectingDatabaseRequirements()) {
+                <p class="wizard__muted">Checking DB…</p>
+              } @else {
+                <p class="wizard__detected">{{ detectedDatabaseSummary() }}</p>
+              }
+            </section>
+          }
         }
 
         @if (publishCoolify) {
@@ -717,10 +906,17 @@
                   }
                 </select>
               </label>
-              <div class="wizard__mode-toggle">
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyHostingMode() === 'existing'" (click)="setCoolifyHostingMode('existing')">Use existing</button>
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyHostingMode() === 'create'" (click)="setCoolifyHostingMode('create')">Create new</button>
-              </div>
+              @if (coolifyChoicesOpen()) {
+                <div class="wizard__mode-toggle">
+                  <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyHostingMode() === 'existing'" (click)="setCoolifyHostingMode('existing')">Use existing</button>
+                  <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyHostingMode() === 'create'" (click)="setCoolifyHostingMode('create')">Create new</button>
+                </div>
+              } @else if (coolifyProjectSummary()) {
+                <p class="wizard__default-choice">
+                  <span>{{ coolifyProjectSummary() }}</span>
+                  @if (!usesPlatform()) {<button type="button" class="wizard__link" (click)="openCoolifyChoices()">Change</button>}
+                </p>
+              }
               @if (coolifyHostingMode() === 'existing') {
                 @if (loadingCoolifyProjects()) {
                   <p class="wizard__muted">Loading…</p>
@@ -741,20 +937,28 @@
                 @if (loadingCoolifyInfrastructure()) {
                   <p class="wizard__muted">Loading Coolify servers…</p>
                 } @else if (coolifyInfrastructure()) {
-                  @if (coolifyInfrastructure()!.projects.length > 1) {
+                  @if (coolifyChoicesOpen() || !selectedCoolifyProjectUuid) {
                     <label class="wizard__field">
                       <span class="u-label-caps">Coolify project</span>
                       <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
-                        @for (project of coolifyInfrastructure()!.projects; track project.id) {
+                        <option value="" disabled>Choose a project…</option>
+                        @for (project of coolifyDestinations(); track project.id) {
                           <option [value]="project.id">{{ project.name }}</option>
                         }
                       </select>
                     </label>
+                    @if (isNewCoolifyProject()) {
+                      <label class="wizard__field">
+                        <span class="u-label-caps">New project name</span>
+                        <input type="text" [(ngModel)]="coolifyProjectToCreate" placeholder="my-app" />
+                      </label>
+                    }
                   }
                   @if (coolifyInfrastructure()!.servers.length > 1) {
                     <label class="wizard__field">
                       <span class="u-label-caps">Server</span>
-                      <select [(ngModel)]="selectedCoolifyServerUuid">
+                      <select aria-label="Server" [(ngModel)]="selectedCoolifyServerUuid">
+                        <option value="" disabled>Choose a server…</option>
                         @for (server of coolifyInfrastructure()!.servers; track server.id) {
                           <option [value]="server.id">{{ server.name }}</option>
                         }
@@ -773,7 +977,7 @@
                       </select>
                     </label>
                   }
-                  @if (selectedRepo()?.private) {
+                  @if (selectedRepo()?.private && !usesPlatform()) {
                     @if (coolifyInfrastructure()!.githubApps.length === 0) {
                       <p class="wizard__muted">Private repos need a GitHub App configured in Coolify.</p>
                     } @else {

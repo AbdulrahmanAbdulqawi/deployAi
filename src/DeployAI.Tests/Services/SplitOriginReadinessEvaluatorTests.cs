@@ -144,7 +144,6 @@ public class SplitOriginReadinessEvaluatorTests
         var website = new DeploymentPlanPart("website", "coolify", "client", null, null, null, null, null, "angular", null, null);
         var server = new DeploymentPlanPart("server", "coolify", "src/api", "src/api", null, null, null, null, "dotnet", null, null);
         var files = BuildCompleteFiles(website, server);
-        files.Remove("railway.toml");
         files.Remove("client/vercel.json");
 
         var issues = SplitOriginReadinessEvaluator.Evaluate(website, server, files);
@@ -183,7 +182,6 @@ public class SplitOriginReadinessEvaluatorTests
         var serverRoot = server.ServiceDirectory ?? server.RootDirectory ?? string.Empty;
         return new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
         {
-            ["railway.toml"] = "[build]",
             [$"{clientPrefix}vercel.json"] = """{ "rewrites": [{ "source": "/(.*)", "destination": "/index.html" }], "buildCommand": "node scripts/write-api-env.mjs" }""",
             [$"{clientPrefix}scripts/write-api-env.mjs"] = "export {}",
             [$"{clientPrefix}src/app/core/interceptors/api-base.interceptor.ts"] = "export const apiBaseInterceptor = () => {};",

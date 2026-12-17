@@ -203,4 +203,21 @@ public class FrameworkAdapterNodeCreationTests
         Assert.True(node.Capabilities.HasCapability(ServiceCapability.StaticSite));
         Assert.Equal([80], node.ListenPorts);
     }
+
+    // Applyat (2026-12-10): angular.json named no outputPath, the application builder wrote
+    // dist/web/browser, and the setup PR's image copied dist/web, where there is no index.html
+    // for nginx to serve — only the browser/ folder that holds it. Detection already had the right folder.
+    [Fact]
+    public void AngularAdapter_CopiesTheOutputFolderDetectionFound()
+    {
+        var signals = new RepositorySignals(
+            "web",
+            PackageJson: """{ "dependencies": { "@angular/core": "20.0.0" }, "scripts": { "build": "ng build" } }""",
+            AngularJson: """{ "projects": { "web": { "architect": { "build": { "builder": "@angular/build:application" } } } } }""",
+            OutputDirectory: "dist/web/browser");
+
+        var dockerfile = new AngularAdapter().CreateServiceNode("web", signals).Source.Dockerfile!.Content!;
+
+        Assert.Contains("/dist/web/browser ", dockerfile);
+    }
 }

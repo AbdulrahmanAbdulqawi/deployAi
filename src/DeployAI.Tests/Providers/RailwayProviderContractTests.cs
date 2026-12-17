@@ -683,6 +683,230 @@ public class RailwayProviderContractTests
         Assert.DoesNotContain("src/Dockerfile", variableBody, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// The split-origin template used to write a <c>railway.toml</c> (Dockerfile builder, restart
+    /// policy ON_FAILURE) into the user's repository. Railway stopped offering config-as-code for
+    /// new services and stops reading those files on 2027-01-01, so the same settings now go on the
+    /// service instance through <c>serviceInstanceUpdate</c> — on every deploy, so services created
+    /// before the file was dropped get them too.
+    /// </summary>
+    [Fact]
+    public async Task TriggerDeploymentAsync_SetsDockerfileBuildAndRestartPolicy_OnServiceInstance()
+    {
+        string? updateBody = null;
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Post, "https://backboard.railway.com/graphql/v2")
+            .Respond(request =>
+            {
+                var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                var networkingResponse = TryRespondToNetworkingGraphQl(body);
+                if (networkingResponse is not null)
+                {
+                    return networkingResponse;
+                }
+
+                if (body.Contains("serviceInstanceUpdate", StringComparison.Ordinal))
+                {
+                    updateBody = body;
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = GraphQlContent("""{"data":{"serviceInstanceUpdate":true}}""")
+                    };
+                }
+
+                if (body.Contains("variableUpsert", StringComparison.Ordinal))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = GraphQlContent("""{"data":{"variableUpsert":true}}""")
+                    };
+                }
+
+                if (body.Contains("ServiceProject", StringComparison.Ordinal))
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = GraphQlContent("""{"data":{"service":{"projectId":"proj_1"}}}""")
+                    };
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = GraphQlContent("""{"data":{"serviceInstanceDeployV2":"dep_1"}}""")
+                };
+            });
+
+        var provider = CreateProvider(handler);
+        await provider.TriggerDeploymentAsync(
+            new ProviderCredentials("token"),
+            "svc_1|env_1",
+            "main",
+            new Dictionary<string, string>
+            {
+                ["framework"] = "docker",
+                ["role"] = "server",
+                ["dockerfilePath"] = "src/Api/Dockerfile",
+                ["serviceDirectory"] = "src/Api",
+                ["rootDirectory"] = ".",
+                ["dockerUsesRepositoryRoot"] = "true"
+            },
+            CancellationToken.None);
+
+        Assert.NotNull(updateBody);
+        Assert.Contains("\"dockerfilePath\":\"src/Api/Dockerfile\"", updateBody, StringComparison.Ordinal);
+        Assert.Contains("\"restartPolicyType\":\"ON_FAILURE\"", updateBody, StringComparison.Ordinal);
+        // The template set no retry count, so Railway's own default stays in force.
+        Assert.DoesNotContain("restartPolicyMaxRetries", updateBody, StringComparison.Ordinal);
+        // Absent fields must stay absent: a null would clear a setting the user may have made.
+        Assert.DoesNotContain("\"buildCommand\"", updateBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"startCommand\"", updateBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("preDeployCommand", updateBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TriggerDeploymentAsync_LeavesDockerfileAndRestartPolicyAlone_WhenNoDockerfileIsUsed()
+    {
+        string? updateBody = null;
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Post, "https://backboard.railway.com/graphql/v2")
+            .Respond(request =>
+            {
+                var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                var networkingResponse = TryRespondToNetworkingGraphQl(body);
+                if (networkingResponse is not null)
+                {
+                    return networkingResponse;
+                }
+
+                if (body.Contains("serviceInstanceUpdate", StringComparison.Ordinal))
+                {
+                    updateBody = body;
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = GraphQlContent("""{"data":{"serviceInstanceUpdate":true}}""")
+                    };
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = GraphQlContent("""{"data":{"serviceInstanceDeployV2":"dep_1"}}""")
+                };
+            });
+
+        var provider = CreateProvider(handler);
+        await provider.TriggerDeploymentAsync(
+            new ProviderCredentials("token"),
+            "svc_1|env_1",
+            "main",
+            new Dictionary<string, string> { ["rootDirectory"] = "web", ["framework"] = "node" },
+            CancellationToken.None);
+
+        Assert.NotNull(updateBody);
+        Assert.DoesNotContain("dockerfilePath", updateBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("restartPolicyType", updateBody, StringComparison.Ordinal);
+        Assert.DoesNotContain("preDeployCommand", updateBody, StringComparison.Ordinal);
+    }
+
+    // Plan item 2.12: a release command goes on the service instance as Railway's preDeployCommand,
+    // which Railway runs in a container of the NEW image before traffic moves -- and only when the
+    // orchestrator put it in the environment. Absent must stay absent: a value the user set in
+    // Railway's dashboard is theirs, and sending anything for the field would overwrite or clear it.
+
+    [Fact]
+    public async Task TriggerDeploymentAsync_SendsTheReleaseCommandAsRailwaysPreDeployCommand()
+    {
+        var updateBody = await CaptureServiceInstanceUpdateAsync(new Dictionary<string, string>
+        {
+            ["rootDirectory"] = "api",
+            ["framework"] = "node",
+            ["role"] = "server",
+            ["preDeployCommand"] = "npx prisma migrate deploy"
+        });
+
+        Assert.Contains("\"preDeployCommand\":[\"npx prisma migrate deploy\"]", updateBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TriggerDeploymentAsync_SendsAnEmptyPreDeployCommand_ToClearTheOneDeployAtSet()
+    {
+        var updateBody = await CaptureServiceInstanceUpdateAsync(new Dictionary<string, string>
+        {
+            ["rootDirectory"] = "api",
+            ["framework"] = "node",
+            ["role"] = "server",
+            ["preDeployCommand"] = ""
+        });
+
+        Assert.Contains("\"preDeployCommand\":[]", updateBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TriggerDeploymentAsync_SendsNoPreDeployCommand_WhenTheEnvironmentCarriesNone()
+    {
+        var updateBody = await CaptureServiceInstanceUpdateAsync(new Dictionary<string, string>
+        {
+            ["rootDirectory"] = "api",
+            ["framework"] = "node",
+            ["role"] = "server"
+        });
+
+        Assert.DoesNotContain("preDeployCommand", updateBody, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task TriggerDeploymentAsync_ClearingThePreDeployCommandAloneStillUpdatesTheServiceInstance()
+    {
+        // No other setting to change: the clear must still go out, or Railway keeps running the
+        // command DeployAt no longer wants on every deploy.
+        var updateBody = await CaptureServiceInstanceUpdateAsync(new Dictionary<string, string>
+        {
+            ["preDeployCommand"] = ""
+        });
+
+        Assert.Contains("\"preDeployCommand\":[]", updateBody, StringComparison.Ordinal);
+    }
+
+    private static async Task<string> CaptureServiceInstanceUpdateAsync(Dictionary<string, string> environment)
+    {
+        string? updateBody = null;
+        var handler = new MockHttpMessageHandler();
+        handler.When(HttpMethod.Post, "https://backboard.railway.com/graphql/v2")
+            .Respond(request =>
+            {
+                var body = request.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+                var networkingResponse = TryRespondToNetworkingGraphQl(body);
+                if (networkingResponse is not null)
+                {
+                    return networkingResponse;
+                }
+
+                if (body.Contains("serviceInstanceUpdate", StringComparison.Ordinal))
+                {
+                    updateBody = body;
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = GraphQlContent("""{"data":{"serviceInstanceUpdate":true}}""")
+                    };
+                }
+
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = GraphQlContent("""{"data":{"serviceInstanceDeployV2":"dep_1"}}""")
+                };
+            });
+
+        var provider = CreateProvider(handler);
+        await provider.TriggerDeploymentAsync(
+            new ProviderCredentials("token"),
+            "svc_1|env_1",
+            "main",
+            environment,
+            CancellationToken.None);
+
+        Assert.NotNull(updateBody);
+        return updateBody!;
+    }
+
     [Fact]
     public async Task GetStatusAsync_MapsSuccess()
     {

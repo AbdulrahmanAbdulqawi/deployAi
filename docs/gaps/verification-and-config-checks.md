@@ -62,7 +62,9 @@ A project whose Coolify applications have been deleted still shows as deployed a
 links to domains that return 404. The status and URLs come from the last deployment record and
 are never rechecked, so the dashboard can advertise a dead app indefinitely.
 
-## No divergence warning
+## No divergence warning — closed in code (plan 5.2, 2026-12-11)
+
+Since plan 5.2 (`e403388`) every deploy compares the branch with the repository's default branch through GitHub's compare API, and on the default branch with the commit that is live; Publish asks "Publish anyway?" with the ahead/behind sentence and the deploy log opens with it. A comparison that fails says so with the reason. Unverified against real GitHub. The original narrative follows.
 
 DeployAI deploys whatever ref it is pointed at without reporting how that ref relates to the
 user's other branches. See the standing rule "Detect divergence before deploying" in `CLAUDE.md`
@@ -88,6 +90,23 @@ exception in a stack trace. A chain validated before the first `ALTER` would hav
 line and changed nothing.
 
 Not repaired: it holds real local data, and reconciling it is a schema decision, not a cleanup.
+
+**Partly closed for DeployAI's own chain** (plan item 1.3, `2857259`). `src/DeployAI.Tests/Data/MigrationChainTests.cs`
+fails CI when migration ids are malformed, duplicated or out of order, when a `Migration` class is
+not discovered, when two migrations create the same table, when the committed snapshot differs from
+the model, or when the newest migration's target model is not the snapshot. It reads the committed
+chain only: it does not look at a database, so the diverged developer database above still fails at
+`Migrate()`, and no app DeployAI deploys has its chain checked before a deploy. Known limit: the
+duplicate-table check ignores drops and renames.
+
+**Narrowed for deployed apps' EF Core and Prisma chains** (plan 2.9, `76c82e1`). `MigrationChainCheck`
+reads the repository tree before the build and the deploy log gets a `Migration check:` line for two
+EF migrations with one id or one name, a migration without its `.Designer.cs`, two model snapshots
+in one folder, two Prisma migrations with one timestamp, or one without `migration.sql`; a region the
+listing could not see is a could-not-check line, never a clean chain. Advisory only — whether it
+should block is an owner decision — and reached only on Coolify non-compose targets. Not checked:
+order against what the target database already applied (needs Phase 4 release records), two
+migrations creating the same table (needs file contents), and a database from another lineage.
 
 ## Verification is shallow for everything except storage
 
@@ -130,6 +149,85 @@ with the branch head — so this is a check that does not exist rather than data
 It is the same argument as the divergence warning below, arrived at from the other end: there,
 what is deployed is behind what you have; here, what is deployed is the only thing that *can* be
 deployed, and nobody has said so.
+
+## Platform isolation is asserted, unverified live (plan 6.8, 2026-12-11)
+
+On DeployAt's shared Coolify every tenant's app sits on Coolify's default `coolify` network until
+per-user destinations (6.2) exist, and even then the separation rests on Docker's bridge isolation:
+the research found no Coolify firewall rules (docs/research/coolify-api.md §5, open question 3). No
+API answers "are these two apart", so the sweep now asks with a connection attempt.
+
+`PlatformIsolationCheck` picks a running database or app of another user from
+`platform_applications`, and runs a short-lived scheduled task in this user's app that tries a TCP
+connection to it — plus the same attempt at `coolify-proxy`, which every destination network
+contains, as a positive control. Connected is `failed`; not resolved or not reached is `passed` only
+when the control connected; everything that kept the attempt from meaning something is
+`inconclusive` with the reason, scrubbed of the other resource's name. The finding goes to
+`Platform__OperatorEmail` and never to the user, with the detail carried in a field nothing persists.
+Each app is probed in one fixed hour per day.
+
+What is not known until a live run:
+- whether `POST …/scheduled-tasks/{uuid}/execute` exists on the operator's Coolify (4.3+), whether an
+  execution's `message` carries the command's stdout, and what status words a finished run reports;
+- whether Coolify's `use_shell` wrapping leaves the command intact (it is written with no single quotes
+  for that reason);
+- whether an application answers on its bare uuid (Coolify may name it `uuid-<timestamp>`; databases do
+  answer on the uuid per `StartPostgresql`), and whether `coolify-proxy` resolves from a per-user network.
+
+Known limits: the attempt is by name, so two networks that DNS keeps apart but IP does not would
+pass; a canary that resolves but refuses counts as passed; the probe writes and deletes a task in the
+user's own app. A task left by a failed delete is removed by the next probe, and on a server app also
+by the next deploy's cron sync (it owns the `deployat-` prefix) — which would then log "Removed cron
+job 'isolation-probe'" to the user, a wording nobody has tailored for this case.
+
+Since the review of 6.8 (2026-12-11) the source and the canary must be on the same Coolify server: the
+source's recorded `DeployTarget.CoolifyServerUuid`, and the canary's `destination.server.uuid` from
+Coolify (unverified nesting; absent means not used). A resource recorded as another server's deploy
+target is never read. No same-server canary — every app on a dedicated server (6.5), or Coolify not
+naming the canary's server — is `skipped` with the reason, not a pass. A source with no recorded server
+is `inconclusive`. A throw in the contributor is recorded as `contributor.isolation`, which is now
+operator-only like `platform.isolation`. A project with no platform app keeps its `skipped` row, the
+convention `runtime.exceptions` follows.
+
+**Trust model — a recorded product question, not built.** The probe runs inside the tenant's own
+container. A hostile tenant can read the canary's name from the task command (another tenant's
+resource uuid) and can print the marker line to forge a pass. The check catches accidental breakage of
+the separation, not a tenant lying about it. The proper fix is an operator-owned canary container on
+each tenant's network, probed from somewhere no tenant controls; whether to build that is open.
+
+## What the Next.js test app run found (2026-12-15)
+
+A server-rendered Next.js app with no separate server (Prisma, Redis, S3 uploads, a build-time and a
+secret setting), deployed to DeployAt's own Coolify and taken through four scenarios: push v2,
+broken build and roll back, change a setting and republish, crash at runtime. All four behaved.
+Fixed along the way, each with a test seen red first: the website owns the app's databases,
+settings and migrations when there is no server; a deploy Coolify rolled back for an unhealthy
+container is no longer called live; a rollback for a missing setting says "Needs settings";
+Prisma migrations run in the generated Dockerfile's start command; `NEXT_RUNTIME` is no longer
+asked of the user; Next.js's `⨯ Error:` lines (and Node's bare `Error:`) are caught as runtime
+failures; and the live-URL checks no longer look up a Coolify website on Vercel. That last one sent
+the Coolify token to Vercel's API on every check of any non-Vercel website with a credential.
+
+Still open from the same run:
+
+- **Two answers to "what settings does this app need".** Settings asks for `S3_ACCESS_KEY`,
+  `S3_SECRET_KEY`, `S3_BUCKET`, `S3_ENDPOINT` and `SESSION_SECRET`; the hourly required-settings
+  check instead fails on `S3_REGION`, which the code reads with a fallback (`|| "eu-central"`), and
+  stays silent about the others. The settings scan and the required-configuration check read the
+  code separately and disagree.
+- **The Settings list has no Generate button for a secret.** The wizard has one; a user asked where
+  to get a `SESSION_SECRET` from.
+- **A requeued deploy job never finishes.** After the API was killed mid-deploy, Hangfire requeued the
+  job, `WaitForRunGateAsync` could not claim the gate the dead run still held, and the job "succeeded"
+  in 0.1 s leaving the deployment `in_progress`. It blocked every deploy of that app until the
+  three-hour stale window, and was cleared here by hand in the database. The gate needs a heartbeat.
+- **A false success moved the current-release pointer.** Before the rolled-back-container fix, a
+  deploy Coolify never made live was recorded as the current release (58d7e4b); the pointer was not
+  corrected afterwards.
+- **"SPA shell" is the label for a server-rendered site's homepage check** — it passes, but the name
+  describes a different kind of app.
+- **A website workspace member gets no migration.** The release command reaches a website unit's
+  generated Dockerfile only when the site is its own package, not a member of a workspace.
 
 ## Nothing requires a change to arrive with tests
 

@@ -8,12 +8,14 @@ using Microsoft.Extensions.Options;
 namespace DeployAI.Api.Services;
 
 /// <summary>One check whose conclusive answer changed, and what the user should be told about it.</summary>
+/// <param name="OperatorDetail">Carried from <see cref="ProjectVerificationCheck.OperatorDetail"/>; for the operator only.</param>
 public sealed record CheckTransition(
     string CheckId,
     string Label,
     VerificationCheckStatus Status,
     string Message,
-    CheckNotification Notification);
+    CheckNotification Notification,
+    string? OperatorDetail = null);
 
 /// <summary>Everything one recorded run produced, including what is worth notifying about.</summary>
 public sealed record RecordedVerificationRun(
@@ -170,7 +172,8 @@ public sealed class ProjectVerificationRecorder : IProjectVerificationRecorder
             if (transition.Notification != CheckNotification.None)
             {
                 transitions.Add(new CheckTransition(
-                    check.CheckId, check.Label, check.Status, check.Message, transition.Notification));
+                    check.CheckId, check.Label, check.Status, check.Message, transition.Notification,
+                    check.OperatorDetail));
             }
         }
 

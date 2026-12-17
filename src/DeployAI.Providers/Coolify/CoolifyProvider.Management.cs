@@ -14,6 +14,8 @@ public sealed partial class CoolifyProvider
         IServerAddressProvider,
         IApplicationDomainAssignment
 {
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> ProjectNameGates = new(StringComparer.Ordinal);
+
     public async Task UpdateApplicationConfigAsync(
         ProviderCredentials credentials,
         string providerProjectId,
@@ -21,13 +23,7 @@ public sealed partial class CoolifyProvider
         CancellationToken cancellationToken)
     {
         var session = CoolifyApiSupport.ParseSession(credentials);
-        var buildPack = CoolifyApiSupport.ResolveBuildPack(
-            request.CoolifyBuildPack,
-            request.DockerfilePath,
-            request.Framework,
-            request.OutputDirectory,
-            request.BuildCommand,
-            request.ComposeFileLocation);
+        var buildPack = CoolifySyncBuildPack.Resolve(request);
 
         var body = new Dictionary<string, object?>
         {
@@ -71,6 +67,17 @@ public sealed partial class CoolifyProvider
         {
             body["base_directory"] = "/";
         }
+        else if (!string.IsNullOrWhiteSpace(request.BuildContextDirectory) &&
+                 string.Equals(buildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase))
+        {
+            // The directory a provisioner chose for DeployAt's Dockerfile build, ahead of the
+            // configured root. A Next.js app at apps/web under a target configured at apps had its
+            // base directory moved to /apps/web by the SSR provisioner and moved back to /apps here,
+            // seconds later in the same deploy -- and /apps/Dockerfile does not exist. Only for a
+            // Dockerfile build: the context belongs to that build, and an app put back on another
+            // build pack builds from its root.
+            body["base_directory"] = CoolifyApiSupport.NormalizeDirectoryPath(request.BuildContextDirectory);
+        }
         else if (!string.IsNullOrWhiteSpace(request.RootDirectory))
         {
             body["base_directory"] = CoolifyApiSupport.NormalizeDirectoryPath(request.RootDirectory);
@@ -95,30 +102,70 @@ public sealed partial class CoolifyProvider
             return;
         }
 
-        if (!string.IsNullOrWhiteSpace(request.OutputDirectory))
-        {
-            body["publish_directory"] = CoolifyApiSupport.NormalizeDirectoryPath(request.OutputDirectory);
-        }
+        // A Dockerfile build is the whole build: the image's own RUN and CMD lines install, build and
+        // start it. These four describe a Nixpacks build Coolify is not running -- the same mistake
+        // the compose branch above stopped making. A .NET server switched to DeployAt's Dockerfile
+        // was still sent the Nixpacks `dotnet publish ... -o out` it was created with, and an SSR
+        // site its `npm run build` and `.next`, on every deploy. Omitted rather than cleared, because
+        // Coolify's deployment job reads the three commands only for Nixpacks and Railpack, so stale
+        // ones are inert here. publish_directory is the exception: Coolify reads it whenever the
+        // application's is_static setting is on, whatever the build pack (docs/research/coolify-api.md §7.16).
+        var isDockerfileBuild = string.Equals(
+            buildPack, CoolifyBuildPackValues.Dockerfile, StringComparison.OrdinalIgnoreCase);
 
-        if (!string.IsNullOrWhiteSpace(request.BuildCommand))
+        if (isDockerfileBuild)
         {
-            body["build_command"] = request.BuildCommand;
+            // While is_static is on, Coolify wraps whatever image it built in nginx on port 80,
+            // whatever the build pack, and nothing clears it -- not a build-pack change, not this
+            // PATCH (docs/research/coolify-api.md §7.16). DeployAt sets it at creation for the static
+            // pack, so an app created static and later moved onto a Dockerfile served nginx instead
+            // of the app's own EXPOSE port. Sent on every Dockerfile sync, so an app already stuck
+            // that way is repaired by its next deploy. Not sent for the other packs, whose own
+            // is_static answer belongs to the create path.
+            body["is_static"] = false;
         }
-
-        if (!string.IsNullOrWhiteSpace(request.InstallCommand))
+        else
         {
-            body["install_command"] = request.InstallCommand;
-        }
+            if (!string.IsNullOrWhiteSpace(request.OutputDirectory))
+            {
+                body["publish_directory"] = CoolifyApiSupport.NormalizeDirectoryPath(request.OutputDirectory);
+            }
 
-        if (!string.IsNullOrWhiteSpace(request.StartCommand))
-        {
-            body["start_command"] = request.StartCommand;
+            if (!string.IsNullOrWhiteSpace(request.BuildCommand))
+            {
+                body["build_command"] = request.BuildCommand;
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.InstallCommand))
+            {
+                body["install_command"] = DeployAI.Core.Deployments.Generation.NixpacksPythonInstall.Wrap(request.InstallCommand);
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.StartCommand))
+            {
+                body["start_command"] = CoolifyCommandRules.ForCoolify(request.StartCommand);
+            }
+            else if (request.ClearStartCommand)
+            {
+                // Plan item 2.22: an explicit JSON null, because omitting the key is exactly what left
+                // a stale 2.5 migration wrapper running after its app's start command disappeared.
+                body["start_command"] = null;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(request.DockerfilePath))
         {
             body["dockerfile_location"] = request.DockerfilePath;
         }
+
+        // After the compose return on purpose: a compose deploy stops the old containers before
+        // starting new ones and Coolify ignores this check for it, so writing one there gates nothing.
+        CoolifyApiSupport.ApplyHealthCheck(body, request.HealthCheck);
+
+        // Plan item 6.3, on every deploy rather than only at creation, so an app made before the limits
+        // existed is held to them from its next deploy. After the compose return: compose services take
+        // their limits from the compose file, so these fields would read as applied and change nothing.
+        CoolifyApiSupport.ApplyContainerLimits(body, session);
 
         using var patchRequest = CreateRequest(HttpMethod.Patch, session, $"applications/{providerProjectId}");
         patchRequest.Content = JsonContent.Create(body);
@@ -137,25 +184,127 @@ public sealed partial class CoolifyProvider
     public async Task<ProviderProject> CreateProjectAsync(
         ProviderCredentials credentials,
         CreateProviderProjectRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        (await CreateOrReuseApplicationAsync(
+            CoolifyApiSupport.ParseSession(credentials), request, cancellationToken)).Project;
+
+    /// <summary>
+    /// The create behind <see cref="CreateProjectAsync"/>, also saying whether an existing
+    /// application was reused and where the application lives — the reconciler reports a reuse as
+    /// Unchanged and records the placement without a second project walk.
+    /// </summary>
+    private async Task<CreatedApplication> CreateOrReuseApplicationAsync(
+        CoolifyApiSupport.CoolifySession session,
+        CreateProviderProjectRequest request,
+        CancellationToken cancellationToken,
+        bool strictReuseCheck = false)
     {
-        var session = CoolifyApiSupport.ParseSession(credentials);
-        var projectUuid = await ResolveProjectUuidAsync(session, request, cancellationToken);
+        // The notes test app (2026-12-15): the app create failed after the Coolify project it was to go in
+        // had been made, and the empty project stayed behind. A project this create made is removed again
+        // when the create does not finish; one that was already there is never touched.
+        var createdProject = new System.Runtime.CompilerServices.StrongBox<string?>();
+        try
+        {
+            return await CreateOrReuseApplicationCoreAsync(session, request, cancellationToken, strictReuseCheck, createdProject);
+        }
+        catch (Exception) when (createdProject.Value is { } made)
+        {
+            await RemoveProjectWeMadeAsync(session, made);
+            throw;
+        }
+    }
+
+    private async Task RemoveProjectWeMadeAsync(CoolifyApiSupport.CoolifySession session, string projectUuid)
+    {
+        try
+        {
+            // Only an empty project. The site and API share the project one of them made: when the API has
+            // landed in it and the site then fails, removing the project would take the API with it.
+            // Could-not-look counts as not empty.
+            if (await ProjectIsEmptyAsync(session, projectUuid) != true)
+            {
+                _logger.LogInformation(
+                    "Left Coolify project {Project} after a failed app create: it is not empty, or could not be checked.", projectUuid);
+                return;
+            }
+
+            // Not the caller's token: the create was cancelled or failed, and this cleanup must still run.
+            using var request = CreateRequest(HttpMethod.Delete, session, $"projects/{Uri.EscapeDataString(projectUuid)}");
+            using var response = await _httpClient.SendAsync(request, CancellationToken.None);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning(
+                    "Could not remove Coolify project {Project} after its app create failed ({Status}); it may be left empty.",
+                    projectUuid, (int)response.StatusCode);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Could not remove Coolify project {Project} after its app create failed; it may be left empty.", projectUuid);
+        }
+    }
+
+    /// <summary>True when nothing lives in the project, false when something does, null when it could not be read.</summary>
+    private async Task<bool?> ProjectIsEmptyAsync(CoolifyApiSupport.CoolifySession session, string projectUuid)
+    {
+        List<CoolifyEnvironmentOption>? environments;
+        using (var request = CreateRequest(HttpMethod.Get, session, $"projects/{Uri.EscapeDataString(projectUuid)}/environments"))
+        {
+            using var response = await _httpClient.SendAsync(request, CancellationToken.None);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            environments = await response.Content.ReadFromJsonAsync<List<CoolifyEnvironmentOption>>(CancellationToken.None);
+        }
+
+        if (environments is null || environments.Any(e => e.Id is null))
+        {
+            return null;
+        }
+
+        var ids = environments.Select(e => e.Id!.Value).ToHashSet();
+        foreach (var (collection, _) in ResourceCollections)
+        {
+            var listed = await ListJsonArrayAsync(session, collection, collection, CancellationToken.None);
+            if (listed.Any(element => ReadInt(element, "environment_id") is { } id && ids.Contains(id)))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private async Task<CreatedApplication> CreateOrReuseApplicationCoreAsync(
+        CoolifyApiSupport.CoolifySession session,
+        CreateProviderProjectRequest request,
+        CancellationToken cancellationToken,
+        bool strictReuseCheck,
+        System.Runtime.CompilerServices.StrongBox<string?> createdProject)
+    {
+        // Decided first: a create on DeployAt's servers with nowhere private to go is refused before it
+        // can make a Coolify project for nothing (plan item 6.2).
+        var destinationUuid = session.DestinationFor(request.CoolifyDestinationUuid, isDatabase: false);
         var serverUuid = await ResolveServerUuidAsync(session, request, cancellationToken);
+        // Also before the project: a server with several networks and no default is refused with nothing made.
+        destinationUuid ??= session.Shared ? null : await DefaultDestinationAsync(session, serverUuid, cancellationToken);
+        var projectUuid = await ResolveProjectUuidAsync(session, request, cancellationToken, createdProject);
         var environment = await ResolveEnvironmentAsync(session, projectUuid, request, cancellationToken);
 
         // Creating is not idempotent on Coolify: the same name and repository can be created over
         // and over, each time as a separate application with its own domain. Re-running the wizard,
         // or retrying after a failure part-way through, would leave copies behind — so an existing
         // application for this name and repository is reused instead.
-        var existing = await FindExistingApplicationAsync(session, request, environment, cancellationToken);
+        var existing = await FindExistingApplicationAsync(session, request, environment, strictReuseCheck, cancellationToken);
         if (existing is not null)
         {
             _logger.LogInformation(
                 "Reusing existing Coolify application {Uuid} for {Name}; creating another would duplicate it.",
                 existing.Id,
                 request.Name);
-            return existing;
+            return new CreatedApplication(existing, Reused: true, projectUuid, environment.Uuid);
         }
 
         var buildPack = CoolifyApiSupport.ResolveBuildPack(request);
@@ -186,10 +335,17 @@ public sealed partial class CoolifyProvider
         }
 
         // A caller-supplied domain replaces the autogenerated sslip.io hostname. Asking for
-        // both makes Coolify generate one and then immediately overwrite it.
-        if (string.IsNullOrWhiteSpace(request.CustomDomain))
+        // both makes Coolify generate one and then immediately overwrite it. A domainless app (a
+        // worker) asks for neither: a generated hostname would route the internet at a port
+        // nothing listens on.
+        if (!request.WithoutDomain && string.IsNullOrWhiteSpace(request.CustomDomain))
         {
             body["autogenerate_domain"] = true;
+        }
+
+        if (destinationUuid is not null)
+        {
+            body["destination_uuid"] = destinationUuid;
         }
 
         if (isCompose)
@@ -236,19 +392,25 @@ public sealed partial class CoolifyProvider
 
             if (!string.IsNullOrWhiteSpace(request.InstallCommand))
             {
-                body["install_command"] = request.InstallCommand;
+                body["install_command"] = DeployAI.Core.Deployments.Generation.NixpacksPythonInstall.Wrap(request.InstallCommand);
             }
 
             if (!string.IsNullOrWhiteSpace(request.StartCommand))
             {
-                body["start_command"] = request.StartCommand;
+                body["start_command"] = CoolifyCommandRules.ForCoolify(request.StartCommand);
             }
 
             if (!string.IsNullOrWhiteSpace(request.DockerfilePath))
             {
                 body["dockerfile_location"] = request.DockerfilePath;
             }
+
+            // Plan item 6.3: on DeployAt's own servers only. Every deploy's config sync sends them again.
+            CoolifyApiSupport.ApplyContainerLimits(body, session);
         }
+
+        // Plan item 6.4: on DeployAt's shared Coolify only; a no-op on a Coolify the user connected.
+        await AddBuildNetworkIsolationToCreateAsync(session, body, cancellationToken);
 
         // Compose apps are created through the same git-backed endpoints as any other; the
         // build pack is what makes them compose. Coolify has no /applications/dockercompose
@@ -293,18 +455,25 @@ public sealed partial class CoolifyProvider
         // docker_compose_raw — Coolify rejects docker_compose_domains before then, and the raw
         // field is not settable through the API. So the domain is deferred to a post-deploy step
         // (see AssignComposeDomainAsync). A single-app (fqdn) domain has no such dependency.
-        if (!string.IsNullOrWhiteSpace(request.CustomDomain) && !isCompose)
+        if (!request.WithoutDomain && !string.IsNullOrWhiteSpace(request.CustomDomain) && !isCompose)
         {
             await AssignDomainAsync(session, created.Uuid, request.CustomDomain!, request.DomainServiceName, isCompose: false, cancellationToken);
         }
 
         var application = await TryGetApplicationAsync(session, created.Uuid, cancellationToken);
-        return new ProviderProject(
+        var project = new ProviderProject(
             created.Uuid,
             application?.Name ?? request.Name.Trim(),
             NormalizeUrl(application?.Fqdn),
             gitBranch);
+        return new CreatedApplication(project, Reused: false, projectUuid, environment.Uuid);
     }
+
+    private sealed record CreatedApplication(
+        ProviderProject Project,
+        bool Reused,
+        string ProjectUuid,
+        string EnvironmentUuid);
 
     /// <summary>
     /// Looks for an application that already represents this request — same name, same repository,
@@ -316,12 +485,22 @@ public sealed partial class CoolifyProvider
         CoolifyApiSupport.CoolifySession session,
         CreateProviderProjectRequest request,
         CoolifyEnvironmentOption environment,
+        bool strict,
         CancellationToken cancellationToken)
     {
         using var listRequest = CreateRequest(HttpMethod.Get, session, "applications");
         var response = await _httpClient.SendAsync(listRequest, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
+            if (strict)
+            {
+                // A reconcile retried after a transient failure must not turn "could not look"
+                // into "not found": the create would add a second copy of a worker that may exist.
+                throw new DeployAIException(
+                    "coolify_api_error",
+                    $"Coolify answered {(int)response.StatusCode} when DeployAI checked for an existing copy of this application, so it did not create another.");
+            }
+
             // Can't tell either way — fall through to create rather than block the deploy.
             return null;
         }
@@ -334,7 +513,9 @@ public sealed partial class CoolifyProvider
             !string.IsNullOrWhiteSpace(app.Uuid) &&
             string.Equals(app.Name, desiredName, StringComparison.OrdinalIgnoreCase) &&
             RepositoryMatches(app.GitRepository, desiredRepository) &&
-            (app.EnvironmentId is null || environment.Id is null || app.EnvironmentId == environment.Id));
+            // On DeployAt's shared Coolify an unreported environment no longer matches anything: the same
+            // name and repository there can be another tenant's app (plan item 6.1).
+            session.MayReuseAcross(app.EnvironmentId, environment.Id));
 
         if (match is null)
         {
@@ -356,11 +537,16 @@ public sealed partial class CoolifyProvider
             return false;
         }
 
+        // Down to owner/repo: Coolify stores a repository read through a GitHub App as plain owner/repo, and
+        // comparing that with the https form never matched, so every retried create on DeployAt's servers or
+        // for a private repository made another copy (the FastAPI test app, 2026-12-15).
         static string Strip(string value) => value
             .Trim()
             .TrimEnd('/')
             .Replace(".git", string.Empty, StringComparison.OrdinalIgnoreCase)
-            .Replace("git@github.com:", "https://github.com/", StringComparison.OrdinalIgnoreCase);
+            .Replace("git@github.com:", string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Replace("https://github.com/", string.Empty, StringComparison.OrdinalIgnoreCase)
+            .Replace("http://github.com/", string.Empty, StringComparison.OrdinalIgnoreCase);
 
         return string.Equals(Strip(actual), Strip(desired), StringComparison.OrdinalIgnoreCase);
     }
@@ -383,10 +569,19 @@ public sealed partial class CoolifyProvider
         string applicationUuid,
         string? domain,
         string? serviceName,
+        string? serverUuid,
         CancellationToken cancellationToken)
     {
         var session = CoolifyApiSupport.ParseSession(credentials);
-        var resolvedDomain = domain ?? CoolifyApiSupport.TryBuildSslipDomain(session.InstanceUrl, applicationUuid);
+        // The address is the one of the server the app runs on, not the instance's. Applyat, 2026-12-10:
+        // deployed to hetzner-hel1-small (204.168.141.198) through an instance at 46.225.80.188, its
+        // domain encoded the instance, and every request reached a proxy with no route for it.
+        var resolvedDomain = domain;
+        if (resolvedDomain is null
+            && await TryGetServerAddressAsync(credentials, serverUuid, cancellationToken) is { } address)
+        {
+            resolvedDomain = $"http://{applicationUuid}.{address}.sslip.io";
+        }
         if (string.IsNullOrWhiteSpace(resolvedDomain))
         {
             return null;
@@ -550,9 +745,18 @@ public sealed partial class CoolifyProvider
                 : servers.FirstOrDefault(candidate =>
                     string.Equals(candidate.Uuid, serverUuid, StringComparison.OrdinalIgnoreCase));
 
-            // Only if it is an address someone else's DNS could actually point at — Coolify's
-            // localhost server reports host.docker.internal here.
-            if (CoolifyApiSupport.TryReadPublicAddress(server?.Ip) is { } publicAddress)
+            // Not knowing which server is the answer when there is no single one to name. Falling back to
+            // the instance here gave Applyat (2026-12-10) a domain on the wrong machine: the app ran on a
+            // second server, and the instance's address reached a proxy that had no route for it.
+            if (server is null)
+            {
+                return null;
+            }
+
+            // Only if it is an address someone else's DNS could actually point at. Coolify's own
+            // localhost server reports host.docker.internal here, and it is the instance's own machine,
+            // so the instance address below is the right answer for it.
+            if (CoolifyApiSupport.TryReadPublicAddress(server.Ip) is { } publicAddress)
             {
                 return publicAddress;
             }
@@ -686,7 +890,12 @@ public sealed partial class CoolifyProvider
         var session = CoolifyApiSupport.ParseSession(credentials);
         var envs = await ListRawEnvVarsAsync(session, providerProjectId, cancellationToken);
         return envs
-            .Where(env => !string.IsNullOrWhiteSpace(env.Key))
+            // Production rows only. Coolify gives every production variable an is_preview twin with
+            // the same key, and GET /envs returns both: read together, every key appeared twice, a
+            // caller looking a key up by name could get the preview value, and delete-by-key could
+            // delete the twin while the production container kept the value. Every caller of this
+            // list asks about what the deployed app runs with, which is the production row.
+            .Where(env => !string.IsNullOrWhiteSpace(env.Key) && env.IsPreview != true)
             .Select(env => new ProviderEnvVar(
                 env.Uuid ?? env.Key!,
                 env.Key!,
@@ -701,9 +910,9 @@ public sealed partial class CoolifyProvider
 
     /// <summary>
     /// Fetches the application's variables exactly as Coolify returns them: one entry per record,
-    /// in Coolify's own order, duplicates included. <see cref="ListEnvVarsAsync"/> reshapes and
-    /// re-sorts for callers; reconciliation needs the raw order, because which record Coolify's
-    /// bulk upsert writes to depends on it.
+    /// in Coolify's own order, duplicates and preview twins included. <see cref="ListEnvVarsAsync"/>
+    /// keeps production rows and re-sorts for callers; reconciliation needs the raw order, because
+    /// which record Coolify's bulk upsert writes to depends on it.
     /// </summary>
     private async Task<IReadOnlyList<CoolifyEnvironmentVariable>> ListRawEnvVarsAsync(
         CoolifyApiSupport.CoolifySession session,
@@ -727,7 +936,7 @@ public sealed partial class CoolifyProvider
 
     /// <summary>
     /// Removes duplicate variable records from an application, keeping the first record for each
-    /// key, and returns how many were deleted.
+    /// key within its preview scope, and returns how many were deleted.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -744,6 +953,14 @@ public sealed partial class CoolifyProvider
     /// with where subsequent writes land. One live application was found holding 32 records for 16
     /// keys, and every stale Postgres copy pointed at a database that no longer existed on the
     /// instance at all.
+    /// </para>
+    /// <para>
+    /// A duplicate is a second row with the same key <em>and</em> the same <c>is_preview</c>. Coolify
+    /// creates an <c>is_preview=true</c> twin of every production variable, and its bulk upsert
+    /// scopes the lookup to <c>is_preview</c>, so a production row and its twin are two records each
+    /// write resolves separately. Grouping by key alone made this method delete whichever of the
+    /// pair came back second — on every deploy, and when the twin was listed first, that was the
+    /// production variable.
     /// </para>
     /// </remarks>
     public async Task<int> ReconcileDuplicateEnvVarsAsync(
@@ -765,9 +982,11 @@ public sealed partial class CoolifyProvider
         // Ordinal grouping: Coolify stores variables in Postgres, where `where('key', $key)` is
         // case-sensitive, so KEY and Key are two distinct records and neither shadows the other.
         // Grouping case-insensitively here would delete a record Coolify still resolves.
+        //
+        // Grouped per (key, is_preview): a preview twin is not a duplicate of its production row.
         var stale = envs
             .Where(env => !string.IsNullOrWhiteSpace(env.Key) && !string.IsNullOrWhiteSpace(env.Uuid))
-            .GroupBy(env => env.Key!, StringComparer.Ordinal)
+            .GroupBy(env => (Key: env.Key!, IsPreview: env.IsPreview == true))
             .SelectMany(group => group.Skip(1))
             .ToList();
 
@@ -785,8 +1004,6 @@ public sealed partial class CoolifyProvider
         UpsertProviderEnvVarRequest request,
         CancellationToken cancellationToken)
     {
-        var session = CoolifyApiSupport.ParseSession(credentials);
-
         // Coolify's bulk endpoint resolves each entry by key server-side, updating when the key
         // exists and creating when it does not, in a single request.
         //
@@ -797,22 +1014,69 @@ public sealed partial class CoolifyProvider
         // two DATABASE_URLs pointing at different Postgres instances, where which one reached the
         // container was left to chance. Going through /envs/bulk removes the client-side window
         // entirely; see UpsertEnvVarsAsync for the batched form.
-        var applied = await UpsertEnvVarsAsync(
-            session,
-            providerProjectId,
-            [request],
-            cancellationToken);
+        var applied = await UpsertEnvVarsAsync(credentials, providerProjectId, [request], cancellationToken);
+        return applied[0];
+    }
 
-        var match = applied.FirstOrDefault(env =>
-            string.Equals(env.Key, request.Key, StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// Applies every request in one <c>PATCH applications/{uuid}/envs/bulk</c> and returns one
+    /// entry per request, in request order.
+    /// </summary>
+    /// <remarks>
+    /// Two callers -- database linking and the cross-origin wiring -- used to loop
+    /// <see cref="UpsertEnvVarAsync"/>, one PATCH per key on every deploy. A key may appear once:
+    /// Coolify resolves each bulk entry by key (case-sensitively, in Postgres), so two entries for
+    /// one key leave which value lands to the order the server happens to walk the array in.
+    /// </remarks>
+    public async Task<IReadOnlyList<ProviderEnvVar>> UpsertEnvVarsAsync(
+        ProviderCredentials credentials,
+        string providerProjectId,
+        IReadOnlyList<UpsertProviderEnvVarRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        if (requests.Count == 0)
+        {
+            return [];
+        }
 
-        return new ProviderEnvVar(
-            match?.Uuid ?? request.Key,
-            request.Key,
-            null,
-            request.Type,
-            request.Targets.ToList(),
-            match?.IsShownOnce == true);
+        var repeated = requests
+            .GroupBy(request => request.Key, StringComparer.Ordinal)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToList();
+        if (repeated.Count > 0)
+        {
+            throw new ArgumentException(
+                $"A Coolify env-var batch may set each key once; repeated: {string.Join(", ", repeated)}.",
+                nameof(requests));
+        }
+
+        var session = CoolifyApiSupport.ParseSession(credentials);
+        var applied = await UpsertEnvVarsAsync(session, providerProjectId, requests, cancellationToken);
+
+        return requests
+            .Select(request =>
+            {
+                // Matched within the scope that was written: the returned id is what a caller later
+                // deletes by, and a response listing the preview twin first would otherwise aim
+                // that at the twin.
+                // Exact key first: a batch may carry KEY and Key as two records (Coolify is
+                // case-sensitive), and a case-insensitive match would hand both the same id.
+                var wrotePreview = IsPreviewWrite(request);
+                var inScope = applied.Where(env => (env.IsPreview == true) == wrotePreview).ToList();
+                var match = inScope.FirstOrDefault(env => string.Equals(env.Key, request.Key, StringComparison.Ordinal))
+                    ?? inScope.FirstOrDefault(env =>
+                        string.Equals(env.Key, request.Key, StringComparison.OrdinalIgnoreCase));
+
+                return new ProviderEnvVar(
+                    match?.Uuid ?? request.Key,
+                    request.Key,
+                    null,
+                    request.Type,
+                    request.Targets.ToList(),
+                    match?.IsShownOnce == true);
+            })
+            .ToList();
     }
 
     /// <summary>
@@ -906,13 +1170,16 @@ public sealed partial class CoolifyProvider
             payload["is_buildtime"] = true;
         }
 
-        if (request.Targets.Any(target => string.Equals(target, "preview", StringComparison.OrdinalIgnoreCase)))
-        {
-            payload["is_preview"] = true;
-        }
+        // Stated on every entry, false included, so the write never depends on how Coolify
+        // defaults an omitted scope: a production write that landed on the preview twin would
+        // leave the container reading the old value.
+        payload["is_preview"] = IsPreviewWrite(request);
 
         return payload;
     }
+
+    private static bool IsPreviewWrite(UpsertProviderEnvVarRequest request) =>
+        request.Targets.Any(target => string.Equals(target, "preview", StringComparison.OrdinalIgnoreCase));
 
     public async Task DeleteEnvVarAsync(
         ProviderCredentials credentials,
@@ -990,6 +1257,93 @@ public sealed partial class CoolifyProvider
             githubApps.Select(MapInfrastructureResource).ToList());
     }
 
+    /// <summary>
+    /// The uuids of the Coolify GitHub Apps whose installation can read <paramref name="repositoryFullName"/>,
+    /// or <c>null</c> when that could not be told for every app (an app with no numeric id, or a
+    /// repository list Coolify would not give). Never throws for an unreadable answer.
+    /// </summary>
+    /// <remarks>
+    /// Plan item 4.24: with several GitHub Apps the wizard asked which one every time, though usually only
+    /// one installation can see the repository. Coolify's <c>GET /github-apps/{id}/repositories</c> takes
+    /// the numeric id, not the uuid; its response shape (<c>{ repositories: [{ full_name }] }</c>) is from
+    /// Coolify's source and unverified against a live instance. "Could not look" returns null, never an
+    /// empty list, so a failed read cannot pass for "no app can read it".
+    /// </remarks>
+    public async Task<IReadOnlyList<string>?> ListGithubAppsThatCanReadAsync(
+        ProviderCredentials credentials,
+        string repositoryFullName,
+        CancellationToken cancellationToken)
+    {
+        var session = CoolifyApiSupport.ParseSession(credentials);
+        List<CoolifyGithubAppReference>? apps;
+        try
+        {
+            using var listRequest = CreateRequest(HttpMethod.Get, session, "github-apps");
+            using var listResponse = await _httpClient.SendAsync(listRequest, cancellationToken);
+            if (!listResponse.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            apps = await listResponse.Content.ReadFromJsonAsync<List<CoolifyGithubAppReference>>(cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return null;
+        }
+
+        var readable = new List<string>();
+        foreach (var app in apps ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(app.Uuid))
+            {
+                continue;
+            }
+
+            // Coolify's built-in "Public GitHub" entry (id 0, is_public) has no installation, so it can
+            // never read a private repository, and Coolify answers 500 when asked for its list. Treating
+            // that 500 as "could not look" hid the one private app that could read the repository
+            // (2026-12-11, live).
+            if (app.IsPublic == true || app.Id == 0)
+            {
+                continue;
+            }
+
+            if (app.Id is not { } id)
+            {
+                return null;
+            }
+
+            try
+            {
+                using var request = CreateRequest(HttpMethod.Get, session, $"github-apps/{id}/repositories");
+                using var response = await _httpClient.SendAsync(request, cancellationToken);
+                if (!response.IsSuccessStatusCode)
+                {
+                    return null;
+                }
+
+                var listing = await response.Content.ReadFromJsonAsync<CoolifyGithubAppRepositories>(cancellationToken);
+                if (listing?.Repositories is not { } repositories)
+                {
+                    return null;
+                }
+
+                if (repositories.Any(repository => string.Equals(
+                        repository.FullName, repositoryFullName, StringComparison.OrdinalIgnoreCase)))
+                {
+                    readable.Add(app.Uuid);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return null;
+            }
+        }
+
+        return readable;
+    }
+
     /// <summary>Lists the environments (e.g. production, staging) within a Coolify project.</summary>
     public async Task<IReadOnlyList<CoolifyInfrastructureResource>> ListProjectEnvironmentsAsync(
         ProviderCredentials credentials,
@@ -1003,11 +1357,12 @@ public sealed partial class CoolifyProvider
             .ToList();
     }
 
-    /// <summary>Resolves which Coolify project to create the application in: an explicit uuid if given, else the first existing project, else a newly created one.</summary>
+    /// <summary>Resolves which Coolify project to create the application in: an explicit uuid if given; else a project with the given name, reused or created; else the only existing project; else, with several and none chosen, a <c>coolify_project_ambiguous</c> refusal; else, with none, a newly created one.</summary>
     private async Task<string> ResolveProjectUuidAsync(
         CoolifyApiSupport.CoolifySession session,
         CreateProviderProjectRequest request,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        System.Runtime.CompilerServices.StrongBox<string?>? createdProject = null)
     {
         if (!string.IsNullOrWhiteSpace(request.CoolifyProjectUuid))
         {
@@ -1022,9 +1377,34 @@ public sealed partial class CoolifyProvider
         if (!string.IsNullOrWhiteSpace(request.CoolifyProjectName))
         {
             var wanted = request.CoolifyProjectName.Trim();
-            var existing = projects.FirstOrDefault(project =>
-                string.Equals(project.Name, wanted, StringComparison.OrdinalIgnoreCase));
-            return existing?.Uuid ?? await CreateCoolifyProjectAsync(session, wanted, cancellationToken);
+            // The wizard creates a site and its API at once, both naming the same new project; each read
+            // the list before the other's create landed and made its own (2026-12-15). One at a time per
+            // instance and name, the list re-read inside, so the second finds the first's project.
+            var gate = ProjectNameGates.GetOrAdd(
+                $"{session.InstanceUrl}|{wanted.ToLowerInvariant()}", _ => new SemaphoreSlim(1, 1));
+            await gate.WaitAsync(cancellationToken);
+            try
+            {
+                var current = await ListCoolifyProjectsAsync(session, cancellationToken);
+                var existing = current.FirstOrDefault(project =>
+                    string.Equals(project.Name, wanted, StringComparison.OrdinalIgnoreCase));
+                if (existing is not null)
+                {
+                    return existing.Uuid;
+                }
+
+                var made = await CreateCoolifyProjectAsync(session, wanted, cancellationToken);
+                if (createdProject is not null)
+                {
+                    createdProject.Value = made;
+                }
+
+                return made;
+            }
+            finally
+            {
+                gate.Release();
+            }
         }
 
         if (projects.Count == 1)
@@ -1334,6 +1714,14 @@ public sealed partial class CoolifyProvider
 
         [JsonPropertyName("is_buildtime")]
         public bool? IsBuildtime { get; set; }
+
+        /// <summary>
+        /// True on the row a preview deployment receives. Coolify creates one of these for every
+        /// production variable, with the same key and value, so a reader that ignores this flag
+        /// sees every key twice.
+        /// </summary>
+        [JsonPropertyName("is_preview")]
+        public bool? IsPreview { get; set; }
     }
 
     internal sealed class CoolifyNamedResource
@@ -1351,6 +1739,44 @@ public sealed partial class CoolifyProvider
         /// </summary>
         [JsonPropertyName("ip")]
         public string? Ip { get; set; }
+    }
+
+    /// <summary>A GitHub App as listed by Coolify, with the numeric id its repositories endpoint takes.</summary>
+    private sealed class CoolifyGithubAppReference
+    {
+        [JsonPropertyName("uuid")]
+        public string? Uuid { get; set; }
+
+        /// <summary>Read loosely: a number, or a number sent as a string; anything else is no id.</summary>
+        [JsonPropertyName("id")]
+        public JsonElement RawId { get; set; }
+
+        [JsonPropertyName("is_public")]
+        public bool? IsPublic { get; set; }
+
+        [JsonIgnore]
+        public long? Id => RawId.ValueKind switch
+        {
+            JsonValueKind.Number when RawId.TryGetInt64(out var number) => number,
+            JsonValueKind.String when long.TryParse(RawId.GetString(), out var parsed) => parsed,
+            _ => null,
+        };
+    }
+
+    private sealed class CoolifyGithubAppRepositories
+    {
+        [JsonPropertyName("repositories")]
+        public List<CoolifyGithubAppRepository>? Repositories { get; set; }
+
+        /// <summary>GitHub's own count, when Coolify passes it through; unverified that it does.</summary>
+        [JsonPropertyName("total_count")]
+        public int? TotalCount { get; set; }
+    }
+
+    private sealed class CoolifyGithubAppRepository
+    {
+        [JsonPropertyName("full_name")]
+        public string? FullName { get; set; }
     }
 
     private sealed class CoolifyApplicationSummary
@@ -1390,12 +1816,19 @@ public sealed partial class CoolifyProvider
     // as flat fields — only a numeric environment_id and a destination. Resolving the app's
     // project + environment therefore means matching that environment_id against the environments
     // listed under each project.
-    internal async Task<(string ProjectUuid, string EnvironmentName, string EnvironmentUuid)?>
-        ResolveProjectEnvironmentByEnvironmentIdAsync(
+    /// <summary>
+    /// Finds the project and environment an environment id belongs to, also counting the projects
+    /// whose environments could not be listed — so a miss can say whether it was "no project lists
+    /// it" or "some projects could not be looked at" (the reconciler, and database placement until
+    /// plan item 3.48, reported the second as the first).
+    /// </summary>
+    internal async Task<((string ProjectUuid, string EnvironmentName, string EnvironmentUuid)? Match, int UnreadProjects)>
+        WalkProjectsForEnvironmentAsync(
             CoolifyApiSupport.CoolifySession session,
             int environmentId,
             CancellationToken cancellationToken)
     {
+        var unread = 0;
         var projects = await ListCoolifyProjectsAsync(session, cancellationToken);
         foreach (var project in projects)
         {
@@ -1403,6 +1836,7 @@ public sealed partial class CoolifyProvider
             var response = await _httpClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
+                unread++;
                 continue;
             }
 
@@ -1411,11 +1845,11 @@ public sealed partial class CoolifyProvider
                 env.Id == environmentId && !string.IsNullOrWhiteSpace(env.Uuid) && !string.IsNullOrWhiteSpace(env.Name));
             if (match is not null)
             {
-                return (project.Uuid, match.Name, match.Uuid);
+                return ((project.Uuid, match.Name, match.Uuid), unread);
             }
         }
 
-        return null;
+        return (null, unread);
     }
 
     internal async Task<string?> ResolveSingleServerUuidAsync(

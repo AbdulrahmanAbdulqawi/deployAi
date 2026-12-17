@@ -1,3 +1,30 @@
+@if (neededSettings().length > 0) {
+  <section class="needed-settings" id="needed-settings">
+    <h2 class="section__label u-label-caps">Settings your app needs</h2>
+    <p class="detail__muted">
+      Your app reads {{ neededSettings().length === 1 ? 'this setting' : 'these settings' }} and doesn't have
+      {{ neededSettings().length === 1 ? 'it' : 'them' }} yet. Type the values and publish; leave any empty to add later.
+    </p>
+    @for (setting of neededSettings(); track setting.name) {
+      <label class="needed-settings__row">
+        <span class="needed-settings__name u-code-sm">{{ setting.name }}</span>
+        <input
+          [type]="setting.isSecret ? 'password' : 'text'"
+          [(ngModel)]="neededValues[setting.name]"
+          [name]="'needed-' + setting.name"
+          [attr.aria-label]="setting.name"
+          autocomplete="off" />
+        <span class="detail__muted needed-settings__reason">{{ setting.reason }}</span>
+      </label>
+    }
+    <div class="needed-settings__actions">
+      <button type="button" class="btn btn--primary" [disabled]="savingNeeded()" (click)="saveNeededAndPublish()">
+        {{ savingNeeded() ? 'Saving…' : 'Save and publish' }}
+      </button>
+    </div>
+  </section>
+}
+
 @if (services(); as svc) {
   <section class="resources u-glass-panel">
     <div class="resource-group">
@@ -243,6 +270,11 @@
           <div class="add-resource">
             @if (detectingRequirements()) {
               <p class="detail__muted">Detecting…</p>
+            } @else if (databaseRequirements()?.isInconclusive) {
+              <!-- "Could not look" is not "needs none" (plan item 1.43): no server was read, so say why. -->
+              <p class="setup-panel__hint">
+                Could not check which databases this app needs: {{ databaseRequirements()!.detection?.reason || 'DeployAt found no server it could read.' }}
+              </p>
             } @else if (databaseRequirements()) {
               <p class="setup-panel__hint">
                 Detected:

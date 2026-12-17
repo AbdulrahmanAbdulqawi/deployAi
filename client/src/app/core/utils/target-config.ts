@@ -15,6 +15,17 @@ export interface TargetConfig {
   railwayProjectId?: string;
   coolifyGitBranch?: string;
   coolifyBuildPack?: string;
+  /** Set only when the whole app is one Docker Compose resource; its folders live in that file. */
+  composeFileLocation?: string;
+  /** A compose target's API half: where its source lives, where its build runs, and its framework. */
+  composeServerDirectory?: string;
+  composeServerRootDirectory?: string;
+  composeServerFramework?: string;
+  /**
+   * The detected unit (its app root) this target is bound to. Deploys read detection for this unit;
+   * the settings page sends it after a re-detect so the save binds the new unit instead of clearing it.
+   */
+  detectionUnitPath?: string;
   includePostgres?: boolean;
   includeRedis?: boolean;
 }
@@ -84,4 +95,28 @@ export function serviceStatusLabel(status?: string): string {
     default:
       return 'Checking…';
   }
+}
+
+/**
+ * Whether a website framework renders pages on a server rather than building files. The backend's
+ * SsrFrontendFrameworks.RendersOnServer is the same list; Astro counts only with a start command.
+ */
+export function rendersOnServer(framework?: string | null, startCommand?: string | null): boolean {
+  const name = framework?.trim().toLowerCase();
+  if (name === 'next' || name === 'nextjs' || name === 'nuxt' || name === 'sveltekit' || name === 'remix') {
+    return true;
+  }
+  return name === 'astro' && !!startCommand?.trim();
+}
+
+/**
+ * The part that owns the app's data -- whose code is read for its settings and which receives them:
+ * its server, or with none, a website that renders on a server (the backend's DatastoreOwner rule).
+ * The Next.js test app's API routes needed SESSION_SECRET and its plan had no server (2026-12-15).
+ */
+export function dataOwnerPart<T extends { role?: string; framework?: string | null; startCommand?: string | null }>(
+  parts: readonly T[]
+): T | undefined {
+  return parts.find(part => part.role === 'server')
+    ?? parts.find(part => part.role === 'website' && rendersOnServer(part.framework, part.startCommand));
 }

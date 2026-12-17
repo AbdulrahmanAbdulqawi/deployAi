@@ -1,4 +1,5 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Platform;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
@@ -32,6 +33,8 @@ public sealed class StorageController : ControllerBase
     private readonly IObjectStorageProvisioningService _provisioning;
     private readonly IProviderManagementFactory _managementFactory;
     private readonly IEncryptionService _encryption;
+    private readonly IProviderCredentialTokenService _tokens;
+    private readonly IPlatformConnectionService _platform;
 
     public StorageController(
         DeployAIDbContext db,
@@ -39,7 +42,9 @@ public sealed class StorageController : ControllerBase
         IObjectStorageProviderFactory storageFactory,
         IObjectStorageProvisioningService provisioning,
         IProviderManagementFactory managementFactory,
-        IEncryptionService encryption)
+        IEncryptionService encryption,
+        IProviderCredentialTokenService tokens,
+        IPlatformConnectionService platform)
     {
         _db = db;
         _currentUser = currentUser;
@@ -47,6 +52,8 @@ public sealed class StorageController : ControllerBase
         _provisioning = provisioning;
         _managementFactory = managementFactory;
         _encryption = encryption;
+        _tokens = tokens;
+        _platform = platform;
     }
 
     [HttpGet("providers")]
@@ -62,7 +69,12 @@ public sealed class StorageController : ControllerBase
             .OrderBy(c => c.Label)
             .ToListAsync(cancellationToken);
 
-        var connections = stored.Select(ToSummary).ToList();
+        var connections = new List<object>(stored.Count);
+        foreach (var credential in stored)
+        {
+            connections.Add(await ToSummaryAsync(credential, cancellationToken));
+        }
+
         return Ok(new { connections });
     }
 
@@ -120,7 +132,7 @@ public sealed class StorageController : ControllerBase
             existing.IsValid = true;
             existing.LastValidatedAt = DateTimeOffset.UtcNow;
             await _db.SaveChangesAsync(cancellationToken);
-            return Ok(ToSummary(existing));
+            return Ok(await ToSummaryAsync(existing, cancellationToken));
         }
 
         var credential = new ProviderCredential
@@ -139,7 +151,7 @@ public sealed class StorageController : ControllerBase
         _db.ProviderCredentials.Add(credential);
         await _db.SaveChangesAsync(cancellationToken);
 
-        return Created($"/api/storage/connections/{credential.Id}", ToSummary(credential));
+        return Created($"/api/storage/connections/{credential.Id}", await ToSummaryAsync(credential, cancellationToken));
     }
 
     /// <summary>
@@ -169,8 +181,10 @@ public sealed class StorageController : ControllerBase
                 "unsupported_provider",
                 $"We can't read environment variables from {deploymentCredential.ProviderName}.");
 
+        // The env vars hold another app's storage keys: on DeployAt's servers, only this user's app.
+        await _platform.EnsureMayUseApplicationAsync(deploymentCredential, request.ProviderProjectId, cancellationToken);
         var envVars = await management.ListEnvVarsAsync(
-            new ProviderCredentials(_encryption.Decrypt(deploymentCredential.TokenEncrypted)),
+            new ProviderCredentials(await _tokens.GetTokenAsync(deploymentCredential, cancellationToken)),
             request.ProviderProjectId,
             cancellationToken);
 
@@ -218,7 +232,7 @@ public sealed class StorageController : ControllerBase
             existing.IsValid = true;
             existing.LastValidatedAt = DateTimeOffset.UtcNow;
             await _db.SaveChangesAsync(cancellationToken);
-            return Ok(new { connection = ToSummary(existing), bucket = connection.Bucket });
+            return Ok(new { connection = await ToSummaryAsync(existing, cancellationToken), bucket = connection.Bucket });
         }
 
         var credential = new ProviderCredential
@@ -239,7 +253,7 @@ public sealed class StorageController : ControllerBase
 
         // The bucket name comes back so the caller can offer it as the app's bucket; the keys
         // deliberately do not.
-        return Ok(new { connection = ToSummary(credential), bucket = connection.Bucket });
+        return Ok(new { connection = await ToSummaryAsync(credential, cancellationToken), bucket = connection.Bucket });
     }
 
     [HttpDelete("connections/{id:guid}")]
@@ -364,7 +378,7 @@ public sealed class StorageController : ControllerBase
                 "storage_provider_unknown",
                 $"'{credential.ProviderName}' is not a supported storage provider.");
 
-        var token = _encryption.Decrypt(credential.TokenEncrypted);
+        var token = await _tokens.GetTokenAsync(credential, cancellationToken);
         return (provider, new ProviderCredentials(token));
     }
 
@@ -378,13 +392,13 @@ public sealed class StorageController : ControllerBase
     }
 
     /// <summary>Never returns the access key or secret key.</summary>
-    private object ToSummary(ProviderCredential credential)
+    private async Task<object> ToSummaryAsync(ProviderCredential credential, CancellationToken cancellationToken)
     {
         string? endpoint = null;
         string? region = null;
         try
         {
-            var payload = StorageCredentialStorage.TryParse(_encryption.Decrypt(credential.TokenEncrypted));
+            var payload = StorageCredentialStorage.TryParse(await _tokens.GetTokenAsync(credential, cancellationToken) ?? string.Empty);
             endpoint = payload?.Endpoint;
             region = payload?.Region;
         }

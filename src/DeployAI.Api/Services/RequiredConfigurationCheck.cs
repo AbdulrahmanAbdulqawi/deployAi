@@ -1,4 +1,6 @@
+using DeployAI.Api.Services.Detection;
 using DeployAI.Core.Deployments;
+using DeployAI.Core.Detection;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
 using DeployAI.Data;
@@ -27,7 +29,7 @@ public interface IRequiredConfigurationCheck
     Task<RequiredConfigurationResult> CheckAsync(
         Project project,
         DeployTarget serverTarget,
-        string branch,
+        string gitRef,
         CancellationToken cancellationToken);
 }
 
@@ -44,7 +46,7 @@ public interface IRequiredConfigurationCheck
 /// <para>
 /// The migration chain validated and the build was green in all three. Neither check can see this,
 /// because the fault is not in the code or the schema — it is in the gap between them and the
-/// target. DeployAI has both halves already: the resolver reads an app's real configuration files
+/// target. DeployAI has both halves already: the bound unit's layout reads an app's real configuration files
 /// wherever they live, and the provider listing says what the app actually has.
 /// </para>
 /// <para>
@@ -68,7 +70,7 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
     };
 
     private readonly DeployAIDbContext _db;
-    private readonly IRepositoryLayoutResolver _layoutResolver;
+    private readonly IBoundUnitLayoutSource _boundLayout;
     private readonly IRepositoryReader _reader;
     private readonly IEnvVarDetector _detector;
     private readonly IProviderManagementFactory _managementFactory;
@@ -78,7 +80,7 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
 
     public RequiredConfigurationCheck(
         DeployAIDbContext db,
-        IRepositoryLayoutResolver layoutResolver,
+        IBoundUnitLayoutSource boundLayout,
         IRepositoryReader reader,
         IEnvVarDetector detector,
         IProviderManagementFactory managementFactory,
@@ -87,7 +89,7 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
         ILogger<RequiredConfigurationCheck> logger)
     {
         _db = db;
-        _layoutResolver = layoutResolver;
+        _boundLayout = boundLayout;
         _reader = reader;
         _detector = detector;
         _managementFactory = managementFactory;
@@ -109,11 +111,11 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
     public async Task<RequiredConfigurationResult> CheckAsync(
         Project project,
         DeployTarget serverTarget,
-        string branch,
+        string gitRef,
         CancellationToken cancellationToken)
     {
-        var capture = new ManifestCapture(project.Id, serverTarget.Id, branch);
-        var result = await EvaluateAsync(project, serverTarget, branch, capture, cancellationToken);
+        var capture = new ManifestCapture(project.Id, serverTarget.Id, gitRef);
+        var result = await EvaluateAsync(project, serverTarget, gitRef, capture, cancellationToken);
 
         try
         {
@@ -133,7 +135,7 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
     private async Task<RequiredConfigurationResult> EvaluateAsync(
         Project project,
         DeployTarget serverTarget,
-        string branch,
+        string gitRef,
         ManifestCapture capture,
         CancellationToken cancellationToken)
     {
@@ -146,36 +148,58 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
 
         var user = await _db.Users.FirstAsync(u => u.Id == project.UserId, cancellationToken);
         var token = _encryption.Decrypt(user.GitHubTokenEncrypted);
-        var config = DeployTargetConfig.Parse(serverTarget.ConfigJson);
-        var serviceDir = config.ServiceDirectory ?? config.RootDirectory;
 
-        var layout = await _layoutResolver.ResolveAsync(
-            token, parts[0], parts[1], branch, serviceDir, cancellationToken);
+        // The unit detection bound this target to, at the pinned ref (plan item 1.25). The resolver's
+        // one-level descent, which this read through before, saw an API at backend/src/Api configured
+        // as "backend" as having no configuration files, so the check said it could not check -- about
+        // an app declaring the signing key whose absence is the crash-loop this check exists to name.
+        var bound = await _boundLayout.ResolveAsync(project, serverTarget, gitRef, token, cancellationToken);
+        var layout = bound.Layout;
+        capture.ReadThrough(bound);
+
+        // No unit, no layout to read (plan item 1.41): said with detection's reason, never answered by a
+        // guess at where the app is. The stored blind reason stays short and free of the raw reason --
+        // it can be an exception message, and the sweep shows that text to the user.
+        if (bound is { Source: BoundLayoutSource.Unbound } && layout.IsInconclusive)
+        {
+            var why = bound.FallbackReason ?? "detection bound no app to this target";
+            _logger.LogInformation(
+                "Configuration check for target {TargetId} at {Ref} has no detected unit to read: {Reason}",
+                serverTarget.Id, gitRef, why);
+            capture.Blind($"could not read {project.GitHubRepoFullName}@{gitRef}: no detected app is bound to this target");
+            return Unknown($"DeployAt could not tell which app this target is ({why})");
+        }
 
         if (layout.IsInconclusive)
         {
-            capture.Blind($"could not read {project.GitHubRepoFullName}@{branch}");
-            return Unknown($"could not read {project.GitHubRepoFullName}@{branch}");
+            capture.Blind($"could not read {project.GitHubRepoFullName}@{gitRef}");
+            return Unknown($"could not read {project.GitHubRepoFullName}@{gitRef}");
         }
 
         var appsettings = (await _reader.FindAsync(
-            token, parts[0], parts[1], branch, layout, "appsettings.json", cancellationToken))?.Content;
+            token, parts[0], parts[1], gitRef, layout, "appsettings.json", cancellationToken))?.Content;
 
         // Read for its section names only -- see UnconfiguredSections below.
         var developmentAppsettings = (await _reader.FindAsync(
-            token, parts[0], parts[1], branch, layout, "appsettings.Development.json", cancellationToken))?.Content;
+            token, parts[0], parts[1], gitRef, layout, "appsettings.Development.json", cancellationToken))?.Content;
 
         var scan = _detector.Detect(new EnvScanInputs(
             AppsettingsContent: appsettings,
             DotEnvExampleContent: (await _reader.FindAsync(
-                token, parts[0], parts[1], branch, layout, ".env.example", cancellationToken))?.Content,
+                token, parts[0], parts[1], gitRef, layout, ".env.example", cancellationToken))?.Content,
             ComposeContent: (await _reader.FindAsync(
-                token, parts[0], parts[1], branch, layout, "docker-compose.yml", cancellationToken))?.Content));
+                token, parts[0], parts[1], gitRef, layout, "docker-compose.yml", cancellationToken))?.Content));
+
+        // What the framework itself refuses to start without (plan item 2.20). Known from the bound unit
+        // alone, so it is checked even when no configuration file could be read -- a Phoenix app reads its
+        // settings in config/runtime.exs, which the scan never sees.
+        var frameworkRequired = FrameworkRequirements(bound.Unit);
 
         if (scan.IsInconclusive)
         {
             capture.Blind($"found no configuration files under {layout.ProjectDirectory}");
-            return Unknown($"found no configuration files under {layout.ProjectDirectory}");
+            if (frameworkRequired.Count == 0)
+                return Unknown($"found no configuration files under {layout.ProjectDirectory}");
         }
 
         // A key the app declares with no value of its own is one it expects to be given. A key that
@@ -183,6 +207,7 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
         var required = scan.Variables
             .Where(v => !v.HasDefault && !SuppliedByTheRuntime.Contains(v.Name))
             .Select(v => v.Name)
+            .Concat(frameworkRequired.Keys)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
@@ -228,6 +253,10 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
             .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
+        // The framework's keys are all there, but nothing else could be read: still "could not check".
+        if (scan.IsInconclusive && missing.Count == 0)
+            return Unknown($"found no configuration files under {layout.ProjectDirectory}");
+
         if (missing.Count == 0 && unconfigured.Count == 0)
         {
             return new RequiredConfigurationResult([], Inconclusive: false,
@@ -251,9 +280,40 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
             $"This code declares {missing.Count} {noun} with no value, and the app has none set: "
             + $"{string.Join(", ", missing)}. It will still deploy — but if the app reads any of "
             + "them, it will fail once it starts. Add them on the app's settings screen."
+            + string.Concat(missing.Where(frameworkRequired.ContainsKey).Select(key => $" {frameworkRequired[key]}."))
+            + (scan.IsInconclusive
+                ? $" DeployAt found no configuration files under {layout.ProjectDirectory}, so it could not check anything else this code needs."
+                : string.Empty)
             + (unconfigured.Count > 0 ? " " + UnconfiguredSectionsMessage(unconfigured) : string.Empty),
             unconfigured);
     }
+
+    /// <summary>
+    /// Settings the bound unit's framework refuses to start without, keyed by name, with why in words a
+    /// user can read. Empty for a target with no detected unit or a framework that names none.
+    /// </summary>
+    /// <remarks>
+    /// Phoenix (plan item 2.20): the <c>config/runtime.exs</c> <c>mix phx.new</c> writes raises
+    /// "environment variable SECRET_KEY_BASE is missing" in production, so a deploy without it boot-loops.
+    /// The app's own config is Elixir code the env scan does not read; only the framework says so.
+    /// </remarks>
+    private static IReadOnlyDictionary<string, string> FrameworkRequirements(DeployableUnit? unit) =>
+        unit?.Framework.Value is { } framework
+        && FrameworkRequiredSettings.TryGetValue(framework, out var settings)
+            ? settings
+            : EmptyRequirements;
+
+    private static readonly IReadOnlyDictionary<string, string> EmptyRequirements =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> FrameworkRequiredSettings =
+        new Dictionary<string, IReadOnlyDictionary<string, string>>(StringComparer.Ordinal)
+        {
+            ["phoenix"] = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [GeneratedSecrets.SecretKeyBase] = "Phoenix refuses to start in production without SECRET_KEY_BASE",
+            },
+        };
 
     /// <summary>
     /// Configuration sections an environment-specific appsettings file sets up and the base file
@@ -385,15 +445,67 @@ public sealed class RequiredConfigurationCheck : IRequiredConfigurationCheck
         public Guid DeployTargetId { get; }
         public string Branch { get; }
         public bool IsBlind { get; private set; }
-        public string? BlindReason { get; private set; }
         public List<string> RequiredKeys { get; } = [];
+
+        /// <summary>
+        /// Why the scan was blind, with where it looked when it got that far -- bounded to the column
+        /// it is stored in.
+        /// </summary>
+        /// <remarks>
+        /// <c>TargetConfigManifest.InconclusiveReason</c> holds 512 characters. When this note carried
+        /// the fallback's own reason -- detection's messages joined, or a raw exception message, with
+        /// no bound -- a blind deploy overran it, the save threw on PostgreSQL, the catch only logged,
+        /// and the sweep kept comparing against the previous deploy's manifest. The where-it-looked
+        /// suffix is cut first so the primary reason survives; the whole is capped as a last resort.
+        /// </remarks>
+        public string? BlindReason => _blindReason is null ? null : Bounded(_blindReason, _readVia);
+
+        internal const int MaxStoredReasonLength = 512;
+
+        private static string Bounded(string reason, string? via)
+        {
+            if (reason.Length >= MaxStoredReasonLength)
+            {
+                return Truncate(reason, MaxStoredReasonLength);
+            }
+
+            if (via is null)
+            {
+                return reason;
+            }
+
+            var room = MaxStoredReasonLength - reason.Length - 2;
+            return room <= 1 ? reason : $"{reason}; {Truncate(via, room)}";
+        }
+
+        private static string Truncate(string text, int max) =>
+            text.Length <= max ? text : text[..(max - 1)] + "\u2026";
+
+        private string? _blindReason;
+        private string? _readVia;
 
         /// <summary>The scan did not get far enough to know what the code requires.</summary>
         public void Blind(string reason)
         {
             IsBlind = true;
-            BlindReason = reason;
+            _blindReason = reason;
         }
+
+        /// <summary>
+        /// Where the files were read from: the detected unit, or nowhere because no unit was bound. A
+        /// blind answer for want of a unit and a blind answer from a bound unit are different problems
+        /// to chase.
+        /// </summary>
+        /// <remarks>
+        /// Only the source and the path. The unbound reason is logged where it is known, not stored:
+        /// it can be a raw exception message, and the sweep shows this text to the user.
+        /// </remarks>
+        public void ReadThrough(BoundUnitLayout bound) =>
+            _readVia = bound.Source == BoundLayoutSource.Detection && bound.Unit is { } unit
+                ? $"read through the detected unit at '{RepositoryPathLabel(unit.AppRoot)}'"
+                : $"no detected unit; the target is configured at '{RepositoryPathLabel(bound.Layout.ProjectDirectory)}'";
+
+        private static string RepositoryPathLabel(string path) => string.IsNullOrEmpty(path) ? "/" : path;
 
         public void Requires(IEnumerable<string> keys) => RequiredKeys.AddRange(keys);
 

@@ -1,0 +1,27 @@
+@if (rows(); as list) {
+  @if (list.length > 0) {
+    <ul class="evidence" aria-label="Why DeployAt chose this">
+      @for (row of list; track row.key) {
+        <li class="evidence__row">
+          <span class="evidence__label">{{ row.label }}</span>
+          @if (row.value) {
+            <strong class="evidence__value">{{ row.value }}</strong>
+          }
+          @if (row.files.length > 0) {
+            <span class="evidence__because">
+              because
+              @for (file of row.files; track file; let last = $last; let first = $first) {
+                @if (!first) {
+                  {{ last ? ' and ' : ', ' }}
+                }
+                <code>{{ file }}</code>
+              }
+            </span>
+          } @else {
+            <span class="evidence__unknown">could not tell</span>
+          }
+        </li>
+      }
+    </ul>
+  }
+}

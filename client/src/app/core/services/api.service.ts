@@ -3,6 +3,19 @@ import { HttpClient } from '@angular/common/http';
 import { timeout, Observable } from 'rxjs';
 import {
   AccountSecret,
+  AppService,
+  ConfirmedProcess,
+  DatastoreEngine,
+  ProjectDatastore,
+  ProjectDatastoresResponse,
+  RequestProjectDatastoreResponse,
+  RequestedDatastore,
+  CronRunsResult,
+  RemovalProposal,
+  ProjectShapeChange,
+  DeploymentPlanKind,
+  ServiceKind,
+  CoolifyCreationDetection,
   CredentialSummary,
   DatabaseRequirementProfile,
   DeploymentDetail,
@@ -29,6 +42,8 @@ import {
   EnvironmentSyncResult,
   EnvironmentSyncState,
   ProjectDetail,
+  RollbackResponse,
+  ServiceReleases,
   ProjectDomain,
   DomainOptions,
   DnsConnectionSummary,
@@ -42,6 +57,9 @@ import {
   DomainPurchaseResult,
   NotificationPreferencesResponse,
   ProjectServicesResponse,
+  ProjectVolume,
+  ProjectVolumesResponse,
+  RemoveProjectVolumeResponse,
   ProjectServiceStatus,
   DataServiceInfo,
   ProjectSummary,
@@ -58,7 +76,13 @@ import {
   EnvSchemaVar,
   EnvVariable,
   UnreadableEnvTarget,
-  MissingConfigurationItem
+  MissingConfigurationItem,
+  SetSpecOverrideRequest,
+  SpecOverrideField,
+  SpecOverrideList,
+  PublishResult,
+  BranchCheck,
+  RestoreTargetStatus
 } from '../models/api.models';
 
 @Injectable({ providedIn: 'root' })
@@ -166,8 +190,7 @@ export class ApiService {
     ref: string,
     parts: DeploymentPlanPart[],
     projectId?: string,
-    forceRegenerate = false,
-    useAi?: boolean
+    forceRegenerate = false
   ): Observable<DeploymentSetupStreamEvent> {
     return new Observable<DeploymentSetupStreamEvent>((subscriber) => {
       const abortController = new AbortController();
@@ -186,8 +209,7 @@ export class ApiService {
               gitRef: ref,
               parts,
               projectId: projectId ?? null,
-              forceRegenerate,
-              useAi: useAi ?? null
+              forceRegenerate
             }),
             signal: abortController.signal
           });
@@ -299,19 +321,6 @@ export class ApiService {
     );
   }
 
-  getAiSetupPreference(projectId: string) {
-    return this.http.get<{ enabled: boolean | null }>(
-      `/api/projects/${projectId}/settings/ai-setup`
-    );
-  }
-
-  setAiSetupPreference(projectId: string, enabled: boolean) {
-    return this.http.put<{ enabled: boolean }>(
-      `/api/projects/${projectId}/settings/ai-setup`,
-      { enabled }
-    );
-  }
-
   getProjectDeploymentReadiness(projectId: string, ref?: string) {
     const params = ref ? { ref } : undefined;
     return this.http.get<DeploymentReadinessResult>(
@@ -385,9 +394,38 @@ export class ApiService {
       /** Where the api's Docker build actually runs from, when that differs from its own source directory. */
       composeServerRootDirectory?: string | null;
       composeServerFramework?: string | null;
+      /**
+       * The detected unit this part was planned from; stored as the target's binding so the first
+       * deploy does not have to guess one. Omitted when the wizard knows none.
+       */
+      detectionUnitPath?: string | null;
     }[];
+    /** Declared workers and cron jobs the user confirmed; omitted when none were chosen. */
+    confirmedProcesses?: ConfirmedProcess[];
+    /** MySQL, MariaDB and MongoDB the user chose for a Coolify server; omitted when none were. */
+    requestedDatastores?: RequestedDatastore[];
   }) {
     return this.http.post<ProjectDetail>('/api/projects/from-plan', payload);
+  }
+
+  getProjectDatastores(projectId: string) {
+    return this.http.get<ProjectDatastoresResponse>(`/api/projects/${projectId}/datastores`);
+  }
+
+  /** Adds a datastore the repository does not declare; with no version, Coolify's default is used. */
+  addProjectDatastore(
+    projectId: string,
+    payload: { engine: DatastoreEngine; version?: string | null; name?: string | null }
+  ) {
+    return this.http.post<ProjectDatastore>(`/api/projects/${projectId}/datastores`, payload);
+  }
+
+  /** Asks for a listed datastore to be created; the returned lines say what DeployAt did. */
+  requestProjectDatastore(projectId: string, datastoreId: string) {
+    return this.http.post<RequestProjectDatastoreResponse>(
+      `/api/projects/${projectId}/datastores/${datastoreId}/request`,
+      {}
+    );
   }
 
   updateProject(
@@ -397,7 +435,13 @@ export class ApiService {
       defaultBranch?: string;
       logoKey?: string | null;
       autoDeployEnabled?: boolean;
-      targets?: { providerName: string; credentialId: string; providerProjectId: string; config?: string }[];
+      waitForChecksBeforeDeploy?: boolean;
+      previewsEnabled?: boolean;
+      /**
+       * For an existing target (sent with its `id`), `config` is a partial update merged into the
+       * stored config: keys left out are kept, a key sent as null or '' is cleared, role is ignored.
+       */
+      targets?: { id?: string; providerName: string; credentialId: string; providerProjectId: string; config?: string }[];
     }
   ) {
     return this.http.put<ProjectDetail>(`/api/projects/${id}`, payload);
@@ -570,8 +614,44 @@ export class ApiService {
     return this.http.get<DataServiceInfo>(`/api/projects/${projectId}/services/${targetId}/data-info`);
   }
 
-  triggerDeployment(projectId: string, branch?: string) {
-    return this.http.post<TriggerDeploymentResponse>(`/api/projects/${projectId}/deployments`, { branch });
+  /**
+   * Pins one field of one detected unit against re-detection (doc 14 DD-5). One row per call: there is
+   * deliberately no endpoint that saves a unit's whole spec.
+   */
+  setSpecOverride(projectId: string, request: SetSpecOverrideRequest) {
+    return this.http.put<unknown>(`/api/projects/${projectId}/spec-overrides`, request);
+  }
+
+  /** Every stored choice of the project, read against detection at `ref` (its default branch when omitted). */
+  listSpecOverrides(projectId: string, ref?: string) {
+    return this.http.get<SpecOverrideList>(`/api/projects/${projectId}/spec-overrides`,
+      ref ? { params: { ref } } : {});
+  }
+
+  /** Removes one choice, so the field goes back to what detection finds. */
+  deleteSpecOverride(projectId: string, unitPath: string, field: SpecOverrideField) {
+    return this.http.delete<void>(`/api/projects/${projectId}/spec-overrides`, { params: { unitPath, field } });
+  }
+
+  /** What the branch comparison says before Publish (plan item 5.2); read-only, deploys nothing. */
+  checkPublishBranch(projectId: string) {
+    return this.http.get<BranchCheck>(`/api/projects/${projectId}/publish/branch-check`);
+  }
+
+  /** Publish in one step (plan item 4.21): deploys, or names the files DeployAt adds after one approval. */
+  publish(projectId: string, approveSetupFiles: boolean) {
+    return this.http.post<PublishResult>(`/api/projects/${projectId}/publish`, { approveSetupFiles });
+  }
+
+  /**
+   * Starts a deploy of every target. `deployAnyway` is the user's choice to build past a finding
+   * DeployAt stopped the last deploy on as certain to fail (owner decision D-I).
+   */
+  triggerDeployment(projectId: string, branch?: string, deployAnyway = false) {
+    return this.http.post<TriggerDeploymentResponse>(
+      `/api/projects/${projectId}/deployments`,
+      deployAnyway ? { branch, deployAnyway } : { branch }
+    );
   }
 
   listDeployments(projectId: string, page = 1) {
@@ -623,8 +703,23 @@ export class ApiService {
     return this.http.post<{
       deploymentId: string;
       status: string;
-      targets: { providerName: string; status: string; message?: string | null }[];
+      targets: { providerName: string; status: RestoreTargetStatus; message?: string | null }[];
     }>(`/api/deployments/${id}/restore`, {});
+  }
+
+  /** Each service's recent releases (plan 4.7). */
+  getReleases(projectId: string) {
+    return this.http.get<{ services: ServiceReleases[] }>(`/api/projects/${projectId}/releases`);
+  }
+
+  /** Goes back to one service's earlier release; the API holds auto-deploy until resumed. */
+  rollbackRelease(deploymentTargetId: string) {
+    return this.http.post<RollbackResponse>(`/api/releases/${deploymentTargetId}/rollback`, {});
+  }
+
+  /** Ends the hold a rollback put on automatic deploys. */
+  resumeAutoDeploy(projectId: string) {
+    return this.http.post<void>(`/api/projects/${projectId}/auto-deploy/resume`, {});
   }
 
   generateDeploymentFix(deploymentId: string, targetId: string): Observable<DeploymentFixStreamEvent> {
@@ -794,8 +889,11 @@ export class ApiService {
     });
   }
 
-  listCoolifyInfrastructure(credentialId: string) {
-    return this.http.get<CoolifyInfrastructure>(`/api/credentials/${credentialId}/coolify/infrastructure`);
+  /** `repository` (owner/name) lets the API pick the only GitHub App that can read it (plan item 4.24). */
+  listCoolifyInfrastructure(credentialId: string, repository?: string) {
+    return this.http.get<CoolifyInfrastructure>(`/api/credentials/${credentialId}/coolify/infrastructure`, {
+      params: repository ? { repository } : {}
+    });
   }
 
   listCoolifyProjectEnvironments(credentialId: string, projectUuid: string) {
@@ -826,6 +924,8 @@ export class ApiService {
       framework?: string;
       dockerfilePath?: string;
       serviceDirectory?: string;
+      /** Which part this app is; the server binds detection to the server, not the only website. */
+      role?: 'website' | 'server';
       /** Path to the compose file; its presence is what selects the compose build pack. */
       composeFileLocation?: string;
       customDomain?: string;
@@ -833,7 +933,7 @@ export class ApiService {
       domainServiceName?: string;
     }
   ) {
-    return this.http.post<{ project: ProviderProject }>('/api/credentials/coolify/projects', {
+    return this.http.post<{ project: ProviderProject; detection?: CoolifyCreationDetection }>('/api/credentials/coolify/projects', {
       credentialId,
       name,
       githubRepoFullName,
@@ -853,6 +953,7 @@ export class ApiService {
       framework: options?.framework,
       dockerfilePath: options?.dockerfilePath,
       serviceDirectory: options?.serviceDirectory,
+      role: options?.role,
       composeFileLocation: options?.composeFileLocation,
       customDomain: options?.customDomain,
       domainServiceName: options?.domainServiceName
@@ -1009,5 +1110,77 @@ export class ApiService {
       `/api/storage/connections/${id}/buckets`,
       { name }
     );
+  }
+
+  /** The app's services: servers, websites, and the workers and cron jobs its repository declares. */
+  listAppServices(projectId: string) {
+    return this.http.get<{ services: AppService[] }>(`/api/projects/${projectId}/app-services`);
+  }
+
+  /** Confirms a service, so DeployAt runs it from the next deploy. */
+  confirmAppService(projectId: string, serviceId: string) {
+    return this.http.post<AppService>(`/api/projects/${projectId}/app-services/${serviceId}/confirm`, {});
+  }
+
+  /** Stops DeployAt running a declared service. Nothing is deleted. */
+  unconfirmAppService(projectId: string, serviceId: string) {
+    return this.http.post<{ service: AppService; message: string }>(
+      `/api/projects/${projectId}/app-services/${serviceId}/unconfirm`,
+      {}
+    );
+  }
+
+  /** Makes a server public (`web`) or private (`private`). */
+  setAppServiceKind(projectId: string, serviceId: string, kind: ServiceKind.Web | ServiceKind.Private) {
+    return this.http.put<AppService>(`/api/projects/${projectId}/app-services/${serviceId}/kind`, { kind });
+  }
+
+  /** The project's persistent volumes, with the warning a volume always carries (plan 3.42). */
+  getProjectVolumes(projectId: string) {
+    return this.http.get<ProjectVolumesResponse>(`/api/projects/${projectId}/volumes`);
+  }
+
+  /** Adds a volume to a server or worker; asking for it is the consent, so it is created on the next deploy. */
+  addProjectVolume(projectId: string, payload: { serviceId: string; name: string; mountPath: string }) {
+    return this.http.post<ProjectVolume>(`/api/projects/${projectId}/volumes`, payload);
+  }
+
+  /** Agrees to a volume the repository declares, so the next deploy creates it. */
+  confirmProjectVolume(projectId: string, volumeId: string) {
+    return this.http.post<ProjectVolume>(`/api/projects/${projectId}/volumes/${volumeId}/confirm`, {});
+  }
+
+  /** Removes a volume. Its files are deleted only after the removal is approved in Removals. */
+  removeProjectVolume(projectId: string, volumeId: string) {
+    return this.http.delete<RemoveProjectVolumeResponse>(`/api/projects/${projectId}/volumes/${volumeId}`);
+  }
+
+  /** A cron job's recent runs, newest first. */
+  getCronRuns(projectId: string, serviceId: string) {
+    return this.http.get<CronRunsResult>(`/api/projects/${projectId}/app-services/${serviceId}/runs`);
+  }
+
+  /** What DeployAt proposes to delete, open and recently decided, newest first. */
+  listRemovals(projectId: string) {
+    return this.http.get<{ removals: RemovalProposal[] }>(`/api/projects/${projectId}/removals`);
+  }
+
+  /** Approves a removal; it is applied on the next deploy, not now. 409 when it can no longer be decided. */
+  approveRemoval(projectId: string, id: string) {
+    return this.http.post<RemovalProposal>(`/api/projects/${projectId}/removals/${id}/approve`, {});
+  }
+
+  /** Dismisses a removal; DeployAt does not ask about it again. 409 when it can no longer be decided. */
+  dismissRemoval(projectId: string, id: string) {
+    return this.http.post<RemovalProposal>(`/api/projects/${projectId}/removals/${id}/dismiss`, {});
+  }
+
+  /**
+   * Runs the site and the API as one compose app or as two apps (plan item 4.17). Switching to two
+   * apps creates the API's Coolify application; no application is ever deleted here, only proposed
+   * for removal in Removals.
+   */
+  changeProjectShape(projectId: string, planKind: DeploymentPlanKind) {
+    return this.http.post<ProjectShapeChange>(`/api/projects/${projectId}/shape`, { planKind });
   }
 }

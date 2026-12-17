@@ -18,7 +18,12 @@ internal static class CoolifyApiSupport
                 "Your Coolify connection is missing the instance URL or API token. Reconnect in settings.");
         }
 
-        return new CoolifySession(payload.InstanceUrl, payload.ApiToken);
+        return new CoolifySession(
+            payload.InstanceUrl,
+            payload.ApiToken,
+            payload.Shared,
+            payload.Shared ? payload.Limits : null,
+            payload.Shared ? payload.DestinationUuid : null);
     }
 
     /// <summary>
@@ -75,6 +80,123 @@ internal static class CoolifyApiSupport
             octets[0] == 0;
 
         return isPrivate ? null : address.ToString();
+    }
+
+    /// <summary>
+    /// Seconds before a failing check counts against the new container. Long enough for a .NET app
+    /// to start and apply its EF migrations in the entrypoint, which DeployAt's generated image does
+    /// before the app listens.
+    /// </summary>
+    internal const int HealthCheckStartPeriodSeconds = 60;
+
+    /// <summary>Seconds between checks.</summary>
+    internal const int HealthCheckIntervalSeconds = 10;
+
+    /// <summary>
+    /// Seconds one check may take. Render's figure (doc research/render.md 9.2): a readiness path
+    /// that needs longer than this is not one a proxy should route on.
+    /// </summary>
+    internal const int HealthCheckTimeoutSeconds = 5;
+
+    /// <summary>
+    /// Checks after the start period before the new container is declared unhealthy: with the
+    /// interval, three minutes on top of the start period, four in all. Coolify's own defaults
+    /// (5 s start, 5 s apart, 10 tries) give up on an app inside a minute, which a cold .NET start
+    /// with a migration can outlast, and a release that times out on a working app is a failed deploy.
+    /// </summary>
+    internal const int HealthCheckRetries = 18;
+
+    /// <summary>
+    /// Writes the application's health check into a config-sync body: on, on the given path and
+    /// port, when DeployAt knows one; explicitly off when it does not.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Coolify's check is off by default, and off means a new container counts as healthy the moment
+    /// it starts: one that crashes two seconds later has already replaced the version that worked
+    /// (docs/research/coolify-api.md section 4). On, Coolify's rolling update keeps the old container
+    /// serving until the new one passes, and removes the new one if it never does.
+    /// </para>
+    /// <para>
+    /// Off is sent rather than omitted. Omitting leaves whatever the application had, and a check left
+    /// on by an earlier sync or a person -- on a path nothing now vouches for, in an image that may have
+    /// no curl or wget to run it -- fails every deploy with the old version still serving and no line
+    /// in DeployAt's log to say why. Coolify runs the check inside the container with curl, falling
+    /// back to wget; with neither the container is unhealthy by definition.
+    /// </para>
+    /// <para>
+    /// The host is IPv4 loopback rather than Coolify's default <c>localhost</c>. In an alpine image
+    /// busybox wget can resolve localhost to <c>::1</c>, and the nginx stage DeployAt generates for a
+    /// static site listens on IPv4 only, so a working site would fail its check. 2xx and 3xx pass;
+    /// <c>health_check_return_code</c> and <c>health_check_type</c> (http is the default, and the field
+    /// is missing from Coolify's API spec) are left at Coolify's defaults.
+    /// </para>
+    /// </remarks>
+    internal static void ApplyHealthCheck(IDictionary<string, object?> body, ApplicationHealthCheck? healthCheck)
+    {
+        if (healthCheck is null ||
+            string.IsNullOrWhiteSpace(healthCheck.Path) ||
+            string.IsNullOrWhiteSpace(healthCheck.Port))
+        {
+            body["health_check_enabled"] = false;
+            return;
+        }
+
+        body["health_check_enabled"] = true;
+        body["health_check_path"] = "/" + healthCheck.Path.Trim().TrimStart('/');
+        body["health_check_port"] = healthCheck.Port.Trim();
+        body["health_check_host"] = "127.0.0.1";
+        body["health_check_method"] = "GET";
+        body["health_check_scheme"] = "http";
+        body["health_check_interval"] = HealthCheckIntervalSeconds;
+        body["health_check_timeout"] = HealthCheckTimeoutSeconds;
+        body["health_check_retries"] = HealthCheckRetries;
+        body["health_check_start_period"] = HealthCheckStartPeriodSeconds;
+    }
+
+    /// <summary>
+    /// Puts DeployAt's container limits (plan item 6.3, D-T) on an application or database create or
+    /// update body, when <paramref name="session"/> is DeployAt's own servers. Coolify's default for both
+    /// is "0", unlimited, so on a box every DeployAt user shares one tenant could starve the rest. On a
+    /// Coolify the user connected the body is left alone: its limits are theirs.
+    /// </summary>
+    /// <remarks>
+    /// Only <c>limits_cpus</c> and <c>limits_memory</c>. Swap, reservation, shares and cpuset stay at
+    /// Coolify's defaults: D-T names a CPU and a memory ceiling and nothing else. No version gate: the
+    /// fields are in every v4 release DeployAt supports (docs/research/coolify-api.md §2.1, Limits row).
+    /// Not for a compose application, whose services take their limits from the compose file.
+    /// </remarks>
+    /// <returns>Whether limits were written.</returns>
+    internal static bool ApplyContainerLimits(IDictionary<string, object?> body, CoolifySession session)
+    {
+        if (session.Limits is not { } limits)
+        {
+            return false;
+        }
+
+        body["limits_cpus"] = limits.Cpus;
+        body["limits_memory"] = limits.Memory;
+        return true;
+    }
+
+    /// <summary>
+    /// Writes a health check that runs <paramref name="command"/> inside the container, for a
+    /// service with no port to probe (a worker). Same timing as <see cref="ApplyHealthCheck"/>, so a
+    /// worker that takes a migration's worth of time to start is not declared dead in its first minute.
+    /// </summary>
+    /// <remarks>
+    /// <c>health_check_type</c> is missing from Coolify's API spec but present in its controller's
+    /// allowed fields; whether a live PATCH accepts <c>cmd</c> is unconfirmed (plan item 3.13).
+    /// </remarks>
+    internal static void ApplyCommandHealthCheck(IDictionary<string, object?> body, string command)
+    {
+        body["health_check_enabled"] = true;
+        body["health_check_type"] = "cmd";
+        body["health_check_command"] = command;
+        body["health_check_interval"] = HealthCheckIntervalSeconds;
+        body["health_check_timeout"] = HealthCheckTimeoutSeconds;
+        body["health_check_retries"] = HealthCheckRetries;
+        body["health_check_start_period"] = HealthCheckStartPeriodSeconds;
     }
 
     internal static string? ParseErrorMessage(string? responseBody)
@@ -213,23 +335,30 @@ internal static class CoolifyApiSupport
     }
 
     /// <summary>
-    /// Field-based form, for a config sync that holds individual settings rather than a create
-    /// request. There is no compose branch here: compose location is not part of an update.
+    /// Field-based form, for the config sync that runs before every deploy. Its precedence differs
+    /// from the create form's in one place: the explicit pack is not first.
     /// </summary>
+    /// <remarks>
+    /// Order: compose location, then a Dockerfile build DeployAt recorded on the target
+    /// (<paramref name="buildContextDirectory"/> and <paramref name="dockerfilePath"/> both set), then
+    /// the explicit pack, then a Dockerfile path or the <c>docker</c> framework, then static, then
+    /// Nixpacks. The explicit pack is the wizard's <c>coolifyBuildPack</c>, derived at creation before
+    /// any provisioner ran. A provisioner that later moved the app onto DeployAt's Dockerfile -- a
+    /// Next.js site whose Nixpacks build could not see its environment, a .NET server -- made its
+    /// decision after that one, and letting the creation-time answer win would undo it on every
+    /// deploy, the same way re-deriving the directory from the configured root undid the recorded
+    /// build context (D9/D11). The create form keeps the explicit pack first: there it is the choice
+    /// being made, and nothing has been recorded yet.
+    /// </remarks>
     internal static string ResolveBuildPack(
         string? coolifyBuildPack,
         string? dockerfilePath,
         string? framework,
         string? outputDirectory,
         string? buildCommand,
-        string? composeFileLocation = null)
+        string? composeFileLocation = null,
+        string? buildContextDirectory = null)
     {
-        if (!string.IsNullOrWhiteSpace(coolifyBuildPack) &&
-            CoolifyBuildPackValues.TryParse(coolifyBuildPack, out var explicitPack))
-        {
-            return CoolifyBuildPackValues.ToApiValue(explicitPack);
-        }
-
         // Same precedence as the create path above, and for the same reason: a compose app's
         // services have their own Dockerfiles and its website half has a framework and a build
         // command, so every rule below would answer confidently and wrongly. This overload had no
@@ -239,6 +368,20 @@ internal static class CoolifyApiSupport
         if (!string.IsNullOrWhiteSpace(composeFileLocation))
         {
             return CoolifyBuildPackValues.DockerCompose;
+        }
+
+        // A recorded DeployAt Dockerfile build. Both halves are required: a build context alone can
+        // be left on a target that no longer has a Dockerfile to build from.
+        if (!string.IsNullOrWhiteSpace(buildContextDirectory) &&
+            !string.IsNullOrWhiteSpace(dockerfilePath))
+        {
+            return CoolifyBuildPackValues.Dockerfile;
+        }
+
+        if (!string.IsNullOrWhiteSpace(coolifyBuildPack) &&
+            CoolifyBuildPackValues.TryParse(coolifyBuildPack, out var explicitPack))
+        {
+            return CoolifyBuildPackValues.ToApiValue(explicitPack);
         }
 
         if (!string.IsNullOrWhiteSpace(dockerfilePath) ||
@@ -334,6 +477,9 @@ internal static class CoolifyApiSupport
             "dotnet" or "aspnet" or "aspnetcore" => "8080",
             "python" or "django" or "flask" or "fastapi" => "8000",
             "go" or "rust" => "8080",
+            // Deno.serve and Fresh listen on 8000 and Deno.serve ignores PORT (plan item 2.23): falling
+            // through to 3000 routed a Deno app to a port nothing served.
+            "deno" or "fresh" => "8000",
             _ => null
         };
 
@@ -351,5 +497,56 @@ internal static class CoolifyApiSupport
             : "3000";
     }
 
-    internal sealed record CoolifySession(string InstanceUrl, string ApiToken);
+    /// <param name="Shared">Several DeployAt users share this Coolify (plan item 6.1): a resource found by name
+    /// is reused only when it is provably in the same environment.</param>
+    /// <param name="Limits">The container limits of DeployAt's own servers (plan item 6.3); null on any Coolify
+    /// the user connected, whose limits DeployAt never touches.</param>
+    /// <param name="DestinationUuid">On a shared Coolify, the user's own destination (plan item 6.2): where a
+    /// resource goes when nothing beside it says otherwise.</param>
+    internal sealed record CoolifySession(
+        string InstanceUrl,
+        string ApiToken,
+        bool Shared = false,
+        ContainerLimits? Limits = null,
+        string? DestinationUuid = null)
+    {
+        /// <summary>
+        /// The destination a new resource is created on, or null to let Coolify use the server's default.
+        /// <paramref name="alongside"/> is the destination of the resource it is made beside (the sibling a
+        /// worker or preview copies, the app a database serves), when that is known.
+        /// </summary>
+        /// <remarks>
+        /// On a Coolify the user brought nothing changes: an application names the destination its caller
+        /// gave, and a database names none, as before. On DeployAt's shared Coolify every create names one
+        /// (plan item 6.2). Beside an existing resource it is that resource's, because containers reach each
+        /// other by name only on one network: a database for an app made before 6.2 (still on the network
+        /// every user shares) placed on the user's new network is one the app can never open. Otherwise it
+        /// is the user's own. With neither the create is refused, never sent without one: with a network
+        /// per user the server has several, and Coolify either rejects the create or puts it on the network
+        /// everyone shares.
+        /// </remarks>
+        public string? DestinationFor(string? alongside, bool isDatabase)
+        {
+            var beside = string.IsNullOrWhiteSpace(alongside) ? null : alongside.Trim();
+            if (!Shared)
+            {
+                return isDatabase ? null : beside;
+            }
+
+            return beside ?? DestinationUuid ?? throw new DeployAIException(
+                ProviderDestinationErrorCodes.Missing,
+                "DeployAt could not set up your private network on its servers, so it did not create anything there. Try again in a few minutes.");
+        }
+
+        /// <summary>
+        /// Whether a resource in <paramref name="resourceEnvironment"/> may be reused for an app in
+        /// <paramref name="appEnvironment"/>. On a Coolify the user brought, an environment either side did
+        /// not report cannot rule it out. On a shared one it must: matching by name alone handed tenant B
+        /// tenant A's database.
+        /// </summary>
+        public bool MayReuseAcross(int? resourceEnvironment, int? appEnvironment) =>
+            Shared
+                ? resourceEnvironment is not null && resourceEnvironment == appEnvironment
+                : resourceEnvironment is null || appEnvironment is null || resourceEnvironment == appEnvironment;
+    }
 }

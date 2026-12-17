@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using DeployAI.Core.Providers;
 using DeployAI.Data.Entities;
+using Microsoft.EntityFrameworkCore;
 
 namespace DeployAI.Api.Services;
 
@@ -13,10 +14,17 @@ public sealed record RuntimeExceptionFinding(string Summary, int Count);
 /// <param name="Inconclusive">The log could not be read. Never the same as "found nothing" — a
 /// container that cannot be reached and a container that is running cleanly produce the same
 /// empty list, and only one of them is good news.</param>
+/// <param name="Listening">Every line in the same output where the app said which port it
+/// listens on (plan item 2.6), read from the text already fetched -- no second provider call.</param>
 public sealed record RuntimeExceptionScan(
     IReadOnlyList<RuntimeExceptionFinding> Findings,
     bool Inconclusive,
-    string? Reason);
+    string? Reason,
+    IReadOnlyList<ListeningAnnouncement>? Listening = null)
+{
+    /// <summary>The port announcements, never null.</summary>
+    public IReadOnlyList<ListeningAnnouncement> Listening { get; init; } = Listening ?? [];
+}
 
 public interface IRuntimeExceptionCheck
 {
@@ -53,12 +61,26 @@ public sealed class RuntimeExceptionCheck : IRuntimeExceptionCheck
     public RuntimeExceptionCheck(
         IProviderRuntimeLogsFactory runtimeLogsFactory,
         IProviderCredentialTokenService tokens,
-        ILogger<RuntimeExceptionCheck> logger)
+        ILogger<RuntimeExceptionCheck> logger,
+        DeployAI.Data.DeployAIDbContext? db = null)
     {
         _runtimeLogsFactory = runtimeLogsFactory;
         _tokens = tokens;
         _logger = logger;
+        _db = db;
     }
+
+    /// <summary>Where the deploy log is read from when the container cannot be; null reads none.</summary>
+    private readonly DeployAI.Data.DeployAIDbContext? _db;
+
+    /// <summary>How many of the app's latest releases are searched for a kept log.</summary>
+    private const int ReleasesSearched = 3;
+
+    /// <summary>The most of Coolify's "Container logs:" block read, which it caps at 100 lines.</summary>
+    private const int ContainerLogsBlockLines = 100;
+
+    /// <summary>The header Coolify writes before a failed health check's container output.</summary>
+    internal const string CoolifyContainerLogsHeader = "Container logs:";
 
     public async Task<RuntimeExceptionScan> ScanAsync(
         DeployTarget target,
@@ -89,16 +111,140 @@ public sealed class RuntimeExceptionCheck : IRuntimeExceptionCheck
             // The common case is a stopped container, which is exactly the state worth naming:
             // an app that is not running is not an app with a clean log.
             _logger.LogInformation(ex, "Could not read container output for target {TargetId}.", target.Id);
-            return new RuntimeExceptionScan([], Inconclusive: true, ex.Message);
+            return await FromDeployLogAsync(target, ex.Message, cancellationToken);
         }
 
         if (string.IsNullOrWhiteSpace(logs))
         {
-            return new RuntimeExceptionScan([], Inconclusive: true, "the container returned no output");
+            return await FromDeployLogAsync(target, "the container returned no output", cancellationToken);
         }
 
-        return new RuntimeExceptionScan(RuntimeExceptionPatterns.Find(logs), Inconclusive: false, null);
+        return new RuntimeExceptionScan(
+            RuntimeExceptionPatterns.Find(logs),
+            Inconclusive: false,
+            null,
+            ListeningPortCheck.Parse([logs]));
     }
+
+    /// <summary>
+    /// When the container cannot be read, what the app's latest release kept of it: the runtime lines
+    /// captured after the deploy (<see cref="RuntimeLogCaptureJob"/>) and Coolify's own
+    /// "Container logs:" block, which it writes when the new container fails its health check.
+    /// </summary>
+    /// <remarks>
+    /// The runtime-diagnostics gap: Coolify stops and removes a container that fails its deploy health
+    /// check, and its output survives only in that deploy's log, which this check never consulted -- so
+    /// the release that crashed read as "could not read the app's output". A failure found there is
+    /// reported as one; finding none stays inconclusive with the live read's reason, because a kept log
+    /// with no failure in it says nothing about the app now.
+    /// </remarks>
+    private async Task<RuntimeExceptionScan> FromDeployLogAsync(
+        DeployTarget target,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        var inconclusive = new RuntimeExceptionScan([], Inconclusive: true, reason);
+        if (_db is null)
+        {
+            return inconclusive;
+        }
+
+        try
+        {
+            // Ordered in memory: SQLite cannot order by DateTimeOffset, and an app has few releases.
+            var releases = (await _db.DeploymentTargets
+                    .AsNoTracking()
+                    .Where(t => t.DeployTargetId == target.Id)
+                    .Select(t => new { t.Id, t.StartedAt, t.CompletedAt, CreatedAt = t.Deployment.CreatedAt })
+                    .ToListAsync(cancellationToken))
+                .OrderByDescending(t => t.StartedAt ?? t.CompletedAt ?? t.CreatedAt)
+                .Take(ReleasesSearched)
+                .ToList();
+
+            foreach (var release in releases)
+            {
+                var lines = await _db.DeploymentLogs
+                    .AsNoTracking()
+                    .Where(l => l.DeploymentTargetId == release.Id)
+                    .OrderBy(l => l.Sequence)
+                    .Select(l => l.Line)
+                    .ToListAsync(cancellationToken);
+
+                var kept = KeptContainerOutput(lines);
+                if (kept.Count == 0)
+                {
+                    continue;
+                }
+
+                // The newest release that kept any output is the answer, clean or not: an older
+                // release's crash is not this app's state.
+                var text = string.Join('\n', kept);
+                var findings = RuntimeExceptionPatterns.Find(text);
+                return findings.Count == 0
+                    ? inconclusive
+                    : new RuntimeExceptionScan(
+                        findings,
+                        Inconclusive: false,
+                        $"read from the latest release's deploy log, because the container could not be read ({reason})",
+                        ListeningPortCheck.Parse(kept));
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogInformation(ex, "Could not read the deploy log of target {TargetId}.", target.Id);
+        }
+
+        return inconclusive;
+    }
+
+    /// <summary>
+    /// The container output a deploy log holds: lines <see cref="RuntimeLogCaptureJob"/> kept, without
+    /// their prefix, and the lines under Coolify's "Container logs:" header up to its next own line.
+    /// </summary>
+    internal static IReadOnlyList<string> KeptContainerOutput(IReadOnlyList<string> lines)
+    {
+        var kept = new List<string>();
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var line = lines[i];
+            if (line.StartsWith(RuntimeLogCaptureJob.Prefix, StringComparison.Ordinal))
+            {
+                if (!line.StartsWith(RuntimeLogCaptureJob.CouldNotReadPrefix, StringComparison.Ordinal))
+                {
+                    kept.Add(line[RuntimeLogCaptureJob.Prefix.Length..]);
+                }
+
+                continue;
+            }
+
+            var header = line.IndexOf(CoolifyContainerLogsHeader, StringComparison.Ordinal);
+            if (header < 0)
+            {
+                continue;
+            }
+
+            // Some Coolify versions put the block in the same entry as the header.
+            var inline = line[(header + CoolifyContainerLogsHeader.Length)..];
+            kept.AddRange(inline.Replace("\r\n", "\n").Split('\n').Where(l => !string.IsNullOrWhiteSpace(l)));
+
+            var end = Math.Min(lines.Count, i + 1 + ContainerLogsBlockLines);
+            for (var j = i + 1; j < end && !IsCoolifyOwnLine(lines[j]); j++)
+            {
+                kept.Add(lines[j]);
+                i = j;
+            }
+        }
+
+        return kept;
+    }
+
+    /// <summary>A line Coolify's rollout writes after the container output, which ends the block.</summary>
+    private static bool IsCoolifyOwnLine(string line) =>
+        line.StartsWith(RuntimeLogCaptureJob.Prefix, StringComparison.Ordinal) ||
+        line.Contains("New container", StringComparison.Ordinal) ||
+        line.Contains("Rolling back", StringComparison.OrdinalIgnoreCase) ||
+        line.StartsWith("Removing ", StringComparison.Ordinal) ||
+        line.StartsWith("Deployment ", StringComparison.Ordinal);
 }
 
 /// <summary>
@@ -126,7 +272,14 @@ public static partial class RuntimeExceptionPatterns
             return [];
         }
 
-        var lines = logs.Replace("\r\n", "\n").Split('\n');
+        // Next.js prints a server error as " ⨯ Error: …": its marker, then a plain Node error header. The
+        // Next.js test app threw from /api/boom and this check said its output showed no failures
+        // (2026-12-15). With the marker taken off, the line reads as the Node error it is.
+        var lines = logs.Replace("\r\n", "\n").Split('\n')
+            .Select(l => l.TrimStart().StartsWith(NextErrorMarker, StringComparison.Ordinal)
+                ? l.TrimStart()[NextErrorMarker.Length..].TrimStart()
+                : l)
+            .ToArray();
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         var order = new List<string>();
 
@@ -150,6 +303,8 @@ public static partial class RuntimeExceptionPatterns
 
         return order.Select(s => new RuntimeExceptionFinding(s, counts[s])).ToList();
     }
+
+    private const string NextErrorMarker = "\u2A2F";
 
     /// <summary>
     /// Whether this line is an application saying something failed.
@@ -270,10 +425,11 @@ public static partial class RuntimeExceptionPatterns
     /// ("System.InvalidOperationException: …"), Python ("ValueError: …") and JavaScript
     /// ("TypeError: …") without needing to know which one produced the log.
     /// </summary>
-    [GeneratedRegex(@"^\s*([A-Za-z_][\w.]*(?:Exception|Error))\s*:\s*(\S.*)$", RegexOptions.Compiled)]
+    // The leading name is optional: Node's plain Error is just "Error: …", which the Next.js test app threw.
+    [GeneratedRegex(@"^\s*((?:[A-Za-z_][\w.]*)?(?:Exception|Error))\s*:\s*(\S.*)$", RegexOptions.Compiled)]
     private static partial Regex TypedFailure();
 
-    [GeneratedRegex(@"^[A-Za-z_][\w.]*(?:Exception|Error)\s*:\s*\S", RegexOptions.Compiled)]
+    [GeneratedRegex(@"^(?:[A-Za-z_][\w.]*)?(?:Exception|Error)\s*:\s*\S", RegexOptions.Compiled)]
     private static partial Regex JsErrorHeader();
 
     /// <summary>The start of a new .NET console log entry, which ends the previous message.</summary>

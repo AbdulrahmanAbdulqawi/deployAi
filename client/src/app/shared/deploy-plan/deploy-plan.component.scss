@@ -285,6 +285,13 @@
   }
 }
 
+.plan-card__default-choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-primary);
+}
+
 .plan-card__hint {
   margin: var(--space-2) 0 0;
   color: var(--text-muted);

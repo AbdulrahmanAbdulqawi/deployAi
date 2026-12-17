@@ -1,4 +1,4 @@
-import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { Component, EventEmitter, Input, Output, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   DeploymentPlan,
@@ -12,6 +12,7 @@ import { isCoolifyProvider } from '../../core/utils/provider-branding';
 import { hasSetupRequirements } from '../../core/utils/readiness-scorecard';
 import { ButtonComponent } from '../ui/button/button.component';
 import { IconComponent } from '../ui/icon/icon.component';
+import { rendersOnServer } from '../../core/utils/target-config';
 
 interface BuildConfigRow {
   label: string;
@@ -42,9 +43,6 @@ export class DeployPlanComponent {
    */
   @Input() newDestinationId = '';
   @Input() newDestinationName = '';
-  /** Only offered for shapes where the domain has to be attached explicitly. */
-  @Input() showDomainField = false;
-  @Input() customDomain = '';
   /** GitHub Apps configured in Coolify — needed to grant it access to a private repo. */
   @Input() githubApps: { id: string; name: string }[] = [];
   @Input() selectedGithubAppId = '';
@@ -69,11 +67,33 @@ export class DeployPlanComponent {
   @Input() canSetUpFiles = false;
 
   /** Blocking findings only: a recommended doc must not read as the reason a deploy is refused. */
-  blockingFindings(): MissingDeploymentFile[] {
+  private missingBlockingFiles(): MissingDeploymentFile[] {
     return hasSetupRequirements(this.readiness) && !this.readiness.isReady
       ? this.readiness.missingFiles.filter(file => file.severity === 'blocking')
       : [];
   }
+
+  /**
+   * What stops the deploy button. Files DeployAt writes itself do not (plan item 4.22): Publish adds
+   * them after one approval and merges its own pull request (4.21), and refuses with a plain message
+   * if one turns out to have no template.
+   */
+  blockingFindings(): MissingDeploymentFile[] {
+    return this.canSetUpFiles ? [] : this.missingBlockingFiles();
+  }
+
+  /** The files Publish will add, named on the card so the approval it asks for is no surprise. */
+  filesDeployAtAdds(): MissingDeploymentFile[] {
+    return this.canSetUpFiles ? this.missingBlockingFiles() : [];
+  }
+
+  /**
+   * Where the app runs: DeployAt's servers or a Coolify the user connected. With both connected the card
+   * used whichever came first and never said which (2026-12-15), so a choice of more than one is shown.
+   */
+  @Input() connections: { id: string; name: string }[] = [];
+  @Input() selectedConnectionId = '';
+  @Output() connectionChange = new EventEmitter<string>();
 
   /** The Coolify servers an app could run on. A choice is only asked for when there are two or more. */
   @Input() servers: { id: string; name: string }[] = [];
@@ -84,8 +104,23 @@ export class DeployPlanComponent {
     return this.servers.length > 1 && !this.selectedServerId;
   }
 
+  /**
+   * A low-confidence plan whose only open points are questions the host asks on this card (plan item
+   * 1.36). Reviewed like a confident one rather than dropped into the manual screen, which never said
+   * what detection had been unsure of.
+   */
+  @Input() reviewable = false;
+
+  /** Set by the host while one of its questions is unanswered: deploying would pick for the user. */
+  @Input() acceptBlocked = false;
+
+  showsPlan(): boolean {
+    return this.plan?.confidence === 'high' || (this.reviewable && !!this.plan);
+  }
+
   canAccept(): boolean {
     return !this.deploying &&
+      !this.acceptBlocked &&
       this.activeParts.length > 0 &&
       this.blockingFindings().length === 0 &&
       !this.needsServerChoice();
@@ -93,12 +128,39 @@ export class DeployPlanComponent {
 
   @Output() serverChange = new EventEmitter<string>();
 
-  @Output() customDomainChange = new EventEmitter<string>();
   @Output() destinationChange = new EventEmitter<string>();
   @Output() newDestinationNameChange = new EventEmitter<string>();
 
   isCreatingDestination(): boolean {
     return !!this.newDestinationId && this.selectedDestinationId === this.newDestinationId;
+  }
+
+  /**
+   * Plan item 4.23: the project list holds every live app's project, the one choice that can put a
+   * new app next to something running, so it stays closed until the user asks for it. An unchosen
+   * project is still asked outright (4.15) -- the summary would have nothing to name.
+   */
+  readonly changingDestination = signal(false);
+
+  /** Whether the user reopened a server or GitHub App DeployAt had already settled (plan item 4.24). */
+  readonly changingServer = signal(false);
+  readonly changingGithubApp = signal(false);
+
+  nameOf(resources: { id: string; name: string }[], id: string): string {
+    return resources.find(resource => resource.id === id)?.name ?? id;
+  }
+
+  showsDestinationChoice(): boolean {
+    return this.changingDestination() || !this.selectedDestinationId;
+  }
+
+  /** The chosen project in words, e.g. "New Coolify project: applyat". */
+  destinationSummary(): string {
+    if (this.isCreatingDestination()) {
+      return `New Coolify project: ${this.newDestinationName.trim()}`;
+    }
+    const chosen = this.destinations.find(destination => destination.id === this.selectedDestinationId);
+    return `Coolify project: ${chosen?.name ?? this.selectedDestinationId}`;
   }
   @Output() githubAppChange = new EventEmitter<string>();
   @Output() accept = new EventEmitter<void>();
@@ -154,9 +216,7 @@ export class DeployPlanComponent {
 
   private isServerRenderedWebsite(): boolean {
     const website = this.plan?.parts.find(part => part.role === 'website');
-    const framework = website?.framework?.trim().toLowerCase();
-    return framework === 'next' || framework === 'nextjs' || framework === 'nuxt'
-      || framework === 'sveltekit' || framework === 'remix';
+    return rendersOnServer(website?.framework);
   }
 
   isSingleOriginComposePlan(): boolean {
@@ -168,6 +228,10 @@ export class DeployPlanComponent {
       this.isSingleOriginComposePlan() ||
       (this.activeParts.some(part => part.role === 'website' && isCoolifyProvider(part.providerName)) &&
         this.activeParts.some(part => part.role === 'server' && isCoolifyProvider(part.providerName)));
+  }
+
+  hasCoolifyPart(): boolean {
+    return this.activeParts.some(part => isCoolifyProvider(part.providerName));
   }
 
   destinationProviderLabel(part: DeploymentPlanPart): string {

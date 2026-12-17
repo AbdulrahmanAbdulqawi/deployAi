@@ -320,6 +320,25 @@ public class SingleOriginComposeReadinessEvaluatorTests
         Assert.True(SingleOriginComposeReadinessEvaluator.IsReady(issues));
     }
 
+    // Applyat (2026-12-10): a minimal-API app with MapHealthChecks("/health") was handed a
+    // Controllers/HealthController.cs it never routes — dead code committed to its history, and
+    // readiness counted it as the health endpoint the app already had.
+    [Theory]
+    [InlineData("app.MapHealthChecks(\"/health\");")]
+    [InlineData("builder.Services.AddControllers(); app.MapControllers(); app.MapHealthChecks(\"/healthz\");")]
+    [InlineData("builder.Services.AddControllers(); app.MapControllers(); app.MapGet(\"/api/health\", () => Results.Ok());")]
+    [InlineData("var app = builder.Build(); app.MapGet(\"/api/items\", () => Results.Ok()); app.Run();")]
+    public void Evaluate_AnAppThatWouldNeverRouteAHealthController_IsNotAskedForOne(string program)
+    {
+        var files = BuildCompleteFiles();
+        files.Remove("src/api/Controllers/HealthController.cs");
+        files["src/api/Program.cs"] = program;
+
+        var issues = SingleOriginComposeReadinessEvaluator.Evaluate(Website, Server, files);
+
+        Assert.DoesNotContain(issues, issue => issue.Path == "src/api/Controllers/HealthController.cs");
+    }
+
     [Fact]
     public void Evaluate_NginxWithoutBodySizeLimit_IsRecommendedNotBlocking()
     {
@@ -559,7 +578,7 @@ public class SingleOriginComposeReadinessEvaluatorTests
             }
             """,
         ["src/api/Controllers/HealthController.cs"] = "[Route(\"api/health\")] public class HealthController { }",
-        ["src/api/Program.cs"] = "builder.Services.AddCors();",
+        ["src/api/Program.cs"] = "builder.Services.AddCors(); builder.Services.AddControllers(); app.MapControllers();",
         ["docs/DEPLOYMENT.md"] = "# Deployment"
     };
 }

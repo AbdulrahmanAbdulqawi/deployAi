@@ -2,8 +2,18 @@ import type { DeployAIConfig } from '../config.js';
 import { DeployAIApiError } from '../errors.js';
 import { TokenStore } from '../auth/token-store.js';
 import { consumeNdjsonStream } from './stream.js';
+import type { ProbeResult } from '../monitoring/platform-status.js';
+import type { FleetHealth } from '../monitoring/fleet.js';
+import type { OperatorFailures, OperatorFleet, OperatorJobs } from '../monitoring/operator.js';
 import type {
   ApiErrorBody,
+  MissingSettingsResponse,
+  BranchCheck,
+  ProjectReleases,
+  PublishResult,
+  RollbackResult,
+  ProjectHealthSummary,
+  CheckHistoryEntry,
   CoolifyInventory,
   CredentialSummary,
   DeploymentDetail,
@@ -63,6 +73,28 @@ export class DeployAIApiClient {
 
   async health(): Promise<{ status: string; service: string }> {
     return this.request('/api/health', { auth: false });
+  }
+
+  /**
+   * An unauthenticated GET that never throws on an HTTP status: /api/health/db answers 503 with a
+   * body worth reading, and the caller needs "answered 503" apart from "did not answer".
+   */
+  async probe(path: string): Promise<ProbeResult> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.config.apiUrl}${path}`, { signal: AbortSignal.timeout(15_000) });
+    } catch (error) {
+      const cause = (error as { cause?: { code?: string } }).cause?.code;
+      return { reached: false, error: cause ?? (error instanceof Error ? error.message : String(error)) };
+    }
+
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      // Not JSON: the status alone is the answer.
+    }
+    return { reached: true, httpStatus: response.status, body };
   }
 
   async listProjects(): Promise<{ projects: ProjectSummary[] }> {
@@ -157,7 +189,6 @@ export class DeployAIApiClient {
     options?: {
       projectId?: string;
       forceRegenerate?: boolean;
-      useAi?: boolean;
     }
   ): Promise<StreamAggregateResult<DeploymentSetupStreamEvent & { type: 'complete' }>> {
     return this.streamRequest(`/api/github/repos/${owner}/${repo}/deployment-setup`, {
@@ -165,7 +196,6 @@ export class DeployAIApiClient {
       parts,
       projectId: options?.projectId ?? null,
       forceRegenerate: options?.forceRegenerate ?? false,
-      useAi: options?.useAi ?? null,
     });
   }
 
@@ -211,6 +241,131 @@ export class DeployAIApiClient {
       method: 'POST',
       body: { pullRequestNumber },
     });
+  }
+
+  /** Every project the caller owns with the recorded state of each check. Reads, never probes. */
+  async getFleetHealth(): Promise<FleetHealth> {
+    return this.request('/api/fleet/health');
+  }
+
+  async getCheckHistory(
+    projectId: string,
+    checkId?: string,
+    limit = 50
+  ): Promise<{ projectId: string; checkId: string | null; history: CheckHistoryEntry[] }> {
+    const params = new URLSearchParams({ limit: String(limit) });
+    if (checkId) {
+      params.set('checkId', checkId);
+    }
+    return this.request(`/api/fleet/projects/${projectId}/history?${params}`);
+  }
+
+  /** Re-checks one project now and returns the outcome. */
+  async verifyProjectNow(projectId: string): Promise<{ runId: string; status: string; summary?: string | null }> {
+    return this.request(`/api/fleet/projects/${projectId}/verify`, { method: 'POST', body: {} });
+  }
+
+  /** Queues a re-check of every project the caller owns; returns the Hangfire job id. */
+  /** Every user's apps, failing first, status only. Operators only. */
+  async getOperatorFleet(): Promise<OperatorFleet> {
+    return this.operatorRequest('/api/operator/fleet');
+  }
+
+  /** Every user's failed or partial deploys since `since` (ISO time; API default: 7 days). Operators only. */
+  async getOperatorFailures(since?: string): Promise<OperatorFailures> {
+    const query = since ? `?since=${encodeURIComponent(since)}` : '';
+    return this.operatorRequest(`/api/operator/deployments/failures${query}`);
+  }
+
+  /** Recurring and failed background jobs, and deploys stuck past the stale window. Operators only. */
+  async getOperatorJobs(): Promise<OperatorJobs> {
+    return this.operatorRequest('/api/operator/jobs');
+  }
+
+  /**
+   * The operator routes answer 404 to anyone not listed in Platform__OperatorUserIds, so they cannot be
+   * told apart from a missing route. Said plainly here, because "Request failed with status 404" reads
+   * as a broken server rather than as "this account is not an operator".
+   */
+  private async operatorRequest<T>(path: string): Promise<T> {
+    try {
+      return await this.request<T>(path);
+    } catch (error) {
+      if (error instanceof DeployAIApiError && error.httpStatus === 404) {
+        throw new DeployAIApiError(
+          'not_an_operator',
+          'This DeployAI account is not an operator, so the cross-user view is not available to it. ' +
+            'Operators are the user ids in the API setting Platform__OperatorUserIds. (An API older ' +
+            'than the operator endpoints answers the same way.)',
+          404
+        );
+      }
+      throw error;
+    }
+  }
+
+  async sweepNow(): Promise<{ jobId: string; scope: string }> {
+    return this.request('/api/fleet/sweep', { method: 'POST', body: {} });
+  }
+
+  /** Live status of one service, asked of its provider. targetId is a project target's id (get_project). */
+  async getServiceStatus(
+    projectId: string,
+    targetId: string
+  ): Promise<{ status: string; deployUrl?: string | null; lastDeployedAt?: string | null }> {
+    return this.request(`/api/projects/${projectId}/services/${targetId}/status`);
+  }
+
+  /** The running container's own output (Coolify only), last `lines` lines. */
+  async getRuntimeLogs(projectId: string, targetId: string, lines = 200): Promise<{ logs: string }> {
+    return this.request(`/api/projects/${projectId}/services/${targetId}/runtime-logs?lines=${lines}`);
+  }
+
+  /** The project's health summary as last recorded. */
+  async getProjectHealth(projectId: string): Promise<ProjectHealthSummary> {
+    return this.request(`/api/projects/${projectId}/health`);
+  }
+
+  /** The last live releases of each service, newest first, and how going back to each would work. */
+  async listReleases(projectId: string): Promise<ProjectReleases> {
+    return this.request(`/api/projects/${projectId}/releases`);
+  }
+
+  /** Goes back to one release (a deploymentTargetId from listReleases); holds automatic deploys after. */
+  async rollbackRelease(deploymentTargetId: string): Promise<RollbackResult> {
+    return this.request(`/api/releases/${deploymentTargetId}/rollback`, { method: 'POST', body: {} });
+  }
+
+  /** Lets pushes deploy again after a rollback held them. */
+  async resumeAutoDeploy(projectId: string): Promise<{ autoDeployPausedByRollback: boolean }> {
+    return this.request(`/api/projects/${projectId}/auto-deploy/resume`, { method: 'POST', body: {} });
+  }
+
+  /** What publishing now would deploy, compared with the default branch or the live version. Deploys nothing. */
+  async checkPublishBranch(projectId: string): Promise<BranchCheck> {
+    return this.request(`/api/projects/${projectId}/publish/branch-check`);
+  }
+
+  /** Publish in one step: deploys, or says which files must be added first (approveSetupFiles adds them). */
+  async publish(projectId: string, approveSetupFiles: boolean): Promise<PublishResult> {
+    return this.request(`/api/projects/${projectId}/publish`, {
+      method: 'POST',
+      body: { approveSetupFiles },
+    });
+  }
+
+  /**
+   * Settings the running app asked for in its own startup output and does not have. Keys already set
+   * are filtered out by the API. readable false means the output could not be read — not "nothing missing".
+   */
+  async getMissingSettings(projectId: string, targetId: string, lines = 200): Promise<MissingSettingsResponse> {
+    const params = new URLSearchParams({ targetId, lines: String(lines) });
+    return this.request(`/api/projects/${projectId}/environment/missing?${params}`);
+  }
+
+  /** Projects, servers and GitHub Apps on one Coolify connection. */
+  async getCoolifyInfrastructure(credentialId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/credentials/${credentialId}/coolify/infrastructure`);
   }
 
   async listCredentials(): Promise<{ credentials: CredentialSummary[] }> {
@@ -306,7 +461,7 @@ export class DeployAIApiClient {
       if (!this.accessToken) {
         throw new DeployAIApiError(
           'not_authenticated',
-          'Not authenticated. Call mcp_auth or set DEPLOYAI_ACCESS_TOKEN and DEPLOYAI_REFRESH_TOKEN.'
+          'Not signed in. Call mcp_auth: it opens GitHub login in the browser. Never paste a token.'
         );
       }
       headers.set('Authorization', `Bearer ${this.accessToken}`);
@@ -350,7 +505,7 @@ export class DeployAIApiClient {
     try {
       const body = (await response.json()) as ApiErrorBody;
       if (body.error?.code && body.error?.message) {
-        throw new DeployAIApiError(body.error.code, body.error.message);
+        throw new DeployAIApiError(body.error.code, body.error.message, response.status);
       }
     } catch (error) {
       if (error instanceof DeployAIApiError) {
@@ -360,7 +515,8 @@ export class DeployAIApiClient {
 
     throw new DeployAIApiError(
       'api_error',
-      `Request failed with status ${response.status}.`
+      `Request failed with status ${response.status}.`,
+      response.status
     );
   }
 }

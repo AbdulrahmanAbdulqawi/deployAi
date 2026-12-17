@@ -1,5 +1,3 @@
-using System.Text.Json;
-using System.Text.Json.Nodes;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Security;
@@ -113,8 +111,7 @@ public sealed class DeploymentSetupService : IDeploymentSetupService
                     : "Repository already has required split-origin deployment files.");
         }
 
-        var selection = await _generatorSelector.SelectAsync(request.Parts, request.UseAi, reportActivity);
-        await PersistAiPreferenceAsync(userId, request, selection.Mode, cancellationToken);
+        var selection = await _generatorSelector.SelectAsync(request.Parts, reportActivity);
 
         await ReportActivityAsync(
             reportActivity,
@@ -127,15 +124,26 @@ public sealed class DeploymentSetupService : IDeploymentSetupService
                 _ => $"Found {missing.Length} deployment target(s) to generate from built-in templates."
             });
 
-        var generated = await selection.Generator.GenerateMissingFilesAsync(
-            owner,
-            repo,
-            request.GitRef,
-            token,
-            request.Parts,
-            missing,
-            reportActivity,
-            cancellationToken);
+        // A file readiness already corrected is committed as it wrote it (Applyat, 2026-12-10: a Dockerfile
+        // DeployAt generated on .NET 8 while global.json pinned 10). A template would hand back its own file
+        // and lose what the original generator put there; Claude would cost a call for a known answer.
+        var corrected = missing
+            .Where(file => file.Replacement is not null)
+            .Select(file => new GeneratedDeploymentFile(file.Path, file.Replacement!))
+            .ToList();
+        var toGenerate = missing.Where(file => file.Replacement is null).ToArray();
+        var generated = toGenerate.Length == 0
+            ? []
+            : await selection.Generator.GenerateMissingFilesAsync(
+                owner,
+                repo,
+                request.GitRef,
+                token,
+                request.Parts,
+                toGenerate,
+                reportActivity,
+                cancellationToken);
+        generated = [.. corrected, .. generated];
         if (generated.Count == 0)
         {
             throw new DeployAIException("setup_generation_failed", "Could not generate deployment files.");
@@ -239,7 +247,7 @@ public sealed class DeploymentSetupService : IDeploymentSetupService
         return new SetupPullRequestMessaging(
             "DeployAt: add split-origin deployment files for Vercel + Railway",
             "DeployAt: split-origin deployment setup",
-            "Adds SPA-only vercel.json, write-api-env.mjs, api-base interceptor, railway.toml, CORS, and health endpoint for Vercel + Railway split-origin deployment.");
+            "Adds SPA-only vercel.json, write-api-env.mjs, api-base interceptor, CORS, and health endpoint for Vercel + Railway split-origin deployment.");
     }
 
     private sealed record SetupPullRequestMessaging(
@@ -333,77 +341,6 @@ public sealed class DeploymentSetupService : IDeploymentSetupService
             branch,
             triggerFullDeploy: false,
             cancellationToken);
-
-    public async Task<bool?> GetAiSetupPreferenceAsync(
-        Guid userId,
-        Guid projectId,
-        CancellationToken cancellationToken)
-    {
-        var project = await _db.Projects.FirstOrDefaultAsync(
-            p => p.Id == projectId && p.UserId == userId,
-            cancellationToken);
-        if (project is null)
-        {
-            throw new DeployAIException("project_not_found", "We couldn't find that app.");
-        }
-
-        var state = ParseSetupState(project.DeploymentSetupJson);
-        return state["aiSetupEnabled"]?.GetValue<bool>();
-    }
-
-    public async Task SetAiSetupPreferenceAsync(
-        Guid userId,
-        Guid projectId,
-        bool enabled,
-        CancellationToken cancellationToken)
-    {
-        var project = await _db.Projects.FirstOrDefaultAsync(
-            p => p.Id == projectId && p.UserId == userId,
-            cancellationToken);
-        if (project is null)
-        {
-            throw new DeployAIException("project_not_found", "We couldn't find that app.");
-        }
-
-        var state = ParseSetupState(project.DeploymentSetupJson);
-        state["aiSetupEnabled"] = enabled;
-        project.DeploymentSetupJson = state.ToJsonString();
-        project.UpdatedAt = DateTimeOffset.UtcNow;
-        await _db.SaveChangesAsync(cancellationToken);
-    }
-
-    private async Task PersistAiPreferenceAsync(
-        Guid userId,
-        DeploymentSetupRequest request,
-        string mode,
-        CancellationToken cancellationToken)
-    {
-        // Only remember an explicit user choice, not a fallback outcome.
-        if (request.ProjectId is not { } projectId || request.UseAi is not { } useAi)
-        {
-            return;
-        }
-
-        _ = mode;
-        await SetAiSetupPreferenceAsync(userId, projectId, useAi, cancellationToken);
-    }
-
-    private static JsonObject ParseSetupState(string? json)
-    {
-        if (string.IsNullOrWhiteSpace(json))
-        {
-            return new JsonObject();
-        }
-
-        try
-        {
-            return JsonNode.Parse(json)?.AsObject() ?? new JsonObject();
-        }
-        catch (JsonException)
-        {
-            return new JsonObject();
-        }
-    }
 
     private async Task<string> GetGitHubTokenAsync(Guid userId, CancellationToken cancellationToken)
     {

@@ -103,7 +103,8 @@ public class StorageControllerTests
             currentUser.Object,
             new Mock<IProviderFactory>().Object,
             encryption.Object,
-            new Mock<IProviderCredentialTokenService>().Object);
+            new DecryptingCredentialTokens(encryption.Object),
+            Mock.Of<DeployAI.Api.Services.Platform.IPlatformConnectionService>());
 
         var listed = await credentialsController.List(CancellationToken.None);
         var payload = Assert.IsType<OkObjectResult>(listed).Value!;
@@ -240,6 +241,8 @@ public class StorageControllerTests
             factory.Object,
             Mock.Of<IObjectStorageProvisioningService>(),
             Mock.Of<IProviderManagementFactory>(),
-            encryption);
+            encryption,
+            new DecryptingCredentialTokens(encryption),
+            Mock.Of<DeployAI.Api.Services.Platform.IPlatformConnectionService>());
     }
 }

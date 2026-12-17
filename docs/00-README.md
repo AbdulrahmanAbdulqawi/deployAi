@@ -25,9 +25,13 @@ The core design goal is **extensibility**: adding a new hosting provider should 
 | `10-redesign-intelligent-entry-point.md` | Reframes the product from a provider picker into a system that decides where code runs |
 | `11-frontend-design-plan.md` | Angular 18 frontend blueprint: architecture, components, state, styling, routing |
 | `12-repository-scanning.md` | **Done.** One resolver for "where does this app live in the repo", replacing seven independent guesses |
+| `13-hosting-parity-plan.md` | How Vercel/Railway/Render host apps, what Coolify already offers, and the phased plan to deploy any kind of app on our own Coolify + Hetzner |
+| `14-hosting-platform-design.md` | Outcomes of the Vercel/Railway/Render/Coolify study, design decisions, UML (class, sequence, state, ER), and the phased plan that supersedes 13's |
+| `research/` | The six studies behind 14: Vercel, Railway, Render, detection and root resolution, Coolify's API, and DeployAt's current detection |
 | `gaps/README.md` | Index of `CLAUDE.md`'s Known Gaps — full narrative per gap, one doc per theme |
 | `DEPLOYMENT.md` | Split-origin (Vercel + Railway) frontend/backend env-var wiring |
 | `coolify-smoke-test.md` | Manual smoke-test checklist for validating against a real Coolify instance |
+| `platform-operator-setup.md` | Platform mode (DeployAt's own servers): every `Platform__*` variable and the one manual step, registering DeployAt's GitHub App in Coolify |
 | `deploy-failure-fix.md` | The automated Claude-generated fix flow for a failed publish |
 | `railway-graphql-schema.md` | Maintaining the generated typed Railway GraphQL client |
 | `split-origin-playbook.md` | Split-origin deployment playbook (Angular + Vercel + Railway) |

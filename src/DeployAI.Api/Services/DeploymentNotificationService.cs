@@ -44,6 +44,18 @@ public sealed class DeploymentNotificationService : IDeploymentNotificationServi
             return;
         }
 
+        // A push that changed nothing any service builds from (plan item 3.46) published nothing; it would
+        // otherwise fall to the failure branch and email "publish skipped" for every docs commit.
+        // Plan item 4.30 (owner decision D-C): a deployment waiting on the user's merge is not a failure
+        // either, and fell to the same branch ("publish waiting_for_you" as a failure email). Whether it
+        // deserves an email of its own is not decided; until it is, it sends none.
+        // A deployment that only needs settings the app named is not a failure either: the deploy page and
+        // Settings already say which, and a failure email would send the user looking at their code.
+        if (deployment.Status is DeploymentStatuses.Skipped or DeploymentStatuses.WaitingForYou or DeploymentStatuses.NeedsSettings)
+        {
+            return;
+        }
+
         var prefs = await _db.NotificationPreferences
             .AsNoTracking()
             .FirstOrDefaultAsync(p => p.UserId == deployment.Project.UserId, cancellationToken);

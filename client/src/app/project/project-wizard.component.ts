@@ -1,7 +1,7 @@
 import { Component, OnInit, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { forkJoin, map, Observable, of, switchMap, throwError } from 'rxjs';
+import { catchError, forkJoin, from, map, Observable, of, switchMap, throwError } from 'rxjs';
 import { ApiService } from '../core/services/api.service';
 import {
   CredentialSummary,
@@ -20,8 +20,23 @@ import {
   ProviderName,
   CoolifyInfrastructure,
   CoolifyInfrastructureResource,
-  CoolifyBuildPack
+  CoolifyBuildPack,
+  CoolifyCreationDetection,
+  ConfirmedProcess,
+  RequestedDatastore,
+  DeclaredProcessKind,
+  DeploymentPlanAmbiguity,
+  DeploymentPlanDeclaredDatastore,
+  DeploymentPlanDeclaredProcess,
+  DeploymentPlanSource,
+  DetectionAnswer,
+  PublishStatus,
+  SetSpecOverrideRequest,
+  SpecOverrideDeployValue,
+  SpecOverrideField
 } from '../core/models/api.models';
+import { DetectionEvidenceComponent } from './detection-evidence/detection-evidence.component';
+import { DetectionQuestionComponent, isDeployAloneQuestion } from './detection-question/detection-question.component';
 import { RepoFolderPickerComponent } from '../shared/repo-folder-picker/repo-folder-picker.component';
 import { DeployPlanComponent } from '../shared/deploy-plan/deploy-plan.component';
 import { DeploymentSetupPanelComponent } from '../shared/deployment-setup-panel/deployment-setup-panel.component';
@@ -31,6 +46,8 @@ import { ButtonComponent } from '../shared/ui/button/button.component';
 import { IconComponent } from '../shared/ui/icon/icon.component';
 import { AppLogoPickerComponent } from '../shared/app-logo-picker/app-logo-picker.component';
 import { ProjectsStore } from '../core/stores/projects.store';
+import { WizardDatastoresComponent } from './wizard-datastores/wizard-datastores.component';
+import { dataOwnerPart, rendersOnServer } from '../core/utils/target-config';
 
 interface EnvRow {
   key: string;
@@ -39,10 +56,60 @@ interface EnvRow {
 
 type DeploymentMode = 'website' | 'server' | 'both' | 'coolify' | 'coolify-fullstack';
 
+/** Every field a spec override accepts; an ambiguity about any other field cannot be stored as one. */
+const OverridableFields: ReadonlySet<string> = new Set<string>(Object.values(SpecOverrideField));
+
+/**
+ * Whether the wizard can ask an ambiguity and keep the answer. A solution choice is refused by the
+ * API until .NET projects can be re-mapped, and a field outside `SpecOverrideFields` (the Angular
+ * project name) has no override to store; asking either would collect an answer that goes nowhere.
+ */
+function isAskable(ambiguity: DeploymentPlanAmbiguity): boolean {
+  return OverridableFields.has(ambiguity.field) && ambiguity.field !== SpecOverrideField.Solution;
+}
+
+function withoutKey<T>(record: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in record)) {
+    return record;
+  }
+  const { [key]: _removed, ...rest } = record;
+  return rest;
+}
+
+function answerKey(ambiguity: { field: string; unitPath: string }): string {
+  return `${ambiguity.field}:${ambiguity.unitPath}`;
+}
+
+/** A declared process is named uniquely within its unit, which is how the API dedupes confirmations. */
+function processKey(process: { unitPath: string; name: string }): string {
+  return `${process.unitPath}\u0000${process.name}`;
+}
+
+function samePath(a: string | null | undefined, b: string | null | undefined): boolean {
+  const normalize = (path: string | null | undefined) => (path ?? '').trim().replace(/^\/+|\/+$/g, '');
+  return normalize(a) === normalize(b);
+}
+
+/**
+ * The folder a `deploy` answer names. A candidate is a unit's folder, or — when two apps share one
+ * folder — the manifest that tells them apart (`api/Api.csproj`); the part deploys from the folder.
+ */
+function folderOf(answer: string, candidates: string[]): string {
+  const last = answer.split('/').pop() ?? '';
+  if (candidates.includes(answer) && /\.[A-Za-z]+$/.test(last)) {
+    return answer.split('/').slice(0, -1).join('/');
+  }
+  return answer;
+}
+
+function isAppPart(part: DeploymentPlanPart): boolean {
+  return part.role === 'website' || part.role === 'server';
+}
+
 @Component({
   selector: 'app-project-wizard',
   standalone: true,
-  imports: [FormsModule, RepoFolderPickerComponent, DeployPlanComponent, DeploymentSetupPanelComponent, ReadinessScorecardComponent, ButtonComponent, IconComponent, AppLogoPickerComponent],
+  imports: [FormsModule, RepoFolderPickerComponent, DeployPlanComponent, DeploymentSetupPanelComponent, ReadinessScorecardComponent, ButtonComponent, IconComponent, AppLogoPickerComponent, DetectionEvidenceComponent, DetectionQuestionComponent, WizardDatastoresComponent],
   templateUrl: './project-wizard.component.html',
   styleUrl: './project-wizard.component.scss'
 })
@@ -62,9 +129,16 @@ export class ProjectWizardComponent implements OnInit {
   readonly selectedVercelProjectId = signal<string | null>(null);
   readonly selectedRailwayProjectId = signal<string | null>(null);
   readonly loadingCoolifyProjects = signal(false);
-  readonly coolifyHostingMode = signal<'existing' | 'create'>('existing');
-  readonly coolifyWebsiteHostingMode = signal<'existing' | 'create'>('existing');
-  readonly coolifyServerHostingMode = signal<'existing' | 'create'>('existing');
+  /**
+   * Plan item 4.23: a new app is created, in a new Coolify project of its own. The hosting step used to
+   * open on "Use existing", a list of every live Coolify app -- the one choice that overwrites something
+   * running. Existing apps and projects are behind "Change" (`coolifyChoicesOpen`).
+   */
+  readonly coolifyHostingMode = signal<'existing' | 'create'>('create');
+  readonly coolifyWebsiteHostingMode = signal<'existing' | 'create'>('create');
+  readonly coolifyServerHostingMode = signal<'existing' | 'create'>('create');
+  /** Whether the user asked to pick an existing Coolify project or app instead of the default. */
+  readonly coolifyChoicesOpen = signal(false);
   readonly creatingCoolifyProject = signal(false);
   readonly loadingCoolifyInfrastructure = signal(false);
   readonly coolifyInfrastructure = signal<CoolifyInfrastructure | null>(null);
@@ -94,6 +168,179 @@ export class ProjectWizardComponent implements OnInit {
   readonly loadingDeploymentPlan = signal(false);
   readonly showManualOverride = signal(false);
   readonly activePlanParts = signal<DeploymentPlanPart[]>([]);
+  /** The unit Coolify app creation built from, per role; set only when creation detected one. */
+  private readonly coolifyDetectedUnitPaths = signal<Partial<Record<'website' | 'server', string>>>({});
+  /**
+   * The detected unit each part is bound to when the project is created: what Coolify creation built
+   * from, else the unit the plan part was planned from, else null (unbound, bound on first deploy).
+   * Sent on from-plan so a project is born bound — left unbound, its first deploy guessed from the
+   * stored folders, and the guess could pick a different unit from the one the app was created from.
+   */
+  readonly detectedUnitPaths = computed<Record<'website' | 'server', string | null>>(() => {
+    const detected = this.coolifyDetectedUnitPaths();
+    const planned = (role: 'website' | 'server') =>
+      this.activePlanParts().find(part => part.role === role)?.unitPath ?? null;
+    return {
+      website: detected.website ?? planned('website'),
+      server: detected.server ?? planned('server')
+    };
+  });
+
+  /**
+   * The answers to detection's questions, keyed by field and unit. Applied to the plan's parts here so
+   * the from-plan request carries them, and stored as spec overrides once the project exists so the
+   * next detection keeps them instead of asking again.
+   */
+  readonly detectionAnswers = signal<Record<string, DetectionAnswer>>({});
+  /**
+   * Per deploy-alone question, the server detection read in the folder the user picked instead. The
+   * answer is recorded only once this exists, so the part from-plan creates is the unit detection
+   * found there — never a bare folder taken on trust.
+   */
+  private readonly elsewhereServers = signal<Record<string, ServerBuildProfile>>({});
+  /** Per question, why the folder the user picked cannot be used; the question stays open. */
+  readonly detectionProblems = signal<Record<string, string>>({});
+  /** Questions whose picked folder is being scanned. */
+  readonly detectionChecking = signal<Record<string, boolean>>({});
+  /** Overrides that could not be saved after the project was created; shown, never blocking. */
+  readonly specOverrideNotices = signal<string[]>([]);
+  /** Set when a deploy started but an answer was not saved, so the notice is read before leaving. */
+  readonly deployedWithNotices = signal<{ projectId: string; deploymentId: string } | null>(null);
+
+  /** What detection said about the plan, or null for an unread one (which carries no evidence or questions). */
+  readonly planDetection = computed(() => {
+    const detection = this.deploymentPlan()?.detection;
+    return detection?.source === DeploymentPlanSource.Detection ? detection : null;
+  });
+
+  /**
+   * What detection said when it could not read the repository at all (plan item 1.43), or null. There
+   * is no plan then, only reasons; the classifier used to answer instead, with a plan read a different
+   * way from what the deploy then did.
+   */
+  readonly planUnread = computed(() => {
+    const detection = this.deploymentPlan()?.detection;
+    return detection?.source === DeploymentPlanSource.Unread ? detection : null;
+  });
+
+  /**
+   * Whether the plan card can review a low-confidence detection plan whose only open points are
+   * questions the card asks. Before, any ambiguity made the plan "low" and dropped the user into the
+   * manual "what to deploy" screen with nothing saying what had been unclear. An inconclusive read, or
+   * the pages-or-server question, keep today's paths. A server detection cannot read is reviewable
+   * when the plan asks about it (plan item 1.43): deploy the website alone, or point at its folder.
+   */
+  readonly detectionReviewable = computed(() => {
+    const plan = this.deploymentPlan();
+    const detection = this.planDetection();
+    return !!plan && !!detection &&
+      plan.confidence === 'low' &&
+      !plan.clarifyingQuestion &&
+      !detection.inconclusive &&
+      detection.ambiguities.length > 0 &&
+      detection.ambiguities.every(isAskable) &&
+      detection.unsupported
+        .filter(item => item.role === 'server')
+        .every(item => detection.ambiguities.some(a => isDeployAloneQuestion(a) && samePath(a.unitPath, item.unitPath))) &&
+      plan.parts.some(isAppPart);
+  });
+
+  /** One question per ambiguity the card asks; none for an unread plan or one the card does not review. */
+  readonly detectionQuestions = computed<DeploymentPlanAmbiguity[]>(() =>
+    this.detectionReviewable() ? this.planDetection()!.ambiguities : []
+  );
+
+  readonly unansweredDetectionQuestions = computed(() => {
+    const answers = this.detectionAnswers();
+    return this.detectionQuestions().filter(question => !answers[answerKey(question)]);
+  });
+
+  /**
+   * Workers and cron jobs the repository declares (plan item 3.26). Listed for the user to confirm,
+   * never run on the declaration alone: a Procfile line left behind, or a nightly job written for
+   * another environment, would otherwise start against production the moment the project exists.
+   */
+  readonly declaredProcesses = computed<DeploymentPlanDeclaredProcess[]>(() =>
+    this.planDetection()?.declaredProcesses ?? []
+  );
+
+  /** Keys of the declared processes the user ticked; every row starts unticked. */
+  private readonly selectedProcessKeys = signal<ReadonlySet<string>>(new Set());
+
+  /**
+   * Whether a chosen server part deploys on Coolify, the only provider that runs workers and cron
+   * jobs so far. Reads the parts the user accepted, or the plan's own before acceptance.
+   */
+  readonly processesRunnable = computed(() => {
+    const active = this.activePlanParts();
+    const parts = active.length > 0 ? active : this.deploymentPlan()?.parts ?? [];
+    return parts.some(part => part.role === 'server' && part.providerName === ProviderName.Coolify);
+  });
+
+  /**
+   * What the create request carries: the ticked rows of the plan as it is now, so a tick left over
+   * from another plan cannot confirm a process this one never listed, and a tick made while the
+   * server was on Coolify does not survive moving it elsewhere.
+   */
+  readonly confirmedProcesses = computed<ConfirmedProcess[]>(() => {
+    if (!this.processesRunnable()) {
+      return [];
+    }
+    const selected = this.selectedProcessKeys();
+    return this.declaredProcesses()
+      .filter(process => process.schedulable && selected.has(processKey(process)))
+      .map(process => ({ unitPath: process.unitPath, name: process.name, kind: process.kind }));
+  });
+
+  /** Databases the repository declares, from the plan as it is now. */
+  readonly declaredDatastores = computed<DeploymentPlanDeclaredDatastore[]>(
+    () => this.deploymentPlan()?.declaredDatastores ?? []
+  );
+
+  /** What the datastores picker last emitted; replaced, never merged, so a stale tick cannot linger. */
+  private readonly selectedDatastores = signal<RequestedDatastore[]>([]);
+
+  /**
+   * MySQL, MariaDB and MongoDB are provisioned only on Coolify (plan 3.27), so the request carries
+   * them only while a server part is on Coolify — the same rule as workers and cron jobs.
+   */
+  readonly requestedDatastores = computed<RequestedDatastore[]>(() =>
+    this.processesRunnable() ? this.selectedDatastores() : []
+  );
+
+  onDatastoresChange(selection: RequestedDatastore[]): void {
+    this.selectedDatastores.set(selection);
+  }
+
+  isProcessSelected(process: DeploymentPlanDeclaredProcess): boolean {
+    return this.canSelectProcess(process) && this.selectedProcessKeys().has(processKey(process));
+  }
+
+  processKindLabel(process: DeploymentPlanDeclaredProcess): string {
+    return process.kind === DeclaredProcessKind.Cron ? 'Scheduled job' : 'Background worker';
+  }
+
+  canSelectProcess(process: DeploymentPlanDeclaredProcess): boolean {
+    return process.schedulable && this.processesRunnable();
+  }
+
+  toggleProcess(process: DeploymentPlanDeclaredProcess, selected: boolean): void {
+    if (selected && !this.canSelectProcess(process)) {
+      return;
+    }
+    this.selectedProcessKeys.update(keys => {
+      const next = new Set(keys);
+      if (selected) {
+        next.add(processKey(process));
+      } else {
+        next.delete(processKey(process));
+      }
+      return next;
+    });
+  }
+
+  /** The ref detection read: the picker browses it and overrides are fingerprinted against it. */
+  readonly scannedRef = computed(() => this.planDetection()?.commitSha || this.selectedBranch() || '');
 
   readonly stepTotal = computed(() => {
     if (this.showManualOverride() || this.step() > 3) {
@@ -118,25 +365,6 @@ export class ProjectWizardComponent implements OnInit {
       { num: 3, label: 'Confirm' }
     ];
   });
-
-  /**
-   * Cosmetic only: the underlying flow is 3 or 5 real steps (`step`/`stepTotal`), each a distinct
-   * decision — this just maps the current one onto a fixed 4-segment progress bar so the wizard
-   * reads as a short, predictable flow. Step routing and detection logic are untouched.
-   */
-  readonly displaySegmentCount = 4;
-
-  displaySegment(): number {
-    const current = this.step();
-    if (this.stepTotal() === 3) {
-      if (current === 1) return 1;
-      if (current === 2) return 2;
-      return 4;
-    }
-    if (current <= 2) return current;
-    if (current <= 4) return 3;
-    return 4;
-  }
 
   currentStepLabel(): string {
     return this.wizardSteps().find(s => s.num === this.step())?.label ?? '';
@@ -298,7 +526,8 @@ export class ProjectWizardComponent implements OnInit {
 
   /** A private repo deployed to Coolify needs a GitHub App picked so Coolify can read the code. */
   requiresCoolifyGithubApp(): boolean {
-    if (!this.selectedRepo()?.private) {
+    // DeployAt's servers build through DeployAt's own GitHub App (plan item 6.7): nothing to pick.
+    if (!this.selectedRepo()?.private || this.usesPlatform()) {
       return false;
     }
     const kind = this.deploymentPlan()?.planKind;
@@ -395,10 +624,272 @@ export class ProjectWizardComponent implements OnInit {
       next: (response) => {
         this.branches.set(response.branches);
         this.selectedBranch.set(repo.defaultBranch);
-        this.step.set(2);
+        // Plan item 4.22: the default branch is what nearly everyone publishes, so the plan opens on
+        // it and "Back" there is how another branch is picked. A repository without a usable default
+        // still asks.
+        if (repo.defaultBranch && response.branches.some(branch => branch.name === repo.defaultBranch)) {
+          this.enterPartsStep();
+        } else {
+          this.step.set(2);
+        }
       },
       error: (err) => this.error.set(err?.error?.error?.message ?? 'Could not load versions for that app.')
     });
+  }
+
+  detectionAnswer(question: DeploymentPlanAmbiguity): string | null {
+    return this.detectionAnswers()[answerKey(question)]?.value ?? null;
+  }
+
+  /** The parts the evidence list explains: the website and server the card shows, never a database. */
+  evidenceParts(): DeploymentPlanPart[] {
+    return this.activePlanParts().filter(isAppPart);
+  }
+
+  detectionProblem(question: DeploymentPlanAmbiguity): string | null {
+    return this.detectionProblems()[answerKey(question)] ?? null;
+  }
+
+  detectionCheckingFolder(question: DeploymentPlanAmbiguity): boolean {
+    return this.detectionChecking()[answerKey(question)] === true;
+  }
+
+  answerDetectionQuestion(question: DeploymentPlanAmbiguity, answer: DetectionAnswer): void {
+    const key = answerKey(question);
+    this.detectionProblems.update(current => withoutKey(current, key));
+    if (isDeployAloneQuestion(question) && answer.value !== SpecOverrideDeployValue.False) {
+      this.checkServerElsewhere(question, answer.value);
+      return;
+    }
+    this.elsewhereServers.update(current => withoutKey(current, key));
+    this.recordDetectionAnswer(question, answer);
+  }
+
+  /**
+   * "Somewhere else…" on the question about a server detection cannot read: scan the picked folder
+   * first. Review of plan item 1.43 — the folder used to be taken on trust: a bare server part with no
+   * framework or commands went to from-plan, and deploy=true was stored on a folder that almost always
+   * held nothing detection could deploy (the question only exists because it found no server), which
+   * DetectionOverrides then raised as a question on every later detection. Only a server unit detection
+   * actually found there answers the question.
+   */
+  private checkServerElsewhere(question: DeploymentPlanAmbiguity, folder: string): void {
+    const key = answerKey(question);
+    const owner = this.repoOwner();
+    const name = this.repoName();
+    // Unanswered while the folder is read, so Deploy stays disabled until there is a server to deploy.
+    this.detectionAnswers.update(current => withoutKey(current, key));
+    this.elsewhereServers.update(current => withoutKey(current, key));
+    this.refreshPlanParts();
+    if (!owner || !name) {
+      return;
+    }
+    const where = folder === '' ? 'the repository root' : folder;
+    this.detectionChecking.update(current => ({ ...current, [key]: true }));
+    this.api.detectServerBuildProfile(owner, name, folder, this.scannedRef()).subscribe({
+      next: profile => {
+        this.detectionChecking.update(current => withoutKey(current, key));
+        const unitPath = profile?.detection?.source === DeploymentPlanSource.Detection ? profile.unitPath ?? null : null;
+        if (unitPath === null) {
+          const reason = profile?.detection?.reason ?? 'it found no server there';
+          this.detectionProblems.update(current => ({ ...current, [key]: `DeployAt cannot deploy ${where} either: ${reason}` }));
+          return;
+        }
+        this.elsewhereServers.update(current => ({ ...current, [key]: profile }));
+        this.recordDetectionAnswer(question, { unitPath: question.unitPath, field: question.field, value: unitPath });
+      },
+      error: err => {
+        this.detectionChecking.update(current => withoutKey(current, key));
+        const reason = err?.error?.error?.message ?? 'the request failed';
+        this.detectionProblems.update(current => ({ ...current, [key]: `DeployAt could not read ${where}: ${reason}` }));
+      }
+    });
+  }
+
+  private recordDetectionAnswer(question: DeploymentPlanAmbiguity, answer: DetectionAnswer): void {
+    this.detectionAnswers.update(current => ({ ...current, [answerKey(question)]: answer }));
+    this.refreshPlanParts();
+  }
+
+  private refreshPlanParts(): void {
+    const plan = this.deploymentPlan();
+    if (!plan) {
+      return;
+    }
+    this.error.set(null);
+    this.activePlanParts.set(this.partsWithAnswers(plan.parts));
+    this.loadDeploymentReadiness();
+  }
+
+  /**
+   * The plan's parts with every answer applied, so what the user chose is what from-plan creates —
+   * storing the override alone would leave the first deploy on the folder detection guessed.
+   */
+  private partsWithAnswers(parts: DeploymentPlanPart[]): DeploymentPlanPart[] {
+    const result = parts.map(part => ({ ...part }));
+    const answers = this.detectionAnswers();
+    for (const question of this.detectionQuestions()) {
+      const answer = answers[answerKey(question)];
+      if (!answer) {
+        continue;
+      }
+
+      if (isDeployAloneQuestion(question)) {
+        // "Deploy the website alone" changes nothing; a folder picked instead adds the server detection
+        // read there (plan item 1.43) — with its own commands and framework, never a bare folder.
+        const profile = this.elsewhereServers()[answerKey(question)];
+        if (answer.value !== SpecOverrideDeployValue.False && profile && !result.some(part => part.role === 'server')) {
+          const website = result.find(part => part.role === 'website');
+          result.push({
+            role: 'server',
+            providerName: website?.providerName === ProviderName.Coolify ? ProviderName.Coolify : ProviderName.Railway,
+            rootDirectory: profile.rootDirectory ?? answer.value,
+            serviceDirectory: profile.serviceDirectory ?? profile.rootDirectory ?? answer.value,
+            buildCommand: profile.buildCommand ?? undefined,
+            installCommand: profile.installCommand ?? undefined,
+            startCommand: profile.startCommand ?? undefined,
+            framework: profile.framework ?? undefined,
+            dockerfilePath: profile.dockerfilePath ?? undefined,
+            unitPath: answer.value,
+            evidence: profile.evidence ?? null
+          });
+        }
+        continue;
+      }
+
+      if (question.field === SpecOverrideField.Deploy) {
+        // A deploy question is asked at the repository root and names no part; the part it is about
+        // is the one detection planned from one of the candidates (or the only app part there is).
+        const appParts = result.filter(isAppPart);
+        const target = appParts.find(part => part.unitPath != null && question.candidates.includes(part.unitPath))
+          ?? (appParts.length === 1 ? appParts[0] : undefined);
+        if (target) {
+          this.moveToFolder(target, folderOf(answer.value, question.candidates));
+        }
+        continue;
+      }
+
+      const target = result.find(part => isAppPart(part) && samePath(part.unitPath, question.unitPath));
+      if (!target) {
+        continue;
+      }
+      switch (question.field) {
+        case SpecOverrideField.Role:
+          if (answer.value === 'website' || answer.value === 'server') {
+            target.role = answer.value;
+          }
+          break;
+        case SpecOverrideField.BuildContext:
+          target.rootDirectory = answer.value;
+          break;
+        case SpecOverrideField.WorkingDirectory:
+          if (target.role === 'server') {
+            target.serviceDirectory = answer.value;
+          } else {
+            target.rootDirectory = answer.value;
+          }
+          break;
+        case SpecOverrideField.OutputDirectory:
+          target.outputDirectory = answer.value;
+          break;
+        case SpecOverrideField.DockerfilePath:
+          target.dockerfilePath = answer.value;
+          break;
+        default:
+          // Framework, port, commands: nothing on the plan part carries them in a form the answer
+          // maps onto, so they take effect through the stored override at the first deploy.
+          break;
+      }
+    }
+    return result;
+  }
+
+  /** Re-points a part at another folder: the directories that named the old unit, and the binding. */
+  private moveToFolder(part: DeploymentPlanPart, folder: string): void {
+    const previous = part.unitPath ?? null;
+    if (previous !== null && samePath(previous, folder)) {
+      return;
+    }
+    let moved = false;
+    if (previous !== null && samePath(part.rootDirectory, previous)) {
+      part.rootDirectory = folder;
+      moved = true;
+    }
+    if (previous !== null && part.serviceDirectory != null && samePath(part.serviceDirectory, previous)) {
+      part.serviceDirectory = folder;
+      moved = true;
+    }
+    if (!moved) {
+      part.rootDirectory = folder;
+      if (part.serviceDirectory != null) {
+        part.serviceDirectory = folder;
+      }
+    }
+    part.unitPath = folder;
+    // The evidence was read for the folder detection guessed; it says nothing about the one chosen.
+    part.evidence = null;
+  }
+
+  /** One override per answer, in the shape the API stores: a `deploy` answer is `deploy=true` on the folder. */
+  private specOverrideRequests(): SetSpecOverrideRequest[] {
+    const answers = this.detectionAnswers();
+    const ref = this.scannedRef() || null;
+    return this.detectionQuestions()
+      .map(question => ({ question, answer: answers[answerKey(question)] }))
+      .filter(item => !!item.answer)
+      .map(({ question, answer }) =>
+        isDeployAloneQuestion(question)
+          ? answer.value === SpecOverrideDeployValue.False
+            // Stored on the server's folder: detection treats deploy=false on an app it found but
+            // cannot deploy as settled, so the next detection does not ask again.
+            ? { unitPath: question.unitPath, field: SpecOverrideField.Deploy, value: SpecOverrideDeployValue.False, ref }
+            // The answer is the unit detection found in the picked folder (checkServerElsewhere), so
+            // deploy=true names a present, deployable unit and the next detection plans it.
+            : { unitPath: answer.value, field: SpecOverrideField.Deploy, value: SpecOverrideDeployValue.True, ref }
+          : question.field === SpecOverrideField.Deploy
+          ? {
+              unitPath: folderOf(answer.value, question.candidates),
+              field: SpecOverrideField.Deploy,
+              value: SpecOverrideDeployValue.True,
+              ref
+            }
+          : { unitPath: question.unitPath, field: question.field as SpecOverrideField, value: answer.value, ref }
+      );
+  }
+
+  /**
+   * Stores each answer against the project just created. A failure is a notice, not an error: the
+   * project exists and its parts already carry the answer, so failing the deploy over the override
+   * would strand a created project for a choice that only matters to the next re-detection.
+   */
+  private saveDetectionAnswers(projectId: string): Observable<void> {
+    const requests = this.specOverrideRequests();
+    if (requests.length === 0) {
+      return of(undefined);
+    }
+    return forkJoin(
+      requests.map(request =>
+        this.api.setSpecOverride(projectId, request).pipe(
+          map((): string | null => null),
+          catchError(err => {
+            const reason = err?.error?.error?.message ?? 'the server did not accept it';
+            const where = request.unitPath === '' ? 'the repository root' : request.unitPath;
+            return of(`Your choice for ${request.field} (${where}) was used for this deploy but not saved for later ones: ${reason}`);
+          })
+        )
+      )
+    ).pipe(
+      map(notices => {
+        this.specOverrideNotices.set(notices.filter((notice): notice is string => notice !== null));
+      })
+    );
+  }
+
+  goToStartedDeploy(): void {
+    const started = this.deployedWithNotices();
+    if (started) {
+      void this.router.navigate(['/projects', started.projectId, 'deploy', started.deploymentId]);
+    }
   }
 
   enterPartsStep(): void {
@@ -406,6 +897,8 @@ export class ProjectWizardComponent implements OnInit {
     this.showManualOverride.set(false);
     this.activePlanParts.set([]);
     this.deploymentPlan.set(null);
+    this.selectedProcessKeys.set(new Set());
+    this.selectedDatastores.set([]);
     this.loadDeploymentPlan();
   }
 
@@ -419,11 +912,17 @@ export class ProjectWizardComponent implements OnInit {
 
     this.loadingDeploymentPlan.set(true);
     this.error.set(null);
+    this.detectionAnswers.set({});
+    this.elsewhereServers.set({});
+    this.detectionProblems.set({});
+    this.detectionChecking.set({});
+    this.specOverrideNotices.set([]);
+    this.deployedWithNotices.set(null);
     this.api.getDeploymentPlan(owner, name, branch).subscribe({
       next: (plan) => {
         this.deploymentPlan.set(plan);
         this.loadingDeploymentPlan.set(false);
-        if (plan.confidence === 'high') {
+        if (plan.confidence === 'high' || this.detectionReviewable()) {
           this.activePlanParts.set(plan.parts);
         }
 
@@ -480,6 +979,11 @@ export class ProjectWizardComponent implements OnInit {
       return;
     }
 
+    if (this.unansweredDetectionQuestions().length > 0) {
+      this.error.set('Answer the questions above so DeployAt deploys the right folder.');
+      return;
+    }
+
     this.applyPlanParts(parts);
 
     // A compose app boots straight into its env, so the env is collected *before* the first
@@ -487,6 +991,23 @@ export class ProjectWizardComponent implements OnInit {
     if (this.isSingleOriginComposePlan()) {
       this.loadEnvSchema();
       this.showEnvStep.set(true);
+      return;
+    }
+
+    // Any other app with a server is asked too, when its scan finds settings: a Go server that would not
+    // start without ADMIN_EMAIL and ADMIN_PASSWORD was deployed without being asked for either (2026-12-15).
+    // A website that renders on a server is the app's server when it has no other (dataOwnerPart).
+    // With nothing found it deploys at once, as before -- no extra step for an app that declares nothing.
+    if (dataOwnerPart(parts)) {
+      // "Could not look" is not "needs nothing": the step says the scan could not read the code, and the
+      // user goes on from there (2026-12-15, the Next.js test app deployed unasked on an unread scan).
+      this.loadEnvSchema(found => {
+        if (found.length > 0 || this.envScanInconclusive()) {
+          this.showEnvStep.set(true);
+        } else {
+          this.deployFromPlan();
+        }
+      });
       return;
     }
 
@@ -528,7 +1049,7 @@ export class ProjectWizardComponent implements OnInit {
       return false;
     }
 
-    return this.activePlanParts().length > 0;
+    return this.activePlanParts().length > 0 && this.unansweredDetectionQuestions().length === 0;
   }
 
   onSetupComplete(): void {
@@ -565,21 +1086,42 @@ export class ProjectWizardComponent implements OnInit {
 
     this.saving.set(true);
     this.error.set(null);
+    this.specOverrideNotices.set([]);
 
     this.ensureProviderProjects().pipe(
       switchMap(() => this.createProjectFromPlanRequest()),
+      // After create, not before: an override belongs to a project, and there is none until now.
+      switchMap(project => this.saveDetectionAnswers(project.id).pipe(map(() => project))),
       // Env lands between create and the first deploy — the planner's proven ordering — so a
       // compose app boots configured instead of crash-looping on missing secrets.
-      switchMap(project => this.pushEnvironmentIfCollected(project.id).pipe(map(() => project))),
+      switchMap(project => this.pushEnvironmentIfCollected(project).pipe(map(() => project))),
+      // Through Publish (plan item 4.21): files DeployAt writes itself are one approval here, not a
+      // "not ready" error that sends the user to Fix setup and a pull request to merge.
       switchMap(project =>
-        this.api.triggerDeployment(project.id).pipe(
-          map(response => ({ project, response }))
+        from(this.projectsStore.publishWithApproval(project.id)).pipe(
+          map(result => ({ project, result }))
         )
       )
     ).subscribe({
-      next: ({ project, response }) => {
+      next: ({ project, result }) => {
         this.saving.set(false);
         this.projectsStore.refresh();
+        if (result?.status !== PublishStatus.Started || !result.deploymentId) {
+          // The project exists either way; declining or a file only the user can fix leaves it on its page.
+          if (result?.message) {
+            this.error.set(result.message);
+          }
+          void this.router.navigate(['/projects', project.id]);
+          return;
+        }
+
+        const response = { deploymentId: result.deploymentId };
+        if (this.specOverrideNotices().length > 0) {
+          // The deploy is running either way; stopping here only makes sure the notice is read
+          // rather than navigated past.
+          this.deployedWithNotices.set({ projectId: project.id, deploymentId: response.deploymentId });
+          return;
+        }
         void this.router.navigate(['/projects', project.id, 'deploy', response.deploymentId]);
       },
       error: (err) => {
@@ -589,7 +1131,7 @@ export class ProjectWizardComponent implements OnInit {
     });
   }
 
-  private pushEnvironmentIfCollected(projectId: string): Observable<unknown> {
+  private pushEnvironmentIfCollected(project: ProjectDetail): Observable<unknown> {
     const variables = this.envSchema()
       .map(schema => ({
         key: schema.name,
@@ -602,7 +1144,21 @@ export class ProjectWizardComponent implements OnInit {
       return of(undefined);
     }
 
-    return this.api.setComposeEnvironment(projectId, variables);
+    // A compose app is one app; anything else keeps server settings on its server, not its website --
+    // unless the website is the app's server (dataOwnerPart).
+    const serverTarget = this.isSingleOriginComposePlan()
+      ? undefined
+      : dataOwnerPart((project.targets ?? []).map(target => ({ target, ...this.targetIdentity(target.config) })))?.target;
+    return this.api.setComposeEnvironment(project.id, variables, serverTarget?.id);
+  }
+
+  private targetIdentity(config: string | undefined): { role?: string; framework?: string; startCommand?: string } {
+    try {
+      const parsed = JSON.parse(config ?? '{}') as { role?: string; framework?: string; startCommand?: string };
+      return { role: parsed.role?.toLowerCase(), framework: parsed.framework, startCommand: parsed.startCommand };
+    } catch {
+      return {};
+    }
   }
 
   private ensureProviderProjects(): Observable<void> {
@@ -615,7 +1171,9 @@ export class ProjectWizardComponent implements OnInit {
       tasks.push(this.createRailwayProjectRequest());
     }
     if (this.publishCoolify && !this.selectedCoolifyProjectId()) {
-      tasks.push(this.createCoolifyProjectRequest('server', this.newCoolifyProjectName));
+      const loneWebsite = this.activePlanParts().every(part => part.role !== 'server')
+        && this.activePlanParts().some(part => part.role === 'website');
+      tasks.push(this.createCoolifyProjectRequest(loneWebsite ? 'website' : 'server', this.newCoolifyProjectName));
     }
     if (this.isCoolifyFullStack()) {
       if (this.isSingleOriginComposePlan()) {
@@ -658,18 +1216,28 @@ export class ProjectWizardComponent implements OnInit {
 
     const parts = this.activePlanParts()
       .filter(part => part.role !== 'database')
+      // The server half rides on the website target below; as a target of its own it deployed the
+      // same compose app twice, whatever app had been picked for it.
+      .filter(part => !(composePart && part.role === 'server'))
       .map(part => {
         const isWebsite = part.role === 'website';
         const isCoolify = part.providerName === ProviderName.Coolify;
         const credentialId = isCoolify
           ? this.selectedCoolifyCredentialId
           : (isWebsite ? this.selectedVercelCredentialId : this.selectedRailwayCredentialId);
+        // Only a two-app plan keeps one Coolify app per half; a lone server or site lives in the one app
+        // creation made. Reading the per-half slots for it stopped the FastAPI test app (2026-12-15) at
+        // "Hosting setup is incomplete." with its Coolify app already created.
+        const coolifyHalf = isWebsite ? this.selectedCoolifyWebsiteProjectId() : this.selectedCoolifyServerProjectId();
         const providerProjectId = isCoolify
-          ? (isWebsite ? this.selectedCoolifyWebsiteProjectId() : this.selectedCoolifyServerProjectId())
+          ? (this.isCoolifyFullStack() ? coolifyHalf : coolifyHalf || this.selectedCoolifyProjectId())
           : (isWebsite ? this.selectedVercelProjectId() : this.selectedRailwayProjectId());
         if (!credentialId || !providerProjectId) {
           return null;
         }
+        const unitPath = part.role === 'website' || part.role === 'server'
+          ? this.detectedUnitPaths()[part.role]
+          : null;
 
         return {
           role: part.role,
@@ -684,6 +1252,7 @@ export class ProjectWizardComponent implements OnInit {
           outputDirectory: part.outputDirectory,
           framework: part.framework,
           dockerfilePath: part.dockerfilePath,
+          ...(unitPath !== null ? { detectionUnitPath: unitPath } : {}),
           ...(isWebsite && composePart
             ? {
                 composeFileLocation: this.composeFileLocation,
@@ -711,6 +1280,8 @@ export class ProjectWizardComponent implements OnInit {
     }
 
     const dbProfile = this.databaseRequirements();
+    const confirmedProcesses = this.confirmedProcesses();
+    const requestedDatastores = this.requestedDatastores();
     return this.api.createProjectFromPlan({
       name: this.projectName,
       githubRepoFullName: repo.fullName,
@@ -718,7 +1289,9 @@ export class ProjectWizardComponent implements OnInit {
       logoKey: this.selectedLogoKey(),
       includePostgres: dbProfile?.requiresPostgres,
       includeRedis: dbProfile?.requiresRedis,
-      parts
+      parts,
+      ...(confirmedProcesses.length > 0 ? { confirmedProcesses } : {}),
+      ...(requestedDatastores.length > 0 ? { requestedDatastores } : {})
     });
   }
 
@@ -852,6 +1425,11 @@ export class ProjectWizardComponent implements OnInit {
     if (!repo || !branch || !this.selectedCoolifyCredentialId || !projectName) {
       return throwError(() => new Error('Missing Coolify connection.'));
     }
+    // Every create path, not only the buttons that show the reason: the plan card's deploy creates too.
+    const blocked = this.coolifyCreateBlockedReason();
+    if (blocked) {
+      return throwError(() => new Error(blocked));
+    }
 
     return this.api.createCoolifyProject(
       this.selectedCoolifyCredentialId,
@@ -861,6 +1439,7 @@ export class ProjectWizardComponent implements OnInit {
       this.buildCoolifyCreateOptions(repo.private, role)
     ).pipe(
       map(response => {
+        this.recordCoolifyDetection(role, response.detection);
         if (role === 'website') {
           this.selectedCoolifyWebsiteProjectId.set(response.project.id);
         } else if (this.isCoolifyFullStack()) {
@@ -871,6 +1450,23 @@ export class ProjectWizardComponent implements OnInit {
         return response;
       })
     );
+  }
+
+  /**
+   * Keeps the unit creation built a role's app from. A creation that could not detect one clears any
+   * earlier answer for the role, so the binding falls back to the plan rather than a stale app's unit.
+   */
+  private recordCoolifyDetection(role: 'website' | 'server', detection: CoolifyCreationDetection | undefined): void {
+    const unitPath = detection?.unitPath;
+    this.coolifyDetectedUnitPaths.update(current => {
+      const next = { ...current };
+      if (unitPath === null || unitPath === undefined) {
+        delete next[role];
+      } else {
+        next[role] = unitPath;
+      }
+      return next;
+    });
   }
 
   private applyPlanParts(parts: DeploymentPlanPart[]): void {
@@ -892,8 +1488,15 @@ export class ProjectWizardComponent implements OnInit {
       this.publishWebsite = true;
       this.publishServer = true;
     } else if (websitePart) {
-      this.deploymentMode = 'website';
-      this.publishWebsite = true;
+      // A lone website the plan puts on Coolify is one Coolify app, like a lone server. It was sent down
+      // the Vercel path, so with no Vercel connection "Yes, deploy it" went nowhere (2026-12-15).
+      if (websitePart.providerName === ProviderName.Coolify) {
+        this.deploymentMode = 'coolify';
+        this.publishCoolify = true;
+      } else {
+        this.deploymentMode = 'website';
+        this.publishWebsite = true;
+      }
     } else if (serverPart) {
       if (serverPart.providerName === ProviderName.Coolify) {
         this.deploymentMode = 'coolify';
@@ -966,6 +1569,11 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   canContinueFromPartsStep(): boolean {
+    // Nothing of an unread repository was read, the folders offered here included: a deploy from it
+    // would build whatever the guess named (plan item 1.43).
+    if (this.planUnread()) {
+      return false;
+    }
     if (this.deploymentMode === null) {
       return false;
     }
@@ -985,6 +1593,9 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   partsStepBlockedHint(): string {
+    if (this.planUnread()) {
+      return 'DeployAt could not read this repository, so it cannot deploy it yet.';
+    }
     if (this.deploymentMode === null) {
       return 'Choose what you want to publish.';
     }
@@ -1011,9 +1622,11 @@ export class ProjectWizardComponent implements OnInit {
   hostingStepBlockedHint(): string {
     if (this.isCoolifyFullStack()) {
       if (!this.selectedCoolifyWebsiteProjectId()) {
-        return 'Select or create a Coolify app for your website.';
+        return this.isSingleOriginComposePlan()
+          ? 'Select or create the Coolify app for your site and API.'
+          : 'Select or create a Coolify app for your website.';
       }
-      if (!this.selectedCoolifyServerProjectId()) {
+      if (!this.isSingleOriginComposePlan() && !this.selectedCoolifyServerProjectId()) {
         return 'Select or create a Coolify app for your API.';
       }
       return 'Finish hosting setup to continue.';
@@ -1032,8 +1645,10 @@ export class ProjectWizardComponent implements OnInit {
 
   canContinueFromHostingStep(): boolean {
     if (this.isCoolifyFullStack()) {
+      // A compose plan is one application for both halves: asking for an API app too left the
+      // same app as the only answer, and two targets deploying it (Applyat, 2026-12-10).
       return !!this.selectedCoolifyWebsiteProjectId() &&
-        !!this.selectedCoolifyServerProjectId() &&
+        (this.isSingleOriginComposePlan() || !!this.selectedCoolifyServerProjectId()) &&
         !!this.selectedCoolifyCredentialId;
     }
     if (this.publishWebsite && !this.selectedVercelProjectId()) {
@@ -1151,6 +1766,12 @@ export class ProjectWizardComponent implements OnInit {
 
   detectedDatabaseSummary(): string {
     const profile = this.databaseRequirements();
+    if (profile?.isInconclusive) {
+      // "Could not look" is not "needs none" (plan item 1.43): the scan read no server here, so its
+      // all-false answer says nothing about whether the app needs a database.
+      const reason = profile.detection?.reason ?? 'DeployAt found no server it could read.';
+      return `DeployAt could not check whether this app needs a database: ${reason}`;
+    }
     if (!profile || (!profile.requiresPostgres && !profile.requiresRedis)) {
       return '';
     }
@@ -1302,6 +1923,7 @@ export class ProjectWizardComponent implements OnInit {
       this.buildCoolifyCreateOptions(repo.private, role)
     ).subscribe({
       next: (response) => {
+        this.recordCoolifyDetection(role, response.detection);
         selectProject(response.project.id);
         this.coolifyProjects.update(projects => [...projects, response.project]);
         if (role === 'website') {
@@ -1325,20 +1947,27 @@ export class ProjectWizardComponent implements OnInit {
   loadCoolifyInfrastructure(): void {
     if (!this.selectedCoolifyCredentialId) return;
     this.loadingCoolifyInfrastructure.set(true);
-    this.api.listCoolifyInfrastructure(this.selectedCoolifyCredentialId).subscribe({
+    this.api.listCoolifyInfrastructure(
+      this.selectedCoolifyCredentialId,
+      this.selectedRepo()?.fullName
+    ).subscribe({
       next: (response) => {
         this.coolifyInfrastructure.set(response);
         if (!this.selectedCoolifyProjectUuid) {
-          this.selectedCoolifyProjectUuid = this.pickCoolifyProject(response.projects);
+          this.selectedCoolifyProjectUuid = ProjectWizardComponent.NewCoolifyProject;
+          this.coolifyProjectToCreate = this.uniqueCoolifyProjectName(response.projects);
         }
-        // Only when there is exactly one — the same rule the GitHub App below already follows.
-        // Taking servers[0] put the app on whichever machine Coolify listed first, silently: asked
-        // for the Helsinki server, it could land on the box Coolify itself runs on.
-        if (!this.selectedCoolifyServerUuid && response.servers.length === 1) {
-          this.selectedCoolifyServerUuid = response.servers[0].id;
+        // The API's default (plan item 4.24): the only server, or the one chosen for an earlier app on
+        // this connection; never servers[0], which put an app on whichever machine Coolify listed first.
+        // With several and none remembered it stays empty, and the wizard asks before Create.
+        if (!this.selectedCoolifyServerUuid) {
+          this.selectedCoolifyServerUuid = response.defaultServerId
+            ?? (response.servers.length === 1 ? response.servers[0].id : '');
         }
-        if (!this.selectedCoolifyGithubAppId && response.githubApps.length === 1) {
-          this.selectedCoolifyGithubAppId = response.githubApps[0].id;
+        // Remembered, else the only GitHub App whose installation can read this repository, else the only one.
+        if (!this.selectedCoolifyGithubAppId) {
+          this.selectedCoolifyGithubAppId = response.defaultGithubAppId
+            ?? (response.githubApps.length === 1 ? response.githubApps[0].id : '');
         }
         this.loadingCoolifyInfrastructure.set(false);
         this.loadCoolifyEnvironments();
@@ -1352,18 +1981,93 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   /**
-   * Taking projects[0] drops the app into whichever project Coolify listed first — for a repo
-   * called `yemeni-breeze` on an instance that also hosts `tickethub-coolify`, that is the wrong
-   * one and nothing says so. Prefer a project named after the repo, and pick nothing at all when
-   * there are several and none match, so the choice stays visible instead of being guessed.
+   * The new project's name: the app's, with `-2`, `-3`… when Coolify already has one called that.
+   *
+   * Taking projects[0] once dropped an app into whichever project Coolify listed first, and taking
+   * the one named after the repository put it beside whatever already lived there. A new app gets a
+   * project of its own (plan item 4.23). The provider reuses a project by name -- that is how a
+   * full-stack plan's two apps share one -- so a taken name would be the same guess again.
    */
-  private pickCoolifyProject(projects: { id: string; name: string }[]): string {
-    if (projects.length === 0) return '';
-    if (projects.length === 1) return projects[0].id;
+  private uniqueCoolifyProjectName(projects: { name: string }[]): string {
+    const base = this.sanitizeName(this.projectName || this.repoName() || 'app');
+    const taken = new Set(projects.map(project => project.name.trim().toLowerCase()));
+    let candidate = base;
+    for (let suffix = 2; taken.has(candidate.toLowerCase()); suffix++) {
+      candidate = `${base}-${suffix}`;
+    }
+    return candidate;
+  }
 
-    const repoName = (this.selectedRepo()?.fullName ?? '').split('/').pop()?.toLowerCase() ?? '';
-    const byName = projects.find(p => p.name.toLowerCase() === repoName);
-    return byName?.id ?? '';
+  openCoolifyChoices(): void {
+    this.coolifyChoicesOpen.set(true);
+  }
+
+  /** The Coolify connections the plan card offers as "Where it runs", DeployAt's own servers named as such. */
+  planConnections(): { id: string; name: string }[] {
+    return this.coolifyCredentials().map(c => ({
+      id: c.id,
+      name: c.isPlatform ? "DeployAt's servers" : `${c.label} (your Coolify)`
+    }));
+  }
+
+  /**
+   * Switches where the app runs from the plan card. Everything read from the old connection (its
+   * projects, servers, GitHub Apps, environments) belonged to it, so all of it is cleared and read again.
+   */
+  onPlanConnectionChange(credentialId: string): void {
+    if (!credentialId || credentialId === this.selectedCoolifyCredentialId) {
+      return;
+    }
+    this.selectedCoolifyCredentialId = credentialId;
+    this.selectedCoolifyProjectUuid = '';
+    this.coolifyProjectToCreate = '';
+    this.selectedCoolifyServerUuid = '';
+    this.selectedCoolifyGithubAppId = '';
+    this.coolifyInfrastructure.set(null);
+    this.onCoolifyCredentialChange();
+    this.loadCoolifyInfrastructure();
+  }
+
+  /**
+   * The chosen Coolify connection is DeployAt's own servers (plan item 6.1): the server is fixed and
+   * the Coolify project is named for the user by the API, so there is nothing to choose.
+   */
+  usesPlatform(): boolean {
+    return this.coolifyCredentials().some(c => c.id === this.selectedCoolifyCredentialId && !!c.isPlatform);
+  }
+
+  /**
+   * DeployAt's servers fetch code through DeployAt's one GitHub App (plan item 6.7). When the API says
+   * that app cannot read the repository, the user is told to install it, with the link, before
+   * anything is created: Coolify accepted such an app and its first build failed at clone, in a log
+   * the user could not act on. When the API could not tell, the same link is offered without blocking.
+   */
+  platformGithubAppInstall(): { repository: string; url: string | null; blocking: boolean } | null {
+    const repository = this.selectedRepo()?.fullName;
+    const installed = this.coolifyInfrastructure()?.githubAppInstalled;
+    if (!this.usesPlatform() || !repository || installed === true || installed === undefined) {
+      return null;
+    }
+    return {
+      repository,
+      url: this.coolifyInfrastructure()?.githubAppInstallUrl ?? null,
+      blocking: installed === false
+    };
+  }
+
+  /** Where the app lands, in words, while the choice is closed; null until there is one to name. */
+  coolifyProjectSummary(): string | null {
+    if (this.usesPlatform()) {
+      return "Runs on DeployAt's servers";
+    }
+    if (this.isNewCoolifyProject()) {
+      return `New Coolify project: ${this.coolifyProjectToCreate.trim()}`;
+    }
+    if (!this.selectedCoolifyProjectUuid) {
+      return null;
+    }
+    const chosen = this.coolifyInfrastructure()?.projects.find(project => project.id === this.selectedCoolifyProjectUuid);
+    return `Coolify project: ${chosen?.name ?? this.selectedCoolifyProjectUuid}`;
   }
 
   /**
@@ -1386,7 +2090,23 @@ export class ProjectWizardComponent implements OnInit {
   envValues: Record<string, string> = {};
 
   requiredEnvVars(): EnvSchemaVar[] {
-    return this.envSchema().filter(v => !v.hasDefault);
+    return this.envSchema().filter(v => !v.hasDefault && !this.isFilledByCreatedDatabase(v));
+  }
+
+  /**
+   * Database settings the deploy writes itself, from the database the plan creates. Asking for them
+   * blocked the deploy on a connection string for a database that did not exist yet (Applyat on
+   * DeployAt's servers, 2026-12-11); the deploy keys them from the scan's connection-string names.
+   */
+  databaseFilledEnvVars(): EnvSchemaVar[] {
+    return this.envSchema().filter(v => !v.hasDefault && this.isFilledByCreatedDatabase(v));
+  }
+
+  private isFilledByCreatedDatabase(variable: EnvSchemaVar): boolean {
+    const database = this.databaseRequirements();
+    return variable.category === 'database'
+      && !!database
+      && (database.requiresPostgres || database.requiresRedis);
   }
 
   optionalEnvVars(): EnvSchemaVar[] {
@@ -1429,7 +2149,7 @@ export class ProjectWizardComponent implements OnInit {
     this.envValues[name] = chars.join('');
   }
 
-  private loadEnvSchema(): void {
+  private loadEnvSchema(then?: (found: EnvSchemaVar[]) => void): void {
     const owner = this.repoOwner();
     const name = this.repoName();
     const branch = this.selectedBranch();
@@ -1438,7 +2158,7 @@ export class ProjectWizardComponent implements OnInit {
     }
 
     this.loadingEnvSchema.set(true);
-    const serverPart = this.activePlanParts().find(p => p.role === 'server');
+    const serverPart = dataOwnerPart(this.activePlanParts());
     this.api.getEnvSchema(owner, name, branch, serverPart?.serviceDirectory ?? serverPart?.rootDirectory ?? undefined)
       .subscribe({
         next: (response) => {
@@ -1464,6 +2184,7 @@ export class ProjectWizardComponent implements OnInit {
             }
           }
           this.loadingEnvSchema.set(false);
+          then?.(response.vars);
         },
         error: () => {
           // Detection failing must not block deploying, but it must not look like a clean scan
@@ -1472,6 +2193,7 @@ export class ProjectWizardComponent implements OnInit {
           this.envScanInconclusive.set(true);
           this.envScanSearchedIn.set([]);
           this.loadingEnvSchema.set(false);
+          then?.([]);
         }
       });
   }
@@ -1480,12 +2202,9 @@ export class ProjectWizardComponent implements OnInit {
     this.showEnvStep.set(false);
   }
 
+  // Never blocks: a setting left empty is added later from Settings, and if the app stops for it the
+  // deploy says "Needs settings" and names it.
   confirmEnvAndDeploy(): void {
-    if (this.missingRequiredEnv().length > 0) {
-      this.error.set(`Fill in: ${this.missingRequiredEnv().join(', ')}`);
-      return;
-    }
-
     this.error.set(null);
     this.deployFromPlan();
   }
@@ -1596,8 +2315,22 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   coolifyCreateBlockedReason(): string | null {
+    // With several projects and none named after the repo, nothing is picked on purpose; creating
+    // anyway went wherever the select happened to display — a live app's project on Applyat's run.
+    if ((this.coolifyInfrastructure()?.projects.length ?? 0) > 1 && !this.selectedCoolifyProjectUuid) {
+      return 'Choose the Coolify project this app goes into.';
+    }
+    // Found 2026-12-10: with two servers the select showed blank, Create stayed enabled, and the API's
+    // coolify_server_ambiguous refusal was the first the user heard of the question.
+    if ((this.coolifyInfrastructure()?.servers.length ?? 0) > 1 && !this.selectedCoolifyServerUuid) {
+      return 'Choose the server this app runs on.';
+    }
+    const install = this.platformGithubAppInstall();
+    if (install?.blocking) {
+      return `Install DeployAt's GitHub App on ${install.repository} so DeployAt's servers can fetch your code, then check again.`;
+    }
     const repo = this.selectedRepo();
-    if (repo?.private && !this.selectedCoolifyGithubAppId) {
+    if (repo?.private && !this.selectedCoolifyGithubAppId && !this.usesPlatform()) {
       const apps = this.coolifyInfrastructure()?.githubApps ?? [];
       if (apps.length === 0) {
         return 'Connect a GitHub App in Coolify to deploy private repositories.';
@@ -1608,9 +2341,7 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   private isServerRenderedFramework(framework?: string): boolean {
-    const normalized = framework?.trim().toLowerCase();
-    return normalized === 'next' || normalized === 'nextjs' || normalized === 'nuxt'
-      || normalized === 'sveltekit' || normalized === 'remix';
+    return rendersOnServer(framework);
   }
 
   private buildCoolifyCreateOptions(isPrivateRepository: boolean, role: 'website' | 'server' = 'server') {
@@ -1662,7 +2393,10 @@ export class ProjectWizardComponent implements OnInit {
       startCommand: serverProfile?.startCommand,
       framework: profile?.framework,
       dockerfilePath,
-      serviceDirectory: serverProfile?.serviceDirectory
+      serviceDirectory: serverProfile?.serviceDirectory,
+      // Without it the API infers the role, and a server with no service folder of its own was bound
+      // to the repository's website unit.
+      role
     };
   }
 

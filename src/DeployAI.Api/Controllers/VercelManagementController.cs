@@ -1,4 +1,5 @@
 using DeployAI.Api.Services;
+using DeployAI.Api.Services.Platform;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
@@ -25,19 +26,22 @@ public sealed class VercelManagementController : ControllerBase
     private readonly IProviderManagementFactory _managementFactory;
     private readonly IEncryptionService _encryption;
     private readonly IProviderCredentialTokenService _tokens;
+    private readonly IPlatformConnectionService _platform;
 
     public VercelManagementController(
         DeployAIDbContext db,
         ICurrentUserService currentUser,
         IProviderManagementFactory managementFactory,
         IEncryptionService encryption,
-        IProviderCredentialTokenService tokens)
+        IProviderCredentialTokenService tokens,
+        IPlatformConnectionService platform)
     {
         _db = db;
         _currentUser = currentUser;
         _managementFactory = managementFactory;
         _encryption = encryption;
         _tokens = tokens;
+        _platform = platform;
     }
 
     /// <summary>
@@ -52,7 +56,7 @@ public sealed class VercelManagementController : ControllerBase
     {
         var credential = await GetVercelCredentialAsync(request.CredentialId, cancellationToken);
         var management = _managementFactory.GetManagement("vercel");
-        var token = _encryption.Decrypt(credential.TokenEncrypted);
+        var token = await _tokens.GetTokenAsync(credential, cancellationToken);
 
         var project = await management.CreateProjectAsync(
             new ProviderCredentials(token),
@@ -79,6 +83,7 @@ public sealed class VercelManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCredentialAsync(credentialId, cancellationToken);
+        await _platform.EnsureMayUseApplicationAsync(credential, projectId, cancellationToken);
         var management = _managementFactory.GetManagement(credential.ProviderName);
         var token = await _tokens.GetTokenAsync(credential, cancellationToken);
         var envVars = await management.ListEnvVarsAsync(new ProviderCredentials(token), projectId, cancellationToken);
@@ -97,6 +102,7 @@ public sealed class VercelManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCredentialAsync(credentialId, cancellationToken);
+        await _platform.EnsureMayUseApplicationAsync(credential, projectId, cancellationToken);
         var management = _managementFactory.GetManagement(credential.ProviderName);
         var token = await _tokens.GetTokenAsync(credential, cancellationToken);
         var envVar = await management.UpsertEnvVarAsync(
@@ -124,6 +130,7 @@ public sealed class VercelManagementController : ControllerBase
         CancellationToken cancellationToken)
     {
         var credential = await GetCredentialAsync(credentialId, cancellationToken);
+        await _platform.EnsureMayUseApplicationAsync(credential, projectId, cancellationToken);
         var management = _managementFactory.GetManagement(credential.ProviderName);
         var token = await _tokens.GetTokenAsync(credential, cancellationToken);
         await management.DeleteEnvVarAsync(new ProviderCredentials(token), projectId, envVarId, cancellationToken);

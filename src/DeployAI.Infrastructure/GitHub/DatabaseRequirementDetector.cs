@@ -13,7 +13,8 @@ public interface IDatabaseRequirementDetector
         string? dockerComposeContent,
         string? appsettingsContent,
         string? prismaSchemaContent = null,
-        IReadOnlyCollection<string>? projectFileContents = null);
+        IReadOnlyCollection<string>? projectFileContents = null,
+        IReadOnlyCollection<string>? sourceFileContents = null);
 }
 
 public sealed partial class DatabaseRequirementDetector : IDatabaseRequirementDetector
@@ -22,7 +23,8 @@ public sealed partial class DatabaseRequirementDetector : IDatabaseRequirementDe
         string? dockerComposeContent,
         string? appsettingsContent,
         string? prismaSchemaContent = null,
-        IReadOnlyCollection<string>? projectFileContents = null)
+        IReadOnlyCollection<string>? projectFileContents = null,
+        IReadOnlyCollection<string>? sourceFileContents = null)
     {
         var requiresPostgresFromCompose = DetectPostgresInCompose(dockerComposeContent);
         var requiresRedisFromCompose = DetectRedisInCompose(dockerComposeContent);
@@ -36,7 +38,7 @@ public sealed partial class DatabaseRequirementDetector : IDatabaseRequirementDe
             requiresPostgresFromSettings || requiresPostgresFromPrisma || requiresPostgresFromPackages;
         var requiresRedis = requiresRedisFromCompose || requiresRedisFromComposeEnv ||
             requiresRedisFromSettings || requiresRedisFromPackages;
-        var keys = MergeKeys(settingsKeys, composeKeys);
+        var keys = MergeKeys(MergeKeys(settingsKeys, composeKeys), DetectConnectionStringNamesInCode(sourceFileContents));
         var postgresDatabaseName = requiresPostgres
             ? ExtractPostgresDatabaseName(appsettingsContent)
                 ?? ExtractPostgresDatabaseNameFromCompose(dockerComposeContent)
@@ -83,14 +85,33 @@ public sealed partial class DatabaseRequirementDetector : IDatabaseRequirementDe
         "Npgsql.EntityFrameworkCore.PostgreSQL",
         "Npgsql\"",
         "Hangfire.PostgreSql",
-        "Aspire.Npgsql"
+        "Aspire.Npgsql",
+        // Outside .NET the same declaration lives in the dependency list: Python, Go, Node, Ruby.
+        "psycopg",
+        "asyncpg",
+        "pg8000",
+        "github.com/jackc/pgx",
+        "github.com/lib/pq",
+        "\"pg\":",
+        "\"postgres\":",
+        "\"pg-promise\":",
+        "gem \"pg\"",
+        "gem 'pg'"
     ];
 
     private static readonly string[] RedisPackages =
     [
         "StackExchange.Redis",
         "Microsoft.Extensions.Caching.StackExchangeRedis",
-        "Aspire.StackExchange.Redis"
+        "Aspire.StackExchange.Redis",
+        "\"redis\":",
+        "\"ioredis\":",
+        "github.com/redis/go-redis",
+        "github.com/go-redis/redis",
+        "gem \"redis\"",
+        "gem 'redis'",
+        "\nredis==",
+        "\nredis>="
     ];
 
     internal static bool DetectPostgresInCompose(string? dockerComposeContent)
@@ -161,6 +182,38 @@ public sealed partial class DatabaseRequirementDetector : IDatabaseRequirementDe
 
         return (requiresPostgres, requiresRedis, keys);
     }
+
+    /// <summary>
+    /// The names a .NET app's code passes to <c>GetConnectionString("…")</c>. Internhub reads
+    /// <c>GetConnectionString("Database")</c> with no appsettings entry and no compose file, so no other
+    /// source names it; wiring the guessed defaults left it crash-looping on "Set ConnectionStrings__Database."
+    /// Names only: a name says which key to wire, never which engine, so it does not make a database required.
+    /// </summary>
+    internal static IReadOnlyList<string> DetectConnectionStringNamesInCode(IReadOnlyCollection<string>? sourceFileContents)
+    {
+        var keys = new List<string>();
+        foreach (var content in sourceFileContents ?? [])
+        {
+            if (string.IsNullOrWhiteSpace(content))
+            {
+                continue;
+            }
+
+            foreach (Match match in CodeConnectionStringRegex().Matches(content))
+            {
+                var key = match.Groups["key"].Value;
+                if (!keys.Contains(key, StringComparer.OrdinalIgnoreCase))
+                {
+                    keys.Add(key);
+                }
+            }
+        }
+
+        return keys;
+    }
+
+    [GeneratedRegex("""GetConnectionString\(\s*"(?<key>[A-Za-z0-9_.\-]+)"\s*\)""")]
+    private static partial Regex CodeConnectionStringRegex();
 
     private static IReadOnlyList<string> MergeKeys(IReadOnlyList<string> primary, IReadOnlyList<string> additional)
     {

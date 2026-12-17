@@ -39,17 +39,4 @@ public interface IDeploymentSetupService
         Guid projectId,
         string branch,
         CancellationToken cancellationToken);
-
-    /// <summary>Gets whether AI-generated setup is enabled for a project, or null if never set.</summary>
-    Task<bool?> GetAiSetupPreferenceAsync(
-        Guid userId,
-        Guid projectId,
-        CancellationToken cancellationToken);
-
-    /// <summary>Enables or disables AI-generated setup for a project.</summary>
-    Task SetAiSetupPreferenceAsync(
-        Guid userId,
-        Guid projectId,
-        bool enabled,
-        CancellationToken cancellationToken);
 }

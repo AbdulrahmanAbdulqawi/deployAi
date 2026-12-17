@@ -21,6 +21,17 @@ public sealed record DatabaseVariableLink(
     string Key,
     string ReferenceValue);
 
+/// <summary>Error codes an ensure throws with, for callers that turn one into a deploy-log line.</summary>
+public static class DatabaseProvisioningErrorCodes
+{
+    /// <summary>
+    /// The provider could not read where the app lives (some of its projects could not be listed),
+    /// so it could neither look for an existing database nor create one. Distinct from a null result,
+    /// which means it looked and the app is genuinely nowhere it can place a database.
+    /// </summary>
+    public const string PlacementUnreadable = "coolify_placement_unreadable";
+}
+
 /// <summary>
 /// Optional capability for providers that can provision Postgres/Redis alongside an app (Railway,
 /// Coolify) - resolved via <see cref="IProviderDatabaseProvisioningFactory"/> since Vercel doesn't

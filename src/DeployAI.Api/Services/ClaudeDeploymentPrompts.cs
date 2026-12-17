@@ -663,7 +663,7 @@ internal static class ClaudeDeploymentPrompts
         builder.AppendLine("2. Understand existing structure: Read build configs, entry points, and framework-specific files to match conventions.");
         builder.AppendLine("3. Address every gap: For each gap, determine what file is needed and its purpose.");
         builder.AppendLine("4. Generate missing files: Create or update files that the deployment plan requires.");
-        builder.AppendLine("5. Follow provider conventions: Use provider-native config files (vercel.json for Vercel, railway.toml for Railway, etc.).");
+        builder.AppendLine("5. Follow provider conventions: Use provider-native config files the provider still reads (vercel.json for Vercel). Do NOT add railway.toml or railway.json: Railway stops reading them on 2027-01-01, and DeployAt sets the Railway service's build settings through Railway's API.");
         builder.AppendLine("6. Use environment variables: Never hardcode secrets, API URLs, or host names — always use env vars.");
         builder.AppendLine("7. Preserve existing code: When modifying source files, read them first and make minimal, surgical edits.");
         builder.AppendLine("8. Submit all files: Call submit_deployment_files once with complete contents for every file created or modified.");
@@ -793,7 +793,7 @@ internal static class ClaudeDeploymentPrompts
         builder.AppendLine("   - Check if the file exists using github_read_file.");
         builder.AppendLine("   - If it exists, read it and understand its structure.");
         builder.AppendLine("   - Create or update the file to address the gap.");
-        builder.AppendLine("3. For provider config (vercel.json, railway.toml, etc.):");
+        builder.AppendLine("3. For provider config (vercel.json, etc.):");
         builder.AppendLine("   - Read if it exists to preserve sibling keys.");
         builder.AppendLine("   - Add or update only the keys needed for deployment.");
         builder.AppendLine("4. For source code (Program.cs, main.ts, app.py, etc.):");
@@ -806,7 +806,7 @@ internal static class ClaudeDeploymentPrompts
 
         builder.AppendLine("## What NOT to Do");
         builder.AppendLine("- Do NOT make assumptions about directory structure; read the plan and existing files.");
-        builder.AppendLine("- Do NOT ignore provider conventions (e.g., use railway.toml for Railway, not a custom config).");
+        builder.AppendLine("- Do NOT ignore provider conventions (e.g., use vercel.json for Vercel, not a custom config).");
         builder.AppendLine("- Do NOT hardcode URLs, API keys, or service names.");
         builder.AppendLine("- Do NOT modify code you haven't read first.");
         builder.AppendLine("- Do NOT return JSON or code in markdown fences.");
@@ -903,7 +903,7 @@ internal static class ClaudeDeploymentPrompts
             }
             else
             {
-                builder.AppendLine("- Vercel + Railway: vercel.json is SPA-only; railway.toml points at the API Dockerfile");
+                builder.AppendLine("- Vercel + Railway: vercel.json is SPA-only; DeployAt sets the API's Dockerfile path and restart policy on the Railway service, so there is no railway.toml");
             }
         }
         else if (parts.Count > 1)

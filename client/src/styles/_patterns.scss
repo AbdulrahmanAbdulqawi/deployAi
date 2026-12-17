@@ -134,8 +134,10 @@ label {
   font-weight: 500;
 }
 
-// Legacy native inputs still used in wizard / project detail
-input:not(.ui-input),
+// Legacy native inputs still used in wizard / project detail. Radios and checkboxes are left out: given
+// full width and a text-field's padding, each circle filled its row and pushed its label to the far
+// edge — the wizard's "tell us" questions rendered as a lone circle mid-row with the answer on the right.
+input:not(.ui-input):not([type='radio']):not([type='checkbox']),
 select:not(.ui-select),
 textarea {
   width: 100%;

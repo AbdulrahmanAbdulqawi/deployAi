@@ -342,6 +342,44 @@ public class ProjectTeardownServiceTests
         Assert.False(await db.Projects.AnyAsync(p => p.Id == projectId));
     }
 
+    // The notes test app (2026-12-15): deleting it would have left its Coolify project behind, empty. On
+    // DeployAt's own servers every project is DeployAt's, so an empty one goes with the app. Coolify queues
+    // its deletes, so a project still listing the app a moment later is asked again.
+    [Fact]
+    public async Task TeardownAsync_OnDeployAtsServers_RemovesTheEmptyCoolifyProjectTheAppLivedIn()
+    {
+        var (db, projectId, userId, credential) = await CreateCoolifyProjectAsync(isPlatform: true, coolifyProjectUuid: "proj_1");
+        var removal = new Mock<IProviderProjectRemoval>();
+        removal.SetupSequence(r => r.RemoveProjectIfEmptyAsync(It.IsAny<ProviderCredentials>(), "proj_1", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ProviderProjectRemovalOutcome.NotEmpty)
+            .ReturnsAsync(ProviderProjectRemovalOutcome.Removed);
+        var coolifyOperations = new Mock<IProviderServiceOperations>();
+        coolifyOperations.As<IProviderProjectRemoval>()
+            .Setup(r => r.RemoveProjectIfEmptyAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Returns((ProviderCredentials c, string p, CancellationToken t) => removal.Object.RemoveProjectIfEmptyAsync(c, p, t));
+
+        var service = CreateService(db, credential, coolifyOperations, out _);
+        await service.TeardownAsync(projectId, userId, force: false, CancellationToken.None);
+
+        removal.Verify(r => r.RemoveProjectIfEmptyAsync(It.IsAny<ProviderCredentials>(), "proj_1", It.IsAny<CancellationToken>()), Times.Exactly(2));
+        Assert.False(await db.Projects.AnyAsync(p => p.Id == projectId));
+    }
+
+    // On a Coolify the user brought, DeployAt cannot tell a project it made from one the user picked, so
+    // it never removes one there, empty or not.
+    [Fact]
+    public async Task TeardownAsync_OnTheUsersOwnCoolify_NeverRemovesACoolifyProject()
+    {
+        var (db, projectId, userId, credential) = await CreateCoolifyProjectAsync(isPlatform: false, coolifyProjectUuid: "proj_1");
+        var coolifyOperations = new Mock<IProviderServiceOperations>();
+        var removal = coolifyOperations.As<IProviderProjectRemoval>();
+
+        var service = CreateService(db, credential, coolifyOperations, out _);
+        await service.TeardownAsync(projectId, userId, force: false, CancellationToken.None);
+
+        removal.Verify(r => r.RemoveProjectIfEmptyAsync(It.IsAny<ProviderCredentials>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
     private static ProjectTeardownService CreateService(
         DeployAIDbContext db,
         ProviderCredential credential,
@@ -367,11 +405,12 @@ public class ProjectTeardownServiceTests
             Mock.Of<IProviderManagementFactory>(),
             serviceOperationsFactory.Object,
             tokens.Object,
-            NullLogger<ProjectTeardownService>.Instance);
+            NullLogger<ProjectTeardownService>.Instance,
+            emptyProjectWait: TimeSpan.Zero);
     }
 
     private static async Task<(DeployAIDbContext Db, Guid ProjectId, Guid UserId, ProviderCredential Credential)>
-        CreateCoolifyProjectAsync()
+        CreateCoolifyProjectAsync(bool isPlatform = false, string? coolifyProjectUuid = null)
     {
         var options = new DbContextOptionsBuilder<DeployAIDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -398,7 +437,8 @@ public class ProjectTeardownServiceTests
             ProviderName = "coolify",
             Label = "Coolify",
             TokenEncrypted = [1, 2, 3],
-            CreatedAt = DateTimeOffset.UtcNow
+            CreatedAt = DateTimeOffset.UtcNow,
+            IsPlatform = isPlatform
         };
         db.ProviderCredentials.Add(credential);
 
@@ -420,6 +460,7 @@ public class ProjectTeardownServiceTests
                     ProviderName = "coolify",
                     CredentialId = credentialId,
                     ProviderProjectId = "app_web",
+                    CoolifyProjectUuid = coolifyProjectUuid,
                     ConfigJson = """{"role":"website","framework":"angular"}""",
                     CreatedAt = DateTimeOffset.UtcNow,
                     Credential = credential
@@ -431,6 +472,7 @@ public class ProjectTeardownServiceTests
                     ProviderName = "coolify",
                     CredentialId = credentialId,
                     ProviderProjectId = "app_api",
+                    CoolifyProjectUuid = coolifyProjectUuid,
                     ConfigJson = """{"role":"server","framework":"dotnet"}""",
                     CreatedAt = DateTimeOffset.UtcNow,
                     Credential = credential
@@ -451,5 +493,66 @@ public class ProjectTeardownServiceTests
 
         await db.SaveChangesAsync();
         return (db, projectId, userId, credential);
+    }
+
+    // Plan item 6.6: an app's <app>.deployat.com record goes with the app. Every live and removed target's
+    // record is released, and a release that fails never keeps the user's delete from happening -- the
+    // record's row outlives the project and the hourly sweep deletes it then.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TeardownAsync_ReleasesThePlatformAddressOfEveryTarget_WithoutBeingBlockedByIt(bool releaseFails)
+    {
+        await using var db = new DeployAIDbContext(new DbContextOptionsBuilder<DeployAIDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options);
+        var userId = Guid.NewGuid();
+        var credential = new ProviderCredential
+        {
+            Id = Guid.NewGuid(), UserId = userId, ProviderName = "coolify", TokenEncrypted = [], IsPlatform = true
+        };
+        var project = new Project { Id = Guid.NewGuid(), UserId = userId, Name = "Shop", GitHubRepoFullName = "o/shop" };
+        var live = new DeployTarget
+        {
+            Id = Guid.NewGuid(), ProjectId = project.Id, ProviderName = "coolify", CredentialId = credential.Id,
+            ConfigJson = """{"role":"website"}"""
+        };
+        var removed = new DeployTarget
+        {
+            Id = Guid.NewGuid(), ProjectId = project.Id, ProviderName = "coolify", CredentialId = credential.Id,
+            ConfigJson = """{"role":"server"}""", RemovedAt = DateTimeOffset.UtcNow
+        };
+        db.ProviderCredentials.Add(credential);
+        db.Projects.Add(project);
+        db.DeployTargets.AddRange(live, removed);
+        await db.SaveChangesAsync();
+
+        IReadOnlyCollection<Guid>? released = null;
+        var platform = new Mock<DeployAI.Api.Services.Platform.IPlatformDomainService>();
+        var release = platform.Setup(p => p.ReleaseAsync(It.IsAny<IReadOnlyCollection<Guid>>(), It.IsAny<CancellationToken>()))
+            .Callback((IReadOnlyCollection<Guid> ids, CancellationToken _) => released = ids);
+        if (releaseFails)
+        {
+            release.ThrowsAsync(new HttpRequestException("dns down"));
+        }
+        else
+        {
+            release.Returns(Task.CompletedTask);
+        }
+
+        var service = new ProjectTeardownService(
+            db,
+            Mock.Of<IRailwayDatabaseProvisioningService>(),
+            Mock.Of<IProviderManagementFactory>(),
+            Mock.Of<IProviderServiceOperationsFactory>(),
+            Mock.Of<IProviderCredentialTokenService>(),
+            NullLogger<ProjectTeardownService>.Instance,
+            platform.Object);
+
+        await service.TeardownAsync(project.Id, userId, force: false, CancellationToken.None);
+
+        Assert.NotNull(released);
+        Assert.Equal(new[] { live.Id, removed.Id }.OrderBy(id => id), released!.OrderBy(id => id));
+        Assert.False(await db.Projects.AnyAsync(p => p.Id == project.Id));
     }
 }

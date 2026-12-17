@@ -5,6 +5,48 @@ namespace DeployAI.Tests.Providers;
 
 public class CoolifyBuildPackTests
 {
+    /// <summary>
+    /// Plan item 2.19: the orchestrator decides whether to wrap a start command in a release step from
+    /// the pack the config sync will send, so both must read the same answer off the same request.
+    /// </summary>
+    [Theory]
+    [InlineData("compose", "dockercompose", null, "dotnet", null, null, "docker-compose.yml", null)]
+    [InlineData("recorded Dockerfile", "dockerfile", "static", "node", "dist", null, null, "api")]
+    [InlineData("explicit pack", "static", "static", "node", null, "npm run build", null, null)]
+    [InlineData("docker framework", "dockerfile", null, "docker", null, null, null, null)]
+    [InlineData("static", "static", null, "html", "dist", null, null, null)]
+    [InlineData("SSR with output", "nixpacks", null, "next", ".next", null, null, null)]
+    [InlineData("plain", "nixpacks", null, "rails", null, null, null, null)]
+    public void SyncBuildPack_AgreesWithTheFieldFormResolver(
+        string because,
+        string expected,
+        string? explicitPack,
+        string? framework,
+        string? outputDirectory,
+        string? buildCommand,
+        string? composeFileLocation,
+        string? buildContextDirectory)
+    {
+        var dockerfilePath = buildContextDirectory is null ? null : "/Dockerfile";
+        var request = new UpdateProviderApplicationConfigRequest(
+            framework,
+            RootDirectory: "api",
+            OutputDirectory: outputDirectory,
+            BuildCommand: buildCommand,
+            DockerfilePath: dockerfilePath,
+            CoolifyBuildPack: explicitPack,
+            ComposeFileLocation: composeFileLocation,
+            BuildContextDirectory: buildContextDirectory);
+
+        var resolved = CoolifySyncBuildPack.Resolve(request);
+
+        Assert.True(expected == resolved, $"{because}: expected {expected}, got {resolved}");
+        Assert.Equal(
+            CoolifyApiSupport.ResolveBuildPack(
+                explicitPack, dockerfilePath, framework, outputDirectory, buildCommand, composeFileLocation, buildContextDirectory),
+            resolved);
+    }
+
     [Theory]
     [InlineData("nixpacks", CoolifyBuildPack.Nixpacks)]
     [InlineData("static", CoolifyBuildPack.Static)]
@@ -109,6 +151,68 @@ public class CoolifyBuildPackTests
             composeFileLocation: null);
 
         Assert.Equal(CoolifyBuildPackValues.Nixpacks, buildPack);
+    }
+
+    /// <summary>
+    /// Plan item 1.18: the precedence of the config sync's build pack. The explicit pack is a
+    /// creation-time choice (the wizard's coolifyBuildPack); a DeployAt Dockerfile build recorded on
+    /// the target (BuildContextDirectory and DockerfilePath both set) is a decision made after it, and
+    /// the explicit pack must not undo it. Compose stays first.
+    /// </summary>
+    [Theory]
+    // compose beats everything, a recorded build and an explicit pack included
+    [InlineData("dockerfile", "/Dockerfile", "/api", "docker-compose.coolify.yml", null, null, null, "dockercompose")]
+    [InlineData("nixpacks", "/Dockerfile", "/api", "docker-compose.coolify.yml", null, null, null, "dockercompose")]
+    // a recorded Dockerfile build beats an explicit nixpacks or static
+    [InlineData("nixpacks", "/Dockerfile", "/apps/web", null, "next", ".next", "npm run build", "dockerfile")]
+    [InlineData("static", "/Dockerfile", "/", null, "angular", "dist", null, "dockerfile")]
+    // with no recorded build the explicit pack wins over a Dockerfile path and over the framework
+    [InlineData("nixpacks", "/Dockerfile", null, null, "dotnet", null, null, "nixpacks")]
+    [InlineData("static", null, null, null, "angular", "dist", "npm run build", "static")]
+    [InlineData("static", null, "/client", null, "angular", "dist", null, "static")]
+    [InlineData("nixpacks", null, null, null, "docker", null, null, "nixpacks")]
+    // a context alone is not a record: with no Dockerfile path the usual rules apply
+    [InlineData(null, null, "/client", null, "angular", "dist", "npm run build", "nixpacks")]
+    // no explicit pack: Dockerfile path or framework docker -> dockerfile, then static, then nixpacks
+    [InlineData(null, "/Dockerfile", null, null, "dotnet", null, null, "dockerfile")]
+    [InlineData(null, null, null, null, "docker", null, null, "dockerfile")]
+    [InlineData(null, null, null, null, null, "dist", null, "static")]
+    [InlineData(null, null, null, null, "angular", "dist", "npm run build", "nixpacks")]
+    // an unparseable explicit pack is ignored
+    [InlineData("heroku", null, null, null, null, "dist", null, "static")]
+    public void ConfigSync_BuildPackPrecedence(
+        string? coolifyBuildPack,
+        string? dockerfilePath,
+        string? buildContextDirectory,
+        string? composeFileLocation,
+        string? framework,
+        string? outputDirectory,
+        string? buildCommand,
+        string expected)
+    {
+        var buildPack = CoolifyApiSupport.ResolveBuildPack(
+            coolifyBuildPack: coolifyBuildPack,
+            dockerfilePath: dockerfilePath,
+            framework: framework,
+            outputDirectory: outputDirectory,
+            buildCommand: buildCommand,
+            composeFileLocation: composeFileLocation,
+            buildContextDirectory: buildContextDirectory);
+
+        Assert.Equal(expected, buildPack);
+    }
+
+    [Fact]
+    public void CreateRequest_KeepsTheExplicitPackFirst_ItIsACreationTimeChoice()
+    {
+        var request = new CreateProviderProjectRequest(
+            "app",
+            "owner/repo",
+            "next",
+            DockerfilePath: "/Dockerfile",
+            CoolifyBuildPack: "nixpacks");
+
+        Assert.Equal(CoolifyBuildPackValues.Nixpacks, CoolifyApiSupport.ResolveBuildPack(request));
     }
 
     // A blanket "3000" pointed Coolify's proxy at a port nothing was listening on.

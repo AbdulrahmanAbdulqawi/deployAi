@@ -1,5 +1,6 @@
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
+using DeployAI.Core.AppSpec;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using Microsoft.Extensions.Logging;
@@ -24,6 +25,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         var existing = await FindExistingPostgresAsync(session, application, postgresDatabaseName, cancellationToken);
         if (existing is not null)
         {
+            await ReassertDatabaseLimitsAsync(session, existing.ServiceId, cancellationToken);
             return existing;
         }
 
@@ -42,6 +44,8 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
             ["postgres_user"] = databaseName.Replace('-', '_'),
             ["instant_deploy"] = true
         };
+        CoolifyApiSupport.ApplyContainerLimits(body, session);
+        await PlaceDatabaseAsync(body, session, application, cancellationToken);
 
         using var request = CreateRequest(HttpMethod.Post, session, "databases/postgresql");
         request.Content = JsonContent.Create(body);
@@ -107,6 +111,52 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         }
     }
 
+    /// <summary>
+    /// Plan item 6.3: holds a database that already exists on DeployAt's own servers to the container
+    /// limits, because the ensure runs every deploy and a database created before the limits existed is
+    /// otherwise unlimited for good. A no-op on any Coolify the user connected.
+    /// </summary>
+    /// <remarks>
+    /// Advisory: <c>PATCH /databases/{uuid}</c> with <c>limits_*</c> is in Coolify's spec but not yet
+    /// confirmed on a live instance (docs/research/coolify-api.md §2.6), and a refusal must not take a
+    /// working app's database out of a deploy, so a failure is logged and the ensure goes on. Coolify
+    /// writes the limits into the container when it next starts; this does not restart the database.
+    /// </remarks>
+    private async Task ReassertDatabaseLimitsAsync(
+        CoolifyApiSupport.CoolifySession session,
+        string databaseUuid,
+        CancellationToken cancellationToken)
+    {
+        var body = new Dictionary<string, object?>();
+        if (!CoolifyApiSupport.ApplyContainerLimits(body, session))
+        {
+            return;
+        }
+
+        try
+        {
+            using var request = CreateRequest(HttpMethod.Patch, session, $"databases/{databaseUuid}");
+            request.Content = JsonContent.Create(body);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning(
+                    "Coolify refused the container limits for database {DatabaseUuid} ({Status}); it keeps the limits it had.",
+                    databaseUuid,
+                    (int)response.StatusCode);
+            }
+        }
+        catch (Exception ex) when (
+            ex is HttpRequestException ||
+            (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            // HttpClient's own timeout is a TaskCanceledException that is not the caller's token; it escaped
+            // the HttpRequestException catch and failed an ensure whose database was already there. Advisory,
+            // like a refusal: the caller's own cancellation still propagates.
+            _logger.LogWarning(ex, "Could not send the container limits for database {DatabaseUuid}.", databaseUuid);
+        }
+    }
+
     private async Task<ProvisionedDatabaseService?> EnsureRedisInternalAsync(
         ProviderCredentials credentials,
         string appProviderProjectId,
@@ -122,6 +172,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         var existing = await FindExistingRedisAsync(session, application, cancellationToken);
         if (existing is not null)
         {
+            await ReassertDatabaseLimitsAsync(session, existing.ServiceId, cancellationToken);
             return existing;
         }
 
@@ -135,6 +186,8 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
             ["name"] = databaseName,
             ["instant_deploy"] = true
         };
+        CoolifyApiSupport.ApplyContainerLimits(body, session);
+        await PlaceDatabaseAsync(body, session, application, cancellationToken);
 
         using var createRequest = CreateRequest(HttpMethod.Post, session, "databases/redis");
         createRequest.Content = JsonContent.Create(body);
@@ -174,6 +227,13 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         }
 
         var session = CoolifyApiSupport.ParseSession(credentials);
+
+        // Every database is read first and every variable then goes out in one /envs/bulk. This
+        // used to PATCH once per key -- and twice for DATABASE_URL -- on every deploy. Keyed
+        // ordinally, last write wins, which is what the per-key loop did when an explicit link
+        // and DATABASE_URL's POSTGRES_URL twin named the same key; the batch itself refuses a
+        // repeated key, so the collapse has to happen here.
+        var requests = new Dictionary<string, UpsertProviderEnvVarRequest>(StringComparer.Ordinal);
         foreach (var link in links)
         {
             var database = await GetDatabaseAsync(session, link.ReferenceValue, cancellationToken);
@@ -191,21 +251,16 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
                 ? ConvertUriToDotnetConnectionString(connectionString)
                 : connectionString;
 
-            await UpsertEnvVarAsync(
-                credentials,
-                appProviderProjectId,
-                new UpsertProviderEnvVarRequest(link.Key, value, "plain", []),
-                cancellationToken);
+            requests[link.Key] = new UpsertProviderEnvVarRequest(link.Key, value, ProviderEnvVarTypes.Plain, []);
 
             if (string.Equals(link.Key, "DATABASE_URL", StringComparison.OrdinalIgnoreCase))
             {
-                await UpsertEnvVarAsync(
-                    credentials,
-                    appProviderProjectId,
-                    new UpsertProviderEnvVarRequest("POSTGRES_URL", connectionString, "plain", []),
-                    cancellationToken);
+                requests["POSTGRES_URL"] = new UpsertProviderEnvVarRequest(
+                    "POSTGRES_URL", connectionString, ProviderEnvVarTypes.Plain, []);
             }
         }
+
+        await UpsertEnvVarsAsync(credentials, appProviderProjectId, requests.Values.ToList(), cancellationToken);
 
         // Applications provisioned before the /envs/bulk fix still carry duplicate records, and
         // this is both the path that created them and the one where they do the most damage: a
@@ -220,46 +275,12 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
     /// redis://:pass@host:6379 → host:6379,password=pass. Anything that isn't one of those
     /// URIs passes through untouched — it may already be in the right shape.
     /// </summary>
-    internal static string ConvertUriToDotnetConnectionString(string connectionString)
-    {
-        if (!Uri.TryCreate(connectionString, UriKind.Absolute, out var uri))
-        {
-            return connectionString;
-        }
-
-        switch (uri.Scheme.ToLowerInvariant())
-        {
-            case "postgres" or "postgresql":
-            {
-                var userInfo = uri.UserInfo.Split(':', 2);
-                var username = Uri.UnescapeDataString(userInfo[0]);
-                var password = userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : string.Empty;
-                var databaseName = Uri.UnescapeDataString(uri.AbsolutePath.TrimStart('/'));
-                var port = uri.Port > 0 ? uri.Port : 5432;
-                return $"Host={uri.Host};Port={port};Database={databaseName};Username={username};Password={password}";
-            }
-            case "redis" or "rediss":
-            {
-                var port = uri.Port > 0 ? uri.Port : 6379;
-                var value = $"{uri.Host}:{port}";
-                var userInfo = uri.UserInfo.Split(':', 2);
-                var password = userInfo.Length > 1 ? Uri.UnescapeDataString(userInfo[1]) : null;
-                if (!string.IsNullOrEmpty(password))
-                {
-                    value += $",password={password}";
-                }
-
-                if (uri.Scheme.Equals("rediss", StringComparison.OrdinalIgnoreCase))
-                {
-                    value += ",ssl=true";
-                }
-
-                return value;
-            }
-            default:
-                return connectionString;
-        }
-    }
+    /// <remarks>
+    /// Delegates to Core's <see cref="ConnectionStringFormats.ToDotnet"/>: the two were copies, and a
+    /// copy fixed in one place is a reference that resolves differently depending on who wrote it.
+    /// </remarks>
+    internal static string ConvertUriToDotnetConnectionString(string connectionString) =>
+        ConnectionStringFormats.ToDotnet(connectionString);
 
     /// <summary>Strips a trailing "|env" suffix (if present) to get the raw Coolify database uuid.</summary>
     private static string ParseDatabaseUuid(string databaseProviderProjectId)
@@ -353,6 +374,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
         var match = databases.FirstOrDefault(database =>
             database.IsEngine("postgresql") &&
+            session.MayReuseAcross(database.EnvironmentId, application.EnvironmentId) &&
             (string.Equals(database.Name, desiredName, StringComparison.OrdinalIgnoreCase) ||
              string.Equals(database.Uuid, desiredName, StringComparison.OrdinalIgnoreCase)));
 
@@ -378,6 +400,7 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
         var match = databases.FirstOrDefault(database =>
             database.IsEngine("redis") &&
+            session.MayReuseAcross(database.EnvironmentId, application.EnvironmentId) &&
             (string.Equals(database.Name, desiredName, StringComparison.OrdinalIgnoreCase) ||
              string.Equals(database.Uuid, desiredName, StringComparison.OrdinalIgnoreCase)));
 
@@ -411,22 +434,35 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
         // Coolify's application payload does not carry project_uuid / server_uuid / environment_name
         // directly — only a numeric environment_id and a destination. Resolve the rest so we can
-        // create databases in the same project/environment/server as the app.
+        // create databases in the same project/environment/server as the app. The server is named
+        // under destination.server (Coolify 4.7.10); "the only server" is the last resort, and a
+        // Coolify with two skipped Internhub's database on DeployAt's own servers (2026-12-11).
         if (string.IsNullOrWhiteSpace(application.ServerUuid))
         {
-            application.ServerUuid = await ResolveSingleServerUuidAsync(session, cancellationToken);
+            application.ServerUuid = application.DestinationServerUuid
+                ?? await ResolveSingleServerUuidAsync(session, cancellationToken);
         }
 
         if ((string.IsNullOrWhiteSpace(application.ProjectUuid) ||
              string.IsNullOrWhiteSpace(application.EnvironmentName)) &&
             application.EnvironmentId is int environmentId)
         {
-            var resolved = await ResolveProjectEnvironmentByEnvironmentIdAsync(session, environmentId, cancellationToken);
+            var (resolved, unreadProjects) = await WalkProjectsForEnvironmentAsync(session, environmentId, cancellationToken);
             if (resolved is not null)
             {
                 application.ProjectUuid = resolved.Value.ProjectUuid;
                 application.EnvironmentName = resolved.Value.EnvironmentName;
                 application.EnvironmentUuid = resolved.Value.EnvironmentUuid;
+            }
+            else if (unreadProjects > 0)
+            {
+                // Plan item 3.48: a miss behind projects whose environments could not be listed is
+                // "could not look", not "the app is nowhere". Returning null for it read downstream
+                // as "nothing to provision", so the deploy said nothing while the database the app
+                // needed was never created.
+                throw new DeployAIException(
+                    DatabaseProvisioningErrorCodes.PlacementUnreadable,
+                    $"DeployAt could not read {unreadProjects} of your Coolify projects, so it could not find where this app lives to add its database next to it.");
             }
         }
 
@@ -449,14 +485,27 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
         string databaseUuid,
         CancellationToken cancellationToken)
     {
-        using var request = CreateRequest(HttpMethod.Get, session, $"databases/{databaseUuid}");
-        var response = await _httpClient.SendAsync(request, cancellationToken);
+        using var response = await SendDatabaseReadAsync(session, databaseUuid, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             return null;
         }
 
         return await response.Content.ReadFromJsonAsync<CoolifyDatabaseDetails>(cancellationToken);
+    }
+
+    /// <summary>
+    /// The one <c>GET databases/{uuid}</c> both <see cref="GetDatabaseAsync"/> and the reconciler's
+    /// live read send. The caller owns the response, so it can tell a 404 from any other failure —
+    /// <see cref="GetDatabaseAsync"/> answers null to both.
+    /// </summary>
+    private async Task<HttpResponseMessage> SendDatabaseReadAsync(
+        CoolifyApiSupport.CoolifySession session,
+        string databaseUuid,
+        CancellationToken cancellationToken)
+    {
+        using var request = CreateRequest(HttpMethod.Get, session, $"databases/{databaseUuid}");
+        return await _httpClient.SendAsync(request, cancellationToken);
     }
 
     /// <summary>Lowercases and strips non-alphanumeric characters to a Coolify-safe resource name, falling back to "app-postgres" if nothing usable remains.</summary>
@@ -499,6 +548,63 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
         [JsonPropertyName("environment_uuid")]
         public string? EnvironmentUuid { get; set; }
+
+        /// <summary>
+        /// The destination object as Coolify sends it, read as a raw element: its nesting is not confirmed
+        /// on a live instance (the same caveat as <c>LiveApplicationPayload</c>), and a shape this did not
+        /// expect must leave the destination unknown rather than fail the database create.
+        /// </summary>
+        [JsonPropertyName("destination")]
+        public System.Text.Json.JsonElement? Destination { get; set; }
+
+        /// <summary>The destination the app runs on, when Coolify said.</summary>
+        public string? DestinationUuid =>
+            Destination is { ValueKind: System.Text.Json.JsonValueKind.Object } destination &&
+            destination.TryGetProperty("uuid", out var uuid) &&
+            uuid.ValueKind == System.Text.Json.JsonValueKind.String
+                ? uuid.GetString()
+                : null;
+
+        /// <summary>The server the app's destination is on (<c>destination.server.uuid</c>), when Coolify said.</summary>
+        public string? DestinationServerUuid =>
+            Destination is { ValueKind: System.Text.Json.JsonValueKind.Object } destination &&
+            destination.TryGetProperty("server", out var server) &&
+            server.ValueKind == System.Text.Json.JsonValueKind.Object &&
+            server.TryGetProperty("uuid", out var uuid) &&
+            uuid.ValueKind == System.Text.Json.JsonValueKind.String &&
+            !string.IsNullOrWhiteSpace(uuid.GetString())
+                ? uuid.GetString()
+                : null;
+
+        /// <summary>The flat <c>destination_id</c>, read when the nested object is missing (review of 6.2).</summary>
+        [JsonPropertyName("destination_id")]
+        public System.Text.Json.JsonElement? DestinationIdRaw { get; set; }
+
+        public long? DestinationId =>
+            DestinationIdRaw is { ValueKind: System.Text.Json.JsonValueKind.Number } raw && raw.TryGetInt64(out var id) ? id
+            : DestinationIdRaw is { ValueKind: System.Text.Json.JsonValueKind.String } text && long.TryParse(text.GetString(), out var parsed) ? parsed
+            : Destination is { ValueKind: System.Text.Json.JsonValueKind.Object } nested && nested.TryGetProperty("id", out var nestedId) &&
+              nestedId.ValueKind == System.Text.Json.JsonValueKind.Number && nestedId.TryGetInt64(out var n) ? n
+            : null;
+    }
+
+    /// <summary>
+    /// Names the destination a new database goes on: its app's, so the app can reach it by name, on
+    /// DeployAt's servers (plan item 6.2). On a Coolify the user brought the body is left as it was.
+    /// </summary>
+    private async Task PlaceDatabaseAsync(
+        Dictionary<string, object?> body,
+        CoolifyApiSupport.CoolifySession session,
+        CoolifyApplicationContext application,
+        CancellationToken cancellationToken)
+    {
+        var beside = await DestinationBesideAsync(
+            session, application.DestinationUuid, application.DestinationId, application.ServerUuid, "the database", cancellationToken);
+        var destination = session.DestinationFor(beside, isDatabase: true);
+        if (destination is not null)
+        {
+            body["destination_uuid"] = destination;
+        }
     }
 
     private sealed class CoolifyDatabaseSummary
@@ -520,6 +626,10 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
         [JsonPropertyName("type")]
         public string? Type { get; set; }
+
+        /// <summary>The numeric environment the database lives in, as <c>GET databases</c> reports it.</summary>
+        [JsonPropertyName("environment_id")]
+        public int? EnvironmentId { get; set; }
 
         /// <summary>True when this is the given engine, whichever field and prefix Coolify used.</summary>
         public bool IsEngine(string engine)
@@ -546,6 +656,10 @@ public sealed partial class CoolifyProvider : IProviderDatabaseProvisioning, IPr
 
     private sealed class CoolifyDatabaseDetails
     {
+        /// <summary>The engine with Coolify's driver prefix, e.g. "standalone-postgresql".</summary>
+        [JsonPropertyName("database_type")]
+        public string? DatabaseType { get; set; }
+
         [JsonPropertyName("postgres_connection_string")]
         public string? PostgresConnectionString { get; set; }
 
