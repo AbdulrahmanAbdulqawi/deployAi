@@ -32,10 +32,14 @@ Ground rules for every iteration:
       rewrite tool descriptions that still say "Vercel frontend + Railway backend" or "auto-classify".
       — done in `b6b47d2`. Left out on purpose: `deployAnyway` on trigger, which overrides a stop the
       user must choose (D-I); not something an agent should set.
-- [ ] 3. Loopback sign-in (backend): `AuthController` accepts an optional loopback return address on
+- [x] 3. Loopback sign-in (backend): `AuthController` accepts an optional loopback return address on
       `github/login` (only `http://127.0.0.1:<port>/…` or `http://localhost:<port>/…`, carried in the
       OAuth state, never trusted from the callback) and redirects tokens there instead of the SPA.
       Unit + integration tests, including one proving a non-loopback address is refused.
+      — done in `7ffcea8`; `GET /api/auth/github/login?loopback=…`. Tests seen red first (8/10).
+      Note for later iterations: a DeployAI.Api someone else started locks `bin/`; build tests with
+      `--artifacts-path src/DeployAI.Tests/bin/isolated` (inside the repo, or the architecture tests
+      cannot find the source).
 - [ ] 4. Loopback sign-in (MCP): `mcp_auth` starts a one-shot listener on a random localhost port,
       opens the login URL, receives the tokens, stores them, closes. Remove the `access_token`,
       `refresh_token` and `callback_url` parameters. Tests for the listener.
