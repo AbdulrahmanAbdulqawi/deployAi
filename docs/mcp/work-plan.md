@@ -46,8 +46,12 @@ Ground rules for every iteration:
       — done in `f8fbbb6`. `DEPLOYAI_ACCESS_TOKEN`/`_REFRESH_TOKEN` env vars still read (a store,
       not a paste); item 11 should stop documenting them as the way in. Not yet tried against a
       running API in a real browser — item 18.
-- [ ] 5. Platform status tool `deployai_status`: `/api/health`, `/api/health/db`,
+- [x] 5. Platform status tool `deployai_status`: `/api/health`, `/api/health/db`,
       `/api/health/providers` in one answer, each part saying ok / failed / could-not-check.
+      — done in `c42b680`; run live against the local API (on :5080 here, not :5000): overall ok.
+      Found on the way, for item 19: `/api/health/db` is unauthenticated and returns migration names
+      and row counts for every table — more than an uptime monitor needs; and provider health checks
+      nothing for Railway or Coolify (hard-coded "unknown" / "self-hosted").
 - [ ] 6. Fleet tools: `fleet_health` (failing first; failed vs inconclusive kept apart),
       `check_history`, `verify_project_now`, `sweep_now`.
 - [ ] 7. Service tools: `service_status`, `runtime_logs` (`/api/projects/{id}/services/{targetId}/…`),
