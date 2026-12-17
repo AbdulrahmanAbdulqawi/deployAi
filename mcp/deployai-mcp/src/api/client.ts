@@ -6,6 +6,7 @@ import type { ProbeResult } from '../monitoring/platform-status.js';
 import type { FleetHealth } from '../monitoring/fleet.js';
 import type {
   ApiErrorBody,
+  MissingSettingsResponse,
   BranchCheck,
   ProjectReleases,
   PublishResult,
@@ -312,6 +313,20 @@ export class DeployAIApiClient {
       method: 'POST',
       body: { approveSetupFiles },
     });
+  }
+
+  /**
+   * Settings the running app asked for in its own startup output and does not have. Keys already set
+   * are filtered out by the API. readable false means the output could not be read — not "nothing missing".
+   */
+  async getMissingSettings(projectId: string, targetId: string, lines = 200): Promise<MissingSettingsResponse> {
+    const params = new URLSearchParams({ targetId, lines: String(lines) });
+    return this.request(`/api/projects/${projectId}/environment/missing?${params}`);
+  }
+
+  /** Projects, servers and GitHub Apps on one Coolify connection. */
+  async getCoolifyInfrastructure(credentialId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/credentials/${credentialId}/coolify/infrastructure`);
   }
 
   async listCredentials(): Promise<{ credentials: CredentialSummary[] }> {

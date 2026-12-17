@@ -397,3 +397,17 @@ export interface PublishResult {
   pullRequestUrl?: string | null;
   branchWarning?: string | null;
 }
+
+/** GET /api/projects/{id}/environment/missing. */
+export interface MissingSettingsResponse {
+  readable: boolean;
+  reason?: string;
+  message?: string;
+  missing: {
+    name: string;
+    kind: 'variable' | 'section';
+    evidence?: string | null;
+    /** A freshly generated secret for keys that take one. Never shown by the MCP: see missing-settings.ts. */
+    suggestedValue?: string | null;
+  }[];
+}

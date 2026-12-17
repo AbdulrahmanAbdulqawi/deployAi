@@ -7,6 +7,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { DeployAIApiClient } from './api/client.js';
 import { loadConfig } from './config.js';
 import { registerAuthTools } from './tools/auth.js';
+import { registerConfigTools } from './tools/config.js';
 import { registerCoolifyTools } from './tools/coolify.js';
 import { registerCredentialTools } from './tools/credentials.js';
 import { registerDeploymentTools } from './tools/deployments.js';
@@ -48,6 +49,7 @@ async function main(): Promise<void> {
   registerFleetTools(server, client);
   registerServiceTools(server, client);
   registerReleaseTools(server, client);
+  registerConfigTools(server, client);
   registerAuthTools(server, client);
   registerProjectTools(server, client);
   registerDeploymentTools(server, client);

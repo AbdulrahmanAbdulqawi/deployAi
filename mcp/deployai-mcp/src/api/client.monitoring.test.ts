@@ -90,4 +90,19 @@ describe('fleet client calls', () => {
 
     await expect(client().getRuntimeLogs('p1', 'vercel-target')).rejects.toMatchObject({ code: 'unsupported_provider' });
   });
+
+  it('asks for missing settings of one service, and for a Coolify connection\'s infrastructure', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(json({ readable: true, missing: [] }))
+      .mockResolvedValueOnce(json({ projects: [], servers: [], githubApps: [] }));
+
+    const c = client();
+    await c.getMissingSettings('p1', 't1', 300);
+    await c.getCoolifyInfrastructure('cred1');
+
+    expect(vi.mocked(fetch).mock.calls.map((call) => call[0])).toEqual([
+      'http://localhost:5080/api/projects/p1/environment/missing?targetId=t1&lines=300',
+      'http://localhost:5080/api/credentials/cred1/coolify/infrastructure',
+    ]);
+  });
 });
