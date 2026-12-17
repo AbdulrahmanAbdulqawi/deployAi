@@ -1,77 +1,78 @@
-import { exec } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { DeployAIApiClient } from '../api/client.js';
-import { parseTokensFromCallbackUrl } from '../auth/token-store.js';
-import { DeployAIApiError } from '../errors.js';
+import { signInThroughLoopback } from '../auth/loopback-sign-in.js';
 import { registerTool } from './register.js';
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+const SIGN_IN_TIMEOUT_MS = 5 * 60 * 1000;
 
+/**
+ * Sign-in takes no tokens. It used to accept an access token, a refresh token, or a redirect URL
+ * carrying both — every one of them a credential pasted through a chat, which the standing rule
+ * forbids and which leaves the token in the conversation transcript. It now opens GitHub login in
+ * the browser and receives the tokens on a one-time local port (see signInThroughLoopback).
+ */
 export function registerAuthTools(server: McpServer, client: DeployAIApiClient): void {
   registerTool(
     server,
     'mcp_auth',
-    'Authenticate to DeployAI. Provide tokens directly, paste a callback URL after GitHub login, or open the browser to sign in.',
+    'Sign in to DeployAI. Opens GitHub login in the browser and waits (up to 5 minutes) for the ' +
+      'user to finish; tokens arrive on a one-time local port and are stored locally. Never ask the ' +
+      'user to paste a token or URL. Already signed in: returns at once unless force is true.',
     {
-      access_token: z.string().optional().describe('JWT access token from DeployAI after login.'),
-      refresh_token: z.string().optional().describe('JWT refresh token from DeployAI after login.'),
-      callback_url: z
-        .string()
+      force: z
+        .boolean()
         .optional()
-        .describe(
-          'Full redirect URL from browser after GitHub login (contains accessToken and refreshToken query params).'
-        ),
+        .describe('Sign in again even if a working session is stored (e.g. to switch account).'),
     },
     async (args) => {
-      if (args.callback_url) {
-        const parsed = parseTokensFromCallbackUrl(String(args.callback_url));
-        if (!parsed) {
-          throw new DeployAIApiError(
-            'invalid_callback_url',
-            'Could not parse accessToken and refreshToken from callback_url.'
-          );
+      if (args.force !== true && client.hasTokens()) {
+        try {
+          await client.listProjects();
+          return { status: 'authenticated', message: 'Already signed in to DeployAI.' };
+        } catch {
+          // Stored session no longer works (refresh expired or revoked): fall through to sign in.
         }
-        await client.setTokens(parsed.accessToken, parsed.refreshToken);
-      } else if (args.access_token && args.refresh_token) {
-        await client.setTokens(String(args.access_token), String(args.refresh_token));
-      } else if (!client.hasTokens()) {
-        const loginUrl = `${client.getApiUrl()}/api/auth/github/login`;
-        await openBrowser(loginUrl);
-        return {
-          status: 'browser_opened',
-          loginUrl,
-          instructions: [
-            'Complete GitHub sign-in in the browser.',
-            'After redirect, copy the full URL from the address bar (contains accessToken and refreshToken).',
-            'Call mcp_auth again with callback_url set to that URL.',
-            'Alternatively, copy tokens from browser localStorage (deployai_access_token, deployai_refresh_token) and pass access_token + refresh_token.',
-          ],
-        };
       }
 
+      let loginUrl = '';
+      const tokens = await signInThroughLoopback({
+        apiUrl: client.getApiUrl(),
+        timeoutMs: SIGN_IN_TIMEOUT_MS,
+        openBrowser,
+        onLoginUrl: (url) => {
+          loginUrl = url;
+          // stderr is the MCP server's log; stdout belongs to the protocol.
+          console.error(`DeployAI sign-in: if no browser opened, visit ${url}`);
+        },
+      });
+
+      await client.setTokens(tokens.accessToken, tokens.refreshToken);
       await client.listProjects();
-      return {
-        status: 'authenticated',
-        message: 'Successfully authenticated to DeployAI.',
-      };
+
+      return { status: 'authenticated', message: 'Signed in to DeployAI.', loginUrl };
     }
   );
 }
 
+/**
+ * Opens a URL without a shell. The login URL carries an encoded loopback address; going through
+ * `cmd /c start` would hand it to a shell that treats `&` and `^` as syntax.
+ */
 async function openBrowser(url: string): Promise<void> {
-  const platform = process.platform;
-  const command =
-    platform === 'win32'
-      ? `start "" "${url}"`
-      : platform === 'darwin'
-        ? `open "${url}"`
-        : `xdg-open "${url}"`;
+  const [command, args] =
+    process.platform === 'win32'
+      ? ['rundll32', ['url.dll,FileProtocolHandler', url]]
+      : process.platform === 'darwin'
+        ? ['open', [url]]
+        : ['xdg-open', [url]];
 
   try {
-    await execAsync(command);
+    await execFileAsync(command, args);
   } catch {
-    // Browser open is best-effort; instructions still returned.
+    // Best effort: the URL is also logged, and the user can open it themselves.
   }
 }

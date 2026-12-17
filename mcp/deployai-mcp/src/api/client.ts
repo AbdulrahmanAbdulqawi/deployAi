@@ -304,7 +304,7 @@ export class DeployAIApiClient {
       if (!this.accessToken) {
         throw new DeployAIApiError(
           'not_authenticated',
-          'Not authenticated. Call mcp_auth or set DEPLOYAI_ACCESS_TOKEN and DEPLOYAI_REFRESH_TOKEN.'
+          'Not signed in. Call mcp_auth: it opens GitHub login in the browser. Never paste a token.'
         );
       }
       headers.set('Authorization', `Bearer ${this.accessToken}`);
