@@ -127,8 +127,11 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// commands rewritten to run from there. YemeniCommunity's root render.yaml was still asked which folder
     /// it was for after 18 fixed its railway.json — and the version-18 result cached before that fix kept
     /// being served, so the repository showed the railway.json question too, though 18 answered it.
+    /// 20: a deploy file naming a Dockerfile in no app's folder belongs to the one app detection builds with
+    /// that Dockerfile. DeployAt's own root railway.toml names src/Dockerfile, which builds src/DeployAI.Api;
+    /// a version-19 result asked which of three apps the file was for.
     /// </remarks>
-    public int Version => 19;
+    public int Version => 20;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a

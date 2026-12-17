@@ -555,7 +555,7 @@ public class DetectionPipelineTests
             .Path("config/application.rb")
             .Build());
 
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         Assert.Equal("rails", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -589,7 +589,7 @@ public class DetectionPipelineTests
             .Path("main.ts")
             .Build());
 
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         Assert.Equal("fresh", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -605,7 +605,7 @@ public class DetectionPipelineTests
             .Path("src/index.ts")
             .Build());
 
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         var server = Assert.Single(result.Deployables);
         Assert.Equal(UnitRole.Server, server.Role);
         Assert.Equal("elysia", server.Framework.Value);
@@ -635,7 +635,7 @@ public class DetectionPipelineTests
             .File("mix.exs", "defmodule Hello.MixProject do\n  use Mix.Project\n  def project, do: [app: :hello, deps: deps()]\n  defp deps, do: [{:phoenix, \"~> 1.7\"}]\nend\n")
             .Build());
 
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         Assert.Equal("phoenix", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -653,7 +653,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         Assert.Equal("spring-boot", Assert.Single(result.Deployables).Framework.Value);
         Assert.DoesNotContain(result.InconclusiveReasons, r => r.Contains("cannot detect", StringComparison.Ordinal));
     }
@@ -672,7 +672,7 @@ public class DetectionPipelineTests
                 """)
             .Build());
 
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         var app = Assert.Single(result.Deployables);
         Assert.Equal("api", app.AppRoot);
         Assert.Equal("", app.Build.BuildContext.Value);
@@ -712,7 +712,7 @@ public class DetectionPipelineTests
         Assert.Equal(UnitKind.Tooling, node.Kind);
         Assert.Equal("builds the Laravel app's front-end assets; the PHP app's build runs it", node.NotDeployedReason);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, result.PlanShape);
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         AssertSettled(result);
     }
 
@@ -1064,7 +1064,7 @@ public class DetectionPipelineTests
         var result = Detect(Fixture35WithMigrations("web: node server.js\n").Build());
 
         var app = Assert.Single(result.Deployables);
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         Assert.NotNull(app.Run.ReleaseCommand);
         AssertValue(app.Run.ReleaseCommand!, "npx prisma migrate deploy", DetectionStatus.Detected);
         Assert.Contains(app.Run.ReleaseCommand!.Evidence, e => e.Path == "package.json");
@@ -1300,7 +1300,7 @@ public class DetectionPipelineTests
         var without = Detect(Repo(services + "\n").Build());
         var result = Detect(Repo(services + datastores + "\n").Build());
 
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         Assert.Equal(
             [("cache", DeclaredDatastoreEngines.Redis, (string?)null, "render.yaml"), ("main-db", DeclaredDatastoreEngines.Postgres, "16", "render.yaml")],
             result.Datastores!.Select(d => (d.Name, d.Engine, d.Version, d.SourcePath)));
@@ -1331,7 +1331,7 @@ public class DetectionPipelineTests
     {
         var result = Detect(Fixture35("web: node server.js\n").Build());
 
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         Assert.NotNull(result.Volumes);
         Assert.Empty(result.Volumes!);
     }
@@ -1604,6 +1604,33 @@ public class DetectionPipelineTests
             .Build());
 
         Assert.DoesNotContain(result.Ambiguities, a => a.UnitPath.Length == 0 && a.Field == SpecOverrideFields.StartCommand);
+    }
+
+    /// <summary>
+    /// DeployAt's own repository (2026-12-17): a root <c>railway.toml</c> naming <c>src/Dockerfile</c>,
+    /// the Dockerfile that already builds <c>src/DeployAI.Api</c> from <c>src</c>. The Dockerfile sits above
+    /// the app, in no app's folder, so it was asked which of the client, the MCP server and the API the
+    /// file was for — though detection itself had already said which app that Dockerfile builds.
+    /// </summary>
+    [Fact]
+    public void ARootRailwayToml_NamingTheDockerfileThatAlreadyBuildsOneApp_IsThatAppsDeclaration()
+    {
+        var snapshot = SnapshotFixture.Repo("o/r")
+            .File("railway.toml", "[build]\nbuilder = \"DOCKERFILE\"\ndockerfilePath = \"src/Dockerfile\"\n\n[deploy]\nrestartPolicyType = \"ON_FAILURE\"\n")
+            .File("src/Dockerfile",
+                "FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build\nWORKDIR /app\nCOPY DeployAI.Api/DeployAI.Api.csproj DeployAI.Api/\nRUN dotnet restore DeployAI.Api/DeployAI.Api.csproj\nCOPY . .\nRUN dotnet publish DeployAI.Api/DeployAI.Api.csproj -c Release -o out\nFROM mcr.microsoft.com/dotnet/aspnet:8.0\nWORKDIR /app\nCOPY --from=build /app/out .\nEXPOSE 8080\nENTRYPOINT [\"dotnet\", \"DeployAI.Api.dll\"]\n")
+            .File("src/DeployAI.Api/DeployAI.Api.csproj", """<Project Sdk="Microsoft.NET.Sdk.Web"></Project>""")
+            .File("client/package.json", """{ "scripts": { "build": "ng build" }, "dependencies": { "@angular/core": "^18.0.0" }, "devDependencies": { "@angular/cli": "^18.0.0" } }""")
+            .File("client/angular.json", """{ "projects": { "client": { "architect": { "build": { "options": { "outputPath": "dist/client" } } } } } }""")
+            .Build();
+
+        var result = Detect(snapshot);
+
+        Assert.DoesNotContain(result.Ambiguities, a => a.Reason.Contains("railway.toml", StringComparison.Ordinal));
+        var api = Deployable(result, "src/DeployAI.Api");
+        AssertValue(api.Build.DockerfilePath, "src/Dockerfile", DetectionStatus.Detected);
+        Assert.True(api.NamedByDeployConfig);
+        Assert.False(Deployable(result, "client").NamedByDeployConfig);
     }
 
     [Fact]
@@ -1971,7 +1998,7 @@ public class DetectionPipelineTests
 
         var result = Detect(snapshot);
 
-        Assert.Equal(19, result.PipelineVersion);
+        Assert.Equal(20, result.PipelineVersion);
         Assert.NotNull(result.Processes);
         Assert.Empty(result.Processes!);
         Assert.NotEmpty(result.Deployables);
@@ -2071,7 +2098,7 @@ public class DetectionPipelineTests
 
         Assert.IsType<DetectionPipeline>(pipeline);
         Assert.Same(pipeline, provider.GetRequiredService<IDetectionPipeline>());
-        Assert.Equal(19, pipeline.Version);
+        Assert.Equal(20, pipeline.Version);
         Assert.Equal(DeploymentPlanKind.CoolifySingle, pipeline.Detect(Fixture1(), []).PlanShape);
     }
 

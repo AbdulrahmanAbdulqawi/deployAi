@@ -448,6 +448,19 @@ public sealed partial class DetectionPipeline
         return owner?.i ?? -1;
     }
 
+    /// <summary>
+    /// The one app detection already builds with <paramref name="dockerfile"/>, for a Dockerfile in no app's
+    /// folder. DeployAt's own repository (2026-12-17): a root railway.toml naming <c>src/Dockerfile</c>, which
+    /// builds <c>src/DeployAI.Api</c> from <c>src</c>, was asked which of three apps it was for.
+    /// </summary>
+    private static (DeployableUnit d, int i)? BuiltFrom(IEnumerable<(DeployableUnit d, int i)> candidates, string dockerfile)
+    {
+        var building = candidates
+            .Where(x => x.d.Build.DockerfilePath.Value is { } path && RepositoryPath.Normalize(path) == dockerfile)
+            .ToList();
+        return building.Select(x => x.d.AppRoot).Distinct(StringComparer.Ordinal).Count() == 1 ? building[0] : null;
+    }
+
     private static (DeployableUnit d, int i)? DockerfileOwner(
         IEnumerable<(DeployableUnit d, int i)> candidates, ExplicitServiceDeclaration declaration)
     {
@@ -458,7 +471,7 @@ public sealed partial class DetectionPipeline
             .OrderByDescending(x => x.d.AppRoot.Length)
             .ToList();
         if (holding.Count == 0)
-            return null;
+            return BuiltFrom(candidates, dockerfile);
         var deepest = holding[0].d.AppRoot;
         return holding.TakeWhile(x => x.d.AppRoot == deepest).Select(x => x.d.AppRoot).Distinct(StringComparer.Ordinal).Count() == 1
             ? holding[0]
@@ -475,7 +488,9 @@ public sealed partial class DetectionPipeline
         return declaredRoot != deployable.AppRoot
                && deployable.AppRoot.Length > 0
                && RepositoryPath.Normalize(declaration.DockerfilePath) is { } dockerfile
-               && RepositoryPath.IsUnder(dockerfile, deployable.AppRoot);
+               && (RepositoryPath.IsUnder(dockerfile, deployable.AppRoot)
+                   // A Dockerfile above the app that builds it (BuiltFrom) names it as surely.
+                   || RepositoryPath.Normalize(deployable.Build.DockerfilePath.Value) == dockerfile);
     }
 
     /// <summary>

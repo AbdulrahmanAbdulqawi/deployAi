@@ -208,6 +208,13 @@ from the wrong folder. Version 19 — the version-18 result cached before the ra
 served, so the wizard still showed that question. Pinned in
 `DetectionPipelineTests.TheYemeniCommunityRoot_WithBothRailwayJsonAndRenderYaml_AsksNeitherWhichAppItIsFor`.
 
+**Closed for a Dockerfile above the app it builds.** DeployAt's own repository has a root `railway.toml`
+naming `src/Dockerfile`, which builds `src/DeployAI.Api` from `src` — in no app's folder, so the deepest-app
+rule found nothing and it was asked which of the client, the MCP server and the API the file was for. The
+one app detection already builds with that Dockerfile now owns the file (`DetectionPipeline.BuiltFrom`),
+version 20. Pinned in
+`DetectionPipelineTests.ARootRailwayToml_NamingTheDockerfileThatAlreadyBuildsOneApp_IsThatAppsDeclaration`.
+
 **A server that serves its own website is the app's website too.** The same repository's
 `iDaara.Server` builds `../idaara.client` through `SpaRoot`, and the plan paired it with
 `idaara.website.client`, a separate site that calls a different server. `Unit.BuiltByManifest` now
