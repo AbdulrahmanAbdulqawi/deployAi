@@ -8,6 +8,7 @@ import { DeployAIApiClient } from './api/client.js';
 import { loadConfig } from './config.js';
 import { registerAuthTools } from './tools/auth.js';
 import { registerConfigTools } from './tools/config.js';
+import { registerOperatorTools } from './tools/operator.js';
 import { registerCoolifyTools } from './tools/coolify.js';
 import { registerCredentialTools } from './tools/credentials.js';
 import { registerDeploymentTools } from './tools/deployments.js';
@@ -50,6 +51,7 @@ async function main(): Promise<void> {
   registerServiceTools(server, client);
   registerReleaseTools(server, client);
   registerConfigTools(server, client);
+  registerOperatorTools(server, client);
   registerAuthTools(server, client);
   registerProjectTools(server, client);
   registerDeploymentTools(server, client);

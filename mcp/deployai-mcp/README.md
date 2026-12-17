@@ -54,6 +54,7 @@ agent should call them only after you agree.
 | Repositories | `list_github_repos`, `get_deployment_plan`, `scan_deployment_readiness`, `generate_deployment_setup` ✎, `merge_deployment_setup` ✎ |
 | Fixes | `generate_deployment_fix` ✎, `generate_verification_fix` ✎, `merge_deployment_fix` ✎ |
 | Connections | `list_credentials`, `list_provider_projects`, `coolify_inventory`, `coolify_infrastructure` |
+| Operator (every user, status only) | `operator_fleet`, `operator_failures`, `operator_jobs` |
 | Sign-in | `mcp_auth` |
 
 What the agent is told about using them — workflows and rules — is [INSTRUCTIONS.md](INSTRUCTIONS.md).

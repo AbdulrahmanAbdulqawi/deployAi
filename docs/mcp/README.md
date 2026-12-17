@@ -85,6 +85,14 @@ no longer how a person signs in.
 | `merge_deployment_fix` | `POST /api/github/repos/{o}/{r}/deployment-fix/merge` |
 | `list_credentials` / `list_provider_projects` | `GET /api/credentials`, `/api/credentials/{id}/projects` |
 | `coolify_inventory` / `coolify_infrastructure` | `GET /api/credentials/{id}/coolify/inventory`, `…/coolify/infrastructure` |
+| `operator_fleet` | `GET /api/operator/fleet` (operators only) |
+| `operator_failures` | `GET /api/operator/deployments/failures?since` (operators only) |
+| `operator_jobs` | `GET /api/operator/jobs` (operators only) |
+
+The operator routes answer 404 to anyone not in `Platform__OperatorUserIds`, so the client turns that
+404 into `not_an_operator` with a plain sentence. They are status only: owner id and GitHub login,
+check and failure classifications, job states; never another user's logs, settings, email or the
+build output of a failed deploy.
 
 `src/api/client.routes.test.ts` and its siblings assert each of these routes, methods and bodies.
 
@@ -103,7 +111,5 @@ API errors come back as the tool result with `isError: true` and the API's own c
 
 ## Not yet
 
-- An operator view across every user's apps (status only) — plan items 13–17 in
-  [work-plan.md](work-plan.md).
 - Railway and a user's own Coolify have no status source in `/api/health/providers`; they report
   `could_not_check`.

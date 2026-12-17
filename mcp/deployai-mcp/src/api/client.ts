@@ -4,6 +4,7 @@ import { TokenStore } from '../auth/token-store.js';
 import { consumeNdjsonStream } from './stream.js';
 import type { ProbeResult } from '../monitoring/platform-status.js';
 import type { FleetHealth } from '../monitoring/fleet.js';
+import type { OperatorFailures, OperatorFleet, OperatorJobs } from '../monitoring/operator.js';
 import type {
   ApiErrorBody,
   MissingSettingsResponse,
@@ -265,6 +266,44 @@ export class DeployAIApiClient {
   }
 
   /** Queues a re-check of every project the caller owns; returns the Hangfire job id. */
+  /** Every user's apps, failing first, status only. Operators only. */
+  async getOperatorFleet(): Promise<OperatorFleet> {
+    return this.operatorRequest('/api/operator/fleet');
+  }
+
+  /** Every user's failed or partial deploys since `since` (ISO time; API default: 7 days). Operators only. */
+  async getOperatorFailures(since?: string): Promise<OperatorFailures> {
+    const query = since ? `?since=${encodeURIComponent(since)}` : '';
+    return this.operatorRequest(`/api/operator/deployments/failures${query}`);
+  }
+
+  /** Recurring and failed background jobs, and deploys stuck past the stale window. Operators only. */
+  async getOperatorJobs(): Promise<OperatorJobs> {
+    return this.operatorRequest('/api/operator/jobs');
+  }
+
+  /**
+   * The operator routes answer 404 to anyone not listed in Platform__OperatorUserIds, so they cannot be
+   * told apart from a missing route. Said plainly here, because "Request failed with status 404" reads
+   * as a broken server rather than as "this account is not an operator".
+   */
+  private async operatorRequest<T>(path: string): Promise<T> {
+    try {
+      return await this.request<T>(path);
+    } catch (error) {
+      if (error instanceof DeployAIApiError && error.httpStatus === 404) {
+        throw new DeployAIApiError(
+          'not_an_operator',
+          'This DeployAI account is not an operator, so the cross-user view is not available to it. ' +
+            'Operators are the user ids in the API setting Platform__OperatorUserIds. (An API older ' +
+            'than the operator endpoints answers the same way.)',
+          404
+        );
+      }
+      throw error;
+    }
+  }
+
   async sweepNow(): Promise<{ jobId: string; scope: string }> {
     return this.request('/api/fleet/sweep', { method: 'POST', body: {} });
   }
@@ -466,7 +505,7 @@ export class DeployAIApiClient {
     try {
       const body = (await response.json()) as ApiErrorBody;
       if (body.error?.code && body.error?.message) {
-        throw new DeployAIApiError(body.error.code, body.error.message);
+        throw new DeployAIApiError(body.error.code, body.error.message, response.status);
       }
     } catch (error) {
       if (error instanceof DeployAIApiError) {
@@ -476,7 +515,8 @@ export class DeployAIApiClient {
 
     throw new DeployAIApiError(
       'api_error',
-      `Request failed with status ${response.status}.`
+      `Request failed with status ${response.status}.`,
+      response.status
     );
   }
 }
