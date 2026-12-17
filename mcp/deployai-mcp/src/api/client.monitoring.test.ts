@@ -64,4 +64,30 @@ describe('fleet client calls', () => {
 
     await expect(client().verifyProjectNow('other')).rejects.toMatchObject({ code: 'project_not_found' });
   });
+
+  it('asks a service for its status and its runtime output by project target id', async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(json({ status: 'running:healthy', deployUrl: 'https://app.example', lastDeployedAt: null }))
+      .mockResolvedValueOnce(json({ logs: 'line 1\nline 2' }))
+      .mockResolvedValueOnce(json({ hasHealthCheck: false }));
+
+    const c = client();
+    expect((await c.getServiceStatus('p1', 't1')).status).toBe('running:healthy');
+    expect((await c.getRuntimeLogs('p1', 't1', 50)).logs).toBe('line 1\nline 2');
+    expect((await c.getProjectHealth('p1')).hasHealthCheck).toBe(false);
+
+    expect(vi.mocked(fetch).mock.calls.map((call) => call[0])).toEqual([
+      'http://localhost:5080/api/projects/p1/services/t1/status',
+      'http://localhost:5080/api/projects/p1/services/t1/runtime-logs?lines=50',
+      'http://localhost:5080/api/projects/p1/health',
+    ]);
+  });
+
+  it('passes unsupported_provider through for a provider with no container output', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      json({ error: { code: 'unsupported_provider', message: 'Runtime logs are not available for this provider.' } }, 400)
+    );
+
+    await expect(client().getRuntimeLogs('p1', 'vercel-target')).rejects.toMatchObject({ code: 'unsupported_provider' });
+  });
 });

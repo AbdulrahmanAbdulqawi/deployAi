@@ -6,6 +6,7 @@ import type { ProbeResult } from '../monitoring/platform-status.js';
 import type { FleetHealth } from '../monitoring/fleet.js';
 import type {
   ApiErrorBody,
+  ProjectHealthSummary,
   CheckHistoryEntry,
   CoolifyInventory,
   CredentialSummary,
@@ -261,6 +262,24 @@ export class DeployAIApiClient {
   /** Queues a re-check of every project the caller owns; returns the Hangfire job id. */
   async sweepNow(): Promise<{ jobId: string; scope: string }> {
     return this.request('/api/fleet/sweep', { method: 'POST', body: {} });
+  }
+
+  /** Live status of one service, asked of its provider. targetId is a project target's id (get_project). */
+  async getServiceStatus(
+    projectId: string,
+    targetId: string
+  ): Promise<{ status: string; deployUrl?: string | null; lastDeployedAt?: string | null }> {
+    return this.request(`/api/projects/${projectId}/services/${targetId}/status`);
+  }
+
+  /** The running container's own output (Coolify only), last `lines` lines. */
+  async getRuntimeLogs(projectId: string, targetId: string, lines = 200): Promise<{ logs: string }> {
+    return this.request(`/api/projects/${projectId}/services/${targetId}/runtime-logs?lines=${lines}`);
+  }
+
+  /** The project's health summary as last recorded. */
+  async getProjectHealth(projectId: string): Promise<ProjectHealthSummary> {
+    return this.request(`/api/projects/${projectId}/health`);
   }
 
   async listCredentials(): Promise<{ credentials: CredentialSummary[] }> {

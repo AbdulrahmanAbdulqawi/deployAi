@@ -15,6 +15,7 @@ import { registerFleetTools } from './tools/fleet.js';
 import { registerGitHubTools } from './tools/github.js';
 import { registerHealthTools } from './tools/health.js';
 import { registerProjectTools } from './tools/projects.js';
+import { registerServiceTools } from './tools/services.js';
 import { registerSetupTools } from './tools/setup.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -44,6 +45,7 @@ async function main(): Promise<void> {
 
   registerHealthTools(server, client);
   registerFleetTools(server, client);
+  registerServiceTools(server, client);
   registerAuthTools(server, client);
   registerProjectTools(server, client);
   registerDeploymentTools(server, client);

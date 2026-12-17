@@ -338,3 +338,14 @@ export interface CheckHistoryEntry {
   message?: string | null;
   observedAt: string;
 }
+
+/** GET /api/projects/{id}/health. hasHealthCheck false means never checked — not healthy. */
+export interface ProjectHealthSummary {
+  hasHealthCheck: boolean;
+  lastCheckedAt?: string | null;
+  status?: string;
+  passedChecks?: number;
+  totalChecks?: number;
+  summary?: string | null;
+  deploymentId?: string | null;
+}
