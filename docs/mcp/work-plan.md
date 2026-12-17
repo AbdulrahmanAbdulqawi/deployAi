@@ -120,5 +120,13 @@ Ground rules for every iteration:
            answers 404 on /api/operator/*, which the tools would report as "not an operator". Its
            user's id must also be in `Platform__OperatorUserIds` for the operator tools.
       Then call each read tool once more and replace this block with what they returned.
-- [ ] 19. Update CLAUDE.md (paths table mentions `mcp/`; known gap for anything left unverified)
+- [x] 19. Update CLAUDE.md (paths table mentions `mcp/`; known gap for anything left unverified)
       and remove this plan's unchecked items or mark the plan done.
+      — done in `f9ccdc9`; gaps in `docs/gaps/mcp-and-monitoring.md`.
+
+## Status: done (2026-12-17)
+
+Every item is ticked except 18, which is blocked on a person: sign in once through `mcp_auth`, and
+restart the local API so it serves `/api/operator/*`. Then rerun the read tools and record their
+answers under item 18. The findings this work turned up are CLAUDE.md known gaps under
+"MCP server & monitoring".
