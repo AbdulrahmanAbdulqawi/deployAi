@@ -70,8 +70,11 @@ Ground rules for every iteration:
       platform mode, releases, fleet), monitoring workflows first. Update `docs/mcp/README.md`
       and `docs/mcp/mcp.json.example`.
       — done in `a47c0e2`.
-- [ ] 12. Add a project `.mcp.json` launching `node mcp/deployai-mcp/dist/index.js` with
+- [x] 12. Add a project `.mcp.json` launching `node mcp/deployai-mcp/dist/index.js` with
       `DEPLOYAI_API_URL=http://localhost:5000` and no secrets.
+      — done in `769db15`, defaulting to :5080 (the dev proxy's target, where the API runs); overridable
+      by `DEPLOYAI_API_URL`. Run over stdio: 35 tools, `deployai_status` ok. For item 19: the
+      :5000 in launchSettings.json and CLAUDE.md disagrees with the proxy's :5080.
 
 ## Stage 2 — operator view across all users (status only)
 
