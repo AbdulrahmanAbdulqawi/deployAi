@@ -123,8 +123,12 @@ public sealed partial class DetectionPipeline : IDetectionPipeline
     /// cached version-17 answer for that commit kept being served. Also in 18: a Railway file whose
     /// <c>dockerfilePath</c> exists only under one app folder below it builds from that folder, Railway's
     /// service root; a version-17 result asked YemeniCommunity which folder its root railway.json was for.
+    /// 19: a render.yaml service with no rootDir whose start command changes into one app is that app's, its
+    /// commands rewritten to run from there. YemeniCommunity's root render.yaml was still asked which folder
+    /// it was for after 18 fixed its railway.json — and the version-18 result cached before that fix kept
+    /// being served, so the repository showed the railway.json question too, though 18 answered it.
     /// </remarks>
-    public int Version => 18;
+    public int Version => 19;
 
     /// <summary>
     /// The ecosystems a detector covers. A candidate unit of any other ecosystem is undetectable, and a

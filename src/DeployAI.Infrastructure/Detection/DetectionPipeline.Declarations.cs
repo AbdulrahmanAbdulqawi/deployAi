@@ -243,7 +243,12 @@ public sealed partial class DetectionPipeline
 
     private static ExplicitServiceDeclaration BindProcfileProcess(Run run, ExplicitServiceDeclaration declaration)
     {
-        if (declaration.Source != ExplicitSource.Procfile || declaration.StartCommand is not { } command)
+        // A render.yaml service with no rootDir runs from the file's folder, as a Procfile process does, and
+        // names its app the same way. YemeniCommunity (2026-12-17): `cd backend/YemeniCommunity.Api && dotnet
+        // publish …` and `cd backend/YemeniCommunity.Api/publish && dotnet YemeniCommunity.Api.dll` at the root
+        // were asked "which startCommand should the repository root use?" across three folders.
+        if (declaration.Source is not (ExplicitSource.Procfile or ExplicitSource.RenderYaml)
+            || declaration.StartCommand is not { } command)
             return declaration;
 
         var directory = RepositoryPath.Normalize(declaration.AppRoot) ?? declaration.AppRoot;
@@ -262,8 +267,28 @@ public sealed partial class DetectionPipeline
         {
             AppRoot = binding.AppRoot,
             StartCommand = binding.Command,
+            BuildCommand = MovedTo(run, declaration, declaration.BuildCommand, directory, binding.AppRoot),
+            InstallCommand = MovedTo(run, declaration, declaration.InstallCommand, directory, binding.AppRoot),
+            ReleaseCommand = MovedTo(run, declaration, declaration.ReleaseCommand, directory, binding.AppRoot),
             Evidence = [.. declaration.Evidence, .. binding.Evidence],
         };
+    }
+
+    /// <summary>
+    /// A declaration's other command, rewritten to run from <paramref name="app"/> as its start command was.
+    /// Null — leaving the field to detection — when it cannot be rewritten exactly into that app: a command
+    /// written for the repository root, run unchanged from the app's folder, would run in the wrong place.
+    /// </summary>
+    private static string? MovedTo(Run run, ExplicitServiceDeclaration declaration, string? command, string directory, string app)
+    {
+        if (command is null)
+            return null;
+        var binding = NamedApp(run, declaration, command, directory, [app]);
+        if (binding is { Status: DetectionStatus.Detected } moved && moved.AppRoot == app)
+            return moved.Command;
+        run.Reasons.Add(
+            $"{declaration.SourcePath} runs '{command}' from {Label(directory)}, which DeployAt cannot rewrite to run from {app}'s folder, so it is not applied");
+        return null;
     }
 
     /// <summary>

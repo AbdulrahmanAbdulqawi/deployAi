@@ -198,6 +198,16 @@ image builds from there (`DetectionPipeline.RebaseToRailwayServiceRoot`). A path
 is still asked. Pinned in
 `DetectionPipelineTests.ARootRailwayJson_WhoseDockerfilePathIsRelativeToOneFoldersRoot_IsReadFromThere_AndAsksNothingAboutIt`.
 
+**Closed for a root render.yaml whose commands change into one app.** The same repository also has a
+root `render.yaml` with no `rootDir`, whose commands are `cd backend/YemeniCommunity.Api && dotnet publish …`
+and `cd backend/YemeniCommunity.Api/publish && dotnet YemeniCommunity.Api.dll`. It was matched the way a
+root Procfile already was: the one app its start command changes into owns it, and its commands are
+rewritten to run from that app's folder (`cd publish && dotnet YemeniCommunity.Api.dll`). A build,
+install or release command that cannot be rewritten exactly is dropped with a reason rather than run
+from the wrong folder. Version 19 — the version-18 result cached before the railway.json fix kept being
+served, so the wizard still showed that question. Pinned in
+`DetectionPipelineTests.TheYemeniCommunityRoot_WithBothRailwayJsonAndRenderYaml_AsksNeitherWhichAppItIsFor`.
+
 **A server that serves its own website is the app's website too.** The same repository's
 `iDaara.Server` builds `../idaara.client` through `SpaRoot`, and the plan paired it with
 `idaara.website.client`, a separate site that calls a different server. `Unit.BuiltByManifest` now
