@@ -66,9 +66,10 @@ Ground rules for every iteration:
       — done in `5391a51`; `missing_settings` strips the API's generated `suggestedValue` secret.
 - [x] 10. Client tests (vitest) for every new client method: request built, response parsed.
       — done in `4c4602b`: every client method, old and new, now has a boundary test (63 tests).
-- [ ] 11. Rewrite `INSTRUCTIONS.md` and `README.md` for the current product (Coolify, compose,
+- [x] 11. Rewrite `INSTRUCTIONS.md` and `README.md` for the current product (Coolify, compose,
       platform mode, releases, fleet), monitoring workflows first. Update `docs/mcp/README.md`
       and `docs/mcp/mcp.json.example`.
+      — done in `a47c0e2`.
 - [ ] 12. Add a project `.mcp.json` launching `node mcp/deployai-mcp/dist/index.js` with
       `DEPLOYAI_API_URL=http://localhost:5000` and no secrets.
 
