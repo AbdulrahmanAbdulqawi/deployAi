@@ -1,6 +1,7 @@
 using DeployAI.Api.Services;
 using DeployAI.Core.Deployments;
 using DeployAI.Data;
+using DeployAI.Data.Entities;
 using DeployAI.Infrastructure.Options;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -103,6 +104,94 @@ public sealed class OperatorController : ControllerBase
             .Select(r => r.Row);
 
         return Ok(new { lastSweepAt = lastSweep, projects = rows });
+    }
+
+    /// <summary>
+    /// Every user's failed or partial deploys since <paramref name="since"/> (default: the last seven
+    /// days), newest first, capped at 200. Each failing service carries its stage and DeployAI's
+    /// classification of the failure — never the error excerpt or files it names, which are the user's
+    /// build output.
+    /// </summary>
+    [HttpGet("deployments/failures")]
+    public async Task<IActionResult> Failures([FromQuery] DateTimeOffset? since, CancellationToken cancellationToken)
+    {
+        if (!_options.IsOperator(_currentUser.UserId))
+        {
+            return NotFound();
+        }
+
+        var from = since ?? DateTimeOffset.UtcNow.AddDays(-7);
+        var deployments = await _db.Deployments
+            .AsNoTracking()
+            .Where(d => (d.Status == DeploymentStatuses.Failed || d.Status == DeploymentStatuses.Partial) && d.CreatedAt >= from)
+            .OrderByDescending(d => d.CreatedAt)
+            .Take(200)
+            .Select(d => new
+            {
+                d.Id,
+                d.ProjectId,
+                ProjectName = d.Project.Name,
+                OwnerId = d.Project.UserId,
+                OwnerLogin = d.Project.User.GitHubLogin,
+                d.Status,
+                d.Branch,
+                d.GitCommitSha,
+                d.TriggeredBy,
+                d.CreatedAt,
+                d.CompletedAt,
+                Targets = d.Targets
+                    .Where(t => t.Status == DeploymentStatuses.Failed)
+                    .Select(t => new
+                    {
+                        t.Id,
+                        t.ProviderName,
+                        ConfigJson = t.DeployTarget.ConfigJson,
+                        t.Stage,
+                        t.FailureReason,
+                        t.FailureAnalysisJson,
+                    })
+                    .ToList(),
+            })
+            .ToListAsync(cancellationToken);
+
+        return Ok(new
+        {
+            since = from,
+            deployments = deployments.Select(d => new
+            {
+                deploymentId = d.Id,
+                projectId = d.ProjectId,
+                projectName = d.ProjectName,
+                owner = new { userId = d.OwnerId, gitHubLogin = d.OwnerLogin },
+                status = d.Status,
+                branch = d.Branch,
+                commit = d.GitCommitSha,
+                triggeredBy = d.TriggeredBy,
+                createdAt = d.CreatedAt,
+                completedAt = d.CompletedAt,
+                targets = d.Targets.Select(t =>
+                {
+                    var analysis = DeploymentFailureAnalysisJson.Parse(t.FailureAnalysisJson);
+                    return new
+                    {
+                        deploymentTargetId = t.Id,
+                        providerName = t.ProviderName,
+                        role = DeployTargetConfig.Parse(t.ConfigJson).Role,
+                        stage = t.Stage,
+                        failureReason = t.FailureReason,
+                        category = analysis is null ? null : analysis.Category switch
+                        {
+                            DeploymentFailureCategory.CodeBuild => "code_build",
+                            DeploymentFailureCategory.Infrastructure => "infrastructure",
+                            _ => "unknown",
+                        },
+                        reason = ReleaseFailureReasonValues.ToValue(analysis?.Reason),
+                        summary = analysis?.Summary,
+                        errorCount = analysis?.ErrorCount,
+                    };
+                }),
+            }),
+        });
     }
 
     // Down before degraded before never-checked before healthy: what needs looking at comes first.
