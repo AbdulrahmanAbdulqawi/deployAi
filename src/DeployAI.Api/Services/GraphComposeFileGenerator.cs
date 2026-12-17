@@ -37,15 +37,24 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
     private readonly ComposeGenerator _compose = new();
 
     private readonly IDetectionService _detection;
+    private readonly IGitHubService _gitHub;
+    private readonly IEnvVarDetector _envVarDetector;
+    private readonly IDatabaseRequirementDetector _databaseDetector;
 
     public GraphComposeFileGenerator(
         IFrameworkAdapterFactory adapters,
         TemplateDeploymentFileGenerator templates,
-        IDetectionService detection)
+        IDetectionService detection,
+        IGitHubService gitHub,
+        IEnvVarDetector envVarDetector,
+        IDatabaseRequirementDetector databaseDetector)
     {
         _detection = detection;
         _adapters = adapters;
         _templates = templates;
+        _gitHub = gitHub;
+        _envVarDetector = envVarDetector;
+        _databaseDetector = databaseDetector;
     }
 
     public async Task<IReadOnlyList<GeneratedDeploymentFile>> GenerateMissingFilesAsync(
@@ -249,7 +258,52 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
             [web.Signals.Directory] = web.Signals,
             [api.Signals.Directory] = api.Signals,
         };
-        return SingleOriginGraphBuilder.Build(webContext, apiContext, signals, _adapters.All);
+
+        var apiRoot = RepositoryPath.Normalize(apiUnit.AppRoot) ?? RepositoryPath.Root;
+        var programCs = await ReadApiFileAsync(githubAccessToken, owner, repo, gitRef, snapshot, apiRoot, "Program.cs", cancellationToken);
+        var hubs = RealtimeEndpoints.Read(programCs);
+        if (hubs.Count > 0)
+        {
+            await ReportAsync(reportActivity,
+                $"The API serves real-time endpoints at {string.Join(", ", hubs)}; routing them through the proxy with WebSocket upgrade.");
+        }
+
+        var appsettings = await ReadApiFileAsync(githubAccessToken, owner, repo, gitRef, snapshot, apiRoot, "appsettings.json", cancellationToken);
+        var apiEnvironment = ApiEnvironment(appsettings);
+        if (apiEnvironment.Count > 0)
+        {
+            await ReportAsync(reportActivity,
+                $"Passing {apiEnvironment.Count} setting(s) through to the API container: {string.Join(", ", apiEnvironment.Select(v => v.Name))}.");
+        }
+
+        return SingleOriginGraphBuilder.Build(webContext, apiContext, signals, _adapters.All, hubs, apiEnvironment);
+    }
+
+    /// <summary>
+    /// A file in the detected API's own folder — a repository path, so no guessing between the
+    /// build context and the repository. From the snapshot when detection read it; from GitHub at the
+    /// same ref only when the tree lists a file detection did not read. Absent is not an error: an API
+    /// with no hubs, or no appsettings.json, is ordinary.
+    /// </summary>
+    private async Task<string?> ReadApiFileAsync(
+        string token,
+        string owner,
+        string repo,
+        string gitRef,
+        RepositorySnapshot snapshot,
+        string apiRoot,
+        string fileName,
+        CancellationToken cancellationToken)
+    {
+        var path = RepositoryPath.Combine(apiRoot, fileName)!;
+        if (snapshot.TryReadText(path, out var text))
+        {
+            return text;
+        }
+
+        return snapshot.Lookup(path) == PathState.FileNotRead
+            ? await _gitHub.GetFileContentAsync(token, owner, repo, path, gitRef, cancellationToken)
+            : null;
     }
 
     /// <summary>
@@ -277,6 +331,48 @@ public sealed class GraphComposeFileGenerator : IDeploymentFileGenerator
         }
 
         return context;
+    }
+
+    /// <summary>
+    /// The settings the API's container has to be handed, by the names .NET reads them from.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A compose container receives only the variables its compose file names. Settings entered in
+    /// Coolify become a .env file that compose uses for substitution and nothing more, so an api
+    /// service with no <c>environment:</c> block starts with none of its configuration — which is
+    /// what this generator wrote, and what the template it replaced wrote before it.
+    /// </para>
+    /// <para>
+    /// Two sources, both rules that already exist elsewhere. The env scan reports settings committed
+    /// empty — the ones the app declares and cannot run without. Connection strings are added by
+    /// key whatever their committed value, because database linking writes
+    /// <c>ConnectionStrings__{key}</c> for every key the app declares, and a key committed with a
+    /// local development value is exactly the one the deployment has to override: DeployAt's own
+    /// API commits <c>Host=localhost</c> and would otherwise have connected to nothing.
+    /// </para>
+    /// </remarks>
+    private IReadOnlyList<DetectedEnvVar> ApiEnvironment(string? appsettings)
+    {
+        if (string.IsNullOrWhiteSpace(appsettings))
+        {
+            return [];
+        }
+
+        var detected = _envVarDetector.Detect(new EnvScanInputs(AppsettingsContent: appsettings)).Variables;
+        var connections = _databaseDetector.Detect(null, appsettings).ConnectionStringKeys
+            .Select(key => new DetectedEnvVar(
+                $"ConnectionStrings__{key}",
+                IsSecret: true,
+                Category: EnvVarCategory.Database,
+                Sources: ["appsettings"]));
+
+        return detected
+            .Concat(connections)
+            .GroupBy(variable => variable.Name, StringComparer.OrdinalIgnoreCase)
+            .Select(group => group.First())
+            .OrderBy(variable => variable.Name, StringComparer.Ordinal)
+            .ToList();
     }
 
     /// <summary>The deploy-target config a plan part would become, for binding it to a detected unit.</summary>

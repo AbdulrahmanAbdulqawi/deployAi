@@ -108,7 +108,10 @@ public class DeploymentFileGeneratorSelectorTests
         var graph = new GraphComposeFileGenerator(
             new FrameworkAdapterFactory([new AngularAdapter(), new DotnetAdapter()]),
             template,
-            new Mock<DeployAI.Api.Services.Detection.IDetectionService>().Object);
+            new Mock<DeployAI.Api.Services.Detection.IDetectionService>().Object,
+            gitHub,
+            new EnvVarDetector(),
+            new DatabaseRequirementDetector());
         var selector = new DeploymentFileGeneratorSelector(hybrid, template, graph, anthropic);
         return (selector, hybrid, template, graph, anthropic);
     }

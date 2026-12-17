@@ -24,7 +24,13 @@ public sealed record ProxyRouteEdge(
     /// <summary>Max request body ("210m"); null means the proxy's default (nginx: 1m — usually wrong).</summary>
     string? MaxBodySize = null,
     /// <summary>Upgrade websocket connections on this route (SignalR, live reload).</summary>
-    bool WebSockets = false)
+    bool WebSockets = false,
+    /// <summary>
+    /// Match the prefix itself, not only paths beneath it. A SignalR hub at <c>/hubs/deployments</c>
+    /// opens its WebSocket at <c>/hubs/deployments?id=…</c> — no trailing slash — so a route that
+    /// only matches <c>/hubs/deployments/</c> lets the upgrade fall through to the SPA.
+    /// </summary>
+    bool MatchesBarePrefix = false)
     : ServiceEdge(FromServiceId, ToServiceId);
 
 /// <summary>

@@ -132,6 +132,50 @@ public class EnvVarDetectorTests
         Assert.DoesNotContain(names, n => n.StartsWith("Logging"));
     }
 
+    /// <summary>
+    /// DeployAt's own appsettings.json commits nothing empty: its JWT secret reads
+    /// "change-this-to-a-long-random-secret-for-development", its GitHub client id
+    /// "your-github-client-id", its frontend URL http://localhost:4200. Counting only empty values
+    /// as required, the compose generated for it passed two settings into the API container and
+    /// would have run production on the JWT secret committed to a public repository — anyone could
+    /// have signed their own login. A placeholder is an instruction, and a localhost address cannot
+    /// be right inside a deployed container; neither is a value the deployment may keep.
+    /// </summary>
+    [Fact]
+    public void AppsettingsPlaceholdersAndLocalhostValues_AreRequired_NotDefaults()
+    {
+        var vars = DetectVars(new EnvScanInputs(AppsettingsContent: """
+            {
+              "App": { "FrontendUrl": "http://localhost:4200", "Name": "DeployAt" },
+              "GitHub": { "ClientId": "your-github-client-id", "CallbackPath": "/api/auth/github/callback" },
+              "Jwt": { "Secret": "change-this-to-a-long-random-secret-for-development", "Issuer": "DeployAI" },
+              "Encryption": { "Key": "change-this-encryption-key-for-development" },
+              "Email": { "FromAddress": "deployai@localhost" }
+            }
+            """));
+
+        var names = vars.Select(v => v.Name).ToArray();
+        Assert.Contains("App__FrontendUrl", names);
+        Assert.Contains("GitHub__ClientId", names);
+        Assert.Contains("Jwt__Secret", names);
+        Assert.Contains("Encryption__Key", names);
+        Assert.All(vars, v => Assert.False(v.HasDefault));
+
+        // Real values stay out, including an address that merely names localhost as a mail domain.
+        Assert.DoesNotContain("App__Name", names);
+        Assert.DoesNotContain("GitHub__CallbackPath", names);
+        Assert.DoesNotContain("Jwt__Issuer", names);
+        Assert.DoesNotContain("Email__FromAddress", names);
+    }
+
+    [Fact]
+    public void DotEnvChangeThisPlaceholder_IsRequired_NotADefault()
+    {
+        var vars = DetectVars(new EnvScanInputs(DotEnvExampleContent: "JWT_SECRET=change-this-in-production"));
+
+        Assert.False(vars.Single().HasDefault);
+    }
+
     // Platform-injected names must never be asked of the user.
     [Fact]
     public void PlatformVariables_AreExcluded()
