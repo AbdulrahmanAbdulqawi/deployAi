@@ -20,7 +20,8 @@ export function registerDeploymentTools(server: McpServer, client: DeployAIApiCl
   registerTool(
     server,
     'get_deployment',
-    'Get deployment details including per-target status and failure analysis.',
+    'Get one deployment: each target\'s role, status, stage, failure reason, whether it is the ' +
+      'current release, and failureAnalysis (category, reason, excerpt, canRequestClaudeFix).',
     {
       deployment_id: z.string().describe('The deployment UUID.'),
     },
@@ -30,7 +31,8 @@ export function registerDeploymentTools(server: McpServer, client: DeployAIApiCl
   registerTool(
     server,
     'trigger_deployment',
-    'Trigger a new deployment for a project. Returns deploymentId — poll get_deployment for status.',
+    'WRITES: deploys a project now, publishing to its live apps. Confirm with the user first. ' +
+      'Returns deploymentId — poll get_deployment until succeeded, failed or partial.',
     {
       project_id: z.string().describe('The project UUID.'),
       branch: z.string().optional().describe('Git branch to deploy. Defaults to project default branch.'),
@@ -63,7 +65,9 @@ export function registerDeploymentTools(server: McpServer, client: DeployAIApiCl
   registerTool(
     server,
     'verify_deployment',
-    'Run post-deploy verification checks (website reachability, API health, CORS, split-origin wiring).',
+    'Run live checks against a deployment (reachability, health, CORS and API URL wiring where split ' +
+      'origin). A check is passed, failed, warning, skipped or inconclusive; inconclusive means it ' +
+      'could not run, never a pass.',
     {
       deployment_id: z.string().describe('The deployment UUID.'),
       scope: z

@@ -22,6 +22,16 @@ export enum VerificationCheckStatus {
   Failed = 'failed',
   Warning = 'warning',
   Skipped = 'skipped',
+  /** The check applies but could not run: nothing was learned. Never read as a pass. */
+  Inconclusive = 'inconclusive',
+}
+
+/** Mirrors DeploymentPlanKindValues. */
+export enum DeploymentPlanKind {
+  Default = 'default',
+  CoolifyFullStack = 'coolify-fullstack',
+  CoolifyCompose = 'coolify-compose',
+  CoolifySingle = 'coolify-single',
 }
 
 export interface GitHubRepo {
@@ -42,10 +52,33 @@ export interface DeploymentPlanPart {
   framework?: string;
   dockerfilePath?: string;
   databaseEngine?: string;
+  /** Set when one compose resource serves this part. */
+  composeFileLocation?: string;
+}
+
+/** A plan part as the scan returns it: where detection found it, and why. */
+export interface DetectedDeploymentPlanPart extends DeploymentPlanPart {
+  unitPath?: string | null;
+  evidence?: unknown;
+}
+
+/**
+ * What the detection pipeline managed to read. `source: "unread"` or `inconclusive: true` means
+ * the scan could not look — not that the repository needs nothing.
+ */
+export interface DeploymentPlanDetection {
+  source: string;
+  commitSha?: string | null;
+  inconclusive: boolean;
+  reasons: string[];
+  ambiguities: { field: string; unitPath?: string | null; candidates: unknown; reason: string }[];
+  unsupported: { unitPath: string; role: string }[];
+  [key: string]: unknown;
 }
 
 export interface DeploymentPlan {
-  parts: DeploymentPlanPart[];
+  planKind: DeploymentPlanKind;
+  parts: DetectedDeploymentPlanPart[];
   confidence: 'high' | 'low';
   plainSummary: string;
   clarifyingQuestion?: {
@@ -54,9 +87,10 @@ export interface DeploymentPlan {
       id: string;
       label: string;
       description: string;
-      resolvesToParts: DeploymentPlanPart[];
+      resolvesToParts: DetectedDeploymentPlanPart[];
     }[];
-  };
+  } | null;
+  detection: DeploymentPlanDetection;
 }
 
 export interface ProjectSummary {
@@ -105,6 +139,8 @@ export interface DeploymentSummary {
 
 export interface DeploymentFailureAnalysis {
   category: DeploymentFailureCategory;
+  /** What happened (ReleaseFailureReasonValues); null for analyses stored before reasons existed. */
+  reason?: string | null;
   summary: string;
   errorExcerpt?: string;
   referencedFiles: string[];
@@ -119,6 +155,7 @@ export interface DeploymentDetail {
   gitCommitSha?: string;
   gitCommitMessage?: string;
   status: string;
+  triggeredBy?: string | null;
   startedAt?: string;
   completedAt?: string;
   durationSeconds?: number;
@@ -126,10 +163,19 @@ export interface DeploymentDetail {
     id: string;
     deployTargetId: string;
     providerName: string;
+    /** website, server, database or storage — dispatch on this, never on providerName. */
+    role?: string | null;
     status: string;
     deployUrl?: string;
     startedAt?: string;
     completedAt?: string;
+    stage?: string | null;
+    failureReason?: string | null;
+    isCurrent?: boolean;
+    imageTag?: string | null;
+    skipReason?: string | null;
+    actionUrl?: string | null;
+    removed?: boolean;
     failureAnalysis?: DeploymentFailureAnalysis | null;
   }[];
 }
@@ -141,6 +187,7 @@ export interface DeploymentVerificationCheck {
   status: VerificationCheckStatus;
   message: string;
   url?: string | null;
+  suggestedAction?: string | null;
   canRequestClaudeFix: boolean;
   referencedFiles: string[];
 }
@@ -220,6 +267,10 @@ export interface CredentialSummary {
   label: string;
   isValid: boolean;
   lastValidatedAt?: string;
+  /** Coolify only: the instance this connection points at. */
+  instanceUrl?: string | null;
+  /** True for the connection to DeployAt's own servers (platform mode). */
+  isPlatform?: boolean;
 }
 
 export interface ProviderProject {

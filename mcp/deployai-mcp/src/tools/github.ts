@@ -3,20 +3,7 @@ import { z } from 'zod';
 import type { DeployAIApiClient } from '../api/client.js';
 import type { DeploymentPlanPart } from '../api/types.js';
 import { registerTool } from './register.js';
-
-const deploymentPlanPartSchema = z.object({
-  role: z.string(),
-  providerName: z.string(),
-  rootDirectory: z.string().optional(),
-  serviceDirectory: z.string().optional(),
-  buildCommand: z.string().optional(),
-  installCommand: z.string().optional(),
-  startCommand: z.string().optional(),
-  outputDirectory: z.string().optional(),
-  framework: z.string().optional(),
-  dockerfilePath: z.string().optional(),
-  databaseEngine: z.string().optional(),
-});
+import { deploymentPlanPartsSchema } from './schemas.js';
 
 export function registerGitHubTools(server: McpServer, client: DeployAIApiClient): void {
   registerTool(
@@ -39,7 +26,10 @@ export function registerGitHubTools(server: McpServer, client: DeployAIApiClient
   registerTool(
     server,
     'get_deployment_plan',
-    'Auto-classify a GitHub repo into a split-origin deployment plan (Vercel frontend + Railway backend).',
+    'Scan a GitHub repo at a ref and return its deployment plan: planKind (default, coolify-fullstack, ' +
+      'coolify-compose, coolify-single), one part per website/server/database with where it lives ' +
+      '(unitPath) and why (evidence), and a detection block. detection.inconclusive or ' +
+      'detection.source "unread" means the scan could not read the repo — not that it needs nothing.',
     {
       owner: z.string().describe('GitHub repository owner.'),
       repo: z.string().describe('GitHub repository name.'),
@@ -52,14 +42,13 @@ export function registerGitHubTools(server: McpServer, client: DeployAIApiClient
   registerTool(
     server,
     'scan_deployment_readiness',
-    'Scan a repo for missing split-origin deployment files (vercel.json, write-api-env.mjs, env files, etc.).',
+    'Check a repo against its plan for deployment files it still lacks (generated Dockerfile, env wiring, ' +
+      'split-origin API URL injection where the plan is split origin). Read-only.',
     {
       owner: z.string().describe('GitHub repository owner.'),
       repo: z.string().describe('GitHub repository name.'),
       git_ref: z.string().describe('Git branch or commit ref to scan.'),
-      parts: z
-        .array(deploymentPlanPartSchema)
-        .describe('Deployment plan parts from get_deployment_plan.'),
+      parts: deploymentPlanPartsSchema,
     },
     async (args) =>
       client.scanDeploymentReadiness(
