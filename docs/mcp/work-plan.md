@@ -62,7 +62,8 @@ Ground rules for every iteration:
       (writes clearly labelled as writes in their descriptions).
       — done in `3f0b050`, plus `resume_auto_deploy` (a rollback holds pushes). Boundary-tested; item 18
       must not call the writes against real apps.
-- [ ] 9. Config tools: `missing_settings` (`/environment/missing`), `coolify_infrastructure`.
+- [x] 9. Config tools: `missing_settings` (`/environment/missing`), `coolify_infrastructure`.
+      — done in `5391a51`; `missing_settings` strips the API's generated `suggestedValue` secret.
 - [ ] 10. Client tests (vitest) for every new client method: request built, response parsed.
 - [ ] 11. Rewrite `INSTRUCTIONS.md` and `README.md` for the current product (Coolify, compose,
       platform mode, releases, fleet), monitoring workflows first. Update `docs/mcp/README.md`
