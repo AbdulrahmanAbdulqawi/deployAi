@@ -6,6 +6,10 @@ import type { ProbeResult } from '../monitoring/platform-status.js';
 import type { FleetHealth } from '../monitoring/fleet.js';
 import type {
   ApiErrorBody,
+  BranchCheck,
+  ProjectReleases,
+  PublishResult,
+  RollbackResult,
   ProjectHealthSummary,
   CheckHistoryEntry,
   CoolifyInventory,
@@ -280,6 +284,34 @@ export class DeployAIApiClient {
   /** The project's health summary as last recorded. */
   async getProjectHealth(projectId: string): Promise<ProjectHealthSummary> {
     return this.request(`/api/projects/${projectId}/health`);
+  }
+
+  /** The last live releases of each service, newest first, and how going back to each would work. */
+  async listReleases(projectId: string): Promise<ProjectReleases> {
+    return this.request(`/api/projects/${projectId}/releases`);
+  }
+
+  /** Goes back to one release (a deploymentTargetId from listReleases); holds automatic deploys after. */
+  async rollbackRelease(deploymentTargetId: string): Promise<RollbackResult> {
+    return this.request(`/api/releases/${deploymentTargetId}/rollback`, { method: 'POST', body: {} });
+  }
+
+  /** Lets pushes deploy again after a rollback held them. */
+  async resumeAutoDeploy(projectId: string): Promise<{ autoDeployPausedByRollback: boolean }> {
+    return this.request(`/api/projects/${projectId}/auto-deploy/resume`, { method: 'POST', body: {} });
+  }
+
+  /** What publishing now would deploy, compared with the default branch or the live version. Deploys nothing. */
+  async checkPublishBranch(projectId: string): Promise<BranchCheck> {
+    return this.request(`/api/projects/${projectId}/publish/branch-check`);
+  }
+
+  /** Publish in one step: deploys, or says which files must be added first (approveSetupFiles adds them). */
+  async publish(projectId: string, approveSetupFiles: boolean): Promise<PublishResult> {
+    return this.request(`/api/projects/${projectId}/publish`, {
+      method: 'POST',
+      body: { approveSetupFiles },
+    });
   }
 
   async listCredentials(): Promise<{ credentials: CredentialSummary[] }> {

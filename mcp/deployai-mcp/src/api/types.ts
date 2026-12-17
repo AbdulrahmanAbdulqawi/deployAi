@@ -349,3 +349,51 @@ export interface ProjectHealthSummary {
   summary?: string | null;
   deploymentId?: string | null;
 }
+
+/** GET /api/projects/{id}/releases. restoreKind: instant, rebuild, unknown or unavailable (with restoreReason). */
+export interface ProjectReleases {
+  projectId: string;
+  autoDeployPausedByRollback: boolean;
+  autoDeployPausedAt?: string | null;
+  services: {
+    deployTargetId: string;
+    role: string;
+    providerName: string;
+    releases: {
+      deploymentId: string;
+      deploymentTargetId: string;
+      commitSha?: string | null;
+      commitMessage?: string | null;
+      createdAt: string;
+      isCurrent: boolean;
+      hasEnvSnapshot: boolean;
+      restoreKind: string;
+      restoreReason?: string | null;
+    }[];
+  }[];
+}
+
+export interface RollbackResult {
+  deploymentId: string;
+  deploymentTargetId: string;
+  restoreKind?: string | null;
+  message?: string | null;
+}
+
+/** GET /api/projects/{id}/publish/branch-check. "Could not compare" is an answer here, not an error. */
+export interface BranchCheck {
+  kind: string;
+  warning?: string | null;
+  aheadBy: number;
+  behindBy: number;
+}
+
+export interface PublishResult {
+  status: string;
+  deploymentId?: string | null;
+  filesToAdd: string[];
+  filesToFix: MissingDeploymentFile[];
+  message?: string | null;
+  pullRequestUrl?: string | null;
+  branchWarning?: string | null;
+}
