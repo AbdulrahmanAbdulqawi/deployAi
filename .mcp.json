@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "deployai": {
+      "command": "node",
+      "args": ["mcp/deployai-mcp/dist/index.js"],
+      "env": {
+        "DEPLOYAI_API_URL": "${DEPLOYAI_API_URL:-http://localhost:5080}"
+      }
+    }
+  }
+}
