@@ -90,8 +90,9 @@ Ground rules for every iteration:
       `ProjectHealthMonitorJob` and `EnvironmentDriftCheckJob`, stuck `in_progress` deployments older
       than the stale window). Same gating and tests.
       — done in `dfcaa0b`; every recurring job Program.cs registers is named even when missing.
-- [ ] 16. MCP tools `operator_fleet`, `operator_failures`, `operator_jobs`, each answering
+- [x] 16. MCP tools `operator_fleet`, `operator_failures`, `operator_jobs`, each answering
       "not an operator" plainly on 404. Client tests.
+      — done in `9771bf0`; 38 tools; operator tools added to both READMEs.
 - [ ] 17. Instructions: an "operator morning check" workflow in `INSTRUCTIONS.md`.
 
 ## Finish
