@@ -55,8 +55,9 @@ Ground rules for every iteration:
 - [x] 6. Fleet tools: `fleet_health` (failing first; failed vs inconclusive kept apart),
       `check_history`, `verify_project_now`, `sweep_now`.
       — done in `685312f`. Boundary-tested only; live run needs sign-in (item 18).
-- [ ] 7. Service tools: `service_status`, `runtime_logs` (`/api/projects/{id}/services/{targetId}/…`),
+- [x] 7. Service tools: `service_status`, `runtime_logs` (`/api/projects/{id}/services/{targetId}/…`),
       `project_health`.
+      — done in `2b98ba4`; `runtime_logs` has a `problems_only` filter. Boundary-tested; live in item 18.
 - [ ] 8. Release tools: `list_releases`, `rollback_release`, `publish_branch_check`, `publish`
       (writes clearly labelled as writes in their descriptions).
 - [ ] 9. Config tools: `missing_settings` (`/environment/missing`), `coolify_infrastructure`.
