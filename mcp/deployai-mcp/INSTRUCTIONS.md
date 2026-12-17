@@ -39,6 +39,33 @@ the signed-in user; they never call a provider directly and never hold a provide
 3. For each failing app, `check_history` with the failing `check_id` — did it break just now or has it
    been failing for days? Is it flapping?
 
+### Operator morning check (DeployAt's operator only)
+
+For the person who runs DeployAt itself. Every `operator_*` tool answers `not_an_operator` for any
+other account — say so once and fall back to the per-account workflow above; do not retry.
+
+1. `deployai_status` — is DeployAI itself up? If its database is down, stop here: everything below
+   would be stale or empty.
+2. `operator_jobs` — is the background work running?
+   - A recurring job with `registered: false`, or a `lastRunAt` older than two of its cron periods,
+     means checks have stopped: everything `operator_fleet` says is as old as that last run. Lead
+     with this.
+   - `stuckDeployments` are deploys whose worker died; each blocks its app's next deploy until the
+     stale window passes.
+   - `failedJobs` are jobs that exhausted their retries.
+3. `operator_fleet` — apps that are down or have failing checks, across all users. Group by owner;
+   say how long each problem has lasted (`since`). Report "could not check" separately from
+   "failed", and a burst of the same failing check across many apps as one platform problem, not N
+   app problems.
+4. `operator_failures` (default: the last 7 days) — deploys that failed. Group by `reason`: many
+   `provider_error` or `image_build` failures across users point at DeployAt or a provider, while
+   `code_build` is usually one user's code.
+5. Summarise in this order: DeployAt itself, background jobs, platform-wide patterns, then per-user
+   problems with owner and age. Suggest; do not act.
+
+The operator view is status only. You will not get another user's logs, settings or build output
+from it, and must not try to through the per-account tools: they are scoped to the signed-in user.
+
 ### One app is broken
 
 1. `get_project` → its targets. `list_deployments` + `get_deployment` → the latest deploy and which
