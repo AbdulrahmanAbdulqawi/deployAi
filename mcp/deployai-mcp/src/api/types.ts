@@ -273,6 +273,49 @@ export interface CredentialSummary {
   isPlatform?: boolean;
 }
 
+/** One plan part bound to where it deploys: a connection (credential) and a provider project. */
+export interface PlanPartTarget extends DeploymentPlanPart {
+  credentialId: string;
+  providerProjectId: string;
+}
+
+export interface CreateProjectFromPlanRequest {
+  name: string;
+  gitHubRepoFullName: string;
+  defaultBranch: string;
+  parts: PlanPartTarget[];
+  includePostgres?: boolean;
+  includeRedis?: boolean;
+}
+
+/** POST /api/credentials/coolify/projects: makes the app on Coolify; detection decides its build. */
+export interface CreateCoolifyAppRequest {
+  credentialId: string;
+  name: string;
+  githubRepoFullName: string;
+  gitBranch: string;
+  isPrivateRepository: boolean;
+  role: 'website' | 'server';
+  coolifyProjectUuid?: string;
+  coolifyProjectName?: string;
+  coolifyServerUuid?: string;
+  coolifyEnvironmentName?: string;
+  coolifyGithubAppUuid?: string;
+  dockerfilePath?: string;
+  composeFileLocation?: string;
+}
+
+export interface CreateCoolifyAppResult {
+  project: ProviderProject;
+  detection?: { unitPath?: string | null; reason?: string };
+}
+
+export interface EnvironmentVariableInput {
+  key: string;
+  value: string;
+  isSecret: boolean;
+}
+
 export interface ProviderProject {
   id: string;
   name: string;

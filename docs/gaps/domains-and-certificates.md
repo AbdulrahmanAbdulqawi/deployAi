@@ -252,6 +252,14 @@ member, and a request through the app's domain. If it is not attached, DeployAI 
 deploy (CLAUDE.md, "a fix has to reach the resources that already exist"), not once at creation; until
 someone looks, a platform app's routing failure should be read as this before anything in the app.
 
+## Open: app.deployat.com serves Traefik's default certificate (2026-12-17)
+
+Probing the production API while diagnosing the sign-in 500 found `CN=TRAEFIK DEFAULT CERT`,
+self-signed, issued 20:27 the day DeployAt was published to itself — no Let's Encrypt certificate.
+Every visitor gets a browser warning. This is DeployAt's own app, deployed as a compose app, whose
+first deploy is already known to label containers before the domain exists. The sweep's
+certificate check is per `Active` domain record, and this domain is not one, so nothing flagged it.
+
 ## Non-goals
 
 - **Not a DNS host.** DeployAI writes records into an account the user already owns and can revoke.

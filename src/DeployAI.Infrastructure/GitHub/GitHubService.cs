@@ -33,7 +33,9 @@ public sealed record GitHubFileContent(
 public sealed record GitHubFileMetadata(string Content, string? Sha);
 
 public sealed record GitHubTokenResponse(
-    [property: JsonPropertyName("access_token")] string AccessToken);
+    [property: JsonPropertyName("access_token")] string? AccessToken,
+    [property: JsonPropertyName("error")] string? Error = null,
+    [property: JsonPropertyName("error_description")] string? ErrorDescription = null);
 
 public sealed record GitHubCommitHead(
     [property: JsonPropertyName("sha")] string Sha);
@@ -433,9 +435,21 @@ public sealed class GitHubService : IGitHubService
         var response = await _httpClient.SendAsync(request, cancellationToken);
         response.EnsureSuccessStatusCode();
         var token = await response.Content.ReadFromJsonAsync<GitHubTokenResponse>(cancellationToken);
+        // GitHub refuses with HTTP 200 and an error field. Discarding it turned the first production
+        // sign-in (app.deployat.com, 2026-12-17) into a bare 500 with no way to tell a wrong client
+        // secret from a spent code — see GitHubOAuthException.
+        if (!string.IsNullOrWhiteSpace(token?.Error))
+        {
+            _logger.LogWarning(
+                "GitHub refused the sign-in code exchange: {Error} ({Description})",
+                token.Error, token.ErrorDescription);
+            throw new GitHubOAuthException(token.Error, token.ErrorDescription);
+        }
+
         if (token is null || string.IsNullOrWhiteSpace(token.AccessToken))
         {
-            throw new InvalidOperationException("GitHub did not return an access token.");
+            _logger.LogWarning("GitHub answered the sign-in code exchange with neither a token nor an error.");
+            throw new GitHubOAuthException("no_access_token", "GitHub answered with neither a token nor an error.");
         }
 
         return token.AccessToken;

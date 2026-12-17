@@ -17,6 +17,7 @@ import { registerFleetTools } from './tools/fleet.js';
 import { registerGitHubTools } from './tools/github.js';
 import { registerHealthTools } from './tools/health.js';
 import { registerProjectTools } from './tools/projects.js';
+import { registerProjectLifecycleTools } from './tools/project-lifecycle.js';
 import { registerReleaseTools } from './tools/releases.js';
 import { registerServiceTools } from './tools/services.js';
 import { registerSetupTools } from './tools/setup.js';
@@ -54,6 +55,7 @@ async function main(): Promise<void> {
   registerOperatorTools(server, client);
   registerAuthTools(server, client);
   registerProjectTools(server, client);
+  registerProjectLifecycleTools(server, client);
   registerDeploymentTools(server, client);
   registerGitHubTools(server, client);
   registerSetupTools(server, client);

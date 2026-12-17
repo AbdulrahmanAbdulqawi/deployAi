@@ -5,21 +5,73 @@ on it are doing. It was rebuilt on 2026-12-17 (`docs/mcp/work-plan.md`, items 1�
 a browser with nothing pasted, monitoring tools for one account, and a status-only operator view
 across every user. This doc records what that work left unverified and what it found along the way.
 
-## Unverified: the signed-in tools against a live API
+## The signed-in tools answered from a real account; the operator tools have not
 
-Every tool is tested at the HTTP boundary (vitest, the route, method and body it sends), the operator
-endpoints have integration tests through the real host, and an end-to-end run over stdio against the
-local API (work-plan item 18) confirmed the tools that need no session, the first leg of the sign-in
-redirect, and that every signed-in tool says "not signed in" plainly.
+Publishing DeployAt itself (2026-12-17) was watched through the MCP signed in as a real user:
+`list_projects`, `list_credentials`, `get_deployment_plan`, `get_project`, `get_deployment`,
+`get_deployment_logs`, `service_status`, `runtime_logs`, `coolify_inventory` and `trigger_deployment`
+all answered from the live API. The `operator_*` tools were not run: the local API had no
+`Platform__OperatorUserIds`.
 
-Not confirmed: what any signed-in tool returns from a real account. Two steps only a person can do:
+The sign-in itself needed two workarounds, both still open:
 
-1. Sign in once through `mcp_auth` (finish the GitHub login in the browser).
-2. Restart the local API so it serves `/api/operator/*` (the process running during item 18 predated
-   them), with the operator's user id in `Platform__OperatorUserIds`.
+- **The login link is never shown when the browser does not open.** `mcp_auth` opens it with the
+  system handler and writes it only to the MCP's stderr, which no client shows; the first attempt timed
+  out with nothing to click. The link had to be printed by a script that runs the same sign-in.
+- **A finished sign-in is not picked up until the MCP restarts.** Tokens saved by another process are
+  read only at startup, so the client had to reconnect the server before any signed-in tool worked.
 
-The loopback leg of the sign-in — GitHub calling back, DeployAI redirecting to `127.0.0.1` — is covered
-by `GitHubLoopbackSignInTests` with GitHub faked, never by a real login.
+The MCP also has no tool for a DNS connection's zones: whether a domain could be pointed had to be
+asked of the API directly.
+
+## An end-to-end test through the MCP stalled at three steps (closed and run live 2026-12-17)
+
+Planning scenario tests driven entirely through the MCP showed it could read and deploy an app but
+not make one, configure one or remove one: there was no tool for `POST /api/projects/from-plan`, for
+writing a setting, or for `DELETE /api/projects/{id}`. Each stall meant finishing in the UI or in
+Coolify by hand. The API already served all three; only the tools were missing. `create_project`,
+`set_settings` and `delete_project` now exist (`src/tools/project-lifecycle.ts`), with
+`create_coolify_app` (`POST /api/credentials/coolify/projects`) added once it turned out a new Coolify
+project cannot be made without it — see the findings below.
+
+Two choices in them are deliberate:
+
+- **A secret never travels as a value.** `set_settings` refuses a literal for a secret-looking key or
+  a URL with credentials in it, and `generate: true` makes a random value inside the MCP process, so
+  it reaches the provider and DeployAI's encrypted store without passing through the conversation.
+- **A delete names what it deletes.** `delete_project` takes `confirm_name` and compares it with the
+  project before calling the API, so a stale or mistyped id removes nothing.
+
+Still open: a setting cannot be removed (the API has no per-key delete), and the secret check guesses
+from the key name.
+
+### The live run, and what it found
+
+Run on 2026-12-17 against the local API and the Homelab Coolify, on a throwaway app
+(`deployat-test-go`, Coolify project `test`): `create_coolify_app` → `create_project` →
+`set_settings` → `delete_project`. Every step did what it says. A plain setting and a generated secret
+both reached the Coolify app (the secret stored as secret, its value never printed); a literal
+`FOO_TOKEN` was refused with nothing written; a wrong `confirm_name` deleted nothing; the real delete
+removed the Coolify application **and** its database and the DeployAI project, and left the shared
+Coolify project `test` in place. Four findings:
+
+- **On Coolify, "provider project" means an existing application.** `list_provider_projects` lists
+  Coolify *applications*, and `from-plan`'s `providerProjectId` is an application uuid. The wizard
+  makes a new application first and binds that; an agent following the API's naming would bind an app
+  that already runs, and `delete_project` would later tear that app down. `create_coolify_app` exists
+  for this, and both tool descriptions now say it — but the API's own naming still invites the mistake.
+- **Creating a project provisions a real database whether or not it was asked for.**
+  `CreateProjectAsync` calls `EnsureFromRepoAsync`, which provisions every database the repository is
+  detected to need; `includePostgres: false` did not stop a Postgres being made on Coolify and wired
+  into the server (and the server's config then reads `includePostgres: true`). That is the intended
+  "DeployAI does it" behaviour, but the flag looks like an opt-out and is not one; nothing can create a
+  project without its database.
+- **The target config stores the Coolify project uuid under `railwayProjectId`.** A provider-named key
+  holding another provider's value — the kind of name that gets read by the wrong branch.
+- **`POSTGRES_URL` is listed as not secret.** The environment list's masking guess missed a connection
+  string that carries the database password, while `DATABASE_URL` beside it was masked. The same app
+  (Go) also received .NET-style `ConnectionStrings__Default` keys: the guessed key list, recorded under
+  provisioning.
 
 ## `/api/health/db` is public and says too much
 
