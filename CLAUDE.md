@@ -20,6 +20,7 @@ before proposing one.
 | `src/DeployAI.Data` | EF Core entities, `DeployAIDbContext`, migrations |
 | `src/DeployAI.Tests` | xUnit — about 200 test files, 4649 tests, 4646 executed (2026-12-10) |
 | `client/` | Angular 18 SPA |
+| `mcp/deployai-mcp/` | The DeployAI MCP server (TypeScript, stdio): monitoring and operating DeployAI from an agent, thin over the API; started by the root `.mcp.json`. `docs/mcp/README.md` maps every tool to its endpoint |
 | `docs/` | Planning docs (`00-README.md` is the index), `gaps/` narratives, the Coolify smoke test, the split-origin playbook |
 | `.claude/skills/` | `diagnose-coolify-deploy`, `verify-deploy`, `curate-project-knowledge` — invoke these rather than re-deriving what they encode |
 | `.cursor/rules/` | Four always-on conventions, summarised under "Code conventions" below |
@@ -595,6 +596,15 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   defaults its Nixpacks builder, and `CoolifyUnitBuild.From` acts only on a Detected or user-set builder, so a
   detected release command (Rails, Laravel, Prisma, Django) does not yet reach 2.5's wrapper on Coolify.
   Doc 13's §3.2 matrix tracks each.
+
+### MCP server & monitoring — [docs/gaps/mcp-and-monitoring.md](docs/gaps/mcp-and-monitoring.md)
+- The MCP's signed-in tools have never answered from a real account: tested at the HTTP boundary and the
+  operator endpoints through the host, but the live run waits on one `mcp_auth` sign-in and an API restart.
+- `/api/health/db` answers anyone, with every migration name and a row count for every table (users,
+  provider credentials, refresh tokens…); the names and counts belong behind the operator gate.
+- `/api/health/providers` checks only Vercel: Railway is hard-coded `unknown`, Coolify `self-hosted`, so
+  nothing says whether DeployAt's own Coolify is answering.
+- `launchSettings.json` and this file say the API runs on `:5000`; the client proxy and `.mcp.json` use `:5080`.
 
 ### Process — [docs/gaps/process.md](docs/gaps/process.md)
 - ~~Generated commit messages were generic~~ — closed; the real cause was silently-failing no-op detection.
