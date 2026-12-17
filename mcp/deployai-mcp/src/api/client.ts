@@ -2,6 +2,7 @@ import type { DeployAIConfig } from '../config.js';
 import { DeployAIApiError } from '../errors.js';
 import { TokenStore } from '../auth/token-store.js';
 import { consumeNdjsonStream } from './stream.js';
+import type { ProbeResult } from '../monitoring/platform-status.js';
 import type {
   ApiErrorBody,
   CoolifyInventory,
@@ -63,6 +64,28 @@ export class DeployAIApiClient {
 
   async health(): Promise<{ status: string; service: string }> {
     return this.request('/api/health', { auth: false });
+  }
+
+  /**
+   * An unauthenticated GET that never throws on an HTTP status: /api/health/db answers 503 with a
+   * body worth reading, and the caller needs "answered 503" apart from "did not answer".
+   */
+  async probe(path: string): Promise<ProbeResult> {
+    let response: Response;
+    try {
+      response = await fetch(`${this.config.apiUrl}${path}`, { signal: AbortSignal.timeout(15_000) });
+    } catch (error) {
+      const cause = (error as { cause?: { code?: string } }).cause?.code;
+      return { reached: false, error: cause ?? (error instanceof Error ? error.message : String(error)) };
+    }
+
+    let body: unknown = null;
+    try {
+      body = await response.json();
+    } catch {
+      // Not JSON: the status alone is the answer.
+    }
+    return { reached: true, httpStatus: response.status, body };
   }
 
   async listProjects(): Promise<{ projects: ProjectSummary[] }> {
