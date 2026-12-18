@@ -3,13 +3,13 @@ import { DatePipe } from '@angular/common';
 import { ApiService } from '../../core/services/api.service';
 import { EnvironmentSyncState } from '../../core/models/api.models';
 import { ButtonComponent } from '../ui/button/button.component';
-import { IconComponent } from '../ui/icon/icon.component';
+import { NoticeComponent } from '../ui/notice/notice.component';
 import { ToastService } from '../ui/toast/toast.service';
 
 @Component({
   selector: 'app-environment-drift-banner',
   standalone: true,
-  imports: [DatePipe, ButtonComponent, IconComponent],
+  imports: [DatePipe, ButtonComponent, NoticeComponent],
   templateUrl: './environment-drift-banner.component.html',
   styleUrl: './environment-drift-banner.component.scss'
 })
@@ -45,17 +45,17 @@ export class EnvironmentDriftBannerComponent implements OnInit {
       next: (result) => {
         this.syncing.set(false);
         if (result.skipped) {
-          this.toast.show(result.skipReason ?? 'Reconnection was skipped.', 'info');
+          this.toast.show(result.skipReason ?? 'There was nothing to reconnect.', 'info');
           return;
         }
 
-        this.toast.success('Your site and app are reconnected.');
+        this.toast.success('Your website and server are connected again.');
         this.loadSyncStatus();
         this.synced.emit();
       },
       error: (err) => {
         this.syncing.set(false);
-        this.toast.error(err?.error?.error?.message ?? 'Could not reconnect your site and app.');
+        this.toast.error(err?.error?.error?.message ?? 'That did not work. Try again in a moment.');
       }
     });
   }

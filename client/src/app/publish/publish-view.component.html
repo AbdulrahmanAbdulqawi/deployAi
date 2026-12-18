@@ -1,370 +1,230 @@
-@if (store.loading() && !store.deployment()) {
-  <section class="live-deploy live-skeleton" aria-hidden="true">
-    <div class="u-skeleton live-skeleton__eyebrow"></div>
-    <div class="u-skeleton live-skeleton__title"></div>
-    <div class="u-skeleton live-skeleton__meta"></div>
-    <div class="live-skeleton__cards">
-      <div class="u-skeleton live-skeleton__card"></div>
-      <div class="u-skeleton live-skeleton__card"></div>
-    </div>
-    <div class="u-skeleton live-skeleton__terminal"></div>
-  </section>
-} @else if (store.error()) {
-  <div class="u-card error-state">
-    <span class="error-state__icon" aria-hidden="true">
-      <app-ui-icon name="alert" statusClass="danger" />
-    </span>
-    <div>
-      <h2 class="error-state__title">We couldn't load this deployment</h2>
-      <p class="error-state__text">{{ store.error() }}</p>
-    </div>
-    <app-ui-button variant="secondary" icon="arrow-left" (click)="goBack()">Back to project</app-ui-button>
-  </div>
-} @else if (store.deployment()) {
-  <section class="live-deploy" [class.live-deploy--celebrate]="store.isComplete() && store.overallStatus() === 'success'">
-    <nav class="breadcrumb" aria-label="Breadcrumb">
-      <button type="button" class="breadcrumb__link" (click)="goBack()">
-        <app-ui-icon name="arrow-left" size="sm" statusClass="muted" />
-        {{ projectName() || 'Project' }}
-      </button>
-      <span class="breadcrumb__sep" aria-hidden="true">/</span>
-      <span class="breadcrumb__current" aria-current="page">Deployment</span>
-    </nav>
+<section class="publish">
+  <a class="back" [routerLink]="deployment() ? ['/projects', deployment()!.projectId] : ['/dashboard']">
+    <app-ui-icon name="arrow-left" size="sm" aria-hidden="true" />
+    {{ deployment() ? (projectName() ?? 'Back to your app') : 'Your apps' }}
+  </a>
 
-    @if (store.isComplete() && store.canRestore()) {
-      <div class="restore-bar">
-        <div class="restore-bar__copy">
-          <app-ui-icon name="clock" size="sm" statusClass="accent" />
-          <p>You can restore your last working version at any time.</p>
-        </div>
-        <app-ui-button
-          variant="secondary"
-          icon="refresh"
-          [disabled]="store.restoring()"
-          (click)="store.restore()"
-        >
-          {{ store.restoring() ? 'Restoring…' : 'Restore version' }}
-        </app-ui-button>
-      </div>
-    }
+  @if (store.loading() && !deployment()) {
+    <div class="u-skeleton skeleton" role="status" aria-label="Loading"></div>
+  } @else if (store.error()) {
+    <div class="u-card note">
+      <h1 class="u-headline-md">We could not open this publish</h1>
+      <p>{{ store.error() }}</p>
+      <app-ui-button (click)="openAgain()">Try again</app-ui-button>
+    </div>
+  } @else {
+    @if (deployment(); as current) {
+      @if (canReconnect() && disconnected()) {
+        <app-ui-notice title="Your website and server lost touch">
+          <p>Signing in or loading data may not work until they are connected again.</p>
+          <app-ui-button noticeAction [disabled]="syncing()" [loading]="syncing()" (click)="reconnect()">
+            {{ syncing() ? 'Connecting' : 'Connect them again' }}
+          </app-ui-button>
+        </app-ui-notice>
+      }
 
-    <header class="live-deploy__header">
-      <div class="live-deploy__heading">
-        @if (projectName()) {
-          <p class="live-deploy__project u-label-caps">{{ projectName() }}</p>
-        }
-        <h1 class="u-headline-md">
-          {{ phaseHeading() }}
-          @if (!store.isComplete()) {
-            <span class="live-deploy__pill">
-              <span class="live-deploy__pill-dot" aria-hidden="true"></span>
-              <span class="u-label-caps">In progress</span>
-            </span>
-          }
-        </h1>
-        <div class="live-deploy__meta-row">
-          @if (githubRepoFullName(); as repo) {
-            <a class="meta meta-link" [href]="repoUrl()" target="_blank" rel="noopener">
-              <app-ui-icon name="github" size="sm" statusClass="muted" />
-              <span class="u-code-sm">{{ repo }}</span>
-            </a>
+      <div class="u-card front">
+        <app-shop-front class="front__shop" [name]="appName()" [sign]="sign()" />
+        <div class="front__copy">
+          <div role="status">
+            <h1>{{ headline() }}</h1>
+            <p>{{ explanation() }}</p>
+          </div>
+
+          @if (address(); as url) {
+            <a class="front__address" [href]="url" target="_blank" rel="noopener">{{ displayUrl(url) }}</a>
           }
 
-          @if (store.deployment()!.gitCommitSha) {
-            @if (commitUrl(); as commit) {
-              <a class="meta commit-meta meta-link" [href]="commit" target="_blank" rel="noopener">
-                <app-ui-icon name="log" size="sm" statusClass="muted" />
-                <span class="u-code-sm">{{ store.deployment()!.gitCommitSha!.slice(0, 7) }}</span>
-                @if (store.deployment()!.gitCommitMessage) {
-                  · {{ store.deployment()!.gitCommitMessage }}
-                }
+          <div class="front__actions">
+            @if (address(); as url) {
+              <a class="link-button" [class.link-button--main]="state() === PublishState.Live" [href]="url" target="_blank" rel="noopener">
+                <app-ui-icon name="external" size="sm" aria-hidden="true" />
+                Open it<span class="u-visually-hidden"> in a new tab</span>
               </a>
-            } @else {
-              <p class="meta commit-meta">
-                <app-ui-icon name="log" size="sm" statusClass="muted" />
-                <span class="u-code-sm">{{ store.deployment()!.gitCommitSha!.slice(0, 7) }}</span>
-                @if (store.deployment()!.gitCommitMessage) {
-                  · {{ store.deployment()!.gitCommitMessage }}
+              <app-ui-button variant="secondary" icon="copy" (click)="copyUrl(url)">Copy address</app-ui-button>
+            }
+
+            @switch (state()) {
+              @case (PublishState.Failed) {
+                <ng-container [ngTemplateOutlet]="again" />
+              }
+              @case (PublishState.NeedsYou) {
+                @if (current.status === 'needs_settings') {
+                  <a class="link-button link-button--main" [routerLink]="['/projects', current.projectId, 'settings']" fragment="needed-settings">
+                    Add the setting
+                  </a>
                 }
-              </p>
+                @for (part of waitingParts(); track part.id) {
+                  @if (isUpload()) {
+                    <a class="link-button link-button--main" [routerLink]="['/projects', current.projectId, 'overview']">See the change</a>
+                  } @else {
+                    <a class="link-button link-button--main" [href]="part.target.actionUrl" target="_blank" rel="noopener">
+                      <app-ui-icon name="github" size="sm" aria-hidden="true" />
+                      Approve it on GitHub
+                    </a>
+                  }
+                }
+                <ng-container [ngTemplateOutlet]="again" />
+              }
+              @case (PublishState.Quiet) {
+                @if (current.status === 'cancelled') {
+                  <app-ui-button [disabled]="busy()" [loading]="busy()" (click)="tryAgain()">Publish again</app-ui-button>
+                }
+              }
             }
-          } @else {
-            <p class="meta u-code-sm">{{ store.deployment()!.branch }}</p>
+          </div>
+
+          @if (state() === PublishState.Live && onFreeAddress()) {
+            <p class="front__small">
+              Want your own name?
+              <a class="u-link" [routerLink]="['/projects', current.projectId, 'domains']">Connect your own address</a>
+            </p>
           }
         </div>
       </div>
+
       @if (store.isComplete()) {
-        <app-status-badge [status]="store.overallStatus()" [live]="false" />
+        @for (part of failedParts(); track part.id) {
+          <section class="u-card problem" data-test="problem">
+            <h2>{{ parts().length > 1 ? 'What went wrong with the ' + part.name.toLowerCase() : 'What went wrong' }}</h2>
+            <p>{{ whatWentWrong(part) }}</p>
+
+            @if (exactMessage(part.target.failureAnalysis, whatWentWrong(part)); as exact) {
+              @if (preflightBlocked()) {
+                <!-- Publish anyway is on offer, so what it would go past is said, not folded away. -->
+                @for (text of exact; track $index) {
+                  <pre>{{ text }}</pre>
+                }
+              } @else if (exact.length > 0) {
+                <details class="more">
+                  <summary>See the exact message</summary>
+                  @for (text of exact; track $index) {
+                    <pre>{{ text }}</pre>
+                  }
+                </details>
+              }
+            }
+
+            @if (canFix(part)) {
+              <app-deployment-fix-panel
+                [deploymentId]="current.id"
+                [targetId]="part.id"
+                [projectId]="current.projectId"
+                [owner]="repoOwner()!"
+                [repo]="repoName()!"
+                [baseBranch]="current.branch"
+                [failureAnalysis]="part.target.failureAnalysis!" />
+            }
+          </section>
+        }
+
+        @if (failedParts().length > 0) {
+          <p class="help">
+            Still stuck?
+            <a class="u-link" [routerLink]="['/projects', current.projectId, 'troubleshoot']" [queryParams]="{ deploymentId: current.id }">Find the cause</a>
+          </p>
+        }
       }
-    </header>
 
-    @if (!store.isComplete() && store.deployProgress(); as progress) {
-      <app-operation-progress
-        class="live-deploy__progress"
-        [mode]="deployProgressMode()"
-        [value]="deployProgressPercent()"
-        [label]="deployProgressLabel()"
-        [elapsedMs]="deployElapsedMs()" />
-    }
-
-    @if (store.isComplete() && store.overallStatus() === 'success') {
-      <section class="summary u-glass-panel" role="status" aria-live="polite">
-        <span class="summary__hero" aria-hidden="true">
-          <span class="summary__hero-glow"></span>
-          <span class="summary__hero-ring"></span>
-          <app-ui-icon name="rocket" statusClass="success" />
-        </span>
-        <div class="summary__main">
-          <span class="summary__badge" aria-hidden="true">
-            <app-ui-icon name="check" statusClass="success" />
-          </span>
-          <div class="summary__copy">
-            <h2 class="summary__title">{{ projectName() || 'Your app' }} is live</h2>
-            <p class="summary__subtitle">Your app is deployed and ready for your users.</p>
-            <div class="summary__stats">
-              @if (durationLabel(); as duration) {
-                <span class="summary__stat">
-                  <app-ui-icon name="clock" size="sm" statusClass="muted" />
-                  Deployed in {{ duration }}
-                </span>
-              }
-              @if (finishedAt(); as finished) {
-                <span class="summary__stat">
-                  <app-ui-icon name="check" size="sm" statusClass="muted" />
-                  Finished {{ finished | date: 'MMM d, h:mm a' }}
-                </span>
-              }
-            </div>
-          </div>
+      <section class="u-card parts-card" aria-labelledby="parts-title">
+        <div class="parts-card__head">
+          <h2 id="parts-title">Part by part</h2>
+          @if (timing(); as time) {
+            <span>{{ time }}</span>
+          }
         </div>
 
-        @if (liveServices().length > 0) {
-          <div class="summary__links">
-            @for (service of liveServices(); track service.url) {
-              <div class="url-chip">
-                <app-ui-icon name="globe" size="sm" statusClass="accent" class="url-chip__leading" />
-                <div class="url-chip__body">
-                  <span class="url-chip__label u-label-caps">{{ service.label }}</span>
-                  <code class="url-chip__url u-code-sm">{{ displayUrl(service.url) }}</code>
-                </div>
-                <button
-                  type="button"
-                  class="url-chip__action"
-                  [attr.aria-label]="(copiedUrl() === service.url ? 'Copied ' : 'Copy ') + service.label + ' link'"
-                  (click)="copyUrl(service.url)">
-                  <app-ui-icon
-                    [name]="copiedUrl() === service.url ? 'check' : 'copy'"
-                    size="sm"
-                    [statusClass]="copiedUrl() === service.url ? 'success' : 'muted'" />
-                </button>
-                <a
-                  class="url-chip__action url-chip__action--launch"
-                  [href]="service.url"
-                  target="_blank"
-                  rel="noopener"
-                  [attr.aria-label]="'Open ' + service.label">
-                  <app-ui-icon name="external" size="sm" statusClass="accent" />
-                </a>
+        <ul class="parts">
+          @for (part of parts(); track part.id) {
+            <li>
+              <div class="parts__row">
+                <b>{{ part.name }}</b>
+                <app-status-badge [status]="part.target.status" [labelOverride]="part.label" />
               </div>
-            }
-          </div>
-        }
 
-        @if (canSyncUrls() || environmentSync()) {
-          <div class="summary__meta">
-            @if (environmentSync()?.driftDetected) {
-              <span class="summary__chip summary__chip--warning">
-                <app-ui-icon name="alert" size="sm" statusClass="warning" />
-                Sync settings
-              </span>
-            } @else if (environmentSync()) {
-              <span class="summary__chip summary__chip--ok">
-                <app-ui-icon name="check" size="sm" statusClass="success" />
-                Site &amp; app connected
-              </span>
-            }
-            @if (environmentSync()?.lastSyncedAt) {
-              <span class="summary__meta-text">Last checked {{ environmentSync()!.lastSyncedAt | date: 'short' }}</span>
-            }
-            @if (canSyncUrls()) {
-              <app-ui-button
-                variant="secondary"
-                icon="refresh"
-                [ariaLabel]="syncingUrls() ? 'Reconnecting…' : 'Reconnect'"
-                [disabled]="syncingUrls()"
-                [loading]="syncingUrls()"
-                (click)="syncUrls()">
-              </app-ui-button>
-            }
-          </div>
+              @if (part.detail && part.detail !== explanation()) {
+                <p>{{ part.detail }}</p>
+              }
 
-          <details class="summary__explainer">
-            <summary class="summary__explainer-toggle">
-              <app-ui-icon name="info" size="sm" statusClass="muted" />
-              What are connection settings?
-            </summary>
-            <div class="summary__explainer-body">
-              <p>
-                Your website and your API run as two separate services. To work together, each one
-                needs to know the other's current address:
-              </p>
-              <ul>
-                <li>Your website uses the API's address to load and save data.</li>
-                <li>Your API allows requests from your website's address so they aren't blocked.</li>
-              </ul>
-              <p>
-                This is usually handled automatically. You may need to reconnect when:
-              </p>
-              <ul>
-                <li>A service received a new address after a recent deployment.</li>
-                <li>You added or changed a custom domain.</li>
-                <li>Sign-in or data requests begin failing with connection or blocked-request errors.</li>
-              </ul>
-              <p class="summary__explainer-note">
-                Reconnecting re-verifies both addresses and links them to each other again.
-              </p>
-            </div>
-          </details>
-        }
-      </section>
-    }
+              @if (part.step !== null) {
+                <ol class="track" [attr.aria-label]="'How far the ' + part.name.toLowerCase() + ' has come'">
+                  @for (step of steps; track step; let i = $index) {
+                    <li
+                      [class.is-done]="i < part.step"
+                      [class.is-now]="i === part.step"
+                      [attr.aria-current]="i === part.step ? 'step' : null">{{ step }}</li>
+                  }
+                </ol>
+              }
 
-    @if (store.deployment()) {
-      <section class="summary">
-        <button type="button" class="live-deploy__troubleshoot-link" (click)="openDomains()">
-          Manage domains
-          <app-ui-icon name="arrow-right" size="sm" statusClass="accent" />
-        </button>
-      </section>
-    }
+              @if (part.target.status === 'success' && part.target.deployUrl && part.target.deployUrl !== address()) {
+                <a class="u-link parts__address" [href]="part.target.deployUrl" target="_blank" rel="noopener">{{ displayUrl(part.target.deployUrl) }}</a>
+              }
 
-    @if (store.overallStatus() !== 'success' && environmentSync()?.driftDetected) {
-      <p class="notice notice--warning">Your site and app need to be reconnected so they can communicate.</p>
-    }
-
-    @if (store.overallStatus() !== 'success' && canSyncUrls()) {
-      <div class="sync-bar">
-        <app-ui-button
-          variant="secondary"
-          icon="refresh"
-          [ariaLabel]="syncingUrls() ? 'Reconnecting…' : 'Reconnect'"
-          [disabled]="syncingUrls()"
-          [loading]="syncingUrls()"
-          (click)="syncUrls()"
-        >
-        </app-ui-button>
-        @if (environmentSync()?.lastSyncedAt) {
-          <p class="meta u-text-muted">Last checked {{ environmentSync()!.lastSyncedAt | date: 'short' }}</p>
-        }
-      </div>
-    }
-
-    @if (store.isComplete() && store.deployment()) {
-      @for (target of store.deployment()!.targets; track target.id) {
-        @if (canShowFixPanel(target) && repoOwner() && repoName()) {
-          <app-deployment-fix-panel
-            [deploymentId]="store.deployment()!.id"
-            [targetId]="target.id"
-            [projectId]="store.deployment()!.projectId"
-            [owner]="repoOwner()!"
-            [repo]="repoName()!"
-            [baseBranch]="store.deployment()!.branch"
-            [failureAnalysis]="target.failureAnalysis!"
-          />
-        }
-      }
-
-      @if (preflightBlockedTargets().length > 0) {
-        <section class="preflight-blocked" aria-labelledby="preflight-blocked-title">
-          <h3 id="preflight-blocked-title" class="preflight-blocked__title">Stopped before building</h3>
-          @for (target of preflightBlockedTargets(); track target.id) {
-            <p class="preflight-blocked__summary">{{ target.failureAnalysis!.summary }}</p>
-            @if (target.failureAnalysis!.errorExcerpt) {
-              <p class="preflight-blocked__reason">{{ target.failureAnalysis!.errorExcerpt }}</p>
-            }
+              <details class="more">
+                <summary>See every step<span class="u-visually-hidden"> for the {{ part.name.toLowerCase() }}</span></summary>
+                @if (part.lines.length > 0 || store.connectingLogs() || !store.isComplete()) {
+                  <app-live-log-panel
+                    [embedded]="true"
+                    [showProviderPrefix]="false"
+                    [title]="part.name"
+                    [lines]="part.lines"
+                    [connecting]="store.connectingLogs()" />
+                } @else {
+                  <p>{{ part.target.status === 'skipped' ? 'Nothing was done for this part.' : 'No steps were written down for this part.' }}</p>
+                }
+              </details>
+            </li>
+          } @empty {
+            <li><p>{{ store.isComplete() ? 'No part of your app was touched.' : 'Getting things ready.' }}</p></li>
           }
-          <div class="preflight-blocked__actions">
-            <app-ui-button
-              variant="secondary"
-              tone="danger"
-              icon="refresh"
-              [disabled]="deployingAnyway()"
-              [loading]="deployingAnyway()"
-              (click)="deployAnyway()"
-            >Deploy anyway</app-ui-button>
-          </div>
-        </section>
-      }
-    }
-
-    @if (!store.isComplete()) {
-      <section class="provider-grid">
-        @for (target of store.deployment()!.targets; track target.id) {
-          <app-provider-status-card
-            [roleLabel]="roleLabel(target.providerName)"
-            [providerName]="target.providerName"
-            [status]="target.status"
-            [deployUrl]="target.deployUrl"
-            [startedAt]="target.startedAt"
-            [completedAt]="target.completedAt"
-            [showProviderName]="false"
-            [live]="true"
-          />
-        }
+        </ul>
       </section>
 
-      <app-live-log-panel
-        class="combined-terminal"
-        title="Live progress"
-        [lines]="store.activity()"
-        [connecting]="store.connectingLogs()"
-        [embedded]="true"
-        [showProviderPrefix]="true"
-        [providerLabels]="providerLabelMap()"
-      />
-    } @else if (showDetails() || store.overallStatus() !== 'success') {
-      <div class="targets">
-        @for (target of store.deployment()!.targets; track target.id) {
-          <app-provider-status-card
-            [roleLabel]="roleLabel(target.providerName)"
-            [providerName]="target.providerName"
-            [status]="target.status"
-            [deployUrl]="target.deployUrl"
-            [startedAt]="target.startedAt"
-            [completedAt]="target.completedAt"
-            [checkedAt]="target.completedAt"
-            [showProviderName]="false"
-            [showOpenLink]="false"
-            [skipReason]="target.skipReason"
-            [actionUrl]="target.actionUrl"
-            [settingsLink]="'/projects/' + store.deployment()!.projectId + '/settings'"
-            [expanded]="isExpanded(target.id)"
-            [lines]="linesForProvider(target.providerName)"
-            [connecting]="store.connectingLogs()"
-            [canRedeploy]="canRedeployTarget(target)"
-            [redeploying]="isRedeploying(target.id)"
-            (expandedChange)="setTargetExpanded(target.id, $event)"
-            (redeploy)="redeployTarget(target)"
-          />
+      @if (store.isComplete() && canReconnect() && !disconnected()) {
+        <details class="more more--standalone">
+          <summary>Signing in or loading data not working?</summary>
+          <p>
+            Your website and your server each need to know where the other one is. We connect them for you, but a new
+            address can come between them.
+          </p>
+          <app-ui-button variant="secondary" [disabled]="syncing()" [loading]="syncing()" (click)="reconnect()">
+            {{ syncing() ? 'Connecting' : 'Connect them again' }}
+          </app-ui-button>
+        </details>
+      }
+
+      <p class="facts">
+        @if (commitTitle(); as title) {
+          Version: “{{ title }}”.
         }
-      </div>
+        @if (current.completedAt) {
+          Finished {{ current.completedAt | date: 'd MMMM, HH:mm' }}.
+        }
+        @if (commitUrl(); as url) {
+          <a class="u-link" [href]="url" target="_blank" rel="noopener">See this version on GitHub</a>
+        }
+      </p>
     }
+  }
+</section>
 
-    @if (store.isComplete()) {
-      <div class="live-deploy__troubleshoot">
-        <button type="button" class="live-deploy__troubleshoot-link" (click)="openTroubleshoot()">
-          Open troubleshooting
-          <app-ui-icon name="arrow-right" size="sm" statusClass="accent" />
-        </button>
-      </div>
-    }
-
-    @if (store.isComplete() && store.overallStatus() === 'success') {
-      <div class="details-toggle">
-        <app-ui-button variant="quiet" icon="info" (click)="toggleDetails()">
-          {{ showDetails() ? 'Hide details' : 'See details' }}
-        </app-ui-button>
-      </div>
-    }
-  </section>
-}
+<ng-template #again>
+  @if (preflightBlocked()) {
+    <app-ui-button [disabled]="busy()" [loading]="busy()" (click)="tryAgain()">I fixed it, try again</app-ui-button>
+    <app-ui-button variant="secondary" [disabled]="busy()" (click)="publishAnyway()">Publish anyway</app-ui-button>
+  } @else {
+    <app-ui-button
+      [variant]="againIsMain() ? 'primary' : 'secondary'"
+      [disabled]="busy()"
+      [loading]="busy()"
+      (click)="tryAgain()">
+      Try again
+    </app-ui-button>
+  }
+  @if (canGoBack()) {
+    <app-ui-button variant="secondary" [disabled]="store.restoring()" [loading]="store.restoring()" (click)="goBackAVersion()">
+      {{ store.restoring() ? 'Going back' : 'Go back to the last version' }}
+    </app-ui-button>
+  }
+</ng-template>

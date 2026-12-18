@@ -7,6 +7,9 @@ import {
   ProjectHealthStatus,
   VerificationCheckStatus
 } from '../core/models/api.models';
+import { EmptyStateComponent } from '../shared/empty-state/empty-state.component';
+import { ButtonComponent } from '../shared/ui/button/button.component';
+import { SectionComponent } from '../shared/ui/section/section.component';
 import { IconComponent, IconName, IconStatusClass } from '../shared/ui/icon/icon.component';
 
 /**
@@ -20,7 +23,7 @@ import { IconComponent, IconName, IconStatusClass } from '../shared/ui/icon/icon
 @Component({
   selector: 'app-fleet-health',
   standalone: true,
-  imports: [DatePipe, IconComponent],
+  imports: [DatePipe, ButtonComponent, EmptyStateComponent, IconComponent, SectionComponent],
   templateUrl: './fleet-health.component.html',
   styleUrl: './fleet-health.component.scss'
 })

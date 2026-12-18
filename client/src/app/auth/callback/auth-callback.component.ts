@@ -1,6 +1,7 @@
 import { Component, OnInit } from '@angular/core';
 import { ActivatedRoute, RouterLink } from '@angular/router';
 import { AuthService } from '../../core/services/auth.service';
+import { AuthFrameComponent } from '../frame/auth-frame.component';
 
 /**
  * What each refusal means to the person signing in. The API sends GitHub's own reason as
@@ -13,6 +14,8 @@ const SIGN_IN_REFUSALS: Record<string, string> = {
     'Sign in is not working on our side right now: GitHub did not accept DeployAt\'s own credentials. It is not something you can fix — try again later.',
   github_redirect_uri_mismatch:
     'Sign in is not working on our side right now: GitHub does not recognise DeployAt\'s address. Try again later.',
+  github_access_denied:
+    'You pressed Cancel on GitHub, so nothing was connected. You can sign in whenever you like.',
   github_bad_verification_code:
     'That sign-in link was already used or expired. Sign in again.',
   invalid_state:
@@ -24,12 +27,12 @@ const GENERIC_REFUSAL = 'Sign in did not go through. Try again.';
 @Component({
   selector: 'app-auth-callback',
   standalone: true,
-  imports: [RouterLink],
+  imports: [RouterLink, AuthFrameComponent],
   templateUrl: './auth-callback.component.html',
   styleUrl: './auth-callback.component.scss'
 })
 export class AuthCallbackComponent implements OnInit {
-  message = 'One moment…';
+  message = 'GitHub said yes. Taking you to your apps.';
   failed = false;
 
   constructor(

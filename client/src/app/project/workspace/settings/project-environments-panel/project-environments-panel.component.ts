@@ -1,5 +1,6 @@
 import { Component, computed, inject } from '@angular/core';
 import { EnvironmentKind, ProjectEnvironment } from '../../../../core/models/api.models';
+import { SectionComponent } from '../../../../shared/ui/section/section.component';
 import { ProjectWorkspaceContext } from '../../project-workspace-context.service';
 
 const KIND_LABELS: Record<EnvironmentKind, string> = {
@@ -17,6 +18,7 @@ const KIND_LABELS: Record<EnvironmentKind, string> = {
 @Component({
   selector: 'app-project-environments-panel',
   standalone: true,
+  imports: [SectionComponent],
   templateUrl: './project-environments-panel.component.html',
   styleUrl: './project-environments-panel.component.scss'
 })

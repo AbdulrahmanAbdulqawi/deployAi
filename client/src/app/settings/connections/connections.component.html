@@ -1,46 +1,39 @@
-<section class="connections settings-page">
-  <p class="page-intro">{{ introMessage() }}</p>
+<div class="ui-blocks">
+  <p class="ui-text">{{ introMessage() }}</p>
 
   @if (healthAlert(); as alert) {
-    <div class="health-banner" role="status">
-      <strong>Hosting notice:</strong>
-      {{ alert.name }} is reporting {{ alert.status }}.
-      @if (alert.message) {
-        {{ alert.message }}
-      }
-    </div>
-  }
-
-  @if (store.loading() && store.credentials().length === 0) {
-    <div class="providers" aria-busy="true" aria-label="Loading connections">
-      <div class="provider-card u-glass-panel u-skeleton skeleton-card"></div>
-      <div class="provider-card u-glass-panel u-skeleton skeleton-card"></div>
-      <div class="provider-card u-glass-panel u-skeleton skeleton-card"></div>
-    </div>
-  } @else if (store.error()) {
-    <p class="error">{{ store.error() }}</p>
-  }
-
-  <div class="providers">
-    <!-- Coolify leads: it is where apps are deployed by default. -->
-    <article class="provider-card u-glass-panel provider-card--coolify">
-      <header class="provider-card__header">
-        <div class="provider-card__brand">
-          <div class="provider-card__icon provider-card__icon--coolify" aria-hidden="true">C</div>
-          <div>
-            <h2>Coolify</h2>
-            <p class="provider-card__desc">Your server — where your apps run</p>
-          </div>
-        </div>
-        @if (statusFor(coolifyCredentials()[0]); as badge) {
-          <app-status-badge [status]="badge.status" [labelOverride]="badge.label" />
+    <div class="ui-note ui-note--waiting" role="status">
+      <p>
+        <b>Hosting notice:</b> {{ alert.name }} is reporting {{ alert.status }}.
+        @if (alert.message) {
+          {{ alert.message }}
         }
-      </header>
+      </p>
+    </div>
+  }
+
+  @if (anythingUnread()) {
+    <div class="ui-note ui-note--unknown" role="alert">
+      <p>We could not load some of your connections. Nothing was disconnected, and your apps are not affected.</p>
+      <div class="ui-buttons">
+        <app-ui-button variant="secondary" icon="refresh" (click)="loadAll()">Try again</app-ui-button>
+      </div>
+    </div>
+  }
+
+  <!-- Coolify leads: it is where apps are deployed by default. -->
+  @if (store.loading() && store.credentials().length === 0) {
+    <div class="u-skeleton connections__skeleton" role="status" aria-label="Loading connections"></div>
+  } @else {
+    <app-ui-section heading="Coolify" hint="Your server, where your apps run." icon="shop" tone="mint">
+      @if (statusFor(coolifyCredentials()[0]); as badge) {
+        <app-status-badge sectionAction [status]="badge.status" [labelOverride]="badge.label" />
+      }
 
       @if (coolifyCredentials()[0]; as cred) {
-        <dl class="provider-card__meta">
+        <dl class="ui-facts">
           <div>
-            <dt>Instance</dt>
+            <dt>Server</dt>
             <dd>{{ cred.label }}</dd>
           </div>
           @if (formatValidated(cred.lastValidatedAt); as validated) {
@@ -51,49 +44,43 @@
           }
         </dl>
         @if (!cred.isValid) {
-          <p class="provider-card__notice">Token expired or revoked. Update your connection.</p>
+          <p class="ui-note ui-note--waiting">Your server no longer lets us in: the token expired or was revoked. Update the connection.</p>
         }
       }
 
-      <div class="provider-card__actions">
+      <div class="ui-buttons">
         <app-ui-button
-          class="provider-card__oauth"
-          variant="primary"
+          [variant]="coolifyCredentials().length > 0 ? 'secondary' : 'primary'"
           icon="link"
           (click)="toggleToken(ProviderName.Coolify)">
           {{ coolifyCredentials().length > 0 ? 'Update connection' : 'Connect Coolify' }}
         </app-ui-button>
-
-        <div class="provider-card__links">
-          @if (coolifyCredentials()[0]; as cred) {
-            <app-ui-button variant="quiet" icon="trash" (click)="askRemove(cred.id)">Remove connection</app-ui-button>
-          }
-        </div>
+        @if (coolifyCredentials()[0]; as cred) {
+          <app-ui-button variant="quiet" tone="danger" icon="trash" (click)="askRemove(cred.id)">Remove connection</app-ui-button>
+        }
       </div>
 
       @if (showAdvancedCoolify()) {
-        <div class="token-panel">
-          <p class="token-panel__help">
-            Enter your Coolify instance URL and an API token from
+        <div class="connection-form">
+          <p class="ui-text">
+            Enter your Coolify address and an API token from
             <strong>Security → API Tokens</strong> in your Coolify dashboard.
-            The token needs read and write permission — a read-only token connects fine and
-            then fails at the first deploy.
+            The token needs read and write permission: a read-only token connects fine and
+            then fails at the first publish.
           </p>
-          <label>
-            Instance URL
+          <label class="ui-field">
+            Coolify address
             <app-ui-input [(ngModel)]="coolifyInstanceUrl" placeholder="https://coolify.example.com" />
           </label>
-          <label>
+          <label class="ui-field">
             API token
             <app-ui-input type="password" [(ngModel)]="coolifyToken" placeholder="coolify_…" />
           </label>
-          <label>
-            Label
+          <label class="ui-field">
+            Name for this connection
             <app-ui-input [(ngModel)]="coolifyLabel" placeholder="Homelab" />
           </label>
           <app-ui-button
-            variant="secondary"
-            tone="success"
             icon="check"
             [disabled]="!coolifyInstanceUrl || !coolifyToken || savingCoolify()"
             [loading]="savingCoolify()"
@@ -102,381 +89,319 @@
           </app-ui-button>
         </div>
       }
-    </article>
+    </app-ui-section>
+  }
 
-    <!-- Storage is a capability, not a deploy target: it never appears in provider pickers. -->
-    <article class="provider-card u-glass-panel provider-card--storage">
-      <header class="provider-card__header">
-        <div class="provider-card__brand">
-          <div class="provider-card__icon provider-card__icon--storage" aria-hidden="true">S3</div>
-          <div>
-            <h2>Object storage</h2>
-            <p class="provider-card__desc">Where uploads and media live, so they survive redeploys</p>
+  <!-- Storage is a capability, not a deploy target: it never appears in provider pickers. -->
+  <app-ui-section heading="File storage" hint="Where your apps' uploads and pictures live, so they survive a new version." icon="folder">
+    <app-status-badge
+      sectionAction
+      [status]="storageBadge().status"
+      [labelOverride]="storageBadge().label" />
+
+    @if (storageConnections().length > 0) {
+      <ul class="ui-rows">
+        @for (connection of storageConnections(); track connection.id) {
+          <li class="ui-row">
+            <div class="ui-row__main">
+              <span class="ui-row__title">
+                {{ connection.label }}
+                @if (!connection.isValid) {
+                  <span class="ui-chip ui-chip--bad">Keys rejected</span>
+                }
+              </span>
+              @if (connection.endpoint) {
+                <span class="ui-row__text">{{ connection.endpoint }}</span>
+              }
+              @if (formatValidated(connection.lastValidatedAt ?? undefined); as validated) {
+                <span class="ui-row__text">Last checked {{ validated }}</span>
+              }
+            </div>
+            <app-ui-button
+              variant="quiet"
+              tone="danger"
+              icon="trash"
+              [ariaLabel]="'Remove ' + connection.label"
+              (click)="removeStorage(connection.id)">Remove</app-ui-button>
+          </li>
+        }
+      </ul>
+    }
+
+    <div class="ui-buttons">
+      <app-ui-button
+        [variant]="storageConnections().length > 0 ? 'secondary' : 'primary'"
+        icon="link"
+        (click)="toggleStorageForm()">
+        {{ storageConnections().length > 0 ? 'Add another' : 'Connect storage' }}
+      </app-ui-button>
+      @if (coolifyCredentials().length > 0) {
+        <app-ui-button variant="secondary" [icon]="showImportPanel() ? 'x' : 'copy'" (click)="toggleImportPanel()">
+          {{ showImportPanel() ? 'Cancel' : 'Copy from a deployed app' }}
+        </app-ui-button>
+      }
+    </div>
+
+    @if (showImportPanel()) {
+      <div class="connection-form">
+        <p class="ui-text">
+          If one of your apps already stores files, we can read its storage settings straight
+          from your server, so there are no keys to retype.
+        </p>
+
+        @if (loadingImportCandidates()) {
+          <p class="ui-text">Looking at your apps…</p>
+        } @else if (importCandidates().length === 0) {
+          <p class="ui-text">No apps found on your Coolify server yet.</p>
+        } @else {
+          <div class="ui-buttons">
+            @for (app of importCandidates(); track app.id) {
+              <app-ui-button
+                variant="secondary"
+                icon="link"
+                [disabled]="importingFrom() !== null"
+                [loading]="importingFrom() === app.id"
+                (click)="importFrom(app)">
+                {{ app.name }}
+              </app-ui-button>
+            }
           </div>
-        </div>
-        <app-status-badge
-          [status]="storageConnections().length > 0 ? 'success' : 'idle'"
-          [labelOverride]="storageConnections().length > 0 ? 'Connected' : 'Not connected'" />
-      </header>
+        }
+      </div>
+    }
 
-      @for (connection of storageConnections(); track connection.id) {
-        <dl class="provider-card__meta">
+    @if (showAdvancedStorage()) {
+      <div class="connection-form">
+        <p class="ui-text">
+          Any S3-compatible storage works. For Hetzner, the endpoint is your bucket's region host and the
+          keys come from <strong>Object Storage → Credentials</strong>.
+        </p>
+        <label class="ui-field">
+          Endpoint
+          <app-ui-input [(ngModel)]="storageEndpoint" placeholder="https://fsn1.your-objectstorage.com" />
+        </label>
+        <label class="ui-field">
+          Region
+          <app-ui-input [(ngModel)]="storageRegion" placeholder="fsn1" />
+        </label>
+        <label class="ui-field">
+          Access key
+          <app-ui-input [(ngModel)]="storageAccessKey" placeholder="AK…" />
+        </label>
+        <label class="ui-field">
+          Secret key
+          <app-ui-input type="password" [(ngModel)]="storageSecretKey" placeholder="••••••••" />
+        </label>
+        <label class="ui-field">
+          Name for this connection
+          <app-ui-input [(ngModel)]="storageLabel" placeholder="Hetzner" />
+        </label>
+        <app-ui-button
+          icon="check"
+          [disabled]="!storageEndpoint || !storageAccessKey || !storageSecretKey || savingStorage()"
+          [loading]="savingStorage()"
+          (click)="connectStorage()">
+          Save
+        </app-ui-button>
+      </div>
+    }
+  </app-ui-section>
+
+  <app-ui-section
+    heading="Domains account"
+    hint="Where you bought your domain. Connect it and we point your domains at your apps for you."
+    icon="globe">
+    @if (dnsUnread()) {
+      <app-status-badge sectionAction status="unknown" labelOverride="Could not check" />
+    }
+    @if (dnsConnections().length > 0) {
+      <ul class="ui-rows">
+        @for (connection of dnsConnections(); track connection.id) {
+          <li class="ui-row">
+            <div class="ui-row__main">
+              <span class="ui-row__title">{{ connection.displayName }} · {{ connection.label }}</span>
+              @if (formatValidated(connection.lastValidatedAt ?? undefined); as validated) {
+                <span class="ui-row__text">Last checked {{ validated }}</span>
+              }
+              <!-- A missing expiry means unknown, not "never", so it is left unsaid rather than guessed. -->
+              @if (connection.expiresAt) {
+                <span class="ui-row__text">Token expires {{ connection.expiresAt | date: 'mediumDate' }}</span>
+              }
+            </div>
+            <app-ui-button
+              variant="quiet"
+              tone="danger"
+              icon="trash"
+              [ariaLabel]="'Remove ' + connection.displayName + ' ' + connection.label"
+              (click)="removeDns(connection)">Remove</app-ui-button>
+
+            <div class="ui-row__more">
+              @if (!connection.isValid) {
+                <p class="ui-note ui-note--waiting">
+                  This connection stopped working, so DeployAt can't update your domains. Reconnect it below.
+                </p>
+              }
+              <!-- Per connection, so a second account's domains are not invisible. -->
+              @if (loadingDnsZones() && !zonesFor(connection.id).length) {
+                <p class="ui-text">Checking which domains this can reach…</p>
+              } @else {
+                <app-dns-zone-list [zones]="zonesFor(connection.id)" />
+                @if (noDomainsReason(connection); as reason) {
+                  <p class="ui-text" data-testid="dns-empty">{{ reason }}</p>
+                }
+              }
+            </div>
+          </li>
+        }
+      </ul>
+    }
+
+    <div class="ui-buttons">
+      <app-ui-button
+        [variant]="dnsConnections().length > 0 ? 'secondary' : 'primary'"
+        icon="link"
+        (click)="toggleDnsForm()">
+        {{ dnsConnections().length > 0 ? 'Add or replace' : 'Connect your domains account' }}
+      </app-ui-button>
+    </div>
+
+    @if (showDnsForm()) {
+      <div class="connection-form">
+        <app-dns-connect (connected)="onDnsConnected()" />
+      </div>
+    }
+  </app-ui-section>
+
+  <!-- Kept and working, but no longer the path we lead with. -->
+  @if (offerLegacyProviders()) {
+    <div>
+      <app-ui-button variant="quiet" (click)="toggleLegacyProviders()">
+        {{ showLegacyProviders() ? 'Hide' : 'Show' }} Vercel and Railway
+      </app-ui-button>
+    </div>
+
+    @if (showLegacyProviders()) {
+    <app-ui-section heading="Vercel" hint="Websites and small server functions." icon="rocket" tone="peach">
+      @if (statusFor(vercelCredential()); as badge) {
+        <app-status-badge sectionAction [status]="badge.status" [labelOverride]="badge.label" />
+      }
+
+      @if (vercelCredential(); as cred) {
+        <dl class="ui-facts">
           <div>
             <dt>Account</dt>
-            <dd>{{ connection.label }}</dd>
+            <dd>{{ cred.label }}</dd>
           </div>
-          @if (connection.endpoint) {
-            <div>
-              <dt>Endpoint</dt>
-              <dd>{{ connection.endpoint }}</dd>
-            </div>
-          }
-          @if (formatValidated(connection.lastValidatedAt ?? undefined); as validated) {
+          @if (formatValidated(cred.lastValidatedAt); as validated) {
             <div>
               <dt>Last checked</dt>
               <dd>{{ validated }}</dd>
             </div>
           }
         </dl>
-        @if (!connection.isValid) {
-          <p class="provider-card__notice">Keys rejected. Update the connection.</p>
+        @if (!cred.isValid) {
+          <p class="ui-note ui-note--waiting">Vercel no longer lets us in. Reconnect it, or update your token.</p>
         }
       }
 
-      <div class="provider-card__actions">
+      <div class="ui-buttons">
         <app-ui-button
-          class="provider-card__oauth"
-          variant="primary"
-          icon="link"
-          (click)="toggleStorageForm()">
-          {{ storageConnections().length > 0 ? 'Add another' : 'Connect storage' }}
+          variant="secondary"
+          [icon]="oauthIcon(!!vercelCredential(), vercelConnected())"
+          [disabled]="connectingOAuth()"
+          [loading]="connectingOAuth()"
+          (click)="connectWithVercel()">
+          {{ oauthLabel(!!vercelCredential(), vercelConnected()) }} Vercel
         </app-ui-button>
-
-        <div class="provider-card__links">
-          @if (coolifyCredentials().length > 0) {
-            <app-ui-button variant="quiet" (click)="toggleImportPanel()">
-              {{ showImportPanel() ? 'Cancel' : 'Copy from a deployed app' }}
-            </app-ui-button>
-          }
-
-          @for (connection of storageConnections(); track connection.id) {
-            <app-ui-button variant="quiet" icon="trash" (click)="removeStorage(connection.id)">
-              Remove {{ connection.label }}
-            </app-ui-button>
-          }
-        </div>
+        <app-ui-button variant="quiet" (click)="toggleToken(ProviderName.Vercel)">
+          {{ tokenToggleLabel(!!vercelCredential(), showAdvanced()) }}
+        </app-ui-button>
+        @if (vercelCredential(); as cred) {
+          <app-ui-button variant="quiet" tone="danger" icon="trash" (click)="askRemove(cred.id)">Remove connection</app-ui-button>
+        }
       </div>
 
-      @if (showImportPanel()) {
-        <div class="token-panel">
-          <p class="token-panel__help">
-            If one of your apps already stores files, we can read its storage settings straight
-            from your server — no keys to retype.
+      @if (showAdvanced()) {
+        <div class="connection-form">
+          <p class="ui-text">
+            Paste an access token from
+            <a href="https://vercel.com/account/tokens" target="_blank" rel="noopener">Vercel account tokens</a>.
           </p>
-
-          @if (loadingImportCandidates()) {
-            <p class="token-panel__help">Looking at your apps…</p>
-          } @else if (importCandidates().length === 0) {
-            <p class="token-panel__help">No apps found on your Coolify server yet.</p>
-          } @else {
-            <div class="import-candidates">
-              @for (app of importCandidates(); track app.id) {
-                <app-ui-button
-                  variant="secondary"
-                  icon="link"
-                  [disabled]="importingFrom() !== null"
-                  [loading]="importingFrom() === app.id"
-                  (click)="importFrom(app)">
-                  {{ app.name }}
-                </app-ui-button>
-              }
-            </div>
-          }
-        </div>
-      }
-
-      @if (showAdvancedStorage()) {
-        <div class="token-panel">
-          <p class="token-panel__help">
-            S3-compatible storage. For Hetzner, the endpoint is your bucket's region host and the
-            keys come from <strong>Object Storage → Credentials</strong>.
-          </p>
-          <label>
-            Endpoint
-            <app-ui-input [(ngModel)]="storageEndpoint" placeholder="https://fsn1.your-objectstorage.com" />
+          <label class="ui-field">
+            Access token
+            <app-ui-input type="password" [(ngModel)]="token" placeholder="vercel_…" />
           </label>
-          <label>
-            Region
-            <app-ui-input [(ngModel)]="storageRegion" placeholder="fsn1" />
+          <label class="ui-field">
+            Name for this connection
+            <app-ui-input [(ngModel)]="label" placeholder="Personal" />
           </label>
-          <label>
-            Access key
-            <app-ui-input [(ngModel)]="storageAccessKey" placeholder="AK…" />
-          </label>
-          <label>
-            Secret key
-            <app-ui-input type="password" [(ngModel)]="storageSecretKey" placeholder="••••••••" />
-          </label>
-          <label>
-            Label
-            <app-ui-input [(ngModel)]="storageLabel" placeholder="Hetzner" />
-          </label>
-          <app-ui-button
-            variant="secondary"
-            tone="success"
-            icon="check"
-            [disabled]="!storageEndpoint || !storageAccessKey || !storageSecretKey || savingStorage()"
-            [loading]="savingStorage()"
-            (click)="connectStorage()">
-            Save
+          <app-ui-button icon="check" [disabled]="!token || saving()" [loading]="saving()" (click)="connectWithToken()">
+            {{ tokenSaveLabel(!!vercelCredential()) }}
           </app-ui-button>
         </div>
       }
-    </article>
+    </app-ui-section>
 
-    <article class="provider-card u-glass-panel">
-      <header class="provider-card__header">
-        <div class="provider-card__brand">
-          <div class="provider-card__icon" aria-hidden="true">☁</div>
-          <div>
-            <h2>DNS</h2>
-            <p class="provider-card__desc">
-              Lets DeployAt point your domains at your server, so there are no records to add by hand.
-            </p>
-          </div>
-        </div>
-      </header>
+    <app-ui-section heading="Railway" hint="Databases and servers." icon="rocket" tone="peach">
+      @if (statusFor(railwayCredential()); as badge) {
+        <app-status-badge sectionAction [status]="badge.status" [labelOverride]="badge.label" />
+      }
 
-      @for (connection of dnsConnections(); track connection.id) {
-        <dl class="provider-card__meta">
+      @if (railwayCredential(); as cred) {
+        <dl class="ui-facts">
           <div>
             <dt>Account</dt>
-            <dd>{{ connection.displayName }} · {{ connection.label }}</dd>
+            <dd>{{ cred.label }}</dd>
           </div>
-          @if (formatValidated(connection.lastValidatedAt ?? undefined); as validated) {
+          @if (formatValidated(cred.lastValidatedAt); as validated) {
             <div>
               <dt>Last checked</dt>
               <dd>{{ validated }}</dd>
             </div>
           }
-          <!-- A missing expiry means unknown, not "never" — so it is left unsaid rather than guessed. -->
-          @if (connection.expiresAt) {
-            <div>
-              <dt>Token expires</dt>
-              <dd>{{ connection.expiresAt | date: 'mediumDate' }}</dd>
-            </div>
-          }
         </dl>
-        @if (!connection.isValid) {
-          <p class="provider-card__notice">
-            This connection stopped working, so DeployAt can't update your DNS. Reconnect it below.
-          </p>
-        }
-
-        <!-- Per connection, so a second account's domains are not invisible. -->
-        @if (loadingDnsZones() && !zonesFor(connection.id).length) {
-          <p class="provider-card__desc">Checking which domains this can reach…</p>
-        } @else {
-          <app-dns-zone-list [zones]="zonesFor(connection.id)" />
+        @if (!cred.isValid) {
+          <p class="ui-note ui-note--waiting">Railway no longer lets us in. Reconnect it, or update your token.</p>
         }
       }
 
-      <div class="provider-card__actions">
+      <div class="ui-buttons">
         <app-ui-button
-          class="provider-card__oauth"
-          variant="primary"
-          icon="link"
-          (click)="toggleDnsForm()">
-          {{ dnsConnections().length > 0 ? 'Add or replace' : 'Connect a DNS account' }}
+          variant="secondary"
+          [icon]="oauthIcon(!!railwayCredential(), railwayConnected())"
+          [disabled]="connectingRailwayOAuth()"
+          [loading]="connectingRailwayOAuth()"
+          (click)="connectWithRailway()">
+          {{ oauthLabel(!!railwayCredential(), railwayConnected()) }} Railway
         </app-ui-button>
-
-        <div class="provider-card__links">
-          @for (connection of dnsConnections(); track connection.id) {
-            <app-ui-button variant="quiet" icon="trash" (click)="removeDns(connection)">
-              Remove {{ connection.label }}
-            </app-ui-button>
-          }
-        </div>
+        <app-ui-button variant="quiet" (click)="toggleToken(ProviderName.Railway)">
+          {{ tokenToggleLabel(!!railwayCredential(), showAdvancedRailway()) }}
+        </app-ui-button>
+        @if (railwayCredential(); as cred) {
+          <app-ui-button variant="quiet" tone="danger" icon="trash" (click)="askRemove(cred.id)">Remove connection</app-ui-button>
+        }
       </div>
 
-      @if (showDnsForm()) {
-        <div class="token-panel">
-          <app-dns-connect (connected)="onDnsConnected()" />
+      @if (showAdvancedRailway()) {
+        <div class="connection-form">
+          <p class="ui-text">
+            Paste an access token from
+            <a href="https://railway.com/account/tokens" target="_blank" rel="noopener">Railway account tokens</a>.
+          </p>
+          <label class="ui-field">
+            Access token
+            <app-ui-input type="password" [(ngModel)]="railwayToken" placeholder="railway_…" />
+          </label>
+          <label class="ui-field">
+            Name for this connection
+            <app-ui-input [(ngModel)]="railwayLabel" placeholder="Personal" />
+          </label>
+          <app-ui-button icon="check" [disabled]="!railwayToken || savingRailway()" [loading]="savingRailway()" (click)="connectRailwayWithToken()">
+            {{ tokenSaveLabel(!!railwayCredential()) }}
+          </app-ui-button>
         </div>
       }
-    </article>
-  </div>
-
-  <!-- Kept and working, but no longer the path we lead with. -->
-  <section class="legacy-providers">
-    <app-ui-button variant="quiet" (click)="toggleLegacyProviders()">
-      {{ showLegacyProviders() ? 'Hide' : 'Show' }} managed platforms (Vercel, Railway)
-    </app-ui-button>
-
-    @if (showLegacyProviders()) {
-      <div class="providers">
-        <article class="provider-card u-glass-panel provider-card--vercel">
-          <header class="provider-card__header">
-            <div class="provider-card__brand">
-              <div class="provider-card__icon provider-card__icon--vercel" aria-hidden="true">▲</div>
-              <div>
-                <h2>Vercel</h2>
-                <p class="provider-card__desc">Frontends and serverless apps</p>
-              </div>
-            </div>
-            @if (statusFor(vercelCredential()); as badge) {
-              <app-status-badge [status]="badge.status" [labelOverride]="badge.label" />
-            }
-          </header>
-
-          @if (vercelCredential(); as cred) {
-            <dl class="provider-card__meta">
-              <div>
-                <dt>Account</dt>
-                <dd>{{ cred.label }}</dd>
-              </div>
-              @if (formatValidated(cred.lastValidatedAt); as validated) {
-                <div>
-                  <dt>Last checked</dt>
-                  <dd>{{ validated }}</dd>
-                </div>
-              }
-            </dl>
-            @if (!cred.isValid) {
-              <p class="provider-card__notice">Token expired or revoked. Reconnect or update your token.</p>
-            }
-          }
-
-          <div class="provider-card__actions">
-            <app-ui-button
-              class="provider-card__oauth"
-              variant="secondary"
-              [icon]="oauthIcon(!!vercelCredential(), vercelConnected())"
-              [disabled]="connectingOAuth()"
-              [loading]="connectingOAuth()"
-              (click)="connectWithVercel()">
-              {{ oauthLabel(!!vercelCredential(), vercelConnected()) }} with OAuth
-            </app-ui-button>
-
-            <div class="provider-card__links">
-              <app-ui-button variant="quiet" (click)="toggleToken(ProviderName.Vercel)">
-                {{ tokenToggleLabel(!!vercelCredential(), showAdvanced()) }}
-              </app-ui-button>
-
-              @if (vercelCredential(); as cred) {
-                <app-ui-button variant="quiet" icon="trash" (click)="askRemove(cred.id)">Remove connection</app-ui-button>
-              }
-            </div>
-          </div>
-
-          @if (showAdvanced()) {
-            <div class="token-panel">
-              <p class="token-panel__help">
-                Paste an access token from
-                <a href="https://vercel.com/account/tokens" target="_blank" rel="noopener">Vercel account tokens</a>.
-              </p>
-              <label>
-                Access token
-                <app-ui-input type="password" [(ngModel)]="token" placeholder="vercel_…" />
-              </label>
-              <label>
-                Label
-                <app-ui-input [(ngModel)]="label" placeholder="Personal" />
-              </label>
-              <app-ui-button
-                variant="secondary"
-                tone="success"
-                icon="check"
-                [disabled]="!token || saving()"
-                [loading]="saving()"
-                (click)="connectWithToken()">
-                {{ tokenSaveLabel(!!vercelCredential()) }}
-              </app-ui-button>
-            </div>
-          }
-        </article>
-
-        <article class="provider-card u-glass-panel provider-card--railway">
-          <header class="provider-card__header">
-            <div class="provider-card__brand">
-              <div class="provider-card__icon provider-card__icon--railway" aria-hidden="true">⬢</div>
-              <div>
-                <h2>Railway</h2>
-                <p class="provider-card__desc">Databases and backend services</p>
-              </div>
-            </div>
-            @if (statusFor(railwayCredential()); as badge) {
-              <app-status-badge [status]="badge.status" [labelOverride]="badge.label" />
-            }
-          </header>
-
-          @if (railwayCredential(); as cred) {
-            <dl class="provider-card__meta">
-              <div>
-                <dt>Account</dt>
-                <dd>{{ cred.label }}</dd>
-              </div>
-              @if (formatValidated(cred.lastValidatedAt); as validated) {
-                <div>
-                  <dt>Last checked</dt>
-                  <dd>{{ validated }}</dd>
-                </div>
-              }
-            </dl>
-            @if (!cred.isValid) {
-              <p class="provider-card__notice">Token expired or revoked. Reconnect or update your token.</p>
-            }
-          }
-
-          <div class="provider-card__actions">
-            <app-ui-button
-              class="provider-card__oauth"
-              variant="secondary"
-              [icon]="oauthIcon(!!railwayCredential(), railwayConnected())"
-              [disabled]="connectingRailwayOAuth()"
-              [loading]="connectingRailwayOAuth()"
-              (click)="connectWithRailway()">
-              {{ oauthLabel(!!railwayCredential(), railwayConnected()) }} with OAuth
-            </app-ui-button>
-
-            <div class="provider-card__links">
-              <app-ui-button variant="quiet" (click)="toggleToken(ProviderName.Railway)">
-                {{ tokenToggleLabel(!!railwayCredential(), showAdvancedRailway()) }}
-              </app-ui-button>
-
-              @if (railwayCredential(); as cred) {
-                <app-ui-button variant="quiet" icon="trash" (click)="askRemove(cred.id)">Remove connection</app-ui-button>
-              }
-            </div>
-          </div>
-
-          @if (showAdvancedRailway()) {
-            <div class="token-panel">
-              <p class="token-panel__help">
-                Paste an access token from
-                <a href="https://railway.com/account/tokens" target="_blank" rel="noopener">Railway account tokens</a>.
-              </p>
-              <label>
-                Access token
-                <app-ui-input type="password" [(ngModel)]="railwayToken" placeholder="railway_…" />
-              </label>
-              <label>
-                Label
-                <app-ui-input [(ngModel)]="railwayLabel" placeholder="Personal" />
-              </label>
-              <app-ui-button
-                variant="secondary"
-                tone="success"
-                icon="check"
-                [disabled]="!railwayToken || savingRailway()"
-                [loading]="savingRailway()"
-                (click)="connectRailwayWithToken()">
-                {{ tokenSaveLabel(!!railwayCredential()) }}
-              </app-ui-button>
-            </div>
-          }
-        </article>
-      </div>
+    </app-ui-section>
     }
-  </section>
-</section>
+  }
+</div>

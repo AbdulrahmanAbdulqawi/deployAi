@@ -13,6 +13,25 @@ namespace DeployAI.Api.Services;
 /// </remarks>
 public static class GeneratedSecrets
 {
+    /// <summary>
+    /// Whether <paramref name="name"/> holds a credential another service issues, which no generated
+    /// value can stand in for. Those are left empty, so the missing-setting check names them.
+    /// </summary>
+    /// <remarks>
+    /// Read by the name's ending, separators ignored, so <c>Anthropic__ApiKey</c> and
+    /// <c>OPENAI_API_KEY</c> are one shape. Publishing DeployAt itself prefilled its Anthropic key and
+    /// three OAuth client secrets with random strings (2026-12-17). <c>*_SECRET_KEY</c> is not on the
+    /// list: Django's <c>SECRET_KEY</c> is the app's own and must be generated.
+    /// </remarks>
+    public static bool IsIssuedElsewhere(string name)
+    {
+        var compact = new string(name.Where(char.IsLetterOrDigit).ToArray()).ToUpperInvariant();
+        return IssuedElsewhereEndings.Any(ending => compact.EndsWith(ending, StringComparison.Ordinal));
+    }
+
+    private static readonly string[] IssuedElsewhereEndings =
+        ["PRIVATEKEY", "APIKEY", "CLIENTSECRET", "ACCESSKEY", "ACCESSKEYID", "AUTHTOKEN"];
+
     /// <summary>Alphanumeric, long enough for a JWT signing key.</summary>
     public static string Secret(int length = 48)
     {

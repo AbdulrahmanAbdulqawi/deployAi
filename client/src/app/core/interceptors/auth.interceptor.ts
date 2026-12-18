@@ -25,7 +25,7 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
           return next(retryReq);
         }),
         catchError(() => {
-          auth.clearSession();
+          auth.sessionExpired();
           return throwError(() => error);
         })
       );

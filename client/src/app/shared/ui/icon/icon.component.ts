@@ -28,7 +28,10 @@ export type IconName =
   | 'github'
   | 'copy'
   | 'globe'
-  | 'search';
+  | 'search'
+  | 'pulse'
+  | 'shop'
+  | 'sign-out';
 
 export type IconStatusClass = 'success' | 'accent' | 'danger' | 'warning' | 'muted' | '';
 

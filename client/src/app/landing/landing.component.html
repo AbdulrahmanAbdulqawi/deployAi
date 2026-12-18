@@ -1,0 +1,320 @@
+<div class="lp" [attr.data-story]="story.id" [attr.data-motion]="motion.on() ? 'on' : 'still'">
+  <header class="lp-top">
+    <div class="lp-wrap lp-top__row">
+      <a class="lp-logo" routerLink="/"><app-brand-logo /></a>
+      <nav class="lp-top__nav" aria-label="Main">
+        <a href="#how" (click)="goTo($event, 'how')">How it works</a>
+        @if (plain) {
+          <a class="lp-top__extra" href="#stories" (click)="goTo($event, 'stories')">Stories</a>
+        }
+        @if (!isSignedIn()) {
+          <a routerLink="/login">Sign in</a>
+        }
+        @if (motion.asksForStill) {
+          <button
+            type="button"
+            class="lp-btn lp-btn--small lp-btn--ghost lp-start"
+            (click)="toggleMotion()"
+            [attr.aria-label]="motion.on() ? 'Stop animation' : 'Start animation'">
+            <svg viewBox="0 0 14 14" aria-hidden="true" focusable="false">
+              <path [attr.d]="motion.on() ? 'M2 2 H12 V12 H2 Z' : 'M3 1.5 L12.5 7 L3 12.5 Z'" />
+            </svg>
+            <span>{{ motion.on() ? 'Stop' : 'Start' }}<span class="lp-start__more"> animation</span></span>
+          </button>
+        }
+        @if (isSignedIn()) {
+          <a class="lp-btn lp-btn--small" routerLink="/dashboard">Your apps</a>
+        } @else {
+          <button type="button" class="lp-btn lp-btn--small" (click)="start()">{{ story.hero.cta }}</button>
+        }
+      </nav>
+    </div>
+  </header>
+  <svg class="lp-awning" aria-hidden="true" focusable="false">
+    <defs>
+      <pattern id="lp-awning-stripes" width="80" height="46" patternUnits="userSpaceOnUse">
+        <path class="lp-awning__red" d="M0 -3 H40 V24 A20 19 0 0 1 0 24 Z" />
+        <path class="lp-awning__white" d="M40 -3 H80 V24 A20 19 0 0 1 40 24 Z" />
+      </pattern>
+    </defs>
+    <rect width="100%" height="46" fill="url(#lp-awning-stripes)" />
+  </svg>
+
+  <main>
+    <!-- Hero -->
+    <section class="lp-hero">
+      <div class="lp-wrap lp-hero__row">
+        <div class="lp-hero__copy">
+          <span class="lp-sticker lp-enter" style="--d: 0ms">{{ story.hero.sticker }}</span>
+          <h1 class="lp-display lp-hero__title lp-enter" style="--d: 90ms">
+            {{ headline.before }}<span class="lp-accent lp-accent--drawn">{{ headline.accent }}</span>{{ headline.after }}
+          </h1>
+          <p class="lp-lead lp-enter" style="--d: 200ms">{{ story.hero.body }}</p>
+          <div class="lp-actions lp-enter" style="--d: 290ms">
+            <button type="button" class="lp-btn" (click)="start()">{{ story.hero.cta }}</button>
+            <a class="lp-btn lp-btn--ghost" href="#how" (click)="goTo($event, 'how')">See how it works</a>
+          </div>
+          <p class="lp-small lp-enter" style="--d: 360ms">Sign in with GitHub. We add the files your app needs, and never edit your code without asking.</p>
+        </div>
+
+        <div class="lp-hanger">
+          <div class="lp-hanger__rail"></div>
+          @for (ring of bellKey(); track ring.key) {
+            <div class="lp-bell" [class.lp-bell--ring]="ring.key > 0" aria-hidden="true">
+              <svg viewBox="0 0 42 46" focusable="false">
+                <path d="M21 0 V10" />
+                <circle class="lp-bell__clapper" cx="21" cy="38" r="5" />
+                <path class="lp-bell__body" d="M21 8 C10 8 10 20 8 27 L3 35 H39 L34 27 C32 20 32 8 21 8 Z" />
+              </svg>
+            </div>
+          }
+          <div class="lp-hanger__swing">
+            <div class="lp-hanger__strings"><span></span><span></span></div>
+            <button
+              type="button"
+              class="lp-turn"
+              (click)="turnSign()"
+              [attr.aria-label]="heroOpen() ? 'The sign says OPEN. Turn it round.' : 'The sign says CLOSED. Turn it round.'">
+              <span class="lp-flip" [class.is-open]="heroOpen()" aria-hidden="true">
+                <span class="lp-sign lp-sign--hero lp-flip__face lp-flip__face--closed">
+                  <span class="lp-sign__top">{{ story.hero.closedTop ?? 'Sorry, we’re' }}</span>
+                  <b class="lp-sign__word">CLOSED</b>
+                  <span class="lp-sign__address">{{ story.hero.closedNote ?? 'only on a laptop' }}</span>
+                </span>
+                <span class="lp-sign lp-sign--open lp-sign--hero lp-flip__face lp-flip__face--open">
+                  <span class="lp-sign__top">{{ story.hero.signTop }}</span>
+                  <b class="lp-sign__word">OPEN</b>
+                  <span class="lp-sign__address">{{ story.hero.signAddress }}</span>
+                </span>
+              </span>
+            </button>
+          </div>
+          <p class="lp-hint" aria-hidden="true">{{ story.hero.hint ?? 'Go on, turn it round.' }}</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Meet the person, or what DeployAt does -->
+    <section class="lp-section">
+      <div class="lp-wrap">
+        <div class="lp-meet">
+          @if (!plain) {
+            <app-landing-character class="lp-meet__art" [story]="story.id" lpReveal />
+          }
+          <div class="lp-meet__copy" lpReveal>
+            <p class="lp-kicker">{{ story.intro.kicker }}</p>
+            <h2 class="lp-display lp-h2">{{ story.intro.title }}</h2>
+            @for (paragraph of story.intro.paragraphs; track $index) {
+              <p class="lp-lead lp-measure">{{ paragraph }}</p>
+            }
+          </div>
+        </div>
+        <div class="lp-cards lp-stagger" lpReveal>
+          @for (card of story.intro.cards; track $index) {
+            <article class="lp-card">
+              <app-landing-icon class="lp-card__icon" [name]="card.icon" />
+              <span class="lp-card__badge">{{ card.badge }}</span>
+              <h3 class="lp-display lp-card__title">{{ card.title }}</h3>
+              <p>{{ card.body }}</p>
+            </article>
+          }
+        </div>
+      </div>
+    </section>
+
+    <!-- Clickable demo -->
+    <section class="lp-section lp-section--paper" id="how" #demo>
+      <div class="lp-wrap">
+        <div lpReveal>
+          <p class="lp-kicker">{{ story.demo.kicker }}</p>
+          <h2 class="lp-display lp-h2">{{ story.demo.title }}</h2>
+        </div>
+
+        <div class="lp-stages" role="group" aria-label="Steps" lpReveal>
+          @for (s of story.demo.stages; track s.name; let i = $index) {
+            <button
+              type="button"
+              class="lp-stage-tab"
+              [class.is-active]="i === stageIndex()"
+              [class.is-done]="i < stageIndex()"
+              [attr.aria-pressed]="i === stageIndex()"
+              (click)="selectStage(i)">
+              <span class="lp-stage-tab__n">{{ i + 1 }}</span>{{ s.name }}
+            </button>
+          }
+          @if (motion.on()) {
+            <button type="button" class="lp-play" (click)="togglePlaying()" [attr.aria-pressed]="playing()">
+              {{ playing() ? 'Pause' : 'Play' }}
+            </button>
+          }
+        </div>
+        <div class="lp-progress" aria-hidden="true">
+          @if (playing()) {
+            @for (t of progressKey(); track t.key) {
+              <span class="lp-progress__bar"></span>
+            }
+          }
+        </div>
+
+        @if (place() === Place.Inside) {
+          <app-landing-inside [story]="story" (leave)="stepOutside()" />
+        } @else {
+          <div class="lp-demo" aria-live="polite" lpReveal>
+            <div class="lp-demo__copy">
+              <!-- Re-created on every step, so the step's entrance animation plays again. The buttons below are not, so focus stays put. -->
+              @for (s of [stage()]; track s.name) {
+                <div class="lp-demo__step">
+                  <span class="lp-actor" [class.lp-actor--us]="s.actor === Actor.Us" [class.lp-actor--client]="s.actor === Actor.Client">
+                    {{ actorLabel(s.actor) }}
+                  </span>
+                  <h3 class="lp-display lp-demo__title">{{ s.title }}</h3>
+                  <p class="lp-lead">{{ s.body }}</p>
+                  <dl class="lp-lines">
+                    @for (line of s.lines; track $index) {
+                      <div class="lp-line" [style.--i]="$index">
+                        <dt>{{ line.label }}</dt>
+                        <dd [class]="'lp-tone lp-tone--' + line.tone">{{ line.value }}</dd>
+                      </div>
+                    }
+                  </dl>
+                </div>
+              }
+              <div class="lp-demo__nav">
+                <button type="button" class="lp-btn lp-btn--ghost lp-btn--small" (click)="selectStage(stageIndex() - 1)" [disabled]="stageIndex() === 0">
+                  Back
+                </button>
+                <button type="button" class="lp-btn lp-btn--small" [class.lp-btn--ghost]="canStepIn()" (click)="selectStage(stageIndex() + 1)" [disabled]="stageIndex() === story.demo.stages.length - 1">
+                  Next step
+                </button>
+                @if (canStepIn()) {
+                  <button #stepInButton type="button" class="lp-btn lp-btn--small lp-pop" (click)="stepInside()">Step inside</button>
+                }
+              </div>
+            </div>
+
+            <div class="lp-demo__panel">
+              <div class="lp-panel-head">
+                <span class="lp-panel-head__app">{{ story.demo.appName }}</span>
+                @for (sign of signKey(); track sign.key) {
+                  <span
+                    class="lp-sign lp-sign--mini lp-pop"
+                    [class.lp-sign--open]="sign.key === Sign.Open"
+                    [class.lp-sign--ready]="sign.key === Sign.Ready"
+                    [class.lp-sign--needs]="sign.key === Sign.NeedsYou">
+                    {{ signWords[sign.key] }}
+                  </span>
+                }
+              </div>
+              <app-landing-scene [story]="story" [scene]="stage().scene" [sign]="stage().sign" [paused]="frozen()" [entering]="place() === Place.Doorway" (stepIn)="stepInside()" />
+              <p class="lp-panel-foot">{{ stage().footnote }}</p>
+            </div>
+          </div>
+        }
+      </div>
+    </section>
+
+    <!-- Watching -->
+    <section class="lp-section lp-section--ink">
+      <div class="lp-wrap lp-split">
+        <div lpReveal>
+          <p class="lp-kicker lp-kicker--on-ink">Every hour</p>
+          <h2 class="lp-display lp-h2">{{ story.watch.title }}</h2>
+          <p class="lp-lead">{{ story.watch.body }}</p>
+          <div class="lp-hours">
+            @let hours = story.watch.hours ?? openingHours;
+            <p class="lp-hours__title">{{ hours.title }}</p>
+            <dl>
+              @for (row of hours.rows; track row.label) {
+                <div><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+              }
+            </dl>
+          </div>
+        </div>
+        <div class="lp-log lp-stagger" lpReveal>
+          <p class="lp-log__title"><span class="lp-live" aria-hidden="true"></span>{{ story.watch.logTitle }}</p>
+          @for (entry of story.watch.entries; track $index) {
+            <div class="lp-log__row">
+              <span class="lp-log__time">{{ entry.time }}</span>
+              <span>{{ entry.text }}</span>
+            </div>
+          }
+        </div>
+      </div>
+    </section>
+
+    <!-- When something goes wrong -->
+    <section class="lp-section">
+      <div class="lp-wrap lp-split">
+        <div lpReveal>
+          <p class="lp-kicker">{{ story.recover.kicker }}</p>
+          <h2 class="lp-display lp-h2">{{ story.recover.title }}</h2>
+          <p class="lp-lead">{{ story.recover.body }}</p>
+        </div>
+        <article class="lp-card lp-note lp-reveal--swing" lpReveal>
+          <span class="lp-pill lp-pill--needs">{{ story.recover.noteBadge }}</span>
+          <h3 class="lp-display lp-card__title">{{ story.recover.noteTitle }}</h3>
+          <p>{{ story.recover.noteBody }}</p>
+        </article>
+      </div>
+    </section>
+
+    <!-- Where it runs -->
+    <section class="lp-section lp-section--paper">
+      <div class="lp-wrap">
+        <div lpReveal>
+          <p class="lp-kicker">{{ story.places.kicker }}</p>
+          <h2 class="lp-display lp-h2">{{ story.places.title }}</h2>
+        </div>
+        <div class="lp-cards lp-stagger" lpReveal>
+          @for (card of story.places.cards; track $index) {
+            <article class="lp-card">
+              <app-landing-icon class="lp-card__icon" [name]="card.icon" />
+              <span class="lp-card__badge">{{ card.badge }}</span>
+              <h3 class="lp-display lp-card__title">{{ card.title }}</h3>
+              <p>{{ card.body }}@if (card.address) {&ngsp;<b class="lp-address">{{ card.address }}</b>.}</p>
+            </article>
+          }
+        </div>
+      </div>
+    </section>
+
+    @if (plain) {
+      <app-landing-more />
+    }
+
+    <!-- Closing -->
+    <section class="lp-section lp-closing">
+      <div class="lp-wrap lp-closing__inner" lpReveal>
+        <div class="lp-closing__copy">
+          <h2 class="lp-display lp-closing__title">{{ story.closing }}</h2>
+          <button type="button" class="lp-btn" (click)="start()">{{ story.hero.cta }}</button>
+        </div>
+        @if (!plain) {
+          <app-landing-character class="lp-closing__art" [story]="story.id" [decorative]="true" />
+        }
+      </div>
+    </section>
+  </main>
+
+  <footer class="lp-foot">
+    <div class="lp-wrap lp-foot__row">
+      @if (!plain) {
+        <div>
+          <p class="lp-foot__label">More about DeployAt</p>
+          <ul class="lp-foot__stories">
+            <li><a routerLink="/for/everyone">The short version, without a story</a></li>
+            @for (other of otherStories; track other.id) {
+              <li><a [href]="'/for/' + other.id">{{ other.audience }}: {{ other.label }}</a></li>
+            }
+          </ul>
+        </div>
+      }
+      <p class="lp-small lp-foot__note">
+        {{ story.footnote }}
+        @if (!plain) {
+          The people, businesses and addresses on this page are made up; what DeployAt does in it is real.
+        }
+      </p>
+    </div>
+  </footer>
+</div>

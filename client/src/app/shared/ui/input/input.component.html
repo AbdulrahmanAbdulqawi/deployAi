@@ -3,6 +3,7 @@
   [type]="type"
   class="ui-input"
   [placeholder]="placeholder"
+  [attr.aria-label]="ariaLabel || null"
   [disabled]="disabled"
   [ngModel]="value"
   (ngModelChange)="onInput($event)"

@@ -1,14 +1,14 @@
 @if (hasAny()) {
   <div class="dns-connect__zones">
     @if (accountName(); as account) {
-      <p class="dns-connect__account">Connected to the <strong>{{ account }}</strong> account.</p>
+      <p class="ui-text">Connected to the <strong>{{ account }}</strong> account.</p>
     }
 
     @if (ready().length) {
-      <p class="dns-connect__group-title">Ready to use</p>
-      <ul class="dns-connect__list">
+      <h3 class="ui-rows__heading">Ready to use</h3>
+      <ul class="ui-rows">
         @for (zone of ready(); track zone.id) {
-          <li class="dns-connect__zone dns-connect__zone--ready">{{ zone.name }}</li>
+          <li class="ui-row"><span class="ui-row__title">{{ zone.name }}</span><span class="ui-chip ui-chip--good">Ready</span></li>
         }
       </ul>
     }
@@ -18,12 +18,12 @@
       explanation, and each reason has a different fix.
     -->
     @if (needsAttention().length) {
-      <p class="dns-connect__group-title">Needs attention</p>
-      <ul class="dns-connect__list">
+      <h3 class="ui-rows__heading">Needs attention</h3>
+      <ul class="ui-rows">
         @for (zone of needsAttention(); track zone.id) {
-          <li class="dns-connect__zone">
-            <span class="dns-connect__zone-name">{{ zone.name }}</span>
-            <span class="dns-connect__zone-why">{{ zone.usabilityMessage }}</span>
+          <li class="ui-row"><div class="ui-row__main">
+            <span class="ui-row__title">{{ zone.name }}</span>
+            <span class="ui-row__text">{{ zone.usabilityMessage }}</span></div>
           </li>
         }
       </ul>

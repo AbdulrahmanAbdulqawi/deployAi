@@ -1,0 +1,283 @@
+<svg viewBox="0 32 480 274" aria-hidden="true" focusable="false" [class.is-ready]="ready()" [class.is-open]="open()">
+  <defs>
+    <clipPath id="lp-scene-front"><rect x="186" y="126" width="214" height="164" /></clipPath>
+  </defs>
+
+  <circle class="s-sky" cx="292" cy="170" r="134" />
+
+  <!-- The shop. Never re-created, so its shutter and lights move between steps. -->
+  <g class="s-shop">
+    <rect class="s-paper s-line" x="180" y="92" width="224" height="198" />
+    <rect class="s-glass s-line" x="198" y="156" width="112" height="84" rx="4" />
+    <g class="s-goods">
+      @switch (story().id) {
+        @case (Story.Maker) {
+          <path class="s-none s-line" d="M222 240 V206 M254 240 V196 M286 240 V208" />
+          <circle class="s-tomato s-line" cx="222" cy="202" r="10" />
+          <circle class="s-petal s-line" cx="254" cy="191" r="12" />
+          <circle class="s-white s-line" cx="286" cy="203" r="10" />
+        }
+        @case (Story.VibeCoder) {
+          <rect class="s-white s-line" x="224" y="172" width="60" height="58" rx="5" />
+          <path class="s-tick-small" d="M233 187 L238 192 L246 182 M233 211 L238 216 L246 206" />
+          <path class="s-none s-line" d="M254 188 H274 M254 212 H270" />
+        }
+        @default {
+          <rect class="s-white s-line" x="222" y="174" width="64" height="56" rx="5" />
+          <path class="s-tomato s-line" d="M222 188 V179 Q222 174 227 174 H281 Q286 174 286 179 V188 Z" />
+          <path class="s-dots" d="M234 200 H276 M234 212 H276 M234 222 H262" />
+        }
+      }
+    </g>
+    <path class="s-none s-line" d="M190 246 H318" />
+    <rect class="s-green s-line" x="330" y="150" width="60" height="140" rx="3" />
+    <rect class="s-glass s-line" x="340" y="162" width="40" height="66" rx="3" />
+    <circle class="s-butter s-line" cx="379" cy="246" r="4" />
+
+    <g clip-path="url(#lp-scene-front)">
+      <g class="s-shutter">
+        <rect class="s-slate s-line" x="186" y="126" width="214" height="162" />
+        @for (y of slats; track y) {
+          <path class="s-none s-slat" [attr.d]="'M188 ' + y + ' H398'" />
+        }
+      </g>
+    </g>
+
+    @for (i of stripes; track i) {
+      <path class="s-line" [class.s-tomato]="i % 2 === 0" [class.s-white]="i % 2 === 1" [attr.d]="'M' + (170 + i * 35) + ' 94 h35 v30 a17.5 15 0 0 1 -35 0 Z'" />
+    }
+    <rect class="s-ink" x="168" y="56" width="249" height="40" rx="9" />
+    <text class="s-name" x="292" y="83">{{ shopName() }}</text>
+
+    @if (entering()) {
+      <rect class="s-butter s-line" x="330" y="150" width="60" height="140" />
+      <path class="s-none s-line" d="M342 206 H378 M342 224 H378" />
+      <circle class="s-tomato s-line" cx="352" cy="198" r="6" />
+      <circle class="s-petal s-line" cx="369" cy="197" r="7" />
+      <g class="a-ajar">
+        <path class="s-green s-line" d="M390 150 L414 160 V302 L390 290 Z" />
+        <circle class="s-butter s-line" cx="408" cy="238" r="3" />
+      </g>
+    }
+
+    @for (door of doorKey(); track door.key) {
+      @if (!entering()) {
+        <g class="s-doorsign">
+          <path class="s-none s-line" d="M346 190 L360 176 L374 190" />
+          <rect class="s-white s-line" x="329" y="188" width="62" height="26" rx="6" />
+          <text class="s-doorsign__word" x="360" y="206">{{ door.key }}</text>
+        </g>
+      }
+    }
+  </g>
+
+  <path class="s-none s-line" d="M0 290 H480" />
+
+  <!-- Once it is open, people come in, whatever else is going on. -->
+  @if (open() && !entering()) {
+    <g class="s-walker s-walker--1"><g class="s-bob">
+      <path class="s-petal s-line" d="M428 290 V262 a15 15 0 0 1 30 0 V290 Z" /><circle class="s-skin-tan s-line" cx="443" cy="234" r="12" />
+    </g></g>
+    <g class="s-walker s-walker--2"><g class="s-bob">
+      <path class="s-butter s-line" d="M428 290 V266 a15 15 0 0 1 30 0 V290 Z" /><circle class="s-skin-deep s-line" cx="443" cy="238" r="12" />
+    </g></g>
+    <g class="s-walker s-walker--3"><g class="s-bob">
+      <path class="s-tomato s-line" d="M428 290 V258 a15 15 0 0 1 30 0 V290 Z" /><circle class="s-skin-light s-line" cx="443" cy="230" r="12" />
+    </g></g>
+    <g class="s-tag">
+      <path class="s-butter s-line" d="M400 130 H468 Q474 130 474 136 V154 Q474 160 468 160 H406 L392 172 L394 156 V136 Q394 130 400 130 Z" />
+      <text class="s-tag__word" x="434" y="150">Come in</text>
+    </g>
+  }
+
+  @for (current of sceneKey(); track current.key) {
+    <g [attr.data-scene]="current.key">
+      @switch (current.key) {
+        <!-- It runs, but only here. Someone comes to the shop and finds the shutter down. -->
+        @case (Scene.Laptop) {
+          <g class="a-drop">
+            <rect class="s-butter s-line" x="32" y="236" width="100" height="54" rx="4" />
+            <path class="s-none s-line" d="M32 254 H132 M60 254 V290 M104 254 V290" />
+          </g>
+          <g class="a-drop" style="--d: 150ms">
+            <rect class="s-ink" x="44" y="168" width="76" height="56" rx="6" />
+            <rect class="s-screen" x="50" y="174" width="64" height="43" rx="2" />
+            <path class="s-none s-line" d="M58 186 H88 M58 196 H104 M58 206 H96" />
+            <path class="s-petal s-line" d="M32 224 H132 L124 236 H40 Z" />
+          </g>
+          <g class="a-visit">
+            <g class="s-bob"><path class="s-petal s-line" d="M428 290 V262 a15 15 0 0 1 30 0 V290 Z" /><circle class="s-skin-tan s-line" cx="443" cy="234" r="12" /></g>
+            <g class="a-ask"><path class="s-white s-line" d="M428 178 H460 Q467 178 467 185 V203 Q467 210 460 210 H450 L443 218 L440 210 H428 Q421 210 421 203 V185 Q421 178 428 178 Z" /><text class="s-mark" x="444" y="202">?</text></g>
+          </g>
+        }
+
+        <!-- The project arrives and is plugged in. -->
+        @case (Scene.Connect) {
+          <path class="s-cable a-draw" style="--d: 700ms" pathLength="1" d="M124 252 C160 252 130 196 158 196 S162 232 184 232" />
+          <path class="s-flow a-fade" style="--d: 1500ms" d="M124 252 C160 252 130 196 158 196 S162 232 184 232" />
+          <g class="a-drop">
+            <rect class="s-paper s-line" x="22" y="204" width="104" height="86" rx="8" />
+            <path class="s-butter s-line" d="M22 222 V212 Q22 204 30 204 H118 Q126 204 126 212 V222 Z" />
+            <path class="s-none s-line" d="M56 246 V266 M56 254 C56 262 92 246 92 254" />
+            <circle class="s-green s-line" cx="56" cy="240" r="7" />
+            <circle class="s-petal s-line" cx="56" cy="272" r="7" />
+            <circle class="s-tomato s-line" cx="92" cy="246" r="7" />
+          </g>
+          <g class="a-pop" style="--d: 1500ms"><circle class="s-green s-line" cx="74" cy="176" r="17" /><path class="s-tick" d="M66 176 L72 182 L83 170" /></g>
+        }
+
+        <!-- Reading down the project with a magnifying glass, ticking off what is in it. -->
+        @case (Scene.Read) {
+          <g class="a-drop">
+            <rect class="s-white s-line" x="20" y="112" width="130" height="164" rx="8" />
+            @for (i of rows; track i) {
+              <path class="s-none s-line" [attr.d]="'M36 ' + (144 + i * 34) + ' h' + (i % 2 ? 48 : 64)" />
+              <g class="a-pop" [style.--d]="900 + i * 550 + 'ms'">
+                <circle class="s-line" [class.s-green]="i < 2" [class.s-butter]="i >= 2" cx="130" [attr.cy]="144 + i * 34" r="10" />
+                @if (i < 2) {
+                  <path class="s-tick s-tick--thin" [attr.d]="'M125 ' + (144 + i * 34) + ' l4 4 l7 -8'" />
+                } @else {
+                  <path class="s-none s-line" [attr.d]="'M130 ' + (139 + i * 34) + ' v10 m-5 -5 h10'" />
+                }
+              </g>
+            }
+          </g>
+          <g class="a-search">
+            <path class="s-none s-handle" d="M84 260 L104 284" />
+            <circle class="s-lens s-line" cx="68" cy="242" r="24" />
+          </g>
+        }
+
+        <!-- The missing parts drop in and are wired up. -->
+        @case (Scene.WireUp) {
+          <path class="s-cable a-draw" style="--d: 800ms" pathLength="1" d="M104 162 C140 162 130 200 184 200" />
+          <path class="s-cable a-draw" style="--d: 1500ms" pathLength="1" d="M120 256 C150 256 144 234 184 234" />
+          <path class="s-flow a-fade" style="--d: 1600ms" d="M104 162 C140 162 130 200 184 200" />
+          <path class="s-flow a-fade" style="--d: 2300ms" d="M120 256 C150 256 144 234 184 234" />
+          <g class="a-drop">
+            <path class="s-butter s-line" d="M36 134 V180 C36 198 104 198 104 180 V134 Z" />
+            <path class="s-none s-line" d="M36 156 C36 174 104 174 104 156" />
+            <ellipse class="s-white s-line" cx="70" cy="134" rx="34" ry="12" />
+          </g>
+          <g class="a-drop" style="--d: 500ms">
+            <rect class="s-petal s-line" x="22" y="222" width="98" height="68" rx="6" />
+            <rect class="s-white s-line" x="36" y="234" width="70" height="44" rx="3" />
+            <circle class="s-butter s-line" cx="54" cy="247" r="6" />
+            <path class="s-green s-line" d="M38 276 L62 258 L76 268 L88 254 L104 276 Z" />
+          </g>
+          <path class="s-spark a-spark" style="--d: 1500ms" d="M186 186 V176 M196 192 L204 184 M176 192 L168 184" />
+          <path class="s-spark a-spark" style="--d: 2200ms" d="M186 248 V258 M196 244 L204 252 M176 244 L168 252" />
+        }
+
+        <!-- Two files on a clipboard, and a stamp that lands on them. -->
+        @case (Scene.Approve) {
+          <g class="a-drop"><g class="a-thump">
+            <rect class="s-butter s-line" x="22" y="112" width="128" height="168" rx="10" />
+            <rect class="s-white s-line" x="34" y="130" width="104" height="138" rx="4" />
+            <rect class="s-ink" x="62" y="102" width="48" height="20" rx="6" />
+            <g class="a-pop" style="--d: 450ms"><rect class="s-petal s-line" x="44" y="144" width="18" height="22" rx="2" /><path class="s-none s-line" d="M72 150 H126 M72 160 H110" /></g>
+            <g class="a-pop" style="--d: 750ms"><rect class="s-petal s-line" x="44" y="178" width="18" height="22" rx="2" /><path class="s-none s-line" d="M72 184 H120 M72 194 H126" /></g>
+          </g></g>
+          <g class="a-stamp"><g transform="rotate(-12 102 236)">
+            <circle class="s-green s-line" cx="102" cy="236" r="27" />
+            <circle class="s-none s-stampring" cx="102" cy="236" r="20" />
+            <path class="s-tick" d="M91 236 L99 244 L114 227" />
+          </g></g>
+        }
+
+        <!-- The shutter goes up and the page loads, padlock on. -->
+        @case (Scene.Open) {
+          <g class="a-drop">
+            <rect class="s-white s-line" x="14" y="150" width="142" height="104" rx="8" />
+            <path class="s-petal s-line" d="M14 178 V158 Q14 150 22 150 H148 Q156 150 156 158 V178 Z" />
+            <rect class="s-white s-line" x="40" y="157" width="106" height="14" rx="7" />
+            <g class="a-pop" style="--d: 900ms"><path class="s-none s-line" d="M23 164 V160 a4 4 0 0 1 8 0 V164" /><rect class="s-green" x="20" y="163" width="14" height="10" rx="2" /></g>
+            <path class="s-load a-draw" style="--d: 600ms" pathLength="1" d="M48 164 H138" />
+            <path class="s-bigtick a-draw" style="--d: 1400ms" pathLength="1" d="M64 216 L80 232 L110 200" />
+          </g>
+          @for (x of confetti; track x) {
+            <rect class="s-confetti" [class.s-tomato]="$index % 3 === 0" [class.s-butter]="$index % 3 === 1" [class.s-petal]="$index % 3 === 2" [style.--d]="700 + $index * 90 + 'ms'" [attr.x]="x" y="28" width="9" height="14" rx="2" />
+          }
+        }
+
+        <!-- A copy of the shop, beside the real one, for someone to look round. -->
+        @case (Scene.Preview) {
+          <g class="a-grow">
+            <rect class="s-white s-dashed" x="20" y="190" width="104" height="100" rx="4" />
+            <rect class="s-glass-on s-line" x="32" y="222" width="46" height="36" rx="3" />
+            <rect class="s-petal s-line" x="88" y="222" width="26" height="68" rx="2" />
+            <path class="s-butter s-line" d="M14 188 H130 V202 a14.5 10 0 0 1 -29 0 a14.5 10 0 0 1 -29 0 a14.5 10 0 0 1 -29 0 a14.5 10 0 0 1 -29 0 Z" />
+            <rect class="s-ink" x="22" y="162" width="100" height="26" rx="7" />
+            <text class="s-name s-name--small" x="72" y="180">Preview</text>
+          </g>
+          <g class="a-visit-left">
+            <g class="s-bob"><path class="s-green s-line" d="M134 290 V264 a14 14 0 0 1 28 0 V290 Z" /><circle class="s-skin-mid s-line" cx="148" cy="238" r="11" /></g>
+            <g class="a-pop" style="--d: 1900ms"><circle class="s-green s-line" cx="148" cy="200" r="15" /><path class="s-tick s-tick--thin" d="M141 200 L146 205 L155 195" /></g>
+          </g>
+        }
+
+        <!-- Their own name comes down on ropes; the padlock closes once it points here. -->
+        @case (Scene.Name) {
+          <g class="a-lower">
+            <path class="s-none s-line" d="M42 -80 V110 M132 -80 V110" />
+            <rect class="s-butter s-line" x="10" y="110" width="154" height="42" rx="8" />
+            <text class="s-domain" x="87" y="136">their own domain</text>
+          </g>
+          <path class="s-cable a-draw" style="--d: 900ms" pathLength="1" d="M87 154 C87 190 150 168 184 184" />
+          <path class="s-flow a-fade" style="--d: 1700ms" d="M87 154 C87 190 150 168 184 184" />
+          <g class="a-pop" style="--d: 1300ms">
+            <path class="s-none s-shackle a-shackle" d="M68 244 V230 a19 19 0 0 1 38 0 V244" />
+            <rect class="s-green s-line" x="56" y="242" width="62" height="46" rx="8" />
+            <circle class="s-white" cx="87" cy="261" r="5" /><path class="s-none s-keyhole" d="M87 262 V274" />
+          </g>
+        }
+
+        <!-- A street clock: each time round, a look at the shop. -->
+        @case (Scene.Watch) {
+          <g class="a-drop">
+            <path class="s-none s-post" d="M84 206 V290 M66 288 H102" />
+            <circle class="s-white s-line" cx="84" cy="158" r="50" />
+            <path class="s-dots" d="M84 116 V120 M84 196 V200 M42 158 H46 M122 158 H126" />
+            <path class="s-none s-hand s-hand--hour" d="M84 158 V136" />
+            <path class="s-none s-hand s-hand--minute" d="M84 158 V124" />
+            <circle class="s-ink" cx="84" cy="158" r="5" />
+          </g>
+          <circle class="s-none s-ping" cx="292" cy="180" r="70" />
+          <g class="a-hourly"><circle class="s-green s-line" cx="140" cy="108" r="17" /><path class="s-tick" d="M132 108 L138 114 L149 102" /></g>
+        }
+
+        <!-- The new version doesn't get in. The shop never closes. -->
+        @case (Scene.Recover) {
+          <g class="a-bounce">
+            <rect class="s-petal s-line" x="26" y="214" width="84" height="76" rx="6" />
+            <path class="s-none s-line" d="M26 234 H110" />
+            <text class="s-crate" x="68" y="229">NEW</text>
+            <path class="s-crack a-draw" style="--d: 900ms" pathLength="1" d="M74 236 L62 252 L78 262 L66 288" />
+          </g>
+          <g class="a-pop" style="--d: 1400ms">
+            <path class="s-tomato s-line" d="M68 146 L98 196 H38 Z" /><text class="s-mark s-mark--on" x="68" y="189">!</text>
+          </g>
+        }
+
+        <!-- Friday's version is set down; the one before takes its place. -->
+        @case (Scene.GoBack) {
+          <g class="a-turnback">
+            <path class="s-none s-arrow" d="M116 150 A36 36 0 1 0 108 176" />
+            <path class="s-ink" d="M98 168 L120 166 L112 188 Z" />
+          </g>
+          <g class="a-park">
+            <rect class="s-petal s-line" x="16" y="228" width="64" height="56" rx="6" />
+            <path class="s-none s-line" d="M40 246 V266 M56 246 V266" />
+          </g>
+          <g class="a-return">
+            <rect class="s-white s-line" x="92" y="222" width="70" height="62" rx="6" />
+            <path class="s-tick s-tick--green" d="M112 253 L123 264 L143 241" />
+          </g>
+        }
+      }
+    </g>
+  }
+</svg>
+@if (open()) {
+  <button type="button" class="door" [attr.aria-label]="'Step inside ' + shopName()" (click)="stepIn.emit()"></button>
+}

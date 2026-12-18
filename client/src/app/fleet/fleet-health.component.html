@@ -1,112 +1,123 @@
-<section class="fleet">
-  <header class="fleet__header">
+<div class="ui-blocks">
+  <header class="ui-page-head">
     <div>
       <h1>Health</h1>
       @if (lastSweepAt(); as checkedAt) {
-        <p class="fleet__subtitle">Last checked {{ checkedAt | date: 'medium' }}</p>
+        <p>We check every app each hour. Last time: {{ checkedAt | date: 'medium' }}.</p>
       } @else {
-        <p class="fleet__subtitle">Not checked yet</p>
+        <p>We check every app each hour. Not checked yet.</p>
       }
     </div>
-    <button type="button" class="btn btn--primary" (click)="sweepNow()" [disabled]="sweeping()">
+    <app-ui-button icon="pulse" (click)="sweepNow()" [disabled]="sweeping()" [loading]="sweeping()">
       {{ sweeping() ? 'Starting…' : 'Check everything now' }}
-    </button>
+    </app-ui-button>
   </header>
 
   @if (error(); as message) {
-    <p class="fleet__error">{{ message }}</p>
-  }
-
-  @if (!loading() && projects().length > 0) {
-    <div class="fleet__summary">
-      <span class="fleet__count fleet__count--danger">{{ totalFailing() }} needing attention</span>
-      <!-- Deliberately its own number: an app nobody could reach is not an app known to be broken,
-           and folding the two together is what turns a provider outage into a false alarm. -->
-      <span class="fleet__count fleet__count--muted">{{ totalUncheckable() }} couldn't be checked</span>
-    </div>
+    <p class="ui-note ui-note--bad" role="alert">{{ message }}</p>
   }
 
   @if (loading()) {
-    <p class="fleet__empty">Loading…</p>
-  } @else if (projects().length === 0) {
-    <p class="fleet__empty">No apps yet. Publish one and it will show up here.</p>
-  } @else {
-    <ul class="fleet__list">
-      @for (project of projects(); track trackProject($index, project)) {
-        <li class="fleet__project">
-          <button type="button" class="fleet__row" (click)="toggle(project.projectId)">
-            <app-ui-icon [name]="projectStatusIcon(project.status)" [statusClass]="projectStatusClass(project.status)" />
-            <span class="fleet__name">{{ project.name }}</span>
-            <span class="fleet__status">{{ projectStatusLabel(project.status) }}</span>
-            <span class="fleet__tallies">
-              <span class="tally tally--success">{{ project.passed }}</span>
-              @if (project.failed > 0) {
-                <span class="tally tally--danger">{{ project.failed }}</span>
-              }
-              @if (project.warning > 0) {
-                <span class="tally tally--warning">{{ project.warning }}</span>
-              }
-              @if (project.inconclusive > 0) {
-                <span class="tally tally--muted" title="Checks DeployAt could not run">
-                  {{ project.inconclusive }}?
-                </span>
-              }
-            </span>
-          </button>
+    <div class="u-skeleton fleet__skeleton" role="status" aria-label="Loading your apps' health"></div>
+  } @else if (projects().length === 0 && !error()) {
+    <app-empty-state title="No apps yet" message="Publish one and it will show up here." />
+  } @else if (projects().length > 0) {
+    <app-ui-section heading="Your apps" icon="shop">
+      <!-- Deliberately its own number: an app nobody could reach is not an app known to be broken,
+           and folding the two together is what turns a provider outage into a false alarm. -->
+      <div class="ui-buttons">
+        <span class="ui-chip" [class.ui-chip--bad]="totalFailing() > 0" [class.ui-chip--good]="totalFailing() === 0">{{ totalFailing() }} needing attention</span>
+        @if (totalUncheckable() > 0) {
+          <span class="ui-chip ui-chip--unknown">{{ totalUncheckable() }} couldn't be checked</span>
+        }
+      </div>
 
-          @if (project.summary) {
-            <p class="fleet__summary-line">{{ project.summary }}</p>
-          }
+      <ul class="ui-rows">
+        @for (project of projects(); track trackProject($index, project)) {
+          <li class="fleet__project">
+            <button
+              type="button"
+              class="fleet__row"
+              [attr.aria-expanded]="isExpanded(project.projectId)"
+              (click)="toggle(project.projectId)">
+              <app-ui-icon [name]="projectStatusIcon(project.status)" [statusClass]="projectStatusClass(project.status)" />
+              <span class="fleet__words">
+                <span class="ui-row__title">{{ project.name }}</span>
+                <span class="ui-row__text">{{ project.summary || projectStatusLabel(project.status) }}</span>
+              </span>
+              <span class="fleet__tallies">
+                @if (project.passed > 0) {
+                  <span class="ui-chip ui-chip--good tally">{{ project.passed }} passed</span>
+                }
+                @if (project.failed > 0) {
+                  <span class="ui-chip ui-chip--bad tally">{{ project.failed }} failed</span>
+                }
+                @if (project.warning > 0) {
+                  <span class="ui-chip ui-chip--waiting tally">{{ project.warning }} to look at</span>
+                }
+                @if (project.inconclusive > 0) {
+                  <span class="ui-chip ui-chip--unknown tally tally--muted">{{ project.inconclusive }} couldn't check</span>
+                }
+              </span>
+              <app-ui-icon name="chevron-down" size="sm" statusClass="muted" class="fleet__chevron" />
+            </button>
 
-          @if (isExpanded(project.projectId)) {
-            <ul class="checks">
-              @for (check of project.checks; track trackCheck($index, check)) {
-                <li class="checks__item checks__item--{{ checkStatusClass(check.status) }}">
-                  <app-ui-icon [name]="checkStatusIcon(check.status)" [statusClass]="checkStatusClass(check.status)" />
-                  <div class="checks__body">
-                    <p class="checks__label">
-                      {{ check.label }}
-                      <span class="checks__status">{{ checkStatusLabel(check.status) }}</span>
-                    </p>
-                    <p class="checks__message">{{ check.message }}</p>
-
-                    @if (showsChangedAt(check)) {
-                      <p class="checks__meta">
-                        Since {{ check.statusChangedAt | date: 'medium' }}
-                        @if (check.consecutiveFailures > 1) {
-                          · {{ check.consecutiveFailures }} checks in a row
-                        }
+            @if (isExpanded(project.projectId)) {
+              <ul class="ui-rows checks">
+                @for (check of project.checks; track trackCheck($index, check)) {
+                  <li class="checks__item checks__item--{{ checkStatusClass(check.status) }}">
+                    <app-ui-icon [name]="checkStatusIcon(check.status)" [statusClass]="checkStatusClass(check.status)" />
+                    <div class="ui-row__main">
+                      <p class="ui-row__title">
+                        {{ check.label }}
+                        <span
+                          class="ui-chip"
+                          [class.ui-chip--good]="check.status === 'passed'"
+                          [class.ui-chip--bad]="check.status === 'failed'"
+                          [class.ui-chip--waiting]="check.status === 'warning'"
+                          [class.ui-chip--unknown]="check.status === 'inconclusive'"
+                          >{{ checkStatusLabel(check.status) }}</span>
                       </p>
-                    }
+                      <p class="ui-row__text">{{ check.message }}</p>
 
-                    <!-- When DeployAI cannot see, it says what it last actually knew rather than
-                         leaving the impression that nothing was ever established. -->
-                    @if (check.status === 'inconclusive') {
-                      <p class="checks__meta">
-                        @if (blindFor(check) > 1) {
-                          Unable to check for {{ blindFor(check) }} runs.
-                        }
-                        @if (check.lastConclusiveStatus) {
-                          Last conclusive answer: {{ checkStatusLabel(check.lastConclusiveStatus) }}
-                          on {{ check.lastConclusiveAt | date: 'medium' }}.
-                        } @else {
-                          This check has never completed.
-                        }
-                      </p>
-                    }
+                      @if (showsChangedAt(check)) {
+                        <p class="ui-row__text">
+                          Since {{ check.statusChangedAt | date: 'medium' }}
+                          @if (check.consecutiveFailures > 1) {
+                            · {{ check.consecutiveFailures }} checks in a row
+                          }
+                        </p>
+                      }
 
-                    @if (check.url) {
-                      <a class="checks__link" [href]="check.url" target="_blank" rel="noopener">
-                        {{ check.url }}
-                      </a>
-                    }
-                  </div>
-                </li>
-              }
-            </ul>
-          }
-        </li>
-      }
-    </ul>
+                      <!-- When DeployAI cannot see, it says what it last actually knew rather than
+                           leaving the impression that nothing was ever established. -->
+                      @if (check.status === 'inconclusive') {
+                        <p class="ui-row__text">
+                          @if (blindFor(check) > 1) {
+                            Unable to check for {{ blindFor(check) }} runs.
+                          }
+                          @if (check.lastConclusiveStatus) {
+                            Last conclusive answer: {{ checkStatusLabel(check.lastConclusiveStatus) }}
+                            on {{ check.lastConclusiveAt | date: 'medium' }}.
+                          } @else {
+                            This check has never completed.
+                          }
+                        </p>
+                      }
+
+                      @if (check.url) {
+                        <a class="checks__link" [href]="check.url" target="_blank" rel="noopener">
+                          {{ check.url }}
+                        </a>
+                      }
+                    </div>
+                  </li>
+                }
+              </ul>
+            }
+          </li>
+        }
+      </ul>
+    </app-ui-section>
   }
-</section>
+</div>

@@ -1,9 +1,10 @@
 <section class="settings-shell">
-  <h1 class="u-display-lg">Settings</h1>
-  <nav class="settings-nav" aria-label="Settings sections">
-    <a routerLink="connections" routerLinkActive="active">Connections</a>
-    <a routerLink="notifications" routerLinkActive="active">Notifications</a>
-    <a routerLink="account" routerLinkActive="active">Account</a>
-  </nav>
+  <header class="ui-page-head">
+    <div>
+      <h1>Settings</h1>
+      <p>The accounts DeployAt works with, and how we reach you.</p>
+    </div>
+  </header>
+  <app-ui-tab-bar [items]="tabs" ariaLabel="Settings sections" />
   <router-outlet />
 </section>

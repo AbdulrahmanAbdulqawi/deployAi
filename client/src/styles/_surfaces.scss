@@ -1,10 +1,10 @@
 // Brand accents and interactive surface polish.
 
-// The shared "card" recipe (surface-card/border-default/radius-lg) — reused by anything that
+// The shared "card" recipe: a white board with the sign's ink outline — reused by anything that
 // hand-rolls the exact same look instead of applying `.u-card` in its template.
 @mixin card-surface {
   background: var(--surface-card);
-  border: 1px solid var(--border-default);
+  border: 2px solid var(--border-ink);
   border-radius: var(--radius-lg);
 }
 
@@ -12,7 +12,7 @@
 // (a selectable option, a compact stat, a list row) that repeats across the app.
 @mixin tile-surface {
   background: var(--surface-interactive);
-  border: 1px solid var(--border-default);
+  border: 2px solid var(--border-default);
   border-radius: var(--radius-md);
 }
 
@@ -32,17 +32,6 @@ body {
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
-}
-
-.u-card {
-  transition:
-    border-color var(--motion-fast) var(--motion-ease),
-    transform var(--motion-fast) var(--motion-ease),
-    box-shadow var(--motion-fast) var(--motion-ease);
-
-  &:hover {
-    border-color: var(--border-accent);
-  }
 }
 
 section > h1 {

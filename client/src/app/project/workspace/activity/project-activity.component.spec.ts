@@ -1,12 +1,10 @@
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap } from '@angular/router';
-import { provideRouter } from '@angular/router';
+import { provideRouter, Router } from '@angular/router';
 import { signal } from '@angular/core';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { ApiService } from '../../../core/services/api.service';
 import { DeploymentStatus, DeploymentSummary, ProjectDetail } from '../../../core/models/api.models';
-import { ToastService } from '../../../shared/ui/toast/toast.service';
-import { ConfirmService } from '../../../shared/ui/confirm/confirm.service';
 import { ProjectWorkspaceContext } from '../project-workspace-context.service';
 import { ProjectActivityComponent } from './project-activity.component';
 
@@ -33,31 +31,46 @@ describe('ProjectActivityComponent rollback wiring', () => {
       providers: [
         provideRouter([]),
         { provide: ApiService, useValue: api },
-        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
         { provide: ProjectWorkspaceContext, useValue: workspace },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: 'p-1' }) } } }
       ]
     });
   });
 
-  it('reloads the deployments and refreshes the workspace project after a rollback', () => {
+  it('refreshes the workspace project after a rollback and opens the publish it started', () => {
     const fixture = TestBed.createComponent(ProjectActivityComponent);
     fixture.detectChanges();
-    api.listDeployments.calls.reset();
+    const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
 
-    fixture.componentInstance.onRolledBack();
+    fixture.componentInstance.onRolledBack('d-new');
 
-    expect(api.listDeployments).toHaveBeenCalledWith('p-1');
+    expect(navigate).toHaveBeenCalledWith(['/projects', 'p-1', 'deploy', 'd-new']);
     expect(api.getProject).toHaveBeenCalledWith('p-1');
     expect(workspace.project()).toBe(held);
+  });
+
+  // A failed read showed the empty shop and "No deploys yet" to people with months of history.
+  it('says the history could not be loaded, not that there is none', () => {
+    api.listDeployments.and.returnValue(throwError(() => ({ status: 500 })));
+    const fixture = TestBed.createComponent(ProjectActivityComponent);
+    fixture.detectChanges();
+    const text = () => (fixture.nativeElement as HTMLElement).textContent!;
+    expect(text()).toContain('We could not load your past publishes');
+    expect(text()).not.toContain('Not published yet');
+
+    api.listDeployments.and.returnValue(of({ deployments: [] }) as any);
+    fixture.componentInstance.loadDeployments();
+    fixture.detectChanges();
+    expect(text()).toContain('Not published yet');
   });
 
   it('does not write the project back when the user has moved to another app meanwhile', () => {
     const fixture = TestBed.createComponent(ProjectActivityComponent);
     fixture.detectChanges();
+    spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
     workspace.projectId.set('p-2');
 
-    fixture.componentInstance.onRolledBack();
+    fixture.componentInstance.onRolledBack('d-new');
 
     expect(workspace.project()).toBeNull();
   });
@@ -106,7 +119,6 @@ describe('ProjectActivityComponent history entries', () => {
       providers: [
         provideRouter([]),
         { provide: ApiService, useValue: api },
-        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
         { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: 'p-1' }) } } }
       ]
     });
@@ -119,110 +131,61 @@ describe('ProjectActivityComponent history entries', () => {
     return (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>('.history__row')[index];
   }
 
-  it('shows a push that deployed nothing as a quiet "Nothing to deploy" entry listing each service and why', () => {
+  it('shows a push that deployed nothing as a quiet "Nothing new" entry listing each service and why', () => {
     const fixture = render();
     const entry = row(fixture, 0);
 
     expect(entry.classList).toContain('history__row--quiet');
-    expect(entry.textContent).toContain('Nothing to deploy');
+    expect(entry.textContent).toContain('Nothing new');
     expect(entry.textContent).not.toContain('Pending');
     expect(entry.textContent).not.toContain('Failed');
-    expect(entry.textContent).toContain('Your site');
+    expect(entry.textContent).toContain('Website');
     expect(entry.textContent).toContain('nothing under web/ changed');
-    expect(entry.textContent).toContain('Your API');
+    expect(entry.textContent).toContain('Server');
     expect(entry.textContent).toContain('nothing under api/ changed');
     expect(entry.querySelector('app-ui-button')).withContext('no Restore on a push that deployed nothing').toBeNull();
   });
 
-  it('leaves a push that deployed nothing out of the deploy count and the success rate', () => {
+  it('leaves a push that deployed nothing, and one still running, out of how many went live', () => {
     const fixture = render();
+    const page = fixture.componentInstance;
+    expect(page.record()).withContext('one publish is no record').toBeNull();
 
-    expect(fixture.componentInstance.successRate()).toBe(100);
-    expect(fixture.componentInstance.deployCount()).toBe(1);
+    const of2 = (status: DeploymentStatus) => ({ ...succeeded, id: status, status });
+    page.deployments.set([skipped, of2(DeploymentStatus.InProgress), succeeded, of2(DeploymentStatus.Failed), of2(DeploymentStatus.Partial)]);
+    expect(page.record()).toBe('1 of the last 3 went live.');
+  });
+
+  // The API sends 20 at a time; the list stopped there, as if the app had never been published before.
+  it('shows older publishes when asked, each one once', () => {
+    const fixture = render();
+    const api = TestBed.inject(ApiService) as jasmine.SpyObj<ApiService>;
+    const page = fixture.componentInstance;
+    api.listDeployments.and.returnValue(of({ deployments: [skipped, succeeded], page: 1, hasMore: true }));
+    page.loadDeployments();
+    fixture.detectChanges();
+    const older = () => Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button')).find(b => b.textContent!.includes('Show older'));
+
+    page.searchQuery.set('tulips');
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('Older ones may match');
+    page.searchQuery.set('');
+
+    api.listDeployments.and.returnValue(of({ deployments: [succeeded, { ...succeeded, id: 'd-old' }], page: 2, hasMore: false }));
+    older()!.click();
+    fixture.detectChanges();
+
+    expect(api.listDeployments.calls.mostRecent().args).toEqual(['p-1', 2]);
+    expect(page.deployments().map(d => d.id)).toEqual(['d-skip', 'd-ok', 'd-old']);
+    expect(older()).toBeUndefined();
   });
 
   it('says a service waits for you on a deployment that otherwise succeeded', () => {
     const fixture = render();
     const entry = row(fixture, 1);
 
-    expect(entry.textContent).toContain('Success');
-    expect(entry.textContent).toContain('Waiting for you');
+    expect(entry.textContent).toContain('Went live');
+    expect(entry.textContent).toContain('Background work: waiting for you');
     expect(fixture.componentInstance.statusLabel(DeploymentStatus.WaitingForYou)).toBe('Waiting for you');
-  });
-});
-
-/**
- * Plan item 4.39. On Coolify, Restore now goes back through the release rollback (4.7): it puts back the
- * settings the earlier version ran with and holds new pushes. It used to start with no warning at all, so
- * the button that undoes settings said less than "Go back to this version", which says the same thing.
- */
-describe('ProjectActivityComponent restore', () => {
-  const failedOn = (providerName: string): DeploymentSummary => ({
-    id: `d-${providerName}`,
-    branch: 'main',
-    status: DeploymentStatus.Failed,
-    targets: [{ providerName, role: 'server', status: DeploymentStatus.Failed }]
-  });
-
-  let api: jasmine.SpyObj<ApiService>;
-  let confirm: jasmine.SpyObj<ConfirmService>;
-
-  function render(deployment: DeploymentSummary) {
-    api = jasmine.createSpyObj('ApiService', ['listDeployments', 'getProject', 'getReleases', 'rollbackRelease', 'restoreDeployment']);
-    api.listDeployments.and.returnValue(of({ deployments: [deployment] }) as any);
-    api.getReleases.and.returnValue(of({ services: [] }) as any);
-    api.getProject.and.returnValue(of({ id: 'p-1' }) as any);
-    api.restoreDeployment.and.returnValue(
-      of({ deploymentId: deployment.id, status: 'partial', targets: [{ providerName: 'coolify', status: 'going_back' }] }) as any
-    );
-    confirm = jasmine.createSpyObj('ConfirmService', ['ask']);
-    confirm.ask.and.resolveTo(true);
-    TestBed.configureTestingModule({
-      imports: [ProjectActivityComponent],
-      providers: [
-        provideRouter([]),
-        { provide: ApiService, useValue: api },
-        { provide: ConfirmService, useValue: confirm },
-        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
-        { provide: ActivatedRoute, useValue: { snapshot: { paramMap: convertToParamMap({ id: 'p-1' }) } } }
-      ]
-    });
-    const fixture = TestBed.createComponent(ProjectActivityComponent);
-    fixture.detectChanges();
-    return fixture;
-  }
-
-  it('on Coolify, warns that newer settings are undone, migrations are not, and pushes are held, before restoring', async () => {
-    const deployment = failedOn('coolify');
-    const fixture = render(deployment);
-
-    await fixture.componentInstance.restoreDeployment(deployment, new Event('click'));
-
-    expect(confirm.ask).toHaveBeenCalledTimes(1);
-    const message = confirm.ask.calls.mostRecent().args[0].message;
-    expect(message).toContain('Setting changes made since then are undone.');
-    expect(message).toContain('Database migrations are not undone. New pushes will be held until you resume.');
-    expect(api.restoreDeployment).toHaveBeenCalledOnceWith('d-coolify');
-  });
-
-  it('on Coolify, restores nothing when the warning is declined', async () => {
-    const deployment = failedOn('coolify');
-    const fixture = render(deployment);
-    confirm.ask.and.resolveTo(false);
-
-    await fixture.componentInstance.restoreDeployment(deployment, new Event('click'));
-
-    expect(confirm.ask).toHaveBeenCalled();
-    expect(api.restoreDeployment).not.toHaveBeenCalled();
-  });
-
-  it('on Railway, restores as before without asking', async () => {
-    const deployment = failedOn('railway');
-    const fixture = render(deployment);
-
-    await fixture.componentInstance.restoreDeployment(deployment, new Event('click'));
-
-    expect(confirm.ask).not.toHaveBeenCalled();
-    expect(api.restoreDeployment).toHaveBeenCalledOnceWith('d-railway');
   });
 });

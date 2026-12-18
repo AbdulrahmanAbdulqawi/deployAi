@@ -47,7 +47,10 @@ import { IconComponent } from '../shared/ui/icon/icon.component';
 import { AppLogoPickerComponent } from '../shared/app-logo-picker/app-logo-picker.component';
 import { ProjectsStore } from '../core/stores/projects.store';
 import { WizardDatastoresComponent } from './wizard-datastores/wizard-datastores.component';
+import { LEGACY_PROVIDERS_ENABLED } from '../core/feature-flags';
 import { dataOwnerPart, rendersOnServer } from '../core/utils/target-config';
+import { ProjectUploadComponent } from '../shared/project-upload/project-upload.component';
+import { ProjectUpload } from '../core/models/api.models';
 
 interface EnvRow {
   key: string;
@@ -109,7 +112,7 @@ function isAppPart(part: DeploymentPlanPart): boolean {
 @Component({
   selector: 'app-project-wizard',
   standalone: true,
-  imports: [FormsModule, RepoFolderPickerComponent, DeployPlanComponent, DeploymentSetupPanelComponent, ReadinessScorecardComponent, ButtonComponent, IconComponent, AppLogoPickerComponent, DetectionEvidenceComponent, DetectionQuestionComponent, WizardDatastoresComponent],
+  imports: [FormsModule, RepoFolderPickerComponent, DeployPlanComponent, DeploymentSetupPanelComponent, ReadinessScorecardComponent, ButtonComponent, IconComponent, AppLogoPickerComponent, DetectionEvidenceComponent, DetectionQuestionComponent, WizardDatastoresComponent, ProjectUploadComponent],
   templateUrl: './project-wizard.component.html',
   styleUrl: './project-wizard.component.scss'
 })
@@ -390,7 +393,7 @@ export class ProjectWizardComponent implements OnInit {
   introSubtitle(): string {
     switch (this.step()) {
       case 1:
-        return 'Choose the GitHub repository you want DeployAt to analyze and deploy.';
+        return 'Choose a GitHub repository, or upload your project from this computer.';
       case 2:
         return 'Pick the branch DeployAt will use for deployment.';
       case 3:
@@ -520,6 +523,17 @@ export class ProjectWizardComponent implements OnInit {
     });
   }
 
+  /**
+   * Site only, API only and site-and-API-separately are the Vercel/Railway paths. Hidden while DeployAt is
+   * Coolify-only, unless the user already connected one of them or the plan itself chose that path.
+   */
+  offerLegacyModes(): boolean {
+    return LEGACY_PROVIDERS_ENABLED
+      || this.vercelCredentials().length > 0
+      || this.railwayCredentials().length > 0
+      || this.deploymentMode === 'website' || this.deploymentMode === 'server' || this.deploymentMode === 'both';
+  }
+
   isCoolifyFullStack(): boolean {
     return this.deploymentMode === 'coolify-fullstack';
   }
@@ -595,6 +609,13 @@ export class ProjectWizardComponent implements OnInit {
     this.selectedRepo.set(repo);
     const repoName = repo.fullName.split('/')[1] ?? repo.fullName;
     this.projectName = repoName;
+    this.onProjectNameChange();
+  }
+
+  /** An uploaded project stands in for a repository from here on; it is not private, as no GitHub App reads it. */
+  selectUpload(upload: ProjectUpload): void {
+    this.selectedRepo.set({ fullName: upload.repositoryFullName, defaultBranch: upload.defaultBranch, private: false });
+    this.projectName = upload.name;
     this.onProjectNameChange();
   }
 

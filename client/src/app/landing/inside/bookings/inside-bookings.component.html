@@ -1,0 +1,44 @@
+<app-landing-room [address]="address()" [awning]="Awning.Green" [parts]="parts()" (leave)="leave.emit()">
+  <div class="booking">
+    <section class="booking__form">
+      <h3>Book a visit</h3>
+      <div role="group" aria-labelledby="lp-visit-why">
+        <p id="lp-visit-why">What is it for?</p>
+        <div class="picks">
+          @for (why of reasons; track why; let i = $index) {
+            <button type="button" class="pick" [attr.aria-pressed]="i === reason()" (click)="pickReason(i)">{{ why }}</button>
+          }
+        </div>
+      </div>
+      <div role="group" aria-labelledby="lp-visit-day">
+        <p id="lp-visit-day">Which day?</p>
+        <div class="picks picks--days">
+          @for (name of days; track name; let i = $index) {
+            <button type="button" class="pick" [attr.aria-pressed]="i === day()" [attr.aria-label]="name" (click)="pickDay(i)">{{ name.slice(0, 3) }}</button>
+          }
+        </div>
+      </div>
+      <div role="group" aria-labelledby="lp-visit-time">
+        <p id="lp-visit-time">What time?</p>
+        <div class="picks picks--times">
+          @for (slot of times; track slot; let i = $index) {
+            <button type="button" class="pick" [attr.aria-pressed]="i === time()" [disabled]="isTaken(i)" (click)="pickTime(i)">{{ slot }}</button>
+          }
+        </div>
+      </div>
+    </section>
+
+    <section class="visit">
+      <svg viewBox="0 0 60 66" aria-hidden="true" focusable="false">
+        <path class="visit__tooth" d="M30 12 C22 4 6 6 6 22 C6 34 12 38 14 50 C15 60 22 64 24 54 C25 46 27 42 30 42 C33 42 35 46 36 54 C38 64 45 60 46 50 C48 38 54 34 54 22 C54 6 38 4 30 12 Z" />
+        <path class="visit__shine" d="M16 18 C17 14 20 13 23 14" />
+      </svg>
+      <div aria-live="polite">
+        <p class="visit__state">{{ booked() ? 'You’re booked' : 'Your visit' }}</p>
+        <h4>{{ when() }}</h4>
+        <p class="visit__what">{{ reasons[reason()] }}{{ booked() ? '. The practice sees it on the day’s list.' : ' at the practice.' }}</p>
+      </div>
+      <button type="button" class="visit__go" (click)="booked.set(!booked())">{{ booked() ? 'Change it' : 'Book this time' }}</button>
+    </section>
+  </div>
+</app-landing-room>

@@ -11,11 +11,11 @@ import {
   DeploymentReadinessResult,
   DeploymentSummary,
   ProjectDetail,
-  ProviderName
 } from '../../../core/models/api.models';
-import { parseTargetConfig, roleLabelForProvider } from '../../../core/utils/target-config';
+import { partName } from '../../../core/utils/part-name';
+import { parseTargetConfig } from '../../../core/utils/target-config';
 import { canSyncEnvironmentUrls } from '../../../core/utils/environment-sync-eligibility';
-import { IconComponent } from '../../../shared/ui/icon/icon.component';
+import { SectionComponent } from '../../../shared/ui/section/section.component';
 import { DeploymentSetupPanelComponent } from '../../../shared/deployment-setup-panel/deployment-setup-panel.component';
 import { DeploymentVerificationPanelComponent } from '../../../shared/deployment-verification-panel/deployment-verification-panel.component';
 import { ProviderStatusCardComponent } from '../../../shared/provider-status-card/provider-status-card.component';
@@ -26,7 +26,7 @@ import { ActivityLine } from '../../../shared/live-log-panel/live-log-panel.comp
   standalone: true,
   imports: [
     FormsModule,
-    IconComponent,
+    SectionComponent,
     DeploymentSetupPanelComponent,
     DeploymentVerificationPanelComponent,
     ProviderStatusCardComponent
@@ -71,10 +71,6 @@ export class ProjectTroubleshootTabComponent implements OnInit {
     return !!readiness && (readiness.usesSplitOrigin || !!readiness.usesSingleOriginCompose);
   }
 
-  setupSectionLabel(): string {
-    return this.deploymentReadiness()?.usesSingleOriginCompose ? 'Docker Compose setup' : 'Split-origin setup';
-  }
-
   canShowVerificationPanel(): boolean {
     const deployment = this.deployment();
     if (!deployment) {
@@ -84,21 +80,9 @@ export class ProjectTroubleshootTabComponent implements OnInit {
     return deployment.targets.some(target => target.status === 'success' && !!target.deployUrl);
   }
 
-  roleLabel(providerName: string): string {
-    const name = this.project()?.name;
-    if (name) {
-      if (providerName === ProviderName.Railway) {
-        return `${name} API`;
-      }
-      if (providerName === ProviderName.Vercel) {
-        return `${name} UI`;
-      }
-      if (providerName === ProviderName.Coolify) {
-        return `${name} on Coolify`;
-      }
-    }
-
-    return roleLabelForProvider(providerName);
+  /** By role: a website and a server on one Coolify were both called "<app> on Coolify". */
+  targetName(target: DeploymentDetail['targets'][number]): string {
+    return partName(target.role, target.providerName);
   }
 
   isLogTargetExpanded(targetId: string): boolean {

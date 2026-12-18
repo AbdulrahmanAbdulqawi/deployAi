@@ -1,15 +1,15 @@
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { ApiService } from '../../../core/services/api.service';
-import { DeploymentStatus, DeploymentSummary, RestoreTargetStatus } from '../../../core/models/api.models';
-import { RESTORE_GO_BACK_MESSAGE, restoreGoesBackByRelease } from '../../../core/utils/go-back-warning';
-import { ConfirmService } from '../../../shared/ui/confirm/confirm.service';
+import { DeploymentStatus, DeploymentSummary } from '../../../core/models/api.models';
 import { EmptyStateComponent } from '../../../shared/empty-state/empty-state.component';
 import { StatusBadgeComponent } from '../../../shared/status-badge/status-badge.component';
 import { ButtonComponent } from '../../../shared/ui/button/button.component';
-import { IconComponent, IconName, IconStatusClass } from '../../../shared/ui/icon/icon.component';
-import { ToastService } from '../../../shared/ui/toast/toast.service';
-import { roleLabelForProvider } from '../../../core/utils/target-config';
+import { IconComponent } from '../../../shared/ui/icon/icon.component';
+import { SectionComponent } from '../../../shared/ui/section/section.component';
+import { changeTitle } from '../../../core/utils/change-title';
+import { partName } from '../../../core/utils/part-name';
+import { publishWord, timeAgo } from '../../../core/utils/publish-state';
 import { formatDurationSeconds } from '../../../core/utils/duration';
 import { ProjectWorkspaceContext } from '../project-workspace-context.service';
 import { ReleaseHistoryComponent } from './release-history/release-history.component';
@@ -17,7 +17,7 @@ import { ReleaseHistoryComponent } from './release-history/release-history.compo
 @Component({
   selector: 'app-project-activity',
   standalone: true,
-  imports: [EmptyStateComponent, StatusBadgeComponent, ButtonComponent, IconComponent, ReleaseHistoryComponent],
+  imports: [EmptyStateComponent, StatusBadgeComponent, ButtonComponent, IconComponent, SectionComponent, ReleaseHistoryComponent],
   templateUrl: './project-activity.component.html',
   styleUrl: './project-activity.component.scss'
 })
@@ -25,19 +25,23 @@ export class ProjectActivityComponent implements OnInit {
   readonly deployments = signal<DeploymentSummary[]>([]);
   readonly searchQuery = signal('');
   readonly loading = signal(true);
-  readonly restoringDeploymentId = signal<string | null>(null);
+  /** The list could not be read, which is not the same as having no publishes. */
+  readonly loadFailed = signal(false);
+  /** The list comes a page at a time; it used to stop at the first page without saying so. */
+  readonly hasOlder = signal(false);
+  readonly loadingOlder = signal(false);
+  readonly olderFailed = signal(false);
+  private page = 1;
 
   projectId = '';
 
   /** Present inside the workspace; refreshed after a rollback so its auto-deploy-held banner appears. */
   private readonly workspace = inject(ProjectWorkspaceContext, { optional: true });
-  private readonly confirm = inject(ConfirmService);
 
   constructor(
     private readonly route: ActivatedRoute,
     private readonly router: Router,
-    private readonly api: ApiService,
-    private readonly toast: ToastService
+    private readonly api: ApiService
   ) {}
 
   ngOnInit(): void {
@@ -45,9 +49,8 @@ export class ProjectActivityComponent implements OnInit {
     this.loadDeployments();
   }
 
-  /** A rollback starts a deploy and holds automatic ones: show both. */
-  onRolledBack(): void {
-    this.loadDeployments();
+  /** Going back is a publish of its own, and holds automatic ones: refresh the app and go and watch it. */
+  onRolledBack(deploymentId: string): void {
     const workspace = this.workspace;
     if (workspace && this.projectId) {
       this.api.getProject(this.projectId).subscribe({
@@ -60,15 +63,44 @@ export class ProjectActivityComponent implements OnInit {
         error: () => undefined
       });
     }
+    this.open(deploymentId);
   }
 
-  private loadDeployments(): void {
+  loadDeployments(): void {
     this.api.listDeployments(this.projectId).subscribe({
       next: (response) => {
+        this.page = 1;
         this.deployments.set(response.deployments);
+        this.hasOlder.set(response.hasMore);
+        this.loadFailed.set(false);
         this.loading.set(false);
       },
-      error: () => this.loading.set(false)
+      error: () => {
+        this.loadFailed.set(true);
+        this.loading.set(false);
+      }
+    });
+  }
+
+  loadOlder(): void {
+    if (this.loadingOlder()) {
+      return;
+    }
+    this.loadingOlder.set(true);
+    this.olderFailed.set(false);
+    this.api.listDeployments(this.projectId, this.page + 1).subscribe({
+      next: (response) => {
+        this.page += 1;
+        // A publish started meanwhile pushes one from the last page onto this one.
+        const known = new Set(this.deployments().map(d => d.id));
+        this.deployments.update(list => [...list, ...response.deployments.filter(d => !known.has(d.id))]);
+        this.hasOlder.set(response.hasMore);
+        this.loadingOlder.set(false);
+      },
+      error: () => {
+        this.olderFailed.set(true);
+        this.loadingOlder.set(false);
+      }
     });
   }
 
@@ -106,20 +138,21 @@ export class ProjectActivityComponent implements OnInit {
   }
 
   /**
-   * Deploys that published something. A push with nothing to deploy (D-B) is history, not a deploy: it
-   * counted towards the total and against the success rate, so every docs commit lowered it.
+   * "3 of the last 4 went live", over publishes that ended one way or the other. A push with nothing to
+   * publish is history, not a try: it lowered the rate, as did one still running.
    */
-  deployCount(): number {
-    return this.published().length;
+  record(): string | null {
+    const ended = this.deployments().filter(item =>
+      [DeploymentStatus.Success, DeploymentStatus.Failed, DeploymentStatus.Partial].includes(item.status as DeploymentStatus));
+    if (ended.length < 2) {
+      return null;
+    }
+    const live = ended.filter(item => item.status === DeploymentStatus.Success).length;
+    return live === ended.length ? `The last ${live} all went live.` : `${live} of the last ${ended.length} went live.`;
   }
 
-  successRate(): number {
-    const items = this.published();
-    if (items.length === 0) {
-      return 0;
-    }
-    const succeeded = items.filter(item => item.status === DeploymentStatus.Success).length;
-    return Math.round((succeeded / items.length) * 100);
+  title(item: DeploymentSummary): string {
+    return changeTitle(item.gitCommitMessage) ?? `Published from ${item.branch}`;
   }
 
   /** A push whose watch paths skipped every service (D-B): a light entry, not a deploy. */
@@ -132,30 +165,8 @@ export class ProjectActivityComponent implements OnInit {
     return item.targets.filter(t => t.status === DeploymentStatus.WaitingForYou);
   }
 
-  /** Keyed off role; two services on one Coolify instance share a provider name. */
   targetLabel(target: DeploymentSummary['targets'][number]): string {
-    switch (target.role?.toLowerCase()) {
-      case 'website':
-        return 'Your site';
-      case 'server':
-        return 'Your API';
-      case 'worker':
-        return 'Your worker';
-      default:
-        return roleLabelForProvider(target.providerName);
-    }
-  }
-
-  private published(): DeploymentSummary[] {
-    return this.deployments().filter(item => !this.isNothingToDeploy(item));
-  }
-
-  lastDeployRelative(): string {
-    const items = this.deployments();
-    if (items.length === 0) {
-      return '—';
-    }
-    return this.relativeTime(items[0].completedAt || items[0].startedAt);
+    return partName(target.role, target.providerName);
   }
 
   onSearch(event: Event): void {
@@ -167,62 +178,6 @@ export class ProjectActivityComponent implements OnInit {
     void this.router.navigate(['/projects', this.projectId, 'deploy', deploymentId]);
   }
 
-  canRestore(item: DeploymentSummary): boolean {
-    return item.status === 'failed' || item.status === 'partial';
-  }
-
-  isRestoring(deploymentId: string): boolean {
-    return this.restoringDeploymentId() === deploymentId;
-  }
-
-  async restoreDeployment(item: DeploymentSummary, event: Event): Promise<void> {
-    event.stopPropagation();
-    if (this.restoringDeploymentId()) {
-      return;
-    }
-
-    // Plan 4.39: on Coolify this is the release rollback, which undoes newer settings and holds pushes.
-    const goesBack = restoreGoesBackByRelease(item.targets);
-    if (goesBack) {
-      const confirmed = await this.confirm.ask({
-        title: 'Restore the previous version?',
-        message: RESTORE_GO_BACK_MESSAGE,
-        confirmLabel: 'Restore'
-      });
-      if (!confirmed) {
-        return;
-      }
-    }
-
-    this.restoringDeploymentId.set(item.id);
-    this.api.restoreDeployment(item.id).subscribe({
-      next: (response) => {
-        this.restoringDeploymentId.set(null);
-        this.deployments.update(deployments =>
-          deployments.map(deployment =>
-            deployment.id === item.id
-              ? { ...deployment, status: response.status }
-              : deployment
-          )
-        );
-        const wentBack = response.targets?.some(t => t.status === RestoreTargetStatus.GoingBack) ?? false;
-        this.toast.success(wentBack ? 'Going back to the previous version.' : 'Previous version restored.');
-        if (wentBack) {
-          // The rollback wrote a deployment and held pushes: show both, as "Go back to this version" does.
-          this.onRolledBack();
-        }
-      },
-      error: (err) => {
-        this.restoringDeploymentId.set(null);
-        this.toast.error(err?.error?.error?.message ?? 'Could not restore the previous version.');
-      }
-    });
-  }
-
-  providerLabel(providerName: string): string {
-    return roleLabelForProvider(providerName);
-  }
-
   formatWhen(value?: string): string {
     if (!value) {
       return 'Just now';
@@ -231,31 +186,7 @@ export class ProjectActivityComponent implements OnInit {
   }
 
   relativeTime(value?: string): string {
-    if (!value) {
-      return 'just now';
-    }
-    const then = new Date(value).getTime();
-    const seconds = Math.round((Date.now() - then) / 1000);
-    if (seconds < 45) {
-      return 'just now';
-    }
-    const minutes = Math.round(seconds / 60);
-    if (minutes < 60) {
-      return `${minutes}m ago`;
-    }
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) {
-      return `${hours}h ago`;
-    }
-    const days = Math.round(hours / 24);
-    if (days < 7) {
-      return `${days}d ago`;
-    }
-    const weeks = Math.round(days / 7);
-    if (weeks < 5) {
-      return `${weeks}w ago`;
-    }
-    return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    return timeAgo(value) ?? 'just now';
   }
 
   formatDuration(seconds?: number): string | null {
@@ -281,59 +212,7 @@ export class ProjectActivityComponent implements OnInit {
     return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
   }
 
-  statusIcon(status: string): IconName {
-    switch (status) {
-      case 'success':
-        return 'check';
-      case 'failed':
-        return 'x';
-      case 'in_progress':
-        return 'refresh';
-      case DeploymentStatus.WaitingForYou:
-      case DeploymentStatus.NeedsSettings:
-        return 'clock';
-      default:
-        return 'info';
-    }
-  }
-
-  statusIconClass(status: string): IconStatusClass {
-    switch (status) {
-      case 'success':
-        return 'success';
-      case 'failed':
-        return 'danger';
-      case 'in_progress':
-        return 'accent';
-      case DeploymentStatus.WaitingForYou:
-      case DeploymentStatus.NeedsSettings:
-        return 'warning';
-      default:
-        return 'muted';
-    }
-  }
-
   statusLabel(status: string): string {
-    switch (status) {
-      case 'success':
-        return 'Success';
-      case 'failed':
-        return 'Failed';
-      case 'in_progress':
-        return 'In Progress';
-      case 'partial':
-        return 'Partial';
-      case 'cancelled':
-        return 'Cancelled';
-      // Plan item 4.30: both fell through to "Pending", a run that never starts.
-      case DeploymentStatus.Skipped:
-        return 'Nothing to deploy';
-      case DeploymentStatus.WaitingForYou:
-        return 'Waiting for you';
-      case DeploymentStatus.NeedsSettings:
-        return 'Needs settings';
-      default:
-        return 'Pending';
-    }
+    return publishWord(status) ?? 'Not known';
   }
 }

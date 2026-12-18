@@ -71,6 +71,8 @@ public class LayoutAnswerArchitectureTests
             "the directory listing Claude is shown when proposing a build fix — context for Claude, not a layout answer"),
         new("src/DeployAI.Infrastructure/GitHub/RepositoryFileReader.cs", 1,
             "FindAllBySuffixAsync lists the directories a bound layout already names to read every *.csproj in them; it reads files, it does not decide where the app is"),
+        new("src/DeployAI.Api/Services/Uploads/UploadAwareGitHubService.cs", 4,
+            "the same two members answered for an uploaded project, each with its pass-through to GitHubService; it decides nothing"),
     ];
 
     /// <summary>

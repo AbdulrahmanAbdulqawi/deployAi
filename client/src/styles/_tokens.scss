@@ -1,10 +1,12 @@
-// Design tokens — the "Daylight" palette.
+// Design tokens: the "Shop sign" look, for the app and the public pages alike.
 //
-// Replaces the previous scheme (Inter, cool grey-blue surfaces, indigo→cyan gradients). Two
-// things drove the change. The gradient washes and Inter are the visual default of generated
-// UI, so the product read as templated; and a cool grey ground made every status colour fight
-// the page. Daylight is a warm paper ground with one accent, and semantic colours that share
-// its chroma so nothing shouts.
+// A shop's hand-hung sign turned to OPEN: cream ground, white boards with ink outlines, a butter
+// highlight. It replaced "Daylight" (paper and forest green), which was calm but looked like a
+// different product from the front page people had just signed up on.
+//
+// GREEN IS GO, RED IS STOP. The landing page's main button is tomato; the app's is green. Inside the
+// app red already means "failed" or "delete", and a red Publish beside a red Delete is a mistake
+// waiting for a hurried person. Tomato is left to the logo and the awning.
 //
 // NAMES ARE UNCHANGED ON PURPOSE. `--brand-indigo` no longer holds an indigo — it holds the
 // accent — because it has ~48 consumers across the app and renaming them is a separate,
@@ -26,40 +28,40 @@
   --neutral-600: #404040;
 
   // ── Surfaces ──────────────────────────────────────────────────────────────
-  // Warm, not blue. The page is paper; cards are the white sitting on it.
-  --surface-page: #faf8f4;
+  // Cream, lighter than the landing page's: people look at this one all day.
+  --surface-page: #fff8ec;
   --surface-card: #ffffff;
   --surface-raised: #ffffff;
   --surface-popover: #ffffff;
-  --surface-subtle: #f2eee7;
-  --surface-inset: #f4f1ea;
-  --surface-chip: #efebe3;
-  --surface-hover: #efebe3;
-  --surface-interactive: #f4f1ea;
+  --surface-subtle: #fdf0db;
+  --surface-inset: #fdf3e2;
+  --surface-chip: #f7e8cd;
+  --surface-hover: #fff1c2;
+  --surface-interactive: #fffdf6;
   --page-bg: var(--surface-page);
 
   // ── Text ──────────────────────────────────────────────────────────────────
   // --text-muted is the lightest text allowed on --surface-page and still clears 4.5:1.
   // Anything lighter than this is a contrast failure, not a design choice.
-  --text-primary: #16150f;
-  --text-secondary: #3d3a33;
-  --text-muted: #6b655a;
+  --text-primary: #1f1b16;
+  --text-secondary: #3a332b;
+  --text-muted: #5c5246;
   --text-on-accent: var(--white);
-  --text-link: #2f5d45;
+  --text-link: #1e5c38;
 
   // ── Status ────────────────────────────────────────────────────────────────
-  --status-success: #2f6b4f;
-  --status-success-bg: #e3f0e8;
-  --status-accent: #2f5d45;
-  --status-accent-bg: #eaf0eb;
-  --status-accent-strong: #1e3e2e;
-  --status-danger: #a32e22;
-  --status-danger-bg: #fbe9e6;
-  --status-danger-border: #f0cdc6;
-  --status-danger-strong: #86251b;
-  --status-warning: #96590b;
-  --status-warning-bg: #fbf1df;
-  --status-warning-border: #efd9ae;
+  --status-success: #1e5c38;
+  --status-success-bg: #dcefe2;
+  --status-accent: #1e5c38;
+  --status-accent-bg: #fff1c2;
+  --status-accent-strong: #17482b;
+  --status-danger: #a82a17;
+  --status-danger-bg: #fbe2dd;
+  --status-danger-border: #e9a99c;
+  --status-danger-strong: #8e2414;
+  --status-warning: #854600;
+  --status-warning-bg: #ffe6c4;
+  --status-warning-border: #efc48a;
 
   // The fourth state, and the reason this palette exists in the form it does.
   //
@@ -68,50 +70,50 @@
   // their app is broken when the truth is that nobody looked. This state is deliberately
   // COLOURLESS: it reads as absence rather than alarm, and it pairs with a DASHED border
   // (see --border-unknown) so it is distinguishable without relying on colour at all.
-  --status-unknown: #6b655a;
-  --status-unknown-bg: #f4f1ea;
-  --status-unknown-border: #c2baa9;
+  --status-unknown: #5c5246;
+  --status-unknown-bg: #f6efe3;
+  --status-unknown-border: #b5a78f;
 
-  --status-emerald: #2f6b4f;
-  --status-emerald-bg: #e3f0e8;
-  --status-emerald-border: #c6dfd1;
+  --status-emerald: #1e5c38;
+  --status-emerald-bg: #dcefe2;
+  --status-emerald-border: #9fcdb1;
 
   // ── Buttons ───────────────────────────────────────────────────────────────
-  --btn-primary-bg: #16150f;
-  --btn-primary-hover: #2a2820;
-  --btn-primary-text: #faf8f4;
-  --btn-primary-border: #16150f;
+  --btn-primary-bg: #2e7d4f;
+  --btn-primary-hover: #256a42;
+  --btn-primary-text: #ffffff;
+  --btn-primary-border: #1f1b16;
 
   --btn-secondary-bg: #ffffff;
-  --btn-secondary-text: #16150f;
-  --btn-secondary-border: #d8d2c6;
-  --btn-secondary-hover: #f4f1ea;
-  --btn-secondary-icon: #2f5d45;
+  --btn-secondary-text: #1f1b16;
+  --btn-secondary-border: #1f1b16;
+  --btn-secondary-hover: #fff1c2;
+  --btn-secondary-icon: #1e5c38;
 
-  --btn-success-bg: #2f6b4f;
-  --btn-success-hover: #245640;
+  --btn-success-bg: #2e7d4f;
+  --btn-success-hover: #256a42;
   --btn-success-text: var(--white);
-  --btn-success-border: #2f6b4f;
+  --btn-success-border: #1f1b16;
 
   // ── Accents ───────────────────────────────────────────────────────────────
-  // One accent, one partner. Both sit at the same lightness so neither jumps forward.
-  --brand-indigo: #2f5d45;
-  --brand-blue: #2c5a57;
-  --brand-cyan: #2c5a57;
+  // One accent: the green of an OPEN sign.
+  --brand-indigo: #1e5c38;
+  --brand-blue: #1e5c38;
+  --brand-cyan: #1e5c38;
   --brand-violet: #5a4a6b;
-  --brand-emerald: #2f6b4f;
+  --brand-emerald: #2e7d4f;
 
   // Flat, not gradients. These four tokens still exist under their old names because
   // `.u-brand-text` and three progress-bar rules consume them; a solid value works unchanged
   // through `background-clip: text` and through a bar fill, so no consumer needed editing.
-  --brand-text-gradient: #16150f;
-  --brand-bar-gradient: #2f5d45;
-  --btn-primary-gradient: #16150f;
-  --btn-primary-hover-gradient: #2a2820;
-  --btn-success-gradient: #2f6b4f;
-  --btn-success-hover-gradient: #245640;
+  --brand-text-gradient: #1f1b16;
+  --brand-bar-gradient: #2e7d4f;
+  --btn-primary-gradient: #2e7d4f;
+  --btn-primary-hover-gradient: #256a42;
+  --btn-success-gradient: #2e7d4f;
+  --btn-success-hover-gradient: #256a42;
 
-  --border-accent: rgba(47, 93, 69, 0.32);
+  --border-accent: #1f1b16;
   --glow-accent: none;
 
   // ── Provider chrome ───────────────────────────────────────────────────────
@@ -125,38 +127,41 @@
   --provider-storage-fg: #7aa7ff;
 
   // ── Borders ───────────────────────────────────────────────────────────────
-  --border-default: #e4dfd5;
-  --border-strong: #d8d2c6;
-  --border-dashed: #d2cbbd;
-  --border-subtle: #f2eee7;
-  --border-faint: #efebe3;
+  --border-default: #e3d3b6;
+  --border-strong: #b9a682;
+  --border-dashed: #b9a682;
+  // The sign's outline: cards, buttons and fields. Rows and tiles inside a card use the quiet ones.
+  --border-ink: #1f1b16;
+  --border-subtle: #efe4d0;
+  --border-faint: #efe4d0;
 
   // Pair with `border-style: dashed`. Reserved for the unknown state above — a dashed edge
   // must never be used for decoration, or it stops meaning "nobody looked".
-  --border-unknown: #c2baa9;
+  --border-unknown: #b5a78f;
 
-  --backdrop: rgba(22, 21, 15, 0.42);
+  --backdrop: rgba(31, 27, 22, 0.5);
 
   // ── Type ──────────────────────────────────────────────────────────────────
-  // Fraunces for display, IBM Plex Sans for body. Plex covers Arabic, which Inter does not —
-  // this app deploys apps whose owners write in it. Loaded in index.html.
-  --font-sans: 'IBM Plex Sans', system-ui, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
-  --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
-  --font-mono: 'IBM Plex Mono', 'SF Mono', 'Cascadia Code', Consolas, monospace;
+  // Young Serif is the sign painter, for page titles only. Figtree does the work. Plex Arabic steps in
+  // for Arabic, which Figtree lacks: this app deploys apps whose owners write in it. Browsers fetch
+  // it only when a page has Arabic on it. All loaded in index.html.
+  --font-sans: 'Figtree', 'IBM Plex Sans Arabic', system-ui, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+  --font-display: 'Young Serif', Georgia, 'Times New Roman', serif;
+  --font-mono: 'DM Mono', 'SF Mono', 'Cascadia Code', Consolas, monospace;
 
-  --font-size-sm: 0.8125rem;
-  --font-size-base: 0.875rem;
-  --font-size-md: 0.9375rem;
+  --font-size-sm: 0.875rem;
+  --font-size-base: 0.9375rem;
+  --font-size-md: 1rem;
   --font-size-lg: 1.125rem;
   --font-size-xl: 1.375rem;
   --font-size-title: 1.25rem;
   --font-size-headline-sm: 1.5rem;
   --font-size-headline-md: 1.875rem;
   --font-size-display-lg: 3rem;
-  --font-size-code-sm: 0.75rem;
+  --font-size-code-sm: 0.8125rem;
   --font-size-code-md: 0.875rem;
 
-  --control-height: 36px;
+  --control-height: 42px;
 
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -167,38 +172,80 @@
   --space-8: 2rem;
   --space-10: 2.5rem;
 
-  --radius-sm: 6px;
-  --radius-md: 8px;
-  --radius-lg: 12px;
-  --radius-xl: 14px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 16px;
+  --radius-xl: 18px;
   --radius-pill: 999px;
 
   --motion-fast: 150ms;
   --motion-normal: 250ms;
   --motion-ease: cubic-bezier(0.4, 0, 0.2, 1);
 
-  --focus-ring: 0 0 0 3px rgba(47, 93, 69, 0.3);
+  --focus-ring: 0 0 0 3px var(--mk-butter), 0 0 0 5px var(--mk-ink);
   --shadow-raised: none;
   --shadow-card-hover: none;
-  --shadow-overlay: 0 8px 24px rgba(22, 21, 15, 0.14);
+  --shadow-overlay: var(--mk-offset);
 
   // ── Terminal ──────────────────────────────────────────────────────────────
   // Stays light. A black terminal panel dropped into a paper page is the single loudest thing
   // on screen, and this product's whole claim is that the log is optional.
-  --terminal-bg: #f4f1ea;
-  --terminal-header: #efebe3;
-  --terminal-border: #dcd6c9;
-  --terminal-fg: #2a2820;
-  --terminal-muted: #6b655a;
-  --terminal-error: #a32e22;
-  --terminal-warn: #96590b;
-  --terminal-success: #2f6b4f;
-  --terminal-stage: #2f5d45;
-  --terminal-live: #2f6b4f;
+  --terminal-bg: #fdf3e2;
+  --terminal-header: #fdf0db;
+  --terminal-border: #e3d3b6;
+  --terminal-fg: #2a251f;
+  --terminal-muted: #5c5246;
+  --terminal-error: #a82a17;
+  --terminal-warn: #854600;
+  --terminal-success: #1e5c38;
+  --terminal-stage: #1e5c38;
+  --terminal-live: #1e5c38;
+
+  // ── The sign painter's palette ────────────────────────────────────────────
+  // The colours everything above is drawn from, and what the landing page uses directly.
+  //
+  // --mk-offset is the sign's printed edge: hard and unblurred, not elevation. In the app it marks
+  // the main button and things that float over the page, never a card.
+  --mk-cream: #fff4e2;
+  --mk-paper: #fffdf6;
+  --mk-white: #ffffff;
+  --mk-ink: #1f1b16;
+  --mk-ink-soft: #2a251f;
+  --mk-text: #3a332b;
+  --mk-muted: #4a4238;        // 4.5:1 or better on cream and white
+  --mk-muted-on-ink: #e9dfcc;
+  --mk-line: #efe4d0;
+  --mk-tomato: #d13a24;       // fills; white text on it clears 4.5:1
+  --mk-tomato-text: #b8321e;  // tomato as text on cream
+  --mk-tomato-deep: #8e2414;
+  --mk-butter: #ffd45c;
+  --mk-petal: #f4a3b4;
+  --mk-open: #2e7d4f;
+  --mk-open-text: #1e5c38;
+  --mk-open-bg: #dcefe2;
+  --mk-needs-bg: #fbe2dd;
+  --mk-ready-bg: #fff1c2;
+  --mk-ready-text: #6b4e00;
+  // The story characters' skin and hair. Illustration only; never used for text.
+  --mk-skin-light: #f3c9a4;
+  --mk-skin-tan: #d9a27a;
+  --mk-skin-mid: #b9774f;
+  --mk-skin-deep: #7a4a2f;
+  --mk-hair-auburn: #a4472a;
+  --mk-hair-brown: #4a2e1f;
+  --mk-offset: 6px 6px 0 var(--mk-ink);
+  --mk-offset-sm: 4px 4px 0 var(--mk-ink);
+  --mk-font-display: 'Young Serif', Georgia, serif;
+  --mk-font-body: 'Figtree', system-ui, sans-serif;
+  // The Deploy@ logo: the same on every page, so it is set apart.
+  --logo-ink: #1f1b16;
+  --logo-at: #d13a24;
+  --logo-font: 'Young Serif', Georgia, serif;
+  --mk-font-mono: 'DM Mono', ui-monospace, monospace;
 }
 
 // ── Legacy names ────────────────────────────────────────────────────────────
-// These carry Daylight values under names describing the old palette. Renaming them is a
+// These carry today's values under names describing the old palette. Renaming them is a
 // mechanical change across ~80 consumers and belongs in its own commit, not this one:
 //
 //   --brand-indigo        (~48 consumers)  → should be --accent

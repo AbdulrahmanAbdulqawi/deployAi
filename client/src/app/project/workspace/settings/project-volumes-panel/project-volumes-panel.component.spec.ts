@@ -106,7 +106,7 @@ describe('ProjectVolumesPanelComponent', () => {
   }
 
   function openForm(): void {
-    button(el(), 'Add a volume')!.click();
+    button(el(), 'Add a folder to keep')!.click();
     fixture.detectChanges();
   }
 
@@ -312,6 +312,6 @@ describe('ProjectVolumesPanelComponent', () => {
 
     expect(text()).toContain("Couldn't load this app's volumes");
     expect(button(el(), 'Try again')).toBeDefined();
-    expect(button(el(), 'Add a volume')).toBeUndefined();
+    expect(button(el(), 'Add a folder to keep')).toBeUndefined();
   });
 });

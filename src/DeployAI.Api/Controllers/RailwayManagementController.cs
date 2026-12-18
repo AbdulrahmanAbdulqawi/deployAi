@@ -2,6 +2,7 @@ using DeployAI.Api.Services;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
+using DeployAI.Core.Uploads;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
 using Microsoft.AspNetCore.Authorization;
@@ -50,6 +51,13 @@ public sealed class RailwayManagementController : ControllerBase
         [FromBody] CreateRailwayProjectRequest request,
         CancellationToken cancellationToken)
     {
+        if (UploadRepositoryName.IsUpload(request.GitHubRepoFullName))
+        {
+            throw new DeployAIException(
+                DeployAI.Infrastructure.Uploads.UploadErrorCodes.NotSupported,
+                "Railway can only publish code from GitHub. Publish this uploaded project on DeployAt's servers or your own Coolify.");
+        }
+
         var credential = await GetRailwayCredentialAsync(request.CredentialId, cancellationToken);
         var management = _managementFactory.GetManagement("railway");
         var token = await _tokens.GetTokenAsync(credential, cancellationToken);

@@ -6,6 +6,9 @@
 
 html {
   color-scheme: light;
+  // Young Serif and DM Mono come in one or two weights. Without this the browser smears a fake bold
+  // over them wherever a heading asks for 600.
+  font-synthesis-weight: none;
 }
 
 body {
@@ -13,7 +16,7 @@ body {
   font-family: var(--font-sans);
   font-size: var(--font-size-base);
   color: var(--text-primary);
-  line-height: 1.45;
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -43,6 +46,12 @@ textarea {
 
 a:not(.live-link):not(.brand) {
   color: var(--text-link);
+}
+
+:where(a, button, summary, [tabindex]):focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+  border-radius: var(--radius-sm);
 }
 
 code {

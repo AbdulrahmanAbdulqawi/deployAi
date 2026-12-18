@@ -13,8 +13,10 @@ import { DnsConnectComponent } from '../../shared/dns-connect/dns-connect.compon
 import { DnsZoneListComponent } from '../../shared/dns-connect/dns-zone-list.component';
 import { DatePipe } from '@angular/common';
 import { ConnectionsStore } from '../../core/stores/connections.store';
+import { LEGACY_PROVIDERS_ENABLED } from '../../core/feature-flags';
 import { ButtonComponent } from '../../shared/ui/button/button.component';
 import { InputComponent } from '../../shared/ui/input/input.component';
+import { SectionComponent } from '../../shared/ui/section/section.component';
 import { ToastService } from '../../shared/ui/toast/toast.service';
 import { ConfirmService } from '../../shared/ui/confirm/confirm.service';
 import { StatusBadgeComponent } from '../../shared/status-badge/status-badge.component';
@@ -28,6 +30,7 @@ type ProviderKey = ProviderName.Vercel | ProviderName.Railway | ProviderName.Coo
     FormsModule,
     ButtonComponent,
     InputComponent,
+    SectionComponent,
     StatusBadgeComponent,
     DnsConnectComponent,
     DnsZoneListComponent,
@@ -48,9 +51,14 @@ export class ConnectionsComponent implements OnInit {
   readonly savingCoolify = signal(false);
   readonly showAdvancedStorage = signal(false);
   readonly savingStorage = signal(false);
+  /** Could not be read, which is not the same as not connected. */
+  readonly storageUnread = signal(false);
+  readonly dnsUnread = signal(false);
   readonly storageConnections = signal<StorageConnectionSummary[]>([]);
   readonly dnsConnections = signal<DnsConnectionSummary[]>([]);
   readonly dnsZones = signal<Record<string, DnsZone[]>>({});
+  /** What the provider answered about each account, shown where its list of domains is empty. */
+  readonly dnsMessages = signal<Record<string, string>>({});
   readonly loadingDnsZones = signal(false);
   readonly showDnsForm = signal(false);
   readonly showImportPanel = signal(false);
@@ -59,6 +67,9 @@ export class ConnectionsComponent implements OnInit {
   readonly importingFrom = signal<string | null>(null);
   /** Vercel and Railway are the legacy path now — kept, but folded away by default. */
   readonly showLegacyProviders = signal(false);
+  /** Hidden while DeployAt is Coolify-only, except to someone who already connected one. */
+  readonly offerLegacyProviders = computed(() =>
+    LEGACY_PROVIDERS_ENABLED || !!this.vercelCredential() || !!this.railwayCredential());
   readonly providerHealth = signal<{ name: string; status: string; message?: string | null }[]>([]);
 
   readonly healthAlert = computed(() =>
@@ -119,15 +130,26 @@ export class ConnectionsComponent implements OnInit {
       this.toast.error('Railway connection did not go through. Try again.');
     }
 
+    this.loadAll();
+  }
+
+  loadAll(): void {
     this.store.load();
     this.loadStorageConnections();
     this.loadDnsConnections();
   }
 
+  anythingUnread(): boolean {
+    return !!this.store.error() || this.storageUnread() || this.dnsUnread();
+  }
+
   loadStorageConnections(): void {
     this.api.listStorageConnections().subscribe({
-      next: (response) => this.storageConnections.set(response.connections),
-      error: () => this.storageConnections.set([])
+      next: (response) => {
+        this.storageConnections.set(response.connections);
+        this.storageUnread.set(false);
+      },
+      error: () => this.storageUnread.set(true)
     });
   }
 
@@ -135,9 +157,10 @@ export class ConnectionsComponent implements OnInit {
     this.api.listDnsConnections().subscribe({
       next: (response) => {
         this.dnsConnections.set(response.connections);
+        this.dnsUnread.set(false);
         this.loadDnsZones();
       },
-      error: () => this.dnsConnections.set([])
+      error: () => this.dnsUnread.set(true)
     });
   }
 
@@ -163,6 +186,7 @@ export class ConnectionsComponent implements OnInit {
       this.api.listDnsZones(connection.id).subscribe({
         next: (response) => {
           this.dnsZones.update(current => ({ ...current, [connection.id]: response.zones }));
+          this.dnsMessages.update(current => ({ ...current, [connection.id]: response.message }));
           // A stored connection's validity may have changed since it was last looked at.
           this.dnsConnections.update(all =>
             all.map(c => (c.id === response.connection.id ? response.connection : c))
@@ -171,6 +195,11 @@ export class ConnectionsComponent implements OnInit {
         },
         error: () => {
           this.dnsZones.update(current => ({ ...current, [connection.id]: [] }));
+          // Not the same as an empty account, so it must not look like one.
+          this.dnsMessages.update(current => ({
+            ...current,
+            [connection.id]: "We couldn't check which domains this account has. Reload the page to try again."
+          }));
           if (--outstanding === 0) this.loadingDnsZones.set(false);
         }
       });
@@ -179,6 +208,15 @@ export class ConnectionsComponent implements OnInit {
 
   zonesFor(connectionId: string): DnsZone[] {
     return this.dnsZones()[connectionId] ?? [];
+  }
+
+  /**
+   * Why a connected account lists no domains. Left blank, an empty account looked like a connection
+   * that had not worked. One that stopped working already says so, with what to do about it.
+   */
+  noDomainsReason(connection: DnsConnectionSummary): string | null {
+    if (!connection.isValid || this.zonesFor(connection.id).length) return null;
+    return this.dnsMessages()[connection.id] || null;
   }
 
   toggleStorageForm(): void {
@@ -246,7 +284,7 @@ export class ConnectionsComponent implements OnInit {
   loadImportCandidates(): void {
     const coolify = this.coolifyCredentials()[0];
     if (!coolify) {
-      this.toast.error('Connect Coolify first — that is where we read the settings from.');
+      this.toast.error('Connect Coolify first: that is where we read the settings from.');
       return;
     }
 
@@ -278,7 +316,7 @@ export class ConnectionsComponent implements OnInit {
       next: (response) => {
         this.importingFrom.set(null);
         this.showImportPanel.set(false);
-        this.toast.success(`Storage connected — found bucket "${response.bucket}"`);
+        this.toast.success(`Storage connected. Found bucket "${response.bucket}"`);
         this.loadStorageConnections();
       },
       error: (err) => {
@@ -342,13 +380,17 @@ export class ConnectionsComponent implements OnInit {
     // offering the platforms we now treat as the legacy path.
     const connected = [
       this.coolifyConnected() ? 'Coolify' : null,
-      this.storageConnections().length > 0 ? 'object storage' : null,
+      this.storageConnections().length > 0 ? 'file storage' : null,
       this.vercelConnected() ? 'Vercel' : null,
       this.railwayConnected() ? 'Railway' : null
     ].filter((name): name is string => name !== null);
 
+    if (connected.length === 0 && this.anythingUnread()) {
+      return 'The accounts your apps use: your server, your file storage and your domains.';
+    }
+
     if (connected.length === 0) {
-      return 'Connect your Coolify server to deploy, and object storage if your app stores files.';
+      return 'Connect your Coolify server to publish apps, and file storage if your app keeps uploads.';
     }
 
     return `${connected.join(', ').replace(/, ([^,]*)$/, ' and $1')} connected.`;
@@ -356,12 +398,22 @@ export class ConnectionsComponent implements OnInit {
 
   statusFor(credential: CredentialSummary | undefined): { status: string; label: string } {
     if (!credential) {
-      return { status: 'idle', label: 'Not connected' };
+      return this.notConnected(!!this.store.error());
     }
     if (credential.isValid) {
       return { status: 'success', label: 'Connected' };
     }
-    return { status: 'failed', label: 'Invalid' };
+    return { status: 'failed', label: 'Needs reconnecting' };
+  }
+
+  storageBadge(): { status: string; label: string } {
+    return this.storageConnections().length > 0
+      ? { status: 'success', label: 'Connected' }
+      : this.notConnected(this.storageUnread());
+  }
+
+  private notConnected(unread: boolean): { status: string; label: string } {
+    return unread ? { status: 'unknown', label: 'Could not check' } : { status: 'idle', label: 'Not connected' };
   }
 
   oauthLabel(hasCredential: boolean, connected: boolean): string {
@@ -376,7 +428,7 @@ export class ConnectionsComponent implements OnInit {
     if (open) {
       return 'Hide token';
     }
-    return hasCredential ? 'Advanced: update token' : 'Advanced: use token';
+    return hasCredential ? 'Update its token' : 'Use a token instead';
   }
 
   tokenSaveLabel(hasCredential: boolean): string {

@@ -12,7 +12,9 @@
       </span>
       <div class="dialog__body">
         <h2 class="dialog__title">{{ title }}</h2>
-        <p class="dialog__message">{{ message }}</p>
+        @for (line of message.split('\n'); track $index) {
+          <p class="dialog__message">{{ line }}</p>
+        }
       </div>
     </div>
     <div class="actions">

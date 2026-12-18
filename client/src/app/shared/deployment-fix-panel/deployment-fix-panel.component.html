@@ -1,26 +1,21 @@
-<section class="fix-panel u-glass-panel">
-  <div class="fix-panel__header">
-    <div class="fix-panel__icon" aria-hidden="true">
-      <app-ui-icon name="alert" size="sm" statusClass="warning" />
-    </div>
-    <div>
-      <h3 class="fix-panel__title">Build error detected</h3>
-      <p class="fix-panel__summary">{{ failureAnalysis().summary }}</p>
-    </div>
-  </div>
-
-  <app-deployment-repo-changes-flow
-    [owner]="owner()"
-    [repo]="repo()"
-    [projectId]="projectId()"
-    [baseBranch]="baseBranch()"
-    mergeMode="fix"
-    contextTitle="Error sent to Claude"
-    contextHint="This excerpt from the build log is sent to Claude as part of the fix request. Confirm it reflects the failure you expect before generating a fix."
-    [contextLines]="claudeErrorLines()"
-    generateLabel="Generate fix with Claude"
-    mergeSuccessMessage="Fix merged. Publish again to deploy the updated code."
-    [runGenerate]="runGenerate"
-    (fixComplete)="fixComplete.emit()"
-  />
-</section>
+<section class="fix-panel">
+  <div>
+    <h3>Claude can try to fix it for you</h3>
+    <p>It reads the error, looks at your code and suggests a change. Nothing is published until you say so.</p>
+  </div>
+
+  <app-deployment-repo-changes-flow
+    [owner]="owner()"
+    [repo]="repo()"
+    [projectId]="projectId()"
+    [baseBranch]="baseBranch()"
+    mergeMode="fix"
+    contextTitle="See what Claude gets to read"
+    contextHint="DeployAt sends Claude this part of the log, and the files it needs from your project."
+    [contextLines]="claudeErrorLines()"
+    generateLabel="Fix it with Claude"
+    mergeSuccessMessage="The fix is in your project. Press Try again to put it online."
+    [runGenerate]="runGenerate"
+    (fixComplete)="fixComplete.emit()"
+  />
+</section>

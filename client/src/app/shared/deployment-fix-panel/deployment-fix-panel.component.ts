@@ -1,14 +1,13 @@
 import { Component, computed, inject, input, output } from '@angular/core';
 import { ApiService } from '../../core/services/api.service';
 import { DeploymentFailureAnalysis } from '../../core/models/api.models';
-import { IconComponent } from '../ui/icon/icon.component';
 import { ActivityLine } from '../live-log-panel/live-log-panel.component';
 import { DeploymentRepoChangesFlowComponent } from '../deployment-repo-changes-flow/deployment-repo-changes-flow.component';
 
 @Component({
   selector: 'app-deployment-fix-panel',
   standalone: true,
-  imports: [IconComponent, DeploymentRepoChangesFlowComponent],
+  imports: [DeploymentRepoChangesFlowComponent],
   templateUrl: './deployment-fix-panel.component.html',
   styleUrl: './deployment-fix-panel.component.scss'
 })

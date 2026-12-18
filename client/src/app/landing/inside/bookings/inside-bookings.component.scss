@@ -1,0 +1,145 @@
+@use '../inside' as inside;
+
+@include inside.focus;
+
+.booking {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 22px 32px;
+
+  &__form {
+    flex: 999 1 540px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+
+    h3 {
+      @include inside.heading(clamp(28px, 3.2vw, 34px));
+    }
+
+    p {
+      margin: 0 0 8px;
+      font-weight: 700;
+      color: var(--mk-muted);
+    }
+  }
+}
+
+.picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+
+  &--days,
+  &--times {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+
+  &--times {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.pick {
+  min-width: 0;
+  min-height: 46px;
+  padding: 8px 14px;
+  border: 2px solid var(--mk-ink);
+  border-radius: 10px;
+  background: var(--mk-white);
+  color: var(--mk-ink);
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--mk-open-bg);
+  }
+
+  &[aria-pressed='true'],
+  &[aria-pressed='true']:hover {
+    background: var(--mk-open);
+    color: var(--mk-white);
+  }
+
+  &:disabled,
+  &:disabled:hover {
+    background: var(--mk-line);
+    color: var(--mk-muted);
+    text-decoration: line-through;
+    cursor: default;
+  }
+}
+
+.visit {
+  @include inside.panel;
+
+  flex: 1 1 280px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px;
+  background: var(--mk-open-bg);
+
+  svg {
+    width: 60px;
+  }
+
+  &__tooth {
+    fill: var(--mk-white);
+    stroke: var(--mk-ink);
+    stroke-width: 3;
+    stroke-linejoin: round;
+  }
+
+  &__shine {
+    fill: none;
+    stroke: var(--mk-petal);
+    stroke-width: 4;
+    stroke-linecap: round;
+  }
+
+  h4 {
+    @include inside.heading(30px);
+
+    margin: 4px 0 8px;
+  }
+
+  p {
+    margin: 0;
+  }
+
+  // The booked sentence is a line longer; the button should not move when it appears.
+  &__what {
+    min-height: 48px;
+  }
+
+  &__state {
+    font-weight: 700;
+    color: var(--mk-muted);
+  }
+
+  &__go {
+    @include inside.button;
+
+    margin-top: auto;
+  }
+}
+
+@media (max-width: 640px) {
+  .picks {
+    gap: 8px;
+  }
+
+  .pick {
+    padding: 8px 10px;
+  }
+
+  .picks--days .pick,
+  .picks--times .pick {
+    padding: 8px 2px;
+  }
+}

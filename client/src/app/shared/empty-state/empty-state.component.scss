@@ -1,34 +1,61 @@
+@use '../../../styles/surfaces' as surfaces;
+
 .empty {
-  text-align: center;
-  padding: var(--space-8) var(--space-5);
-  border: 1px dashed var(--border-accent);
-  border-radius: var(--radius-md);
-  background:
-    radial-gradient(ellipse 80% 70% at 50% 0%, color-mix(in srgb, var(--brand-indigo) 10%, transparent), transparent),
-    var(--surface-subtle);
+  @include surfaces.card-surface;
+
   display: grid;
-  gap: var(--space-4);
+  gap: var(--space-3);
   justify-items: center;
+  padding: var(--space-8) var(--space-5);
+  text-align: center;
+
+  h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--font-size-headline-sm);
+    font-weight: 400;
+  }
+
+  p {
+    margin: 0 0 var(--space-3);
+    max-width: 42ch;
+    color: var(--text-secondary);
+    font-size: var(--font-size-md);
+  }
 }
 
-.empty app-ui-icon {
-  color: var(--brand-indigo);
-  opacity: 1;
-}
+.empty__shop {
+  width: 140px;
 
-.empty h2 {
-  margin: 0 0 var(--space-2);
-  font-size: var(--font-size-lg);
-  font-weight: 600;
-  background: var(--brand-text-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
+  > * {
+    stroke: var(--mk-ink);
+    stroke-width: 3;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+  }
 
-.empty p {
-  margin: 0 0 var(--space-6);
-  color: var(--text-muted);
-  max-width: 36ch;
-  margin-inline: auto;
+  .paper {
+    fill: var(--mk-cream);
+  }
+
+  .glass {
+    fill: var(--mk-ready-bg);
+  }
+
+  .door {
+    fill: var(--mk-open);
+  }
+
+  .awning {
+    fill: var(--mk-tomato);
+  }
+
+  .line {
+    fill: none;
+  }
+
+  .knob {
+    fill: var(--mk-butter);
+    stroke-width: 2;
+  }
 }

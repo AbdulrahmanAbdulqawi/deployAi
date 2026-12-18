@@ -1,6 +1,6 @@
 @if (!embedded && showToggle) {
   <button type="button" class="toggle" (click)="expanded = !expanded">
-    {{ expanded ? 'Hide logs' : 'Logs' }}
+    {{ expanded ? 'Hide the steps' : 'See every step' }}
   </button>
 }
 
@@ -8,11 +8,6 @@
   <div class="terminal" [class.terminal--embedded]="embedded">
     <div class="terminal__header">
       <div class="terminal__title">
-        <span class="terminal__dots" aria-hidden="true">
-          <span></span>
-          <span></span>
-          <span></span>
-        </span>
         <span class="terminal__label">{{ terminalTitle }}</span>
       </div>
       <div class="terminal__actions">
@@ -49,10 +44,10 @@
         }
       } @else if (connecting) {
         <p class="terminal__placeholder terminal__placeholder--connecting">
-          Connecting…<span class="terminal__cursor" aria-hidden="true">▌</span>
+          Fetching the steps…<span class="terminal__cursor" aria-hidden="true">▌</span>
         </p>
       } @else {
-        <p class="terminal__placeholder">Waiting for output…</p>
+        <p class="terminal__placeholder">Nothing yet. Steps show up here as they happen.</p>
       }
     </div>
   </div>

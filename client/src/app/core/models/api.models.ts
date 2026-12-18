@@ -37,6 +37,34 @@ export interface GitHubRepo {
   private: boolean;
 }
 
+/** What an upload did. `repositoryFullName` stands in for a GitHub repository everywhere else. */
+export interface ProjectUpload {
+  id: string;
+  name: string;
+  repositoryFullName: string;
+  defaultBranch: string;
+  commitSha: string;
+  /** False when the files were exactly the ones the app already had. */
+  changed: boolean;
+  fileCount: number;
+  secretFiles: string[];
+  skippedCount: number;
+  replacedChanges: string[];
+}
+
+/** A change DeployAt proposed to an uploaded project's files, waiting for its owner. */
+export interface UploadChange {
+  number: number;
+  title: string;
+}
+
+export interface UploadDetail {
+  id: string;
+  name: string;
+  updatedAt: string;
+  openChanges: UploadChange[];
+}
+
 export interface GitHubBranch {
   name: string;
 }
@@ -912,6 +940,8 @@ export interface ReleaseSummary {
   /** Whether the release recorded the settings it ran with; going back writes them back when it did. */
   hasEnvSnapshot?: boolean;
   restoreKind: ReleaseRestoreKind;
+  /** Why it cannot be gone back to, or why it has to be built again; null when neither. */
+  restoreReason?: string | null;
 }
 
 /** One target's outcome of `POST /api/deployments/{id}/restore` (`RestoreTargetStatusValues`). */
@@ -928,6 +958,7 @@ export enum RestoreTargetStatus {
 export interface ServiceReleases {
   deployTargetId: string;
   role?: DeploymentPartRole | null;
+  providerName?: string;
   releases: ReleaseSummary[];
 }
 
@@ -1037,6 +1068,8 @@ export interface DeploymentDetail {
     skipReason?: string | null;
     /** A link the user must act on before this target can go further (D-C); null when nothing is asked. */
     actionUrl?: string | null;
+    /** How far the release has come; absent on targets recorded before the release ledger. */
+    stage?: ServiceReleaseStage | null;
   }[];
 }
 
@@ -1073,6 +1106,8 @@ export interface DeploymentVerificationResult {
 }
 
 export interface DeploymentLogLine {
+  /** Which target's run wrote it. Two services on one Coolify share the provider name. */
+  targetId?: string;
   providerName: string;
   sequence: number;
   line: string;

@@ -1,0 +1,26 @@
+<svg viewBox="0 0 280 190" aria-hidden="true" focusable="false" [class.is-open]="open()">
+  <ellipse class="sky" cx="140" cy="100" rx="132" ry="82" />
+  <rect class="paper line" x="46" y="60" width="188" height="118" />
+  @if (open()) {
+    <rect class="glass line" x="60" y="92" width="92" height="56" rx="3" />
+    <path class="none line" d="M54 154 H158" />
+    <rect class="door line" x="172" y="86" width="50" height="92" rx="3" />
+    <rect class="glass line" x="180" y="96" width="34" height="40" rx="2" />
+    <circle class="knob line" cx="214" cy="152" r="3" />
+  } @else {
+    <rect class="shutter line" x="54" y="72" width="172" height="106" />
+    @for (y of slats; track y) {
+      <path class="none slat" [attr.d]="'M56 ' + y + ' H224'" />
+    }
+  }
+  <path class="awning line" d="M38 46 H242 V70 a12.75 11 0 0 1 -25.5 0 a12.75 11 0 0 1 -25.5 0 a12.75 11 0 0 1 -25.5 0 a12.75 11 0 0 1 -25.5 0 a12.75 11 0 0 1 -25.5 0 a12.75 11 0 0 1 -25.5 0 a12.75 11 0 0 1 -25.5 0 a12.75 11 0 0 1 -25.5 0 Z" />
+  <path class="white line" d="M63.5 46 h25.5 V70 a12.75 11 0 0 1 -25.5 0 Z M114.5 46 h25.5 V70 a12.75 11 0 0 1 -25.5 0 Z M165.5 46 h25.5 V70 a12.75 11 0 0 1 -25.5 0 Z M216.5 46 h25.5 V70 a12.75 11 0 0 1 -25.5 0 Z" />
+  <rect class="board" x="34" y="14" width="212" height="34" rx="8" />
+  <text class="name" x="140" y="37">{{ board() }}</text>
+  <g [attr.transform]="open() ? 'translate(197 0)' : 'translate(140 0)'">
+    <path class="none line" d="M-14 116 L0 103 L14 116" />
+    <rect class="white line" x="-31" y="115" width="62" height="24" rx="5" />
+    <text class="word" x="0" y="132">{{ sign() }}</text>
+  </g>
+  <path class="none line" d="M14 178 H266" />
+</svg>

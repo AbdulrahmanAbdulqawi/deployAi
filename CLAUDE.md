@@ -407,6 +407,9 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   or timestamps, a missing designer file or `migration.sql`; advisory except duplicate EF migration ids or class names, which stop the deploy before it builds with a "Deploy anyway" override (4.33); Coolify non-compose only).
   Order against what the database already applied, duplicate tables, and a database from another
   lineage are not checked.
+- The first deploy of a new compose app is called `live` while its address answers the proxy's 503: the
+  containers are labelled before the domain exists, and a second deploy is what routes (DeployAt itself,
+  2026-12-17). Nothing deploys again or checks the address before saying live.
 - An app whose every deploy has failed for weeks still reports healthy — it is serving a container
   built before the repo stopped compiling (`yemeni-breeze`, observed 2026-09-22). "Is it serving"
   and "can what is in the repo still be deployed" are different questions; only the first is asked.
@@ -477,6 +480,13 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - DeployAt's own servers have no object storage: a platform app that stores files has its `S3_*`
   settings asked of the user (Next.js test app, 2026-12-15).
 - An app is handed account-wide storage credentials far wider than it needs.
+
+### Uploaded projects — [docs/gaps/uploaded-projects.md](docs/gaps/uploaded-projects.md)
+- A project can be uploaded as a zip or a folder instead of connected from GitHub: it is kept in DeployAt's own bucket
+  (`Uploads__*`) as git objects, read everywhere as the repository `_uploads/<id>` through `UploadAwareGitHubService`,
+  and fetched by Coolify from `/api/git/<secret>/<id>.git`. Run locally against Postgres and real `git`; unverified
+  against a live Coolify or a real bucket. Open: Coolify only (no Vercel or Railway), the fetch address never rotates,
+  no PR previews or push deploys, and deleting a user leaves the files in the bucket.
 
 ### Domains & certificates — [docs/gaps/domains-and-certificates.md](docs/gaps/domains-and-certificates.md)
 - app.deployat.com serves Traefik's self-signed default certificate (found 2026-12-17); nothing flagged it,

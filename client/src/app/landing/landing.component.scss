@@ -1,0 +1,774 @@
+// The public landing page, in the "Shop sign" look. Colours come only from the --mk-* tokens in
+// styles/_tokens.scss. The hard ink offset on cards and buttons is the sign's printed edge, not
+// elevation; see the note on --mk-offset.
+
+:host {
+  display: block;
+}
+
+.lp {
+  --focus-ring: none; // this page draws its own outline
+
+  min-height: 100vh;
+  overflow-x: clip; // entrances slide in from the side; never let one widen the page
+  background: var(--mk-cream);
+  color: var(--mk-ink);
+  font-family: var(--mk-font-body);
+  font-size: 17px;
+  line-height: 1.55;
+}
+
+.lp-wrap {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 24px;
+  box-sizing: border-box;
+}
+
+.lp-display {
+  // The app's global heading colour would otherwise win, and put ink on the ink band.
+  color: inherit;
+  font-family: var(--mk-font-display);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+.lp-accent {
+  color: var(--mk-tomato-text);
+}
+
+.lp-lead {
+  margin: 0;
+  font-size: 19px;
+  color: var(--mk-text);
+}
+
+.lp-measure {
+  max-width: 62ch;
+  margin-top: 16px;
+}
+
+.lp-small {
+  margin: 0;
+  font-size: 14px;
+  color: var(--mk-muted);
+}
+
+.lp-kicker {
+  margin: 0 0 10px;
+  font-weight: 800;
+  font-size: 14px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--mk-tomato-text);
+
+  &--on-ink {
+    color: var(--mk-butter);
+  }
+}
+
+.lp-h2 {
+  font-size: clamp(34px, 5vw, 54px);
+  line-height: 1.02;
+  margin-bottom: 18px;
+  max-width: 22ch;
+}
+
+// Prefixed with .lp: the app's global `a:not(.live-link):not(.brand)` rule outranks a bare
+// class here and turned every link on this page the app's green.
+.lp a {
+  color: var(--mk-tomato-text);
+
+  &:hover {
+    color: var(--mk-tomato-deep);
+  }
+}
+
+:focus-visible {
+  outline: 3px solid var(--mk-ink);
+  outline-offset: 3px;
+}
+
+// ── Buttons, stickers, pills ────────────────────────────────────────────────
+
+.lp .lp-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: inherit;
+  font-weight: 800;
+  font-size: 18px;
+  padding: 14px 24px;
+  border-radius: 14px;
+  border: 3px solid var(--mk-ink);
+  background: var(--mk-tomato);
+  color: var(--mk-white);
+  box-shadow: var(--mk-offset-sm);
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform var(--motion-fast) var(--motion-ease), box-shadow var(--motion-fast) var(--motion-ease);
+
+  &:hover:not(:disabled) {
+    color: var(--mk-white);
+    transform: translate(-1px, -1px);
+    box-shadow: 5px 5px 0 var(--mk-ink);
+  }
+
+  &:active:not(:disabled) {
+    transform: translate(3px, 3px);
+    box-shadow: 1px 1px 0 var(--mk-ink);
+  }
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
+  &--ghost {
+    background: var(--mk-white);
+    color: var(--mk-ink);
+
+    &:hover:not(:disabled) {
+      color: var(--mk-ink);
+    }
+  }
+
+  &--small {
+    font-size: 15px;
+    padding: 9px 16px;
+    border-radius: 12px;
+  }
+}
+
+.lp-sticker {
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  background: var(--mk-butter);
+  border: 3px solid var(--mk-ink);
+  border-radius: 18px;
+  padding: 6px 16px;
+  font-weight: 800;
+  transform: rotate(-2deg);
+}
+
+.lp-pill {
+  display: inline-block;
+  font-weight: 800;
+  font-size: 13px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 2px solid currentColor;
+
+  &--needs {
+    background: var(--mk-needs-bg);
+    color: var(--mk-tomato-deep);
+  }
+}
+
+// ── Header ──────────────────────────────────────────────────────────────────
+
+.lp-top {
+  background: var(--mk-white);
+  border-bottom: 3px solid var(--mk-ink);
+
+  &__row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding-top: 14px;
+    padding-bottom: 14px;
+  }
+
+  &__nav {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+
+    > a:not(.lp-btn) {
+      white-space: nowrap;
+      color: var(--mk-ink);
+      font-weight: 700;
+      text-decoration: none;
+
+      &:hover {
+        text-decoration: underline;
+      }
+    }
+  }
+}
+
+.lp .lp-logo {
+  font-size: 32px;
+  text-decoration: none;
+}
+
+// ── Hero ────────────────────────────────────────────────────────────────────
+
+.lp-hero {
+  padding: 64px 0 80px;
+
+  &__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 48px;
+  }
+
+  &__copy {
+    flex: 1 1 480px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 22px;
+  }
+
+  &__title {
+    font-size: clamp(48px, 7.4vw, 92px);
+    line-height: 0.98;
+  }
+}
+
+.lp-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+// The hanging sign: a rail, two strings, a tilted board.
+.lp-hanger {
+  flex: 0 1 380px;
+  min-width: 260px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+
+  &__rail {
+    width: 100%;
+    height: 12px;
+    border-radius: 6px;
+    background: var(--mk-ink);
+  }
+
+  // The strings and the sign hang together, so they drop in and sway as one piece.
+  &__swing {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    rotate: -3deg;
+    transform-origin: top center;
+  }
+
+  &__strings {
+    position: relative;
+    width: 62%;
+    height: 56px;
+
+    span {
+      position: absolute;
+      top: 0;
+      width: 3px;
+      height: 62px;
+      background: var(--mk-ink);
+      transform-origin: top center;
+    }
+
+    span:first-child {
+      left: 0;
+      transform: rotate(-14deg);
+    }
+
+    span:last-child {
+      right: 0;
+      transform: rotate(10deg);
+    }
+  }
+}
+
+.lp-sign {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  background: var(--mk-white);
+  border: 3px solid var(--mk-ink);
+  border-radius: 20px;
+  box-shadow: var(--mk-offset);
+  color: var(--mk-muted);
+
+  &__top {
+    font-weight: 700;
+    color: var(--mk-text);
+  }
+
+  &__word {
+    font-family: var(--mk-font-display);
+    font-weight: 400;
+    line-height: 1;
+  }
+
+  &__address {
+    font-weight: 700;
+    font-size: 15px;
+    color: var(--mk-ink);
+    overflow-wrap: anywhere;
+    text-align: center;
+  }
+
+  &--hero {
+    width: 100%;
+    max-width: 340px;
+    box-sizing: border-box;
+    padding: 18px 20px 20px;
+    gap: 6px;
+
+    .lp-sign__word {
+      font-size: clamp(64px, 9vw, 96px);
+    }
+  }
+
+  &--open {
+    color: var(--mk-open);
+  }
+
+  &--mini {
+    flex-direction: row;
+    padding: 4px 12px;
+    border-radius: 999px;
+    border-width: 2px;
+    box-shadow: none;
+    font-weight: 800;
+    font-size: 13px;
+    letter-spacing: 0.04em;
+    background: var(--mk-white);
+    color: var(--mk-muted);
+
+    &.lp-sign--open {
+      background: var(--mk-open-bg);
+      color: var(--mk-open-text);
+    }
+
+    &.lp-sign--ready {
+      background: var(--mk-ready-bg);
+      color: var(--mk-ready-text);
+    }
+
+    &.lp-sign--needs {
+      background: var(--mk-needs-bg);
+      color: var(--mk-tomato-deep);
+    }
+  }
+}
+
+
+// ── Sections ────────────────────────────────────────────────────────────────
+
+.lp-section {
+  padding: 80px 0;
+  border-top: 3px solid var(--mk-ink);
+
+  &--paper {
+    background: var(--mk-paper);
+  }
+
+  &--ink {
+    background: var(--mk-ink);
+    color: var(--mk-white);
+
+    .lp-lead {
+      color: var(--mk-muted-on-ink);
+    }
+  }
+}
+
+.lp-split {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 48px;
+
+  > * {
+    flex: 1 1 420px;
+    min-width: 0;
+  }
+}
+
+// The person the story is about, beside their introduction.
+.lp-meet {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 24px 56px;
+
+  &__art {
+    flex: 0 1 320px;
+    min-width: 0;
+  }
+
+  &__copy {
+    flex: 1 1 460px;
+    min-width: 0;
+  }
+}
+
+.lp-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 24px;
+  margin-top: 36px;
+}
+
+.lp-card {
+  background: var(--mk-white);
+  border: 3px solid var(--mk-ink);
+  border-radius: 24px;
+  box-shadow: var(--mk-offset);
+  padding: 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+
+  p {
+    margin: 0;
+    color: var(--mk-text);
+  }
+
+  &__badge {
+    font-weight: 800;
+    font-size: 13px;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--mk-tomato-text);
+  }
+
+  &__title {
+    font-size: 28px;
+    line-height: 1.1;
+  }
+}
+
+.lp-address {
+  overflow-wrap: anywhere;
+}
+
+// ── Demo ────────────────────────────────────────────────────────────────────
+
+.lp-stages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 28px 0 24px;
+}
+
+.lp-stage-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: inherit;
+  font-weight: 700;
+  font-size: 15px;
+  padding: 8px 14px 8px 8px;
+  border-radius: 999px;
+  border: 2px solid var(--mk-ink);
+  background: var(--mk-white);
+  color: var(--mk-ink);
+  cursor: pointer;
+
+  &__n {
+    display: inline-grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    background: var(--mk-line);
+    font-size: 13px;
+    font-weight: 800;
+  }
+
+  &.is-done .lp-stage-tab__n {
+    background: var(--mk-open-bg);
+    color: var(--mk-open-text);
+  }
+
+  &.is-active {
+    background: var(--mk-ink);
+    color: var(--mk-white);
+
+    .lp-stage-tab__n {
+      background: var(--mk-butter);
+      color: var(--mk-ink);
+    }
+  }
+}
+
+.lp-demo {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 36px;
+  align-items: stretch;
+
+  &__copy {
+    flex: 1 1 400px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 16px;
+  }
+
+  &__title {
+    font-size: clamp(30px, 3.6vw, 42px);
+    line-height: 1.05;
+  }
+
+  &__nav {
+    display: flex;
+    gap: 12px;
+    margin-top: auto;
+    padding-top: 8px;
+  }
+
+  &__panel {
+    flex: 1 1 480px;
+    align-self: flex-start;
+    box-sizing: border-box;
+    min-width: 0;
+    background: var(--mk-white);
+    border: 3px solid var(--mk-ink);
+    border-radius: 24px;
+    box-shadow: var(--mk-offset);
+    padding: 24px 26px;
+  }
+}
+
+.lp-actor {
+  font-weight: 800;
+  font-size: 14px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 2px solid var(--mk-ink);
+  background: var(--mk-petal);
+  color: var(--mk-ink);
+
+  &--us {
+    background: var(--mk-butter);
+  }
+
+  &--client {
+    background: var(--mk-white);
+  }
+}
+
+.lp-panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 12px;
+
+  &__app {
+    font-weight: 800;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.lp-lines {
+  width: 100%;
+  margin: 0;
+  border-top: 3px solid var(--mk-ink);
+}
+
+.lp-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 16px;
+  padding: 12px 0;
+  border-bottom: 2px solid var(--mk-line);
+
+  dt {
+    color: var(--mk-text);
+    min-width: 0;
+  }
+
+  dd {
+    margin: 0;
+    text-align: right;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+.lp-tone {
+  font-weight: 700;
+
+  &--good {
+    color: var(--mk-open-text);
+  }
+
+  &--waiting {
+    color: var(--mk-ready-text);
+  }
+
+  &--bad {
+    color: var(--mk-tomato-deep);
+  }
+
+  &--neutral {
+    color: var(--mk-muted);
+    font-style: italic;
+  }
+
+  &--plain {
+    color: var(--mk-ink);
+  }
+}
+
+.lp-panel-foot {
+  margin: 14px 0 0;
+  font-size: 14px;
+  color: var(--mk-muted);
+}
+
+// ── Logbook and note ────────────────────────────────────────────────────────
+
+.lp-log {
+  background: var(--mk-ink-soft);
+  border: 3px solid var(--mk-muted-on-ink);
+  border-radius: 24px;
+  padding: 22px 26px;
+
+  &__title {
+    margin: 0 0 8px;
+    font-weight: 800;
+    color: var(--mk-butter);
+  }
+
+  &__row {
+    display: flex;
+    gap: 16px;
+    padding: 12px 0;
+    border-top: 1px solid var(--mk-text);
+    color: var(--mk-white);
+  }
+
+  &__time {
+    flex: none;
+    font-family: var(--mk-font-mono);
+    font-weight: 500;
+    color: var(--mk-muted-on-ink);
+  }
+}
+
+.lp-note {
+  transform: rotate(1deg);
+}
+
+// ── Closing and footer ──────────────────────────────────────────────────────
+
+.lp-closing {
+  background: var(--mk-butter);
+
+  padding-bottom: 0;
+  overflow: hidden;
+
+  &__inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px 48px;
+  }
+
+  &__copy {
+    flex: 1 1 460px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 28px;
+    padding-bottom: 80px;
+  }
+
+  // Stands on the section's bottom edge, like someone at a counter.
+  &__art {
+    flex: 0 1 300px;
+    margin-bottom: -6px;
+  }
+
+  &__title {
+    font-size: clamp(38px, 6vw, 72px);
+    line-height: 1;
+    max-width: 18ch;
+  }
+}
+
+.lp-foot {
+  background: var(--mk-white);
+  border-top: 3px solid var(--mk-ink);
+  padding: 36px 0 48px;
+
+  &__row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 24px;
+  }
+
+  &__label {
+    margin: 0 0 8px;
+    font-weight: 800;
+  }
+
+  &__stories {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  &__note {
+    max-width: 52ch;
+  }
+}
+
+@media (max-width: 640px) {
+  .lp-top__nav > a[href='#how'],
+  .lp-top__nav > button.lp-btn:not(.lp-start) {
+    display: none;
+  }
+
+  .lp-hero {
+    padding: 40px 0 56px;
+  }
+
+  .lp-section {
+    padding: 56px 0;
+  }
+
+  .lp-closing {
+    padding-bottom: 0;
+  }
+
+  .lp-closing__copy {
+    padding-bottom: 24px;
+  }
+
+  .lp-meet__art {
+    max-width: 240px;
+  }
+
+  .lp-hanger {
+    min-width: 0;
+    flex-basis: 100%;
+  }
+}

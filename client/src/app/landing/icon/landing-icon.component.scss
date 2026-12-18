@@ -1,0 +1,41 @@
+// Same rules as the characters: fills are classes because an SVG attribute does not accept var().
+
+:host {
+  display: block;
+  width: 64px;
+  flex: none;
+}
+
+svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.i-line {
+  stroke: var(--mk-ink);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+
+  &--thick {
+    stroke-width: 5;
+  }
+}
+
+.i-none { fill: none; }
+.i-ink { fill: var(--mk-ink); }
+.i-paper { fill: var(--mk-cream); }
+.i-butter { fill: var(--mk-butter); }
+.i-tomato { fill: var(--mk-tomato); }
+.i-petal { fill: var(--mk-petal); }
+.i-green { fill: var(--mk-open); }
+
+.i-tick {
+  fill: none;
+  stroke: var(--mk-open);
+  stroke-width: 6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

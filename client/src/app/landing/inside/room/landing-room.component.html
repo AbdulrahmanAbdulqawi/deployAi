@@ -1,0 +1,39 @@
+<div class="room" [attr.data-awning]="awning()" (keydown.escape)="leave.emit()">
+  <div class="room__bar">
+    <button #wayOut type="button" class="room__out" (click)="leave.emit()"><span aria-hidden="true">← </span>Back to the street</button>
+    <span class="room__address">
+      <svg width="16" height="18" viewBox="0 0 16 18" aria-hidden="true" focusable="false">
+        <path d="M4 8 V5 a4 4 0 0 1 8 0 V8" />
+        <rect x="1" y="8" width="14" height="9" rx="2.5" />
+      </svg>
+      {{ address() }}
+    </span>
+    <span class="room__label">Example app<span class="room__label-more">. Have a play.</span></span>
+  </div>
+  <svg class="room__awning" aria-hidden="true" focusable="false">
+    <defs>
+      <pattern id="lp-room-awning" width="56" height="24" patternUnits="userSpaceOnUse">
+        <path class="room__stripe" d="M0 -3 H28 V9 A14 12 0 0 1 0 9 Z" />
+        <path class="room__stripe room__stripe--white" d="M28 -3 H56 V9 A14 12 0 0 1 28 9 Z" />
+      </pattern>
+    </defs>
+    <rect width="100%" height="24" fill="url(#lp-room-awning)" />
+  </svg>
+
+  <div class="room__app"><ng-content /></div>
+
+  <div class="room__counter">
+    <div class="room__counter-title">
+      <h3>Behind the counter</h3>
+      <p>What DeployAt looks after</p>
+    </div>
+    <ul>
+      @for (part of parts(); track part.name) {
+        <li [class.is-active]="part.active">
+          <app-landing-icon class="room__icon" [name]="part.icon" />
+          <span><b>{{ part.name }}</b><span class="room__doing">{{ part.doing }}</span></span>
+        </li>
+      }
+    </ul>
+  </div>
+</div>

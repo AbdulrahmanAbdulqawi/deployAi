@@ -1,12 +1,10 @@
 .provider-card {
   position: relative;
-  overflow: hidden;
-  border-left: none;
-  padding: var(--space-5);
+  padding: var(--space-4) 0;
 }
 
-.provider-card--expanded {
-  border-color: var(--border-accent);
+.provider-card__name {
+  font-size: var(--font-size-md);
 }
 
 .provider-card--live {
@@ -111,6 +109,7 @@
 .provider-card__toggle {
   display: block;
   width: 100%;
+  min-height: var(--control-height);
   padding: 0;
   border: none;
   background: none;
@@ -145,13 +144,13 @@
 
 .provider-card__logo--railway {
   background: var(--provider-railway-bg);
-  border: 1px solid var(--border-strong);
+  border: 2px solid var(--border-strong);
   color: var(--provider-railway);
 }
 
 .provider-card__logo--coolify {
   background: var(--provider-coolify-bg);
-  border: 1px solid var(--border-default);
+  border: 2px solid var(--border-default);
   color: var(--provider-coolify-fg);
 }
 
@@ -169,22 +168,6 @@
   margin-left: auto;
 }
 
-.provider-card__status {
-  color: var(--brand-indigo);
-  animation: provider-pulse 2s ease-in-out infinite;
-}
-
-@keyframes provider-pulse {
-  0%,
-  100% {
-    opacity: 0.6;
-  }
-
-  50% {
-    opacity: 1;
-  }
-}
-
 .provider-card__chevron {
   transition: transform var(--motion-fast) var(--motion-ease);
 }
@@ -200,12 +183,12 @@
 
 .provider-card__heading p {
   margin: var(--space-1) 0 0;
-  font-size: 0.875rem;
+  font-size: var(--font-size-sm);
 }
 .progress {
   margin: var(--space-3) 0 0;
   font-family: var(--font-mono);
-  font-size: 0.875rem;
+  font-size: var(--font-size-sm);
   color: var(--brand-indigo);
 }
 
@@ -218,9 +201,9 @@
   border-radius: var(--radius-md);
   background: var(--status-emerald-bg);
   color: var(--status-success);
-  font-weight: 500;
+  font-weight: 700;
   text-decoration: none;
-  border: 1px solid var(--status-emerald-border);
+  border: 2px solid var(--status-emerald-border);
   transition: background var(--motion-fast) var(--motion-ease);
 
   &:hover {
@@ -234,7 +217,7 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   margin-top: var(--space-3);
-  font-size: 0.8125rem;
+  font-size: var(--font-size-sm);
 }
 
 .provider-card__health-dot {
@@ -243,7 +226,6 @@
   height: 0.5rem;
   border-radius: 50%;
   background: var(--status-success);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--status-success) 18%, transparent);
 
   &::before {
     content: '';
@@ -256,7 +238,7 @@
 }
 
 .provider-card__health-text {
-  font-weight: 600;
+  font-weight: 700;
   color: var(--status-success);
 }
 
@@ -271,11 +253,11 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   margin-top: var(--space-3);
-  font-size: 0.8125rem;
+  font-size: var(--font-size-sm);
 }
 
 .provider-card__waiting-text {
-  font-weight: 600;
+  font-weight: 700;
   color: var(--status-warning);
 }
 
@@ -284,11 +266,11 @@
   align-items: center;
   gap: var(--space-1);
   padding: var(--space-1) var(--space-3);
-  border: 1px solid var(--status-warning-border);
+  border: 2px solid var(--status-warning-border);
   border-radius: var(--radius-md);
   background: var(--status-warning-bg);
   color: var(--status-warning);
-  font-weight: 500;
+  font-weight: 700;
   text-decoration: none;
 
   &:hover,
@@ -300,7 +282,7 @@
 // Plan item 4.30 (D-B): why a skipped service was not rebuilt, in plain words beside it.
 .provider-card__note {
   margin: var(--space-3) 0 0;
-  font-size: 0.8125rem;
+  font-size: var(--font-size-sm);
 }
 
 @keyframes provider-health-pulse {
@@ -342,10 +324,10 @@
 
 .logs-hint {
   margin: var(--space-3) 0 0;
-  font-size: 0.875rem;
+  font-size: var(--font-size-sm);
 }
 
 .details {
   margin: var(--space-2) 0 0;
-  font-size: 0.875rem;
+  font-size: var(--font-size-sm);
 }

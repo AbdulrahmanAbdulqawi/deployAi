@@ -1,35 +1,32 @@
 @if (!hidden()) {
-  <section class="removals u-glass-panel">
-    <h2 class="removals__label u-label-caps">Removals</h2>
-    <p class="removals__muted">
-      Things DeployAt made for this app and no longer needs. Nothing is deleted unless you approve it.
-    </p>
-
+  <app-ui-section heading="Removals" hint="Things DeployAt made for this app and no longer needs. Nothing is deleted unless you approve it." icon="trash" tone="peach">
     @if (notice()) {
-      <p class="removals__error" role="alert">{{ notice() }}</p>
+      <p class="ui-note ui-note--bad" role="alert">{{ notice() }}</p>
     }
 
     @if (loading() && removals().length === 0) {
-      <p class="removals__muted">Loading proposed removals…</p>
+      <p class="ui-text">Loading proposed removals…</p>
     } @else if (loadError()) {
-      <div class="removals__retry">
-        <p class="removals__error">{{ loadError() }}</p>
+      <div class="ui-row">
+        <p class="ui-text ui-text--problem">{{ loadError() }}</p>
         <app-ui-button variant="secondary" (click)="load()">Try again</app-ui-button>
       </div>
     } @else {
       @if (waiting().length > 0) {
         <div class="removals__group" data-section="waiting">
-          <h3 class="removals__heading">Waiting for you</h3>
-          <ul class="removals__list">
+          <h3 class="ui-rows__heading">Waiting for you</h3>
+          <ul class="ui-rows">
             @for (removal of waiting(); track removal.id) {
-              <li class="removal" [attr.data-removal-id]="removal.id">
-                <div class="removal__head">
-                  <span class="removal__kind">{{ kindLabel(removal) }}</span>
-                  <code class="removal__subject">{{ removal.subject }}</code>
-                  <span class="removal__when">since {{ removal.proposedAt | date: 'mediumDate' }}</span>
+              <li class="ui-row" [attr.data-removal-id]="removal.id">
+                <div class="ui-row__main">
+                  <div class="ui-row__title">
+                    <span class="ui-chip">{{ kindLabel(removal) }}</span>
+                    <code>{{ removal.subject }}</code>
+                  </div>
+                  <p class="ui-row__text">{{ removal.reason }}</p>
+                  <p class="ui-row__text">Since {{ removal.proposedAt | date: 'mediumDate' }}</p>
                 </div>
-                <p class="removal__reason">{{ removal.reason }}</p>
-                <div class="removal__actions">
+                <div class="ui-row__end">
                   <app-ui-button
                     tone="danger"
                     [loading]="isActing(removal)"
@@ -50,15 +47,17 @@
 
       @if (approved().length > 0) {
         <div class="removals__group" data-section="approved">
-          <h3 class="removals__heading">Approved - removed on the next deploy</h3>
-          <ul class="removals__list">
+          <h3 class="ui-rows__heading">Approved - removed on the next deploy</h3>
+          <ul class="ui-rows">
             @for (removal of approved(); track removal.id) {
-              <li class="removal" [attr.data-removal-id]="removal.id">
-                <div class="removal__head">
-                  <span class="removal__kind">{{ kindLabel(removal) }}</span>
-                  <code class="removal__subject">{{ removal.subject }}</code>
+              <li class="ui-row" [attr.data-removal-id]="removal.id">
+                <div class="ui-row__main">
+                  <div class="ui-row__title">
+                    <span class="ui-chip">{{ kindLabel(removal) }}</span>
+                    <code>{{ removal.subject }}</code>
+                  </div>
+                  <p class="ui-row__text">{{ removal.reason }}</p>
                 </div>
-                <p class="removal__reason">{{ removal.reason }}</p>
               </li>
             }
           </ul>
@@ -67,24 +66,26 @@
 
       @if (recent().length > 0) {
         <div data-section="recent">
-          <details class="removals__group removals__recent">
-            <summary class="removals__heading">Recent ({{ recent().length }})</summary>
-            <ul class="removals__list">
+          <details>
+            <summary class="ui-fold">Recent ({{ recent().length }})</summary>
+            <ul class="ui-rows">
               @for (removal of recent(); track removal.id) {
-                <li class="removal removal--past" [attr.data-removal-id]="removal.id">
-                  <div class="removal__head">
-                    <span class="removal__kind">{{ kindLabel(removal) }}</span>
-                    <code class="removal__subject">{{ removal.subject }}</code>
-                    <span class="removal__status">{{ statusLabel(removal) }}</span>
-                    <span class="removal__when">{{ when(removal) | date: 'mediumDate' }}</span>
+                <li class="ui-row" [attr.data-removal-id]="removal.id">
+                  <div class="ui-row__main">
+                    <div class="ui-row__title">
+                      <span class="ui-chip">{{ kindLabel(removal) }}</span>
+                      <code>{{ removal.subject }}</code>
+                      <span class="ui-chip">{{ statusLabel(removal) }}</span>
+                      <span class="ui-row__text">{{ when(removal) | date: 'mediumDate' }}</span>
+                    </div>
+                    @if (removal.outcome) {
+                      <p class="ui-row__text">{{ removal.outcome }}</p>
+                    }
                   </div>
-                  @if (removal.outcome) {
-                    <p class="removal__reason">{{ removal.outcome }}</p>
-                  }
                   @if (removal.status === RemovalStatus.Dismissed) {
-                    <div class="removal__actions">
+                    <div class="ui-row__end">
                       <app-ui-button
-                        variant="quiet"
+                        variant="secondary"
                         tone="danger"
                         [loading]="isActing(removal)"
                         [disabled]="isActing(removal)"
@@ -99,5 +100,5 @@
         </div>
       }
     }
-  </section>
+  </app-ui-section>
 }

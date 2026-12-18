@@ -1,0 +1,60 @@
+<app-landing-room [address]="address()" [awning]="Awning.Petal" [parts]="parts()" (leave)="leave.emit()">
+  <div class="shop">
+    <section class="shop__list">
+      <div class="shop__head">
+        <h3>In bloom this week</h3>
+        <p>Pick up Saturday, at the market</p>
+      </div>
+      <ul>
+        @for (flower of flowers; track flower.name; let i = $index) {
+          <li class="flower">
+            <div class="flower__art" [class.flower__art--pink]="i % 2 === 1" [attr.data-kind]="flower.kind">
+              <svg viewBox="0 0 120 92" aria-hidden="true" focusable="false">
+                <path class="stem" d="M60 92 V52 M42 92 C42 76 34 70 30 58 M78 92 C78 76 86 70 90 58 M60 78 C52 72 46 74 44 80" />
+                @for (head of heads; track head) {
+                  <g [attr.transform]="head">
+                    @for (angle of flower.petals; track angle) {
+                      <ellipse class="petal" cy="-13" [attr.rx]="flower.petals.length > 9 ? 5.5 : 8" ry="11" [attr.transform]="'rotate(' + angle + ')'" />
+                    }
+                    <circle class="middle" r="8" />
+                  </g>
+                }
+              </svg>
+            </div>
+            <div class="flower__copy">
+              <h4>{{ flower.name }}</h4>
+              <p>{{ leftLabel(left()[i]) }}</p>
+              <button type="button" (click)="add(i)" [disabled]="left()[i] < 1" [attr.aria-label]="'Add a bunch of ' + flower.name.toLowerCase()">Add a bunch</button>
+            </div>
+          </li>
+        }
+      </ul>
+    </section>
+
+    <form class="basket" (submit)="submit($event)">
+      <div aria-live="polite">
+        @if (reserved()) {
+          <svg class="basket__tick" viewBox="0 0 52 52" aria-hidden="true" focusable="false">
+            <circle cx="26" cy="26" r="23" />
+            <path d="M16 27 L23 34 L37 19" />
+          </svg>
+          <h4>{{ thanks() }}</h4>
+          <p>{{ basket() }}. Anna will have them ready on Saturday.</p>
+        } @else {
+          <h4>Your bunches</h4>
+          <p>{{ basket() ? basket() + '.' : 'Nothing yet. Add a bunch you like.' }}</p>
+        }
+      </div>
+      @if (!reserved()) {
+        <label>
+          Your first name
+          <input type="text" autocomplete="off" maxlength="24" placeholder="Sam" #first [value]="name()" (input)="name.set(first.value)" />
+        </label>
+      }
+      <!-- One button for both states, so focus stays on it after reserving. -->
+      <button type="submit" class="basket__go" [class.basket__go--again]="reserved()" [disabled]="!basket()">
+        {{ reserved() ? 'Reserve some more' : 'Reserve for Saturday' }}
+      </button>
+    </form>
+  </div>
+</app-landing-room>

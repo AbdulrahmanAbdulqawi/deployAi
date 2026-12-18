@@ -63,6 +63,8 @@
           }
         </div>
 
+        <app-project-upload (uploaded)="selectUpload($event)" />
+
         @if (selectedRepo()) {
           <label class="wizard__field">
             <span class="u-label-caps">App name</span>
@@ -423,18 +425,20 @@
               <strong>Site and API together</strong>
               <span>One deployment on your own server</span>
             </button>
-            <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'website'" (click)="setDeploymentMode('website')">
-              <strong>Site only</strong>
-              <span>A website with no backend of its own</span>
-            </button>
-            <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'server'" (click)="setDeploymentMode('server')">
-              <strong>API only</strong>
-              <span>A service with no website in this repo</span>
-            </button>
-            <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'both'" (click)="setDeploymentMode('both')">
-              <strong>Site and API separately</strong>
-              <span>Two hosts, two domains, wired together</span>
-            </button>
+            @if (offerLegacyModes()) {
+              <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'website'" (click)="setDeploymentMode('website')">
+                <strong>Site only</strong>
+                <span>A website with no backend of its own</span>
+              </button>
+              <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'server'" (click)="setDeploymentMode('server')">
+                <strong>API only</strong>
+                <span>A service with no website in this repo</span>
+              </button>
+              <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'both'" (click)="setDeploymentMode('both')">
+                <strong>Site and API separately</strong>
+                <span>Two hosts, two domains, wired together</span>
+              </button>
+            }
             <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'coolify'" (click)="setDeploymentMode('coolify')">
               <strong>Existing app</strong>
               <span>Redeploy something already set up on your server</span>

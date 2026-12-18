@@ -1,63 +1,84 @@
-@if (context.project(); as project) {
-  <section class="workspace">
-    <nav class="breadcrumb" aria-label="Breadcrumb">
-      <button type="button" class="breadcrumb__link" (click)="goToProjects()">
-        <app-ui-icon name="arrow-left" size="sm" statusClass="muted" />
-        Your apps
-      </button>
-      <span class="breadcrumb__sep" aria-hidden="true">/</span>
-      <span class="breadcrumb__current" aria-current="page">{{ project.name }}</span>
-    </nav>
+<section class="workspace">
+  <a class="back" routerLink="/dashboard">
+    <app-ui-icon name="arrow-left" size="sm" aria-hidden="true" />
+    Your apps
+  </a>
 
-    @if (context.coolifyBranchMismatch(); as branchWarning) {
-      <div class="workspace__notice" role="status">{{ branchWarning }}</div>
-    }
-
-    @if (project.autoDeployPausedByRollback) {
-      <div class="workspace__notice workspace__notice--action" role="status" data-test="auto-deploy-held">
-        <span>{{ autoDeployHeldMessage(project) }}</span>
-        <app-ui-button
-          data-test="resume-auto-deploy"
-          variant="secondary"
-          icon="refresh"
-          [disabled]="resuming()"
-          [loading]="resuming()"
-          (click)="resumeAutoDeploy()">
-          Resume
-        </app-ui-button>
-      </div>
-    }
-
+  @if (context.project(); as project) {
     <header class="workspace__header">
       <div class="workspace__heading">
-        <h1 class="u-headline-md">{{ project.name }}</h1>
-        <app-status-badge [status]="context.overallStatus()" kind="deployment" />
+        <div class="workspace__title">
+          <h1 class="u-headline-md">{{ project.name }}</h1>
+          @if (context.deploymentsState() === LoadState.Ready || context.publishing()) {
+            <app-status-badge [status]="status()" [dotWithLabel]="true" />
+          }
+        </div>
+        @switch (context.deploymentsState()) {
+          @case (LoadState.Ready) {
+            <p class="workspace__story">{{ story() }}</p>
+          }
+          @case (LoadState.Failed) {
+            <p class="workspace__story">We could not read when this app was last published.</p>
+          }
+          @default {
+            <p class="workspace__story" role="status">Looking up the last publish…</p>
+          }
+        }
       </div>
       <div class="workspace__actions">
-        @if (context.liveUrls()[0]; as primary) {
-          <a class="workspace__visit" [href]="primary.url" target="_blank" rel="noopener">
-            <app-ui-button variant="secondary" icon="external">Visit site</app-ui-button>
-          </a>
+        @if (lastPublishLabel(); as label) {
+          <app-ui-button (click)="openLastPublish()">{{ label }}</app-ui-button>
         }
-        <app-ui-button
-          variant="primary"
-          icon="rocket"
-          [disabled]="context.publishing()"
-          [loading]="context.publishing()"
-          (click)="publish()">
-          Publish update
-        </app-ui-button>
+        @if (context.publishing()) {
+          <app-ui-button [disabled]="true" [loading]="true">Publishing</app-ui-button>
+        } @else if (context.deploymentsState() !== LoadState.Loading && publishLabel()) {
+          <app-ui-button
+            [variant]="lastPublishLabel() ? 'secondary' : 'primary'"
+            [icon]="lastPublishLabel() ? undefined : 'upload'"
+            (click)="publish()">
+            {{ context.deploymentsState() === LoadState.Ready ? publishLabel() : 'Publish' }}
+          </app-ui-button>
+        }
       </div>
     </header>
 
-    <app-ui-tab-bar [items]="tabs" ariaLabel="Project sections" />
+    @if (project.autoDeployPausedByRollback) {
+      <app-ui-notice data-test="auto-deploy-held">
+        {{ autoDeployHeldMessage(project) }}
+        <app-ui-button
+          noticeAction
+          data-test="resume-auto-deploy"
+          variant="secondary"
+          [disabled]="resuming()"
+          [loading]="resuming()"
+          (click)="resumeAutoDeploy()">
+          Turn that back on
+        </app-ui-button>
+      </app-ui-notice>
+    }
+
+    @if (context.coolifyBranchMismatch(); as branchNote) {
+      <app-ui-notice [warning]="false">{{ branchNote }}</app-ui-notice>
+    }
+
+    <app-ui-tab-bar [items]="tabs" ariaLabel="Parts of this app" />
 
     <router-outlet />
-  </section>
-} @else {
-  <section class="workspace">
-    <div class="u-skeleton workspace-skeleton__breadcrumb"></div>
-    <div class="u-skeleton workspace-skeleton__header"></div>
-    <div class="u-skeleton workspace-skeleton__tabs"></div>
-  </section>
-}
+  } @else if (context.projectState() === LoadState.Loading) {
+    <div role="status" aria-label="Loading your app">
+      <div class="u-skeleton skeleton-header"></div>
+      <div class="u-skeleton skeleton-tabs"></div>
+    </div>
+  } @else if (context.projectState() === LoadState.NotFound) {
+    <div class="workspace__note" role="alert">
+      <h1 class="u-headline-md">We could not find this app</h1>
+      <p>It may have been deleted, or it belongs to another account.</p>
+    </div>
+  } @else {
+    <div class="workspace__note" role="alert">
+      <h1 class="u-headline-md">We could not load this app</h1>
+      <p>The app itself is not affected by this. Try again in a moment.</p>
+      <app-ui-button variant="secondary" icon="refresh" (click)="context.reload()">Try again</app-ui-button>
+    </div>
+  }
+</section>

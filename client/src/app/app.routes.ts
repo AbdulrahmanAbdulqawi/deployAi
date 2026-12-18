@@ -12,6 +12,32 @@ export const routes: Routes = [
     path: 'auth/callback',
     loadComponent: () => import('./auth/callback/auth-callback.component').then(m => m.AuthCallbackComponent)
   },
+  // The public front page: what DeployAt does, said plainly. A signed-in visitor goes straight to
+  // their apps, as before.
+  {
+    path: '',
+    pathMatch: 'full',
+    loadComponent: () => import('./landing/landing.component').then(m => m.LandingComponent),
+    data: { plain: true },
+    canActivate: [guestGuard]
+  },
+  // The same page, open to signed-in users too. Before for/:story, which would take it for a story.
+  {
+    path: 'for/everyone',
+    loadComponent: () => import('./landing/landing.component').then(m => m.LandingComponent),
+    data: { plain: true }
+  },
+  // The example stories are optional. This link picks one, a different one on each visit.
+  {
+    path: 'stories',
+    loadComponent: () => import('./landing/landing.component').then(m => m.LandingComponent)
+  },
+  // One story, chosen by the link (/for/agencies) — for ads and posts aimed at one kind of visitor.
+  // Open to signed-in users too, so a link can be checked before it is shared.
+  {
+    path: 'for/:story',
+    loadComponent: () => import('./landing/landing.component').then(m => m.LandingComponent)
+  },
   {
     path: '',
     component: AppShellComponent,

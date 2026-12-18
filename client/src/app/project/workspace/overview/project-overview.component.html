@@ -1,100 +1,94 @@
 @if (context.project(); as project) {
+  <app-environment-drift-banner
+    [projectId]="context.projectId()!"
+    [hasSplitOrigin]="context.hasSplitOrigin()" />
+
+  <app-deployment-status-strip
+    [projectId]="context.projectId()!"
+    [readiness]="context.deploymentReadiness()" />
+
   <div class="overview">
-    <app-environment-drift-banner
-      [projectId]="context.projectId()!"
-      [hasSplitOrigin]="context.hasSplitOrigin()" />
+    <section class="u-card front" aria-labelledby="front-title">
+      @if (context.deploymentsState() === LoadState.Loading && !context.published()) {
+        <div class="u-skeleton front__skeleton" role="status" aria-label="Loading"></div>
+      } @else {
+        <app-shop-front class="front__shop" [name]="project.name" [sign]="sign()" />
+        <div class="front__copy">
+          <h2 id="front-title">{{ headline() }}</h2>
+          <p>{{ explanation() }}</p>
 
-    @if (project.health) {
-      <app-project-health-banner [health]="project.health" />
-    }
-
-    <app-deployment-status-strip
-      [projectId]="context.projectId()!"
-      [readiness]="context.deploymentReadiness()"
-      [loading]="context.loadingDeploymentReadiness()" />
-
-    <div class="overview__grid">
-      <section class="u-card overview__preview">
-        <div class="overview__preview-head">
-          <span class="u-title-lg">Site preview</span>
-          @if (context.lastDeployedLabel(); as when) {
-            <span class="overview__muted">Updated {{ when }}</span>
+          @if (address(); as url) {
+            <a class="front__address" [href]="url" target="_blank" rel="noopener">{{ displayUrl(url) }}</a>
+            <div class="front__actions">
+              <a class="secondary front__visit" [href]="url" target="_blank" rel="noopener">
+                <app-ui-icon name="external" size="sm" aria-hidden="true" />
+                Open it<span class="u-visually-hidden"> in a new tab</span>
+              </a>
+              <app-ui-button variant="secondary" icon="copy" (click)="copyUrl(url)">Copy address</app-ui-button>
+              @if (down()) {
+                <app-ui-button (click)="findProblem()">Find out why</app-ui-button>
+              }
+            </div>
           }
         </div>
+      }
+    </section>
 
-        @if (context.liveUrls()[0]; as primary) {
-          <div class="overview__url-chip">
-            <span class="u-code-sm">{{ displayUrl(primary.url) }}</span>
-            <div class="overview__url-actions">
-              <button type="button" (click)="copyUrl(primary.url)" aria-label="Copy link">
-                <app-ui-icon name="copy" size="sm" statusClass="muted" />
-              </button>
-              <a [href]="primary.url" target="_blank" rel="noopener" aria-label="Open site">
-                <app-ui-icon name="external" size="sm" statusClass="accent" />
-              </a>
-            </div>
-          </div>
+    <app-project-health-banner
+      [health]="project.health"
+      [published]="context.published()"
+      [projectId]="context.projectId()!" />
+
+    <section class="u-card panel">
+      <h2>What it is made of</h2>
+      @switch (context.servicesState()) {
+        @case (LoadState.Loading) {
+          <div class="u-skeleton panel__skeleton" role="status" aria-label="Loading"></div>
         }
-
-        <div class="overview__preview-box">Live site preview</div>
-      </section>
-
-      <section class="u-card overview__card">
-        <div class="u-title-lg">Quick actions</div>
-        <a routerLink="../activity" class="overview__action">
-          <app-ui-icon name="clock" size="sm" statusClass="muted" />
-          See recent activity
-        </a>
-        <a routerLink="../domains" class="overview__action">
-          <app-ui-icon name="globe" size="sm" statusClass="muted" />
-          Add a domain
-        </a>
-        <a routerLink="../troubleshoot" class="overview__action overview__action--danger">
-          <app-ui-icon name="alert" size="sm" statusClass="danger" />
-          Fix a problem
-        </a>
-      </section>
-
-      <section class="u-card overview__card">
-        <div class="u-title-lg">What's connected</div>
-        @for (item of connectedItems(); track item.label) {
-          <div class="overview__connected-row">
-            <span>{{ item.label }}</span>
-            <span class="overview__connected-status">{{ item.status }}</span>
-          </div>
-        } @empty {
-          <p class="overview__muted">Nothing connected yet.</p>
+        @case (LoadState.Failed) {
+          <p>We could not read the parts of this app. Reload the page to try again.</p>
         }
-      </section>
+        @default {
+          <ul class="parts">
+            @for (part of parts(); track part.id) {
+              <li><b>{{ part.name }}</b><span>{{ part.where }}</span></li>
+            } @empty {
+              <li><span>No parts are set up yet.</span></li>
+            }
+          </ul>
+          <a class="u-link panel__link" routerLink="../settings">Change how it is set up</a>
+        }
+      }
+    </section>
 
-      <section class="u-card overview__card">
-        <div class="u-title-lg">Custom domain</div>
-        <!--
-          Plan item 4.25: the wizard no longer asks for a domain, so this card is where one is offered.
-          It says the app is already reachable, so "Connect domain" does not read as a missing step.
-        -->
-        @if (context.liveUrls()[0]; as primary) {
-          <p class="overview__muted">
-            Your app is live on its free address, <span class="u-code-sm">{{ displayUrl(primary.url) }}</span>.
-            Connect your own, like mystorefront.com.
-          </p>
+    @if (uploadId(); as id) {
+      <section class="u-card panel" data-test="upload-version">
+        <h2>Its files</h2>
+        <p>You uploaded this app from your computer. Changed something? Upload it again, then publish.</p>
+        <app-project-upload [uploadId]="id" />
+      </section>
+    }
+
+    <!--
+      Plan item 4.25: the wizard no longer asks for a domain, so this card is where one is offered.
+      It says the app is already reachable, so "Connect your own" does not read as a missing step.
+    -->
+    <section class="u-card panel" data-test="own-address">
+      @if (address() && !onFreeAddress()) {
+        <h2>Its own address</h2>
+        <p>People can reach it at <b>{{ displayUrl(address()!) }}</b>.</p>
+        <app-ui-button variant="secondary" (click)="openDomains()">See its addresses</app-ui-button>
+      } @else {
+        <h2>Want your own name?</h2>
+        @if (address()) {
+          <p>The free address keeps working. You can add your own too, like mystorefront.com.</p>
+        } @else if (context.published() || context.deploymentsState() === LoadState.Failed) {
+          <p>You can give your app an address of your own, like mystorefront.com.</p>
         } @else {
-          <p class="overview__muted">Your app publishes on a free address; connect your own, like mystorefront.com, after the first deploy.</p>
+          <p>Your app gets a free address with its first publish. After that you can add your own, like mystorefront.com.</p>
         }
-        <a routerLink="../domains">
-          <app-ui-button variant="secondary">Connect domain</app-ui-button>
-        </a>
-      </section>
-
-      <section class="u-card overview__card">
-        <div class="u-title-lg">App settings</div>
-        <p class="overview__muted">Manage settings, services, and the danger zone.</p>
-        <a routerLink="../settings">
-          <app-ui-button variant="secondary">Open settings</app-ui-button>
-        </a>
-      </section>
-    </div>
+        <app-ui-button variant="secondary" (click)="openDomains()">Connect your own address</app-ui-button>
+      }
+    </section>
   </div>
-} @else {
-  <div class="u-skeleton overview-skeleton"></div>
 }

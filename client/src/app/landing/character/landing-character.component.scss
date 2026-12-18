@@ -1,0 +1,133 @@
+// Flat shapes, ink outlines, the page's own tokens. Every fill is a class because an SVG `fill`
+// attribute does not accept var().
+
+:host {
+  display: block;
+}
+
+svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+.c-line {
+  stroke: var(--mk-ink);
+  stroke-width: 4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.c-none { fill: none; }
+.c-ink { fill: var(--mk-ink); }
+.c-paper { fill: var(--mk-white); }
+.c-butter { fill: var(--mk-butter); }
+.c-tomato { fill: var(--mk-tomato); }
+.c-petal { fill: var(--mk-petal); }
+.c-green { fill: var(--mk-open); }
+.c-open-bg { fill: var(--mk-open-bg); }
+.c-cheek { fill: var(--mk-petal); opacity: 0.75; }
+
+.c-skin-light { fill: var(--mk-skin-light); }
+.c-skin-tan { fill: var(--mk-skin-tan); }
+.c-skin-mid { fill: var(--mk-skin-mid); }
+.c-skin-deep { fill: var(--mk-skin-deep); }
+.c-hair-auburn { fill: var(--mk-hair-auburn); }
+.c-hair-brown { fill: var(--mk-hair-brown); }
+.c-hair-black { fill: var(--mk-ink-soft); }
+
+.c-smile,
+.c-band,
+.c-stem,
+.c-steam path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-width: 4;
+}
+
+.c-smile { stroke: var(--mk-white); }
+.c-band { stroke: var(--mk-ink); stroke-width: 9; }
+.c-stem { stroke: var(--mk-open); stroke-width: 5; }
+.c-steam path { stroke: var(--mk-muted); stroke-width: 3; }
+
+.c-blob--green { fill: var(--mk-open-bg); }
+.c-blob--butter { fill: var(--mk-ready-bg); }
+.c-blob--petal { fill: var(--mk-needs-bg); }
+
+// Idle life: a slow breath, a blink now and then, flowers and steam that move.
+.c-figure {
+  animation: c-bob 4s ease-in-out infinite;
+
+  &--late {
+    animation-delay: -1.6s;
+  }
+}
+
+.c-eyes {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: c-blink 5s ease-in-out infinite;
+
+  &--late {
+    animation-delay: -2.3s;
+  }
+}
+
+.c-bouquet {
+  transform-box: fill-box;
+  transform-origin: 60% 100%;
+  animation: c-sway 3.6s ease-in-out infinite;
+}
+
+.c-steam {
+  animation: c-steam 2.8s ease-in-out infinite;
+}
+
+@keyframes c-bob {
+  50% {
+    translate: 0 -5px;
+  }
+}
+
+@keyframes c-blink {
+  0%,
+  94%,
+  100% {
+    scale: 1 1;
+  }
+  97% {
+    scale: 1 0.1;
+  }
+}
+
+@keyframes c-sway {
+  0%,
+  100% {
+    rotate: -3deg;
+  }
+  50% {
+    rotate: 4deg;
+  }
+}
+
+@keyframes c-steam {
+  0%,
+  100% {
+    opacity: 0.25;
+    translate: 0 2px;
+  }
+  50% {
+    opacity: 0.9;
+    translate: 0 -4px;
+  }
+}
+
+:host-context([data-motion='still']) {
+  .c-figure,
+  .c-eyes,
+  .c-bouquet,
+  .c-steam {
+    animation: none;
+  }
+}

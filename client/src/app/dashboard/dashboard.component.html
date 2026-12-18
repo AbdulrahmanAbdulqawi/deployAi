@@ -1,55 +1,55 @@
 <section class="dashboard">
-  <div class="top-row">
-    @if (store.hasProjects()) {
-      <div class="search-row">
-        <app-ui-input
-          type="search"
-          placeholder="Search your apps…"
-          [ngModel]="search()"
-          (ngModelChange)="search.set($event)"
-        />
-      </div>
-    } @else {
-      <span></span>
-    }
-    <span class="avatar" aria-hidden="true"></span>
-  </div>
-
-  <div class="header">
-    <div class="header__copy">
-      <h1 class="u-display-lg u-brand-text">Your apps</h1>
-      <p class="header__subtitle">A calm view of what's live and what needs attention.</p>
+  <header class="header">
+    <div>
+      <h1 class="u-display-lg">Your apps</h1>
+      @if (summary(); as text) {
+        <p class="header__summary">{{ text }}</p>
+      }
     </div>
-    @if (store.hasProjects() || store.loading()) {
-      <app-ui-button class="dashboard__add-btn" variant="primary" icon="plus" (click)="createProject()">Add app</app-ui-button>
+    @if (store.hasProjects()) {
+      <div class="header__tools">
+        @if (store.projects().length > 1) {
+          <app-ui-input
+            class="header__search"
+            type="search"
+            ariaLabel="Search your apps"
+            placeholder="Search your apps"
+            [ngModel]="search()"
+            (ngModelChange)="search.set($event)"
+          />
+        }
+        <app-ui-button icon="plus" (click)="createProject()">Add app</app-ui-button>
+      </div>
     }
-  </div>
+  </header>
 
   @if (store.loading() && !store.hasProjects()) {
-    <div class="skeleton-grid" aria-busy="true" aria-label="Loading your apps">
+    <div class="grid" role="status" aria-label="Loading your apps">
       @for (item of [1, 2, 3]; track item) {
         <div class="skeleton-card">
-          <div class="u-skeleton skeleton-orb"></div>
+          <div class="u-skeleton skeleton-logo"></div>
           <div class="u-skeleton skeleton-title"></div>
           <div class="u-skeleton skeleton-line"></div>
-          <div class="u-skeleton skeleton-btn"></div>
         </div>
       }
     </div>
   } @else if (store.error()) {
-    <div class="u-card error-state">
-      <p>{{ store.error() }}</p>
+    <div class="note" role="alert">
+      <h2>We could not load your apps</h2>
+      <p>{{ store.error() }} Your apps themselves are not affected by this.</p>
       <app-ui-button variant="secondary" icon="refresh" (click)="retry()">Try again</app-ui-button>
     </div>
   } @else if (store.isEmpty()) {
     <app-empty-state
-      title="No apps yet"
-      actionLabel="Add app"
+      title="Nothing open yet"
+      message="Pick a project from your GitHub. DeployAt works out what it needs and puts it online."
+      actionLabel="Add your first app"
       [actionClick]="createProject.bind(this)"
     />
   } @else if (noSearchMatches()) {
-    <div class="u-card error-state">
-      <p>No apps match "{{ search() }}".</p>
+    <div class="note" role="status">
+      <h2>No app is called “{{ search().trim() }}”</h2>
+      <app-ui-button variant="secondary" (click)="search.set('')">Show all your apps</app-ui-button>
     </div>
   } @else {
     <div class="grid">
@@ -59,7 +59,7 @@
           [publishing]="store.deployingProjectId() === project.id"
           (publish)="publish($event)"
           (open)="openProject($event)"
-          (fix)="openFix($event)"
+          (openDeployment)="openDeployment($event)"
         />
       }
     </div>

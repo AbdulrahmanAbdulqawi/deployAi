@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json.Serialization;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
+using DeployAI.Core.Uploads;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -269,6 +270,7 @@ public sealed partial class CoolifyProvider : IDeploymentProvider, IProviderMana
             // Older instances, or a plain-text error body: fall back to line splitting.
             return logs
                 .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(UploadFetchAddress.Mask)
                 .ToArray();
         }
 
@@ -298,7 +300,7 @@ public sealed partial class CoolifyProvider : IDeploymentProvider, IProviderMana
                 foreach (var line in (output.GetString() ?? string.Empty)
                              .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
-                    lines.Add(line);
+                    lines.Add(UploadFetchAddress.Mask(line));
                 }
             }
 

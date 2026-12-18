@@ -1,5 +1,5 @@
 <article
-  class="provider-card u-card u-glass-panel"
+  class="provider-card"
   [class.provider-card--expanded]="expanded"
   [class.provider-card--live]="live"
   [class.provider-card--vercel]="isVercel"
@@ -19,12 +19,12 @@
         }
       </div>
       <div class="provider-card__heading">
-        <strong class="u-title-lg">{{ roleLabel }}</strong>
+        <strong class="provider-card__name">{{ roleLabel }}</strong>
         <p class="u-text-muted">{{ providerSubtitle }}</p>
       </div>
       <div class="provider-card__header-end">
         @if (status === 'in_progress') {
-          <span class="provider-card__status u-code-sm">{{ statusLabel }}</span>
+          <span class="provider-card__status ui-chip">{{ statusLabel }}</span>
         } @else {
           <app-status-badge [status]="status" [live]="false" />
         }
@@ -45,7 +45,7 @@
           }
         </div>
         <div class="provider-card__heading">
-          <strong class="u-title-lg">{{ roleLabel }}</strong>
+          <strong class="provider-card__name">{{ roleLabel }}</strong>
           @if (showProviderName) {
             <p class="u-text-muted">{{ providerDisplayName }}</p>
           } @else {
@@ -54,7 +54,7 @@
         </div>
         <div class="provider-card__header-end">
           @if (status === 'in_progress') {
-            <span class="provider-card__status u-code-sm">{{ statusLabel }}</span>
+            <span class="provider-card__status ui-chip">{{ statusLabel }}</span>
           } @else {
             <app-status-badge [status]="status" [live]="status === 'in_progress'" />
           }
@@ -155,7 +155,7 @@
           target="_blank"
           rel="noopener"
           (click)="$event.stopPropagation()">
-          Open the pull request
+          See the change
           <app-ui-icon name="external" size="sm" statusClass="accent" />
         </a>
       }

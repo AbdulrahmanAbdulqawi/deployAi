@@ -1,12 +1,15 @@
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.AppModel;
+using DeployAI.Api.Services.Uploads;
 using DeployAI.Core.AppSpec;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
+using DeployAI.Core.Uploads;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.Uploads;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -32,6 +35,7 @@ public sealed class ProjectsController : ControllerBase
     private readonly IAppModelService _appModel;
     private readonly IDatastoreProvisioningService _datastores;
     private readonly DeployAI.Api.Services.Platform.IPlatformConnectionService _platform;
+    private readonly UploadRepository _uploads;
     private readonly ILogger<ProjectsController> _logger;
 
     public ProjectsController(
@@ -44,8 +48,10 @@ public sealed class ProjectsController : ControllerBase
         IAppModelService appModel,
         IDatastoreProvisioningService datastores,
         DeployAI.Api.Services.Platform.IPlatformConnectionService platform,
+        UploadRepository uploads,
         ILogger<ProjectsController> logger)
     {
+        _uploads = uploads;
         _platform = platform;
         _db = db;
         _currentUser = currentUser;
@@ -190,6 +196,16 @@ public sealed class ProjectsController : ControllerBase
         }
 
         var normalizedRepo = request.GitHubRepoFullName.Trim();
+        // A GitHub repository is read with the owner's own token, so naming someone else's gains nothing. An
+        // upload is read by background jobs that have no user to check: this row is what they trust.
+        if (UploadRepositoryName.IsUploadOwner(normalizedRepo.Split('/')[0])
+            && (!UploadRepositoryName.TryParse(normalizedRepo, out var uploadId)
+                || await _uploads.FindAsync(uploadId, cancellationToken) is not { } upload
+                || upload.UserId != userId))
+        {
+            throw new DeployAIException(UploadErrorCodes.NotFound, "We couldn't find that uploaded project.");
+        }
+
         var existingProject = await _db.Projects
             .AsNoTracking()
             .FirstOrDefaultAsync(

@@ -47,10 +47,26 @@ describe('DeploymentRepoChangesFlowComponent', () => {
     fixture.detectChanges();
 
     const text = fixture.nativeElement.textContent;
-    expect(text).toContain('deployai/setup-20260922-123537');
-    expect(text).toContain('Merge into master');
+    expect(fixture.nativeElement.querySelector('a').getAttribute('href')).toBe('https://github.com/acme/app/pull/30');
+    expect(text).toContain('Only add it to master');
     // Said plainly, because this one was recovered rather than produced in front of the user.
-    expect(text).toContain('DeployAt already prepared these changes');
+    expect(text).toContain('DeployAt already prepared this change');
+  });
+
+  it('sends nobody to GitHub for an uploaded app, and still offers to add the change', () => {
+    fixture.componentRef.setInput('owner', '_uploads');
+    fixture.componentRef.setInput('repo', 'abc');
+    fixture.componentRef.setInput('mergeMode', 'setup');
+    fixture.componentRef.setInput('baseBranch', 'main');
+    fixture.detectChanges();
+
+    http.expectOne('/api/github/repos/_uploads/abc/deployment-setup/pending?ref=main').flush({
+      pending: { branchName: 'deployai/setup', pullRequestNumber: 1, pullRequestUrl: 'https://deployat.test/projects/p/overview' }
+    });
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).not.toContain('GitHub');
+    expect(fixture.nativeElement.textContent).toContain('Only add it to main');
   });
 
   it('shows nothing extra when the repository has no setup waiting', () => {
@@ -61,7 +77,7 @@ describe('DeploymentRepoChangesFlowComponent', () => {
     http.expectOne(pendingUrl).flush({ pending: null });
     fixture.detectChanges();
 
-    expect(fixture.nativeElement.textContent).not.toContain('Merge into master');
+    expect(fixture.nativeElement.textContent).not.toContain('Only add it to master');
   });
 
   /**
@@ -78,7 +94,7 @@ describe('DeploymentRepoChangesFlowComponent', () => {
     fixture.detectChanges();
 
     expect(fixture.componentInstance.error()).toBeNull();
-    expect(fixture.nativeElement.textContent).not.toContain('Merge into');
+    expect(fixture.nativeElement.textContent).not.toContain('Only add it to');
   });
 
   /** The fix flow has its own pull requests and must not be handed a setup one. */

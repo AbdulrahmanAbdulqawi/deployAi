@@ -71,7 +71,7 @@ describe('ProjectConfigPanelComponent display', () => {
       expect(boxes.length).toBe(3);
       const lefts = boxes.map(box => Math.round(box.left));
       expect(new Set(lefts).size).withContext(`left edges: ${lefts.join(', ')}`).toBe(1);
-      expect(boxes.every(box => box.width < 40)).withContext(`widths: ${boxes.map(b => b.width).join(', ')}`).toBeTrue();
+      expect(boxes.every(box => box.width < 64)).withContext(`widths: ${boxes.map(b => b.width).join(', ')}`).toBeTrue();
     } finally {
       globalFormRule.remove();
     }
@@ -90,6 +90,6 @@ describe('ProjectConfigPanelComponent display', () => {
     const text = (host.textContent ?? '').replace(/\s+/g, ' ');
 
     expect(text).not.toContain('Coolify rebuilds from "develop"');
-    expect(text).toContain('the next publish switches it to "main"');
+    expect(text).toContain('Your next publish moves it to "main"');
   });
 });

@@ -16,7 +16,7 @@
   height: var(--control-height);
   padding: 0;
   border-radius: var(--radius-sm);
-  border: 1px solid var(--btn-secondary-border);
+  border: 2px solid var(--btn-secondary-border);
   background: var(--btn-secondary-bg);
   color: var(--btn-secondary-icon);
   cursor: pointer;
@@ -47,7 +47,7 @@
   z-index: 20;
   min-width: 10rem;
   padding: var(--space-1);
-  border: 1px solid var(--border-default);
+  border: 2px solid var(--border-default);
   border-radius: var(--radius-md);
   background: var(--surface-popover);
   box-shadow: var(--shadow-overlay);

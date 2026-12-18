@@ -1,11 +1,10 @@
 import { Component, Input } from '@angular/core';
 import { ButtonComponent } from '../ui/button/button.component';
-import { IconComponent } from '../ui/icon/icon.component';
 
 @Component({
   selector: 'app-empty-state',
   standalone: true,
-  imports: [ButtonComponent, IconComponent],
+  imports: [ButtonComponent],
   templateUrl: './empty-state.component.html',
   styleUrl: './empty-state.component.scss'
 })

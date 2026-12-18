@@ -1,18 +1,22 @@
 import { Component, OnInit, signal } from '@angular/core';
 import { NotificationPreferencesResponse } from '../../core/models/api.models';
 import { ApiService } from '../../core/services/api.service';
+import { ButtonComponent } from '../../shared/ui/button/button.component';
+import { SectionComponent } from '../../shared/ui/section/section.component';
 import { ToastService } from '../../shared/ui/toast/toast.service';
 
 @Component({
   selector: 'app-notifications',
   standalone: true,
-  templateUrl: './notifications.component.html',
-  styleUrl: './notifications.component.scss'
+  imports: [SectionComponent, ButtonComponent],
+  templateUrl: './notifications.component.html'
 })
 export class NotificationsComponent implements OnInit {
-  readonly prefs = signal<NotificationPreferencesResponse>(defaultPreferences);
+  readonly prefs = signal<NotificationPreferencesResponse | null>(null);
   readonly loading = signal(true);
   readonly saving = signal(false);
+  /** The saved choices could not be read, so no switch is shown: a made-up position would be a wrong answer. */
+  readonly loadFailed = signal(false);
 
   constructor(
     private readonly api: ApiService,
@@ -20,6 +24,12 @@ export class NotificationsComponent implements OnInit {
   ) {}
 
   ngOnInit(): void {
+    this.load();
+  }
+
+  load(): void {
+    this.loading.set(true);
+    this.loadFailed.set(false);
     this.api.getNotificationPreferences().subscribe({
       next: (prefs) => {
         this.prefs.set(prefs);
@@ -27,19 +37,20 @@ export class NotificationsComponent implements OnInit {
       },
       error: () => {
         this.loading.set(false);
-        this.toast.error('Could not load notification preferences.');
+        this.loadFailed.set(true);
       }
     });
   }
 
   setPref(key: 'emailOnComplete' | 'emailOnFailure', value: boolean): void {
-    if (this.saving()) {
+    const current = this.prefs();
+    if (this.saving() || !current) {
       return;
     }
 
     const next = {
-      emailOnSuccess: key === 'emailOnComplete' ? value : this.prefs().emailOnSuccess,
-      emailOnFailure: key === 'emailOnFailure' ? value : this.prefs().emailOnFailure
+      emailOnSuccess: key === 'emailOnComplete' ? value : current.emailOnSuccess,
+      emailOnFailure: key === 'emailOnFailure' ? value : current.emailOnFailure
     };
 
     this.saving.set(true);
@@ -55,9 +66,3 @@ export class NotificationsComponent implements OnInit {
     });
   }
 }
-
-const defaultPreferences: NotificationPreferencesResponse = {
-  emailOnSuccess: true,
-  emailOnFailure: true,
-  emailOnComplete: true
-};

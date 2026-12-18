@@ -9,25 +9,25 @@
   gap: var(--space-2);
   min-height: var(--control-height);
   padding: var(--space-2) var(--space-4);
+  border: 2px solid var(--border-ink);
   border-radius: var(--radius-md);
-  border: 1px solid transparent;
   font-size: var(--font-size-base);
-  font-weight: 500;
+  font-weight: 700;
+  line-height: 1.2;
   cursor: pointer;
   transition:
     background var(--motion-fast) var(--motion-ease),
-    border-color var(--motion-fast) var(--motion-ease),
-    color var(--motion-fast) var(--motion-ease),
-    box-shadow var(--motion-fast) var(--motion-ease),
-    transform var(--motion-fast) var(--motion-ease);
+    transform var(--motion-fast) var(--motion-ease),
+    box-shadow var(--motion-fast) var(--motion-ease);
 
   &:disabled {
     opacity: 0.55;
     cursor: not-allowed;
   }
 
-  &:not(:disabled):active {
-    transform: translateY(1px);
+  &:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
   }
 
   &--block {
@@ -38,27 +38,30 @@
     color: inherit;
   }
 
+  // The one button on a screen that moves things on. It stands off the page like the shop's sign and
+  // goes down when pressed.
   &--primary {
-    background: var(--btn-primary-gradient);
+    background: var(--btn-primary-bg);
     color: var(--btn-primary-text);
-    border-color: transparent;
+    box-shadow: 3px 3px 0 var(--border-ink);
 
     &:hover:not(:disabled) {
-      background: var(--btn-primary-hover-gradient);
-      transform: translateY(-1px);
+      background: var(--btn-primary-hover);
+    }
+
+    &:active:not(:disabled) {
+      transform: translate(2px, 2px);
+      box-shadow: 1px 1px 0 var(--border-ink);
+    }
+
+    &:focus-visible {
+      box-shadow: var(--focus-ring);
     }
   }
 
   &--secondary {
     background: var(--btn-secondary-bg);
     color: var(--btn-secondary-text);
-    border-color: var(--btn-secondary-border);
-    font-size: var(--font-size-code-sm);
-    font-weight: 600;
-    letter-spacing: 0.05em;
-    text-transform: uppercase;
-    min-height: 2rem;
-    padding: var(--space-1) var(--space-3);
 
     app-ui-icon {
       color: var(--btn-secondary-icon);
@@ -66,16 +69,13 @@
 
     &:hover:not(:disabled) {
       background: var(--btn-secondary-hover);
-      border-color: var(--border-accent);
-      box-shadow: var(--glow-accent);
     }
   }
 
   &--quiet {
+    border-color: transparent;
     background: transparent;
     color: var(--text-secondary);
-    border-color: transparent;
-    min-height: auto;
     padding: var(--space-1) var(--space-2);
     font-size: var(--font-size-sm);
 
@@ -84,72 +84,44 @@
     }
 
     &:hover:not(:disabled) {
-      color: var(--brand-indigo);
-      background: var(--status-accent-bg);
-
-      app-ui-icon {
-        color: var(--brand-indigo);
-      }
-    }
-  }
-
-  &--primary.ui-btn--success {
-    background: var(--btn-success-gradient);
-    color: var(--btn-success-text);
-    border-color: transparent;
-    box-shadow: 0 8px 22px color-mix(in srgb, var(--brand-emerald) 30%, transparent);
-
-    &:hover:not(:disabled) {
-      background: var(--btn-success-hover-gradient);
+      background: var(--surface-hover);
+      color: var(--text-primary);
     }
   }
 
   &--secondary.ui-btn--success {
-    background: var(--btn-secondary-bg);
-    color: var(--btn-success-bg);
-    border-color: var(--btn-success-bg);
-
-    app-ui-icon {
-      color: var(--btn-success-bg);
-    }
+    color: var(--status-success);
 
     &:hover:not(:disabled) {
       background: var(--status-success-bg);
-      color: var(--btn-success-hover);
-      box-shadow: 0 8px 22px color-mix(in srgb, var(--brand-emerald) 22%, transparent);
-
-      app-ui-icon {
-        color: var(--btn-success-hover);
-      }
     }
   }
 
   &--primary.ui-btn--danger {
     background: var(--status-danger);
-    color: var(--white);
-    border-color: transparent;
-    box-shadow: 0 8px 22px color-mix(in srgb, var(--status-danger) 30%, transparent);
 
     &:hover:not(:disabled) {
       background: var(--status-danger-strong);
-      box-shadow: 0 10px 26px color-mix(in srgb, var(--status-danger) 40%, transparent);
-      transform: translateY(-1px);
     }
   }
 
-  &--secondary.ui-btn--danger {
-    background: var(--btn-secondary-bg);
+  &--secondary.ui-btn--danger,
+  &--quiet.ui-btn--danger {
     color: var(--status-danger);
-    border-color: color-mix(in srgb, var(--status-danger) 55%, transparent);
 
     app-ui-icon {
       color: var(--status-danger);
     }
 
     &:hover:not(:disabled) {
-      background: color-mix(in srgb, var(--status-danger) 10%, transparent);
-      border-color: var(--status-danger);
-      box-shadow: 0 8px 22px color-mix(in srgb, var(--status-danger) 20%, transparent);
+      background: var(--status-danger-bg);
+      color: var(--status-danger-strong);
     }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-btn {
+    transition: none;
   }
 }

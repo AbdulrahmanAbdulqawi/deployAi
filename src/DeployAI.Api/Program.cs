@@ -7,6 +7,7 @@ using DeployAI.Api.Services.Checks;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Api.Services.DeploymentTemplates;
 using DeployAI.Api.Services.Releases;
+using DeployAI.Api.Services.Uploads;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Data;
@@ -60,6 +61,7 @@ builder.Services.AddDbContext<DeployAIDbContext>(options =>
 
 builder.Services.AddInfrastructure(builder.Configuration);
 builder.Services.AddDeploymentProviders();
+builder.Services.AddProjectUploads(builder.Configuration, builder.Environment);
 
 // The (repo, sha) snapshot cache (doc 14 DD-1, DD-2). Infrastructure registers the GitHub-reading
 // RepositorySnapshotService as the source; it is replaced here, not added beside, so every consumer
@@ -362,6 +364,10 @@ if (!app.Environment.IsEnvironment("Testing"))
         "preview-teardown",
         job => job.RunAsync(CancellationToken.None),
         "30 * * * *");
+    RecurringJob.AddOrUpdate<UploadCleanupJob>(
+        "upload-cleanup",
+        job => job.RunAsync(CancellationToken.None),
+        "15 3 * * *");
     // Plan item 6.5: a dedicated server that is wanted or still validating moves one step on. The
     // switch-on enqueues the same method, so a run that stopped anywhere is picked up here.
     RecurringJob.AddOrUpdate<DeployAI.Api.Services.Platform.DedicatedServerProvisioningJob>(

@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
+using DeployAI.Core.Uploads;
 
 namespace DeployAI.Providers.Coolify;
 
@@ -133,7 +134,7 @@ public sealed partial class CoolifyProvider
                     ReadString(element, "name") ?? uuid,
                     ReadString(element, "build_pack"),
                     ReadString(element, "status"),
-                    ReadString(element, "git_repository"),
+                    ReadString(element, "git_repository") is { } repository ? UploadFetchAddress.Mask(repository) : null,
                     ReadString(element, "git_branch"),
                     domains)));
         }

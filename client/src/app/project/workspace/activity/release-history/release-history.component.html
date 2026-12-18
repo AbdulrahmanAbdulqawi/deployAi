@@ -1,50 +1,66 @@
-<section class="releases" aria-label="Releases">
-  <h2 class="section__label u-label-caps">Releases</h2>
-
+<app-ui-section
+  heading="Versions you can go back to"
+  hint="If a new version breaks something, put an earlier one back. The newest ones are kept."
+  icon="refresh"
+  tone="mint">
   @if (loading()) {
-    <div class="u-skeleton releases__skeleton"></div>
+    <div class="u-skeleton releases__skeleton" role="status" aria-label="Loading versions"></div>
   } @else if (failedToLoad()) {
-    <p class="releases__note u-text-secondary">Could not load this app's releases. Try again in a moment.</p>
-  } @else if (services().length === 0) {
-    <p class="releases__note u-text-secondary">No releases recorded yet.</p>
-  } @else {
-    <div class="releases__services">
-      @for (service of services(); track service.deployTargetId) {
-        <section class="releases__service u-glass-panel">
-          <h3 class="releases__service-name u-title-lg">{{ serviceLabel(service) }}</h3>
-          <ul class="releases__list">
-            @for (release of shown(service); track release.deploymentTargetId) {
-              <li class="releases__row">
-                <div class="releases__row-body">
-                  <div class="releases__row-meta">
-                    <span class="releases__sha u-code-sm">{{ shortSha(release) }}</span>
-                    @if (release.isCurrent) {
-                      <span class="releases__live u-code-sm">Live now</span>
-                    }
-                    <span class="u-text-secondary" [title]="formatWhen(release.createdAt)">
-                      {{ relativeTime(release.createdAt) }}
-                    </span>
-                  </div>
-                  @if (release.commitMessage) {
-                    <p class="releases__message">{{ release.commitMessage }}</p>
-                  }
-                </div>
-                @if (canGoBack(release)) {
-                  <app-ui-button
-                    data-test="go-back"
-                    variant="secondary"
-                    icon="refresh"
-                    [disabled]="rollingBackId() !== null"
-                    [loading]="isRollingBack(release)"
-                    (click)="goBack(service, release)">
-                    Go back to this version
-                  </app-ui-button>
-                }
-              </li>
-            }
-          </ul>
-        </section>
-      }
+    <div class="ui-note ui-note--unknown" role="alert">
+      <p>We could not load the versions of this app. The one that is live stays live.</p>
     </div>
+    <div class="ui-buttons">
+      <app-ui-button variant="secondary" icon="refresh" (click)="load()">Try again</app-ui-button>
+    </div>
+  } @else if (services().length === 0) {
+    <p class="ui-text">No versions yet. Once the app has gone live, it shows up here.</p>
+  } @else {
+    @for (service of services(); track service.deployTargetId) {
+      <div class="releases__service">
+        <h3 class="releases__service-name ui-rows__heading">{{ serviceLabel(service) }}</h3>
+        <ul class="ui-rows">
+          @for (release of shown(service); track release.deploymentTargetId) {
+            <li class="ui-row releases__row">
+              <div class="ui-row__main">
+                <span class="ui-row__title">
+                  {{ title(release) }}
+                  @if (release.isCurrent) {
+                    <span class="ui-chip ui-chip--good">Live now</span>
+                  }
+                </span>
+                <span class="ui-row__text" [title]="formatWhen(release.createdAt)">
+                  {{ relativeTime(release.createdAt) }}
+                  @if (shortSha(release); as sha) {
+                    · <code>{{ sha }}</code>
+                  }
+                </span>
+                @if (whyNot(release); as reason) {
+                  <span class="ui-row__text">{{ reason }}</span>
+                }
+              </div>
+              @if (canGoBack(release)) {
+                <app-ui-button
+                  data-test="go-back"
+                  variant="secondary"
+                  icon="refresh"
+                  [disabled]="rollingBackId() !== null"
+                  [loading]="isRollingBack(release)"
+                  (click)="goBack(service, release)">
+                  Go back to this version
+                </app-ui-button>
+              }
+            </li>
+          }
+        </ul>
+        @if (!hasEarlier(service)) {
+          <p class="ui-text">There is no earlier version yet. After your next publish you can come back to this one.</p>
+        }
+        @if (hiddenCount(service); as more) {
+          <div>
+            <app-ui-button variant="quiet" (click)="showAll(service)">Show {{ more }} more</app-ui-button>
+          </div>
+        }
+      </div>
+    }
   }
-</section>
+</app-ui-section>

@@ -14,13 +14,10 @@
 }
 
 .terminal {
-  border: 1px solid var(--terminal-border);
+  border: 2px solid var(--terminal-border);
   border-radius: var(--radius-md);
   overflow: hidden;
   background: var(--terminal-bg);
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.04) inset,
-    0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
 .terminal--embedded {
@@ -45,39 +42,11 @@
   min-width: 0;
 }
 
-.terminal__dots {
-  display: inline-flex;
-  gap: 0.35rem;
-  flex-shrink: 0;
-
-  span {
-    width: 0.55rem;
-    height: 0.55rem;
-    border-radius: 50%;
-    background: var(--terminal-border);
-  }
-
-  // Left as literals on purpose. These are the macOS window-control colours, quoted the way the
-  // provider logo tiles quote Railway's purple: they are recognisable precisely because they do not
-  // move, and a palette change should not repaint them. Nothing else in this file may do this.
-  span:nth-child(1) {
-    background: #ff5f57;
-  }
-
-  span:nth-child(2) {
-    background: #febc2e;
-  }
-
-  span:nth-child(3) {
-    background: #28c840;
-  }
-}
 
 .terminal__label {
   color: var(--terminal-fg);
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  font-weight: 500;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -114,10 +83,11 @@
   background: transparent;
   color: var(--terminal-muted);
   cursor: pointer;
-  font-family: var(--font-mono);
-  font-size: 0.75rem;
-  line-height: 1;
-  padding: 0.25rem 0.5rem;
+  min-height: var(--control-height);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  padding: 0 var(--space-3);
   transition:
     color var(--motion-fast) var(--motion-ease),
     border-color var(--motion-fast) var(--motion-ease),

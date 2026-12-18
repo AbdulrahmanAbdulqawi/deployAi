@@ -1,0 +1,283 @@
+// The drawing. Fills are classes because an SVG attribute does not accept var(); same rules as the
+// characters and icons. Movement lives in landing-scene-motion.scss.
+
+:host {
+  display: block;
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+}
+
+// Laid over the drawn door, and a little wider than it so it is easy to hit on a phone.
+.door {
+  position: absolute;
+  left: 67%;
+  top: 42%;
+  width: 16%;
+  height: 53%;
+  padding: 0;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+
+  &:hover {
+    outline: 4px solid var(--mk-butter);
+  }
+
+  &:focus-visible {
+    outline: 4px solid var(--mk-ink);
+  }
+}
+
+:host(.is-entering) {
+  .door,
+  .s-confetti {
+    display: none;
+  }
+}
+
+svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: hidden;
+}
+
+.s-line {
+  stroke: var(--mk-ink);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.s-none { fill: none; }
+.s-ink { fill: var(--mk-ink); }
+.s-white { fill: var(--mk-white); }
+.s-paper { fill: var(--mk-cream); }
+.s-butter { fill: var(--mk-butter); }
+.s-tomato { fill: var(--mk-tomato); }
+.s-petal { fill: var(--mk-petal); }
+.s-green { fill: var(--mk-open); }
+.s-slate { fill: var(--mk-muted-on-ink); }
+.s-skin-light { fill: var(--mk-skin-light); }
+.s-skin-tan { fill: var(--mk-skin-tan); }
+.s-skin-mid { fill: var(--mk-skin-mid); }
+.s-skin-deep { fill: var(--mk-skin-deep); }
+.s-glass-on { fill: var(--mk-butter); }
+.s-screen { fill: var(--mk-open-bg); }
+
+.s-lens {
+  fill: var(--mk-open-bg);
+  fill-opacity: 0.6;
+  stroke-width: 5;
+}
+
+.s-slat {
+  stroke: var(--mk-ink);
+  stroke-width: 1.5;
+  opacity: 0.35;
+}
+
+.s-dashed {
+  stroke: var(--mk-ink);
+  stroke-width: 3;
+  stroke-dasharray: 8 6;
+}
+
+.s-dots {
+  fill: none;
+  stroke: var(--mk-ink);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 0.1 10.5;
+}
+
+.s-handle,
+.s-post {
+  stroke: var(--mk-ink);
+  stroke-width: 9;
+  stroke-linecap: round;
+}
+
+.s-cable {
+  fill: none;
+  stroke: var(--mk-ink);
+  stroke-width: 8;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+}
+
+// Dashes running along a cable, towards the shop.
+.s-flow {
+  fill: none;
+  stroke: var(--mk-butter);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 6 12;
+}
+
+.s-spark {
+  fill: none;
+  stroke: var(--mk-tomato);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.s-tick,
+.s-tick-small,
+.s-bigtick {
+  fill: none;
+  stroke: var(--mk-white);
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+
+  &--thin {
+    stroke-width: 3.5;
+  }
+
+  &--green {
+    stroke: var(--mk-open);
+    stroke-width: 7;
+  }
+}
+
+.s-tick-small {
+  stroke: var(--mk-open);
+  stroke-width: 3.5;
+}
+
+.s-bigtick {
+  stroke: var(--mk-open);
+  stroke-width: 10;
+  stroke-dasharray: 1;
+}
+
+.s-load {
+  fill: none;
+  stroke: var(--mk-open);
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+}
+
+.s-crack {
+  fill: none;
+  stroke: var(--mk-tomato-deep);
+  stroke-width: 4;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+}
+
+.s-stampring {
+  stroke: var(--mk-white);
+  stroke-width: 2;
+  stroke-dasharray: 3 4;
+}
+
+.s-shackle {
+  stroke: var(--mk-ink);
+  stroke-width: 8;
+  stroke-linecap: round;
+}
+
+.s-keyhole {
+  stroke: var(--mk-white);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.s-hand {
+  stroke: var(--mk-ink);
+  stroke-width: 5;
+  stroke-linecap: round;
+
+  &--minute {
+    stroke: var(--mk-tomato);
+    stroke-width: 4;
+  }
+}
+
+.s-ping {
+  stroke: var(--mk-open);
+  stroke-width: 4;
+  opacity: 0;
+}
+
+.s-arrow {
+  stroke: var(--mk-ink);
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+
+text {
+  text-anchor: middle;
+  fill: var(--mk-ink);
+  font-family: var(--mk-font-body);
+  font-weight: 800;
+}
+
+.s-name {
+  fill: var(--mk-white);
+  font-family: var(--mk-font-display);
+  font-weight: 400;
+  font-size: 21px;
+
+  &--small {
+    font-size: 14px;
+  }
+}
+
+.s-doorsign__word {
+  font-size: 13px;
+}
+
+.s-domain {
+  font-size: 15px;
+}
+
+.s-tag__word {
+  font-size: 14px;
+}
+
+.s-crate {
+  font-size: 12px;
+}
+
+.s-mark {
+  font-size: 22px;
+
+  &--on {
+    fill: var(--mk-white);
+    font-size: 26px;
+  }
+}
+
+// The shop's own state: dark and shuttered, half up, open with the lights on.
+.s-sky {
+  fill: var(--mk-line);
+  transition: fill 900ms ease;
+}
+
+.s-glass {
+  fill: var(--mk-muted);
+  transition: fill 700ms ease 300ms;
+}
+
+.s-shutter {
+  transition: translate 1300ms cubic-bezier(0.5, 0, 0.2, 1);
+}
+
+.is-ready {
+  .s-sky { fill: var(--mk-ready-bg); }
+  .s-shutter { translate: 0 -62px; }
+}
+
+.is-open {
+  .s-sky { fill: var(--mk-open-bg); }
+  .s-glass { fill: var(--mk-ready-bg); }
+  .s-shutter { translate: 0 -170px; }
+  .s-doorsign__word { fill: var(--mk-open-text); }
+}

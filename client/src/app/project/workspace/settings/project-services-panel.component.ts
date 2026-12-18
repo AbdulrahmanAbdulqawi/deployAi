@@ -16,8 +16,9 @@ import {
   UnreadableEnvTarget
 } from '../../../core/models/api.models';
 import { databaseEngineLabel, providerLabel, serviceStatusLabel } from '../../../core/utils/target-config';
+import { partName } from '../../../core/utils/part-name';
 import { ButtonComponent } from '../../../shared/ui/button/button.component';
-import { IconComponent, IconName } from '../../../shared/ui/icon/icon.component';
+import { SectionComponent } from '../../../shared/ui/section/section.component';
 import { DropdownMenuComponent, DropdownMenuItem } from '../../../shared/ui/dropdown/dropdown-menu.component';
 import { StatusBadgeComponent } from '../../../shared/status-badge/status-badge.component';
 import { ConfirmService } from '../../../shared/ui/confirm/confirm.service';
@@ -26,7 +27,7 @@ import { ToastService } from '../../../shared/ui/toast/toast.service';
 @Component({
   selector: 'app-project-services-panel',
   standalone: true,
-  imports: [FormsModule, ButtonComponent, IconComponent, DropdownMenuComponent, StatusBadgeComponent],
+  imports: [FormsModule, ButtonComponent, SectionComponent, DropdownMenuComponent, StatusBadgeComponent],
   templateUrl: './project-services-panel.component.html',
   styleUrl: './project-services-panel.component.scss'
 })
@@ -57,6 +58,9 @@ export class ProjectServicesPanelComponent implements OnInit {
   // The DeployAI-managed environment variables (the set entered in the wizard), editable here.
   readonly managedEnv = signal<EnvVariable[]>([]);
   readonly loadingManagedEnv = signal(false);
+  /** Could not be read, which is not the same as having none. */
+  readonly servicesFailed = signal(false);
+  readonly managedEnvFailed = signal(false);
   readonly savingManagedEnvKey = signal<string | null>(null);
   readonly revealedEnv = signal<Record<string, boolean>>({});
   readonly unreadableEnvTargets = signal<UnreadableEnvTarget[]>([]);
@@ -102,14 +106,8 @@ export class ProjectServicesPanelComponent implements OnInit {
 
   databaseEngineLabel = databaseEngineLabel;
   providerLabel = providerLabel;
+  partName = partName;
   serviceStatusLabel = serviceStatusLabel;
-
-  databaseIcon(engine?: string): IconName {
-    if (engine?.toLowerCase().includes('redis')) {
-      return 'settings';
-    }
-    return 'folder';
-  }
 
   hasPostgresService(): boolean {
     return (this.services()?.dataServices ?? []).some(
@@ -228,7 +226,7 @@ export class ProjectServicesPanelComponent implements OnInit {
     const label = databaseEngineLabel(service.databaseEngine);
     const confirmed = await this.confirm.ask({
       title: `Remove ${label}?`,
-      message: `This deletes the ${label} service from Railway and unlinks it from your app. This cannot be undone.`,
+      message: `This deletes the ${label} service from ${providerLabel(service.providerName)} and unlinks it from your app. This cannot be undone.`,
       confirmLabel: 'Remove',
       destructive: true
     });
@@ -401,7 +399,7 @@ export class ProjectServicesPanelComponent implements OnInit {
 
     items.push({
       id: 'env',
-      label: this.isEnvExpanded(service.id) ? 'Hide env' : 'Env vars',
+      label: this.isEnvExpanded(service.id) ? 'Hide its settings' : 'See its settings',
       icon: 'settings'
     });
 
@@ -435,12 +433,12 @@ export class ProjectServicesPanelComponent implements OnInit {
       { id: 'remove', label: 'Remove', icon: 'trash', destructive: true, disabled: acting },
       {
         id: 'db-info',
-        label: this.isDataInfoExpanded(service.id) ? 'Hide DB' : 'DB info',
+        label: this.isDataInfoExpanded(service.id) ? 'Hide its details' : 'See its details',
         icon: 'info'
       },
       {
         id: 'env',
-        label: this.isEnvExpanded(service.id) ? 'Hide env' : 'Env vars',
+        label: this.isEnvExpanded(service.id) ? 'Hide its settings' : 'See its settings',
         icon: 'settings'
       }
     );
@@ -621,6 +619,11 @@ export class ProjectServicesPanelComponent implements OnInit {
     return [...groups.values()];
   }
 
+  /** The part a group of settings is on; one whose part is gone says so. */
+  envGroupName(role: string | null | undefined): string {
+    return role === 'not on any app' ? 'Not on any part' : partName(role, '');
+  }
+
   envValueChanged(item: EnvVariable): boolean {
     return (this.managedEnvDraft[this.envRowId(item)] ?? '') !== item.value;
   }
@@ -749,8 +752,9 @@ export class ProjectServicesPanelComponent implements OnInit {
     });
   }
 
-  private loadManagedEnv(): void {
+  loadManagedEnv(): void {
     this.loadingManagedEnv.set(true);
+    this.managedEnvFailed.set(false);
     this.api.getEnvironment(this.projectId).subscribe({
       next: (response) => {
         const vars = response.variables;
@@ -763,12 +767,14 @@ export class ProjectServicesPanelComponent implements OnInit {
       error: () => {
         this.managedEnv.set([]);
         this.unreadableEnvTargets.set([]);
+        this.managedEnvFailed.set(true);
         this.loadingManagedEnv.set(false);
       }
     });
   }
 
-  private loadServices(): void {
+  loadServices(): void {
+    this.servicesFailed.set(false);
     this.api.getProject(this.projectId).subscribe({
       next: (project) => {
         this.projectName = project.name;
@@ -798,7 +804,7 @@ export class ProjectServicesPanelComponent implements OnInit {
 
         this.loadNeededSettings();
       },
-      error: (err) => this.toast.error(err?.error?.error?.message ?? 'Could not load services.')
+      error: () => this.servicesFailed.set(true)
     });
   }
 

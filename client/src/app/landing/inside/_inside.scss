@@ -1,0 +1,46 @@
+// Shared by the small example apps. Mixins only, so each component pays for just what it uses.
+
+@mixin button($fill: var(--mk-ink)) {
+  font: inherit;
+  font-weight: 800;
+  font-size: 16px;
+  min-height: 46px;
+  padding: 8px 18px;
+  border: 2px solid var(--mk-ink);
+  border-radius: 12px;
+  background: $fill;
+  color: var(--mk-white);
+  cursor: pointer;
+
+  &:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+}
+
+@mixin panel {
+  box-sizing: border-box;
+  min-width: 0;
+  background: var(--mk-white);
+  border: 2px solid var(--mk-ink);
+  border-radius: 16px;
+  padding: 18px;
+}
+
+// The app's global heading styles would otherwise reach in here.
+@mixin heading($size) {
+  margin: 0;
+  color: inherit;
+  font-family: var(--mk-font-body);
+  font-size: $size;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+@mixin focus {
+  :focus-visible {
+    outline: 3px solid var(--mk-ink);
+    outline-offset: 3px;
+  }
+}

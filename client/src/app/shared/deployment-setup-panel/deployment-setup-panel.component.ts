@@ -42,15 +42,13 @@ export class DeploymentSetupPanelComponent {
    * rest of the product uses for the two-domain layout this app deliberately avoids.
    */
   title(): string {
-    return this.readiness()?.usesSingleOriginCompose
-      ? 'Single-origin deployment setup'
-      : 'Split-origin deployment setup';
+    return 'Files your app needs to go live';
   }
 
   summary(): string {
     return this.readiness()?.usesSingleOriginCompose
-      ? 'DeployAt prepares the compose file, each service\'s Dockerfile, and the proxy config that serves your site and its API from one address.'
-      : 'DeployAt prepares the files and configuration needed for a reliable split-origin deployment.';
+      ? 'DeployAt prepares the compose file, a Dockerfile for each part, and the settings that serve your site and its server from one address.'
+      : 'DeployAt prepares the files your website and your server each need, and the settings that let them talk to each other.';
   }
 
   /**
@@ -72,10 +70,6 @@ export class DeploymentSetupPanelComponent {
 
   recommendedFiles(): MissingDeploymentFile[] {
     return (this.readiness()?.missingFiles ?? []).filter(file => file.severity === 'recommended');
-  }
-
-  severityClass(severity: MissingDeploymentFile['severity']): string {
-    return severity;
   }
 
   severityLabel(severity: MissingDeploymentFile['severity']): string {
