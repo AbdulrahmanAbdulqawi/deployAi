@@ -17,6 +17,7 @@ import { ToastService } from '../shared/ui/toast/toast.service';
 import { ElapsedTimer, ElapsedTimerService } from '../core/services/elapsed-timer.service';
 import { durationMsFromTimestamps, formatDurationMs, formatDurationSeconds } from '../core/utils/duration';
 import { canSyncEnvironmentUrls } from '../core/utils/environment-sync-eligibility';
+import { uploadIdOf } from '../core/utils/uploaded-project';
 import type { OperationProgressMode } from '../shared/operation-progress/operation-progress.component';
 
 @Component({
@@ -332,13 +333,13 @@ export class PublishViewComponent implements OnInit, OnDestroy {
 
   repoUrl(): string | null {
     const fullName = this.githubRepoFullName();
-    return fullName ? `https://github.com/${fullName}` : null;
+    return fullName && !uploadIdOf(fullName) ? `https://github.com/${fullName}` : null;
   }
 
   commitUrl(): string | null {
     const fullName = this.githubRepoFullName();
     const sha = this.store.deployment()?.gitCommitSha;
-    return fullName && sha ? `https://github.com/${fullName}/commit/${sha}` : null;
+    return fullName && !uploadIdOf(fullName) && sha ? `https://github.com/${fullName}/commit/${sha}` : null;
   }
 
   repoOwner(): string | null {

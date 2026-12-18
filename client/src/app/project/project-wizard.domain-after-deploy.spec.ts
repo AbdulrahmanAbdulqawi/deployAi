@@ -29,6 +29,7 @@ describe('ProjectWizardComponent domain after the first deploy', () => {
           provide: ApiService,
           useValue: {
             listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+            getUploadAvailability: jasmine.createSpy('getUploadAvailability').and.returnValue(of({ available: false, maxArchiveBytes: 0 })),
             getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] }))
           }
         },

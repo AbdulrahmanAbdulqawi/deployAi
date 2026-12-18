@@ -63,10 +63,10 @@
           }
         </h1>
         <div class="live-deploy__meta-row">
-          @if (githubRepoFullName(); as repo) {
-            <a class="meta meta-link" [href]="repoUrl()" target="_blank" rel="noopener">
+          @if (repoUrl(); as url) {
+            <a class="meta meta-link" [href]="url" target="_blank" rel="noopener">
               <app-ui-icon name="github" size="sm" statusClass="muted" />
-              <span class="u-code-sm">{{ repo }}</span>
+              <span class="u-code-sm">{{ githubRepoFullName() }}</span>
             </a>
           }
 

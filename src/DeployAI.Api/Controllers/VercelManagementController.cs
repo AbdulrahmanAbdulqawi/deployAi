@@ -3,6 +3,7 @@ using DeployAI.Api.Services.Platform;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
+using DeployAI.Core.Uploads;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
 using Microsoft.AspNetCore.Authorization;
@@ -54,6 +55,13 @@ public sealed class VercelManagementController : ControllerBase
         [FromBody] CreateVercelProjectRequest request,
         CancellationToken cancellationToken)
     {
+        if (UploadRepositoryName.IsUpload(request.GitHubRepoFullName))
+        {
+            throw new DeployAIException(
+                DeployAI.Infrastructure.Uploads.UploadErrorCodes.NotSupported,
+                "Vercel can only publish code from GitHub. Publish this uploaded project on DeployAt's servers or your own Coolify.");
+        }
+
         var credential = await GetVercelCredentialAsync(request.CredentialId, cancellationToken);
         var management = _managementFactory.GetManagement("vercel");
         var token = await _tokens.GetTokenAsync(credential, cancellationToken);

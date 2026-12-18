@@ -67,9 +67,11 @@
           Changes are on branch
         }
         <code class="u-code-sm">{{ changeResult()!.branchName }}</code>.
-        <a class="repo-changes__link" [href]="changeResult()!.pullRequestUrl" target="_blank" rel="noopener">
-          Review pull request
-        </a>
+        @if (!isUpload()) {
+          <a class="repo-changes__link" [href]="changeResult()!.pullRequestUrl" target="_blank" rel="noopener">
+            Review pull request
+          </a>
+        }
       </p>
       <div class="repo-changes__result-actions">
         <app-ui-button

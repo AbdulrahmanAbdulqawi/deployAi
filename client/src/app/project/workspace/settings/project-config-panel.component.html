@@ -45,30 +45,33 @@
             <span class="u-label-caps">Repository</span>
             <div class="edit__readonly">
               <app-ui-icon name="link" size="sm" statusClass="muted" />
-              <span class="u-code-md">github.com/{{ project()!.githubRepoFullName }}.git</span>
+              <span class="u-code-md">{{ isUpload() ? 'Uploaded from your computer' : 'github.com/' + project()!.githubRepoFullName + '.git' }}</span>
             </div>
           </div>
-          <label class="edit__field edit__field--full edit__toggle">
-            <span class="edit__toggle-copy">
-              <span class="u-label-caps">Auto-deploy on push</span>
-              <span class="edit__toggle-hint u-text-secondary">Publish automatically when you push to the version branch</span>
-            </span>
-            <input type="checkbox" [(ngModel)]="autoDeployEnabled" />
-          </label>
-          <label class="edit__field edit__field--full edit__toggle" data-wait-for-checks>
-            <span class="edit__toggle-copy">
-              <span class="u-label-caps">Wait for my GitHub checks to pass before deploying</span>
-              <span class="edit__toggle-hint u-text-secondary">A push is published only once its tests and other checks on GitHub pass. Deploying from here never waits.</span>
-            </span>
-            <input type="checkbox" [(ngModel)]="waitForChecksBeforeDeploy" />
-          </label>
-          <label class="edit__field edit__field--full edit__toggle" data-previews>
-            <span class="edit__toggle-copy">
-              <span class="u-label-caps">Preview every pull request</span>
-              <span class="edit__toggle-hint u-text-secondary">Each pull request gets its own address to try it at, on your server, without your secrets or your database. It is removed when the pull request closes, or 7 days after its last push.</span>
-            </span>
-            <input type="checkbox" [(ngModel)]="previewsEnabled" />
-          </label>
+          <!-- All three act on what GitHub sends; an uploaded project has no repository to send it. -->
+          @if (!isUpload()) {
+            <label class="edit__field edit__field--full edit__toggle">
+              <span class="edit__toggle-copy">
+                <span class="u-label-caps">Auto-deploy on push</span>
+                <span class="edit__toggle-hint u-text-secondary">Publish automatically when you push to the version branch</span>
+              </span>
+              <input type="checkbox" [(ngModel)]="autoDeployEnabled" />
+            </label>
+            <label class="edit__field edit__field--full edit__toggle" data-wait-for-checks>
+              <span class="edit__toggle-copy">
+                <span class="u-label-caps">Wait for my GitHub checks to pass before deploying</span>
+                <span class="edit__toggle-hint u-text-secondary">A push is published only once its tests and other checks on GitHub pass. Deploying from here never waits.</span>
+              </span>
+              <input type="checkbox" [(ngModel)]="waitForChecksBeforeDeploy" />
+            </label>
+            <label class="edit__field edit__field--full edit__toggle" data-previews>
+              <span class="edit__toggle-copy">
+                <span class="u-label-caps">Preview every pull request</span>
+                <span class="edit__toggle-hint u-text-secondary">Each pull request gets its own address to try it at, on your server, without your secrets or your database. It is removed when the pull request closes, or 7 days after its last push.</span>
+              </span>
+              <input type="checkbox" [(ngModel)]="previewsEnabled" />
+            </label>
+          }
         </div>
       </div>
     </section>

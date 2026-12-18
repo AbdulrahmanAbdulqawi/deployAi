@@ -1,0 +1,59 @@
+@if (changes().length > 0) {
+  <div class="upload__changes">
+    <p>DeployAt prepared changes to your files. They are used from the next publish once you add them.</p>
+    <ul>
+      @for (change of changes(); track change.number) {
+        <li>
+          <span>{{ change.title }}</span>
+          <app-ui-button
+            variant="secondary"
+            [disabled]="busy() || accepting() !== null"
+            [loading]="accepting() === change.number"
+            (click)="accept(change)">
+            Add to my files
+          </app-ui-button>
+        </li>
+      }
+    </ul>
+  </div>
+}
+
+@if (available()) {
+  @if (!uploadId()) {
+    <p>Not on GitHub? Upload your project from this computer.</p>
+  }
+  <div class="upload__choices">
+    <app-ui-button variant="secondary" icon="folder" [disabled]="busy()" (click)="folder.click()">Choose a folder</app-ui-button>
+    <app-ui-button variant="secondary" icon="upload" [disabled]="busy()" (click)="zip.click()">Choose a zip</app-ui-button>
+    <input #folder type="file" webkitdirectory hidden aria-label="Project folder" data-test="upload-folder" (change)="chooseFolder($event)" />
+    <input #zip type="file" accept=".zip,application/zip" hidden aria-label="Project zip" data-test="upload-zip" (change)="chooseZip($event)" />
+  </div>
+} @else if (uploadId() && checked()) {
+  <p>Uploading isn't available right now. Your app keeps running.</p>
+}
+
+@if (progress(); as text) {
+  <p role="status">{{ text }}</p>
+}
+
+@if (error(); as message) {
+  <p class="upload__error" role="alert">{{ message }}</p>
+}
+
+@if (result(); as done) {
+  <div class="upload__result" role="status">
+    @if (uploadId() && !done.changed) {
+      <p>These are the files your app already has, so nothing changed.</p>
+    } @else if (uploadId()) {
+      <p>Your new files are in. Publish to put them online.</p>
+    } @else {
+      <p><b>{{ done.name }}</b> is uploaded: {{ done.fileCount }} {{ done.fileCount === 1 ? 'file' : 'files' }}.</p>
+    }
+    @if (done.secretFiles.length > 0) {
+      <p>We left out {{ done.secretFiles.join(', ') }} to keep your secrets safe. Add those values in your app's settings instead.</p>
+    }
+    @if (done.replacedChanges.length > 0) {
+      <p>Your version replaced changes DeployAt had made to {{ done.replacedChanges.join(', ') }}.</p>
+    }
+  </div>
+}

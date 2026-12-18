@@ -10,6 +10,7 @@ import {
 import { ApiService } from '../../core/services/api.service';
 import { ElapsedTimer, ElapsedTimerService } from '../../core/services/elapsed-timer.service';
 import { formatDurationMs } from '../../core/utils/duration';
+import { uploadIdOf } from '../../core/utils/uploaded-project';
 import { ButtonComponent } from '../ui/button/button.component';
 import { IconComponent } from '../ui/icon/icon.component';
 import { ActivityLine, LiveLogPanelComponent } from '../live-log-panel/live-log-panel.component';
@@ -49,6 +50,8 @@ export class DeploymentRepoChangesFlowComponent {
   readonly mergeComplete = output<DeploymentSetupMergeResult | void>();
   readonly fixComplete = output<void>();
 
+  /** The app's files were uploaded, so there is no GitHub page for the change; the buttons here are the whole flow. */
+  readonly isUpload = computed(() => uploadIdOf(`${this.owner()}/${this.repo()}`) !== null);
   readonly generating = signal(false);
   readonly usingBranch = signal(false);
   readonly merging = signal(false);
@@ -211,7 +214,9 @@ export class DeploymentRepoChangesFlowComponent {
             this.pushClaudeLine(`Updated ${file}`);
           }
           this.pushClaudeLine(`Created branch ${event.branchName}`);
-          this.pushClaudeLine(`Opened pull request #${event.pullRequestNumber}`);
+          if (!this.isUpload()) {
+            this.pushClaudeLine(`Opened pull request #${event.pullRequestNumber}`);
+          }
           this.changeResult.set({
             branchName: event.branchName,
             pullRequestNumber: event.pullRequestNumber,
@@ -315,7 +320,7 @@ export class DeploymentRepoChangesFlowComponent {
       },
       error: (err) => {
         this.merging.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not merge pull request.');
+        this.error.set(err?.error?.error?.message ?? (this.isUpload() ? 'Could not add the change to your files.' : 'Could not merge pull request.'));
       }
     });
   }

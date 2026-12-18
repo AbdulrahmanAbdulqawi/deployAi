@@ -18,6 +18,7 @@ describe('ProjectWizardComponent on DeployAt servers', () => {
   let component: ProjectWizardComponent;
   let api: {
     listRepos: jasmine.Spy;
+    getUploadAvailability: jasmine.Spy;
     getCredentials: jasmine.Spy;
     listCoolifyInfrastructure: jasmine.Spy;
     listCoolifyProjectEnvironments: jasmine.Spy;
@@ -39,6 +40,7 @@ describe('ProjectWizardComponent on DeployAt servers', () => {
   ): Promise<void> {
     api = {
       listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getUploadAvailability: jasmine.createSpy('getUploadAvailability').and.returnValue(of({ available: false, maxArchiveBytes: 0 })),
       getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials })),
       listCoolifyInfrastructure: jasmine.createSpy('listCoolifyInfrastructure').and.returnValue(of({
         projects: [], servers: [{ id: 'server-platform', name: "DeployAt's servers" }], githubApps: [],

@@ -53,6 +53,22 @@ describe('DeploymentRepoChangesFlowComponent', () => {
     expect(text).toContain('DeployAt already prepared these changes');
   });
 
+  it('sends nobody to GitHub for an uploaded app, and still offers to add the change', () => {
+    fixture.componentRef.setInput('owner', '_uploads');
+    fixture.componentRef.setInput('repo', 'abc');
+    fixture.componentRef.setInput('mergeMode', 'setup');
+    fixture.componentRef.setInput('baseBranch', 'main');
+    fixture.detectChanges();
+
+    http.expectOne('/api/github/repos/_uploads/abc/deployment-setup/pending?ref=main').flush({
+      pending: { branchName: 'deployai/setup', pullRequestNumber: 1, pullRequestUrl: 'https://deployat.test/projects/p/overview' }
+    });
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('a')).toBeNull();
+    expect(fixture.nativeElement.textContent).toContain('Merge into main');
+  });
+
   it('shows nothing extra when the repository has no setup waiting', () => {
     fixture.componentRef.setInput('mergeMode', 'setup');
     fixture.componentRef.setInput('baseBranch', 'master');

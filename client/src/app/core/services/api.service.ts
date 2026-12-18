@@ -7,6 +7,8 @@ import {
   ConfirmedProcess,
   DatastoreEngine,
   ProjectDatastore,
+  ProjectUpload,
+  UploadDetail,
   ProjectDatastoresResponse,
   RequestProjectDatastoreResponse,
   RequestedDatastore,
@@ -120,6 +122,27 @@ export class ApiService {
       params['search'] = search;
     }
     return this.http.get<{ repos: GitHubRepo[]; page: number; hasMore: boolean }>('/api/github/repos', { params });
+  }
+
+  /** Whether a project can be uploaded instead of connected from GitHub, and the largest zip taken. */
+  getUploadAvailability() {
+    return this.http.get<{ available: boolean; maxArchiveBytes: number }>('/api/uploads/availability');
+  }
+
+  uploadProject(zip: Blob, name: string) {
+    return this.http.post<ProjectUpload>('/api/uploads', zip, { params: { name }, headers: { 'Content-Type': 'application/zip' } });
+  }
+
+  uploadProjectVersion(uploadId: string, zip: Blob) {
+    return this.http.post<ProjectUpload>(`/api/uploads/${uploadId}/versions`, zip, { headers: { 'Content-Type': 'application/zip' } });
+  }
+
+  getUpload(uploadId: string) {
+    return this.http.get<UploadDetail>(`/api/uploads/${uploadId}`);
+  }
+
+  acceptUploadChange(uploadId: string, number: number) {
+    return this.http.post<void>(`/api/uploads/${uploadId}/changes/${number}/accept`, null);
   }
 
   listBranches(owner: string, repo: string) {

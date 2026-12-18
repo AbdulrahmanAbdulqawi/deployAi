@@ -67,6 +67,14 @@
         }
       </section>
 
+      @if (uploadId(); as id) {
+        <section class="u-card overview__card" data-test="upload-version">
+          <div class="u-title-lg">Its files</div>
+          <p class="overview__muted">You uploaded this app from your computer. Changed something? Upload it again, then publish.</p>
+          <app-project-upload [uploadId]="id" />
+        </section>
+      }
+
       <section class="u-card overview__card">
         <div class="u-title-lg">Custom domain</div>
         <!--

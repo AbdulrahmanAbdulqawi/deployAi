@@ -89,6 +89,8 @@ Use environment variables or .NET user secrets. Don't commit real values.
 | `App__ApiUrl` | `http://localhost:4200` (the Angular dev server forwards API calls) |
 | `ConnectionStrings__Default` | Only needed if you don't use the Docker database |
 | `Anthropic__ApiKey` | Optional, turns on the Claude features |
+| `Uploads__LocalPath` | Optional, a folder to keep uploaded projects in while developing |
+| `Uploads__Endpoint`, `Uploads__Region`, `Uploads__AccessKey`, `Uploads__SecretKey`, `Uploads__Bucket` | Optional, all or none: DeployAt's own S3 bucket for uploaded projects. Without it, uploading a zip or folder is not offered. Coolify fetches uploads from `App__ApiUrl`, so that must be an address it can reach |
 
 Vercel and Railway also support sign-in through OAuth (`Vercel__*` and `Railway__*` settings). Without it, you can paste an access token in the app.
 

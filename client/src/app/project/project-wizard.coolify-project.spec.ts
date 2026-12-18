@@ -17,6 +17,7 @@ describe('ProjectWizardComponent Coolify project selection', () => {
   let component: ProjectWizardComponent;
   let api: {
     listRepos: jasmine.Spy;
+    getUploadAvailability: jasmine.Spy;
     getCredentials: jasmine.Spy;
     getEnvSchema: jasmine.Spy;
     listCoolifyProjectEnvironments: jasmine.Spy;
@@ -33,6 +34,7 @@ describe('ProjectWizardComponent Coolify project selection', () => {
   beforeEach(async () => {
     api = {
       listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getUploadAvailability: jasmine.createSpy('getUploadAvailability').and.returnValue(of({ available: false, maxArchiveBytes: 0 })),
       getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
       getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
       listCoolifyProjectEnvironments: jasmine.createSpy('listCoolifyProjectEnvironments').and.returnValue(

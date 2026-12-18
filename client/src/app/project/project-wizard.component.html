@@ -63,6 +63,8 @@
           }
         </div>
 
+        <app-project-upload (uploaded)="selectUpload($event)" />
+
         @if (selectedRepo()) {
           <label class="wizard__field">
             <span class="u-label-caps">App name</span>

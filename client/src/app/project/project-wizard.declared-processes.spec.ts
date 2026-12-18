@@ -24,6 +24,7 @@ describe('ProjectWizardComponent declared processes', () => {
   let component: ProjectWizardComponent;
   let api: {
     listRepos: jasmine.Spy;
+    getUploadAvailability: jasmine.Spy;
     getCredentials: jasmine.Spy;
     getEnvSchema: jasmine.Spy;
     createProjectFromPlan: jasmine.Spy;
@@ -118,6 +119,7 @@ describe('ProjectWizardComponent declared processes', () => {
   beforeEach(async () => {
     api = {
       listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getUploadAvailability: jasmine.createSpy('getUploadAvailability').and.returnValue(of({ available: false, maxArchiveBytes: 0 })),
       getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
       getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
       createProjectFromPlan: jasmine.createSpy('createProjectFromPlan').and.returnValue(of({ id: 'project-1' })),

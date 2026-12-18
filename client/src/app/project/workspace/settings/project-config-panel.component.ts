@@ -26,6 +26,7 @@ import { ButtonComponent } from '../../../shared/ui/button/button.component';
 import { ConfirmService } from '../../../shared/ui/confirm/confirm.service';
 import { IconComponent } from '../../../shared/ui/icon/icon.component';
 import { DetectionEvidenceComponent, EvidenceSubject } from '../../detection-evidence/detection-evidence.component';
+import { uploadIdOf } from '../../../core/utils/uploaded-project';
 
 type TargetConfig = ReturnType<typeof parseTargetConfig> & ProjectTarget;
 
@@ -295,6 +296,10 @@ export class ProjectConfigPanelComponent implements OnInit {
   /** Stable identity for a target: its id, or provider+role where there is no id. */
   targetKey(target: TargetIdentity): string {
     return target.id ?? `${target.providerName}|${target.role ?? ''}`;
+  }
+
+  isUpload(): boolean {
+    return uploadIdOf(this.project()?.githubRepoFullName) !== null;
   }
 
   repoOwner(): string | null {

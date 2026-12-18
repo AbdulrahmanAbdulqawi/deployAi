@@ -41,6 +41,10 @@ public sealed class ExceptionHandlingMiddleware
                 Services.Platform.PlatformErrorCodes.RepositoryNotReadable => (int)HttpStatusCode.NotFound,
                 // The user can fix it by installing DeployAt's GitHub App (plan item 6.7).
                 Services.Platform.PlatformErrorCodes.GithubAppNotInstalled => (int)HttpStatusCode.Conflict,
+                DeployAI.Infrastructure.Uploads.UploadErrorCodes.NotFound => (int)HttpStatusCode.NotFound,
+                DeployAI.Infrastructure.Uploads.UploadErrorCodes.ChangeConflict => (int)HttpStatusCode.Conflict,
+                DeployAI.Infrastructure.Uploads.UploadErrorCodes.NotConfigured => (int)HttpStatusCode.ServiceUnavailable,
+                DeployAI.Infrastructure.Uploads.UploadErrorCodes.TooLarge => (int)HttpStatusCode.RequestEntityTooLarge,
                 // Spec overrides (plan item 1.24). A choice the repository could not be read for is
                 // not the caller's mistake; it is refused because its fingerprint would be of nothing.
                 "unit_not_found" or "override_not_found" => (int)HttpStatusCode.NotFound,

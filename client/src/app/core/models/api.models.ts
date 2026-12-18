@@ -37,6 +37,34 @@ export interface GitHubRepo {
   private: boolean;
 }
 
+/** What an upload did. `repositoryFullName` stands in for a GitHub repository everywhere else. */
+export interface ProjectUpload {
+  id: string;
+  name: string;
+  repositoryFullName: string;
+  defaultBranch: string;
+  commitSha: string;
+  /** False when the files were exactly the ones the app already had. */
+  changed: boolean;
+  fileCount: number;
+  secretFiles: string[];
+  skippedCount: number;
+  replacedChanges: string[];
+}
+
+/** A change DeployAt proposed to an uploaded project's files, waiting for its owner. */
+export interface UploadChange {
+  number: number;
+  title: string;
+}
+
+export interface UploadDetail {
+  id: string;
+  name: string;
+  updatedAt: string;
+  openChanges: UploadChange[];
+}
+
 export interface GitHubBranch {
   name: string;
 }

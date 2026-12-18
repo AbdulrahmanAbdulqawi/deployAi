@@ -481,6 +481,13 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   settings asked of the user (Next.js test app, 2026-12-15).
 - An app is handed account-wide storage credentials far wider than it needs.
 
+### Uploaded projects — [docs/gaps/uploaded-projects.md](docs/gaps/uploaded-projects.md)
+- A project can be uploaded as a zip or a folder instead of connected from GitHub: it is kept in DeployAt's own bucket
+  (`Uploads__*`) as git objects, read everywhere as the repository `_uploads/<id>` through `UploadAwareGitHubService`,
+  and fetched by Coolify from `/api/git/<secret>/<id>.git`. Run locally against Postgres and real `git`; unverified
+  against a live Coolify or a real bucket. Open: Coolify only (no Vercel or Railway), the fetch address never rotates,
+  no PR previews or push deploys, and deleting a user leaves the files in the bucket.
+
 ### Domains & certificates — [docs/gaps/domains-and-certificates.md](docs/gaps/domains-and-certificates.md)
 - ~~A user-typed domain was discarded, and every app came up on plain-HTTP sslip.io~~ — closed; an
   `https://` FQDN is now written only after DNS is proven to reach the server.

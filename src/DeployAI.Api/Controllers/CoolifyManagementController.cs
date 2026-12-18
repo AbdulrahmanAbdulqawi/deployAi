@@ -2,11 +2,13 @@ using System.Globalization;
 using DeployAI.Api.Services;
 using DeployAI.Api.Services.Detection;
 using DeployAI.Api.Services.Platform;
+using DeployAI.Api.Services.Uploads;
 using DeployAI.Core.Deployments;
 using DeployAI.Core.Detection;
 using DeployAI.Core.Exceptions;
 using DeployAI.Core.Providers;
 using DeployAI.Core.Security;
+using DeployAI.Core.Uploads;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
 using DeployAI.Providers.Coolify;
@@ -43,6 +45,8 @@ public sealed class CoolifyManagementController : ControllerBase
     private readonly IPlatformPlacement? _placement;
     /// <summary>Each user's own network on DeployAt's servers (6.2); null (tests that never create there) makes none.</summary>
     private readonly IPlatformDestinationService? _destinations;
+    /// <summary>Uploaded projects; null (tests that never upload) knows none.</summary>
+    private readonly UploadRepository? _uploads;
     private readonly ILogger<CoolifyManagementController> _logger;
 
     public CoolifyManagementController(
@@ -57,8 +61,10 @@ public sealed class CoolifyManagementController : ControllerBase
         ILogger<CoolifyManagementController> logger,
         IGitHubService? gitHub = null,
         IPlatformPlacement? placement = null,
-        IPlatformDestinationService? destinations = null)
+        IPlatformDestinationService? destinations = null,
+        UploadRepository? uploads = null)
     {
+        _uploads = uploads;
         _gitHub = gitHub;
         _placement = placement;
         _destinations = destinations;
@@ -117,7 +123,10 @@ public sealed class CoolifyManagementController : ControllerBase
             // for a repository the user's own token reads; otherwise true/false would say whether someone
             // else's private repository exists. Not readable gets the same null as "could not look", and
             // the create path refuses it with its own message.
-            var access = string.IsNullOrWhiteSpace(repository)
+            var access = UploadRepositoryName.IsUpload(repository)
+                // Fetched from DeployAt, not GitHub: there is nothing to install and nothing to warn about.
+                ? GithubAppRepositoryAccess.CanRead
+                : string.IsNullOrWhiteSpace(repository)
                     || !await UserCanReadRepositoryAsync(repository, cancellationToken)
                 ? GithubAppRepositoryAccess.Unknown
                 : await _coolifyProvider.CanGithubAppReadAsync(
@@ -144,7 +153,7 @@ public sealed class CoolifyManagementController : ControllerBase
         // Asked only when there is a choice to settle: one app needs no reading, and no repository
         // leaves nothing to read for.
         IReadOnlyList<string>? readable = null;
-        if (infrastructure.GithubApps.Count > 1 && !string.IsNullOrWhiteSpace(repository))
+        if (infrastructure.GithubApps.Count > 1 && !string.IsNullOrWhiteSpace(repository) && !UploadRepositoryName.IsUpload(repository))
         {
             readable = await _coolifyProvider.ListGithubAppsThatCanReadAsync(
                 providerCredentials, repository.Trim(), cancellationToken);
@@ -245,7 +254,15 @@ public sealed class CoolifyManagementController : ControllerBase
         // Read after placement: on DeployAt's servers the token carries the user's network, which
         // placement has just made sure of (plan item 6.2).
         var token = await _tokens.GetTokenAsync(credential, cancellationToken);
-        if (credential.IsPlatform)
+        // An uploaded project is cloned from DeployAt itself, so no GitHub App is involved on any server.
+        var uploadSource = _uploads is not null && UploadRepositoryName.TryParse(request.GitHubRepoFullName, out var uploadId)
+            ? await _uploads.GetFetchUrlAsync(uploadId, cancellationToken)
+            : null;
+        if (uploadSource is not null)
+        {
+            request = request with { IsPrivateRepository = false, CoolifyGithubAppUuid = null };
+        }
+        else if (credential.IsPlatform)
         {
             await EnsurePlatformGithubAppCanReadAsync(new ProviderCredentials(token), request.GitHubRepoFullName, cancellationToken);
         }
@@ -310,7 +327,7 @@ public sealed class CoolifyManagementController : ControllerBase
             new ProviderCredentials(token),
             new CreateProviderProjectRequest(
                 request.Name,
-                request.GitHubRepoFullName,
+                uploadSource ?? request.GitHubRepoFullName,
                 request.Framework,
                 build.RootDirectory,
                 build.OutputDirectory,

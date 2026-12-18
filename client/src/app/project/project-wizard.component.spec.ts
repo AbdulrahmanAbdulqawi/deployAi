@@ -34,7 +34,7 @@ describe('ProjectWizardComponent env scan coverage', () => {
   let fixture: ComponentFixture<ProjectWizardComponent>;
   let component: ProjectWizardComponent;
   let api: {
-    listRepos: jasmine.Spy;
+    listRepos: jasmine.Spy; getUploadAvailability: jasmine.Spy;
     getCredentials: jasmine.Spy;
     getEnvSchema: jasmine.Spy;
   };
@@ -44,6 +44,7 @@ describe('ProjectWizardComponent env scan coverage', () => {
   beforeEach(async () => {
     api = {
       listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getUploadAvailability: jasmine.createSpy('getUploadAvailability').and.returnValue(of({ available: false, maxArchiveBytes: 0 })),
       getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
       getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(
         of({ vars: [], inconclusive: false, searchedIn: [] })
@@ -585,7 +586,7 @@ describe('ProjectWizardComponent requested datastores', () => {
   let fixture: ComponentFixture<ProjectWizardComponent>;
   let component: ProjectWizardComponent;
   let api: {
-    listRepos: jasmine.Spy;
+    listRepos: jasmine.Spy; getUploadAvailability: jasmine.Spy;
     getCredentials: jasmine.Spy;
     getEnvSchema: jasmine.Spy;
     createProjectFromPlan: jasmine.Spy;
@@ -628,6 +629,7 @@ describe('ProjectWizardComponent requested datastores', () => {
   beforeEach(async () => {
     api = {
       listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getUploadAvailability: jasmine.createSpy('getUploadAvailability').and.returnValue(of({ available: false, maxArchiveBytes: 0 })),
       getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
       getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
       createProjectFromPlan: jasmine.createSpy('createProjectFromPlan').and.returnValue(of({ id: 'project-1' })),
@@ -695,7 +697,7 @@ describe('ProjectWizardComponent compose plan hosting', () => {
   let fixture: ComponentFixture<ProjectWizardComponent>;
   let component: ProjectWizardComponent;
   let api: {
-    listRepos: jasmine.Spy;
+    listRepos: jasmine.Spy; getUploadAvailability: jasmine.Spy;
     getCredentials: jasmine.Spy;
     getEnvSchema: jasmine.Spy;
     createProjectFromPlan: jasmine.Spy;
@@ -708,6 +710,7 @@ describe('ProjectWizardComponent compose plan hosting', () => {
   beforeEach(async () => {
     api = {
       listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getUploadAvailability: jasmine.createSpy('getUploadAvailability').and.returnValue(of({ available: false, maxArchiveBytes: 0 })),
       getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
       getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
       createProjectFromPlan: jasmine.createSpy('createProjectFromPlan').and.returnValue(of({ id: 'project-1' })),
@@ -791,13 +794,14 @@ describe('ProjectWizardComponent single-part Coolify plan', () => {
   let fixture: ComponentFixture<ProjectWizardComponent>;
   let component: ProjectWizardComponent;
   let api: {
-    listRepos: jasmine.Spy; getCredentials: jasmine.Spy; getEnvSchema: jasmine.Spy; createProjectFromPlan: jasmine.Spy;
+    listRepos: jasmine.Spy; getUploadAvailability: jasmine.Spy; getCredentials: jasmine.Spy; getEnvSchema: jasmine.Spy; createProjectFromPlan: jasmine.Spy;
     setComposeEnvironment: jasmine.Spy; detectDatabaseRequirements: jasmine.Spy; scanDeploymentReadiness: jasmine.Spy;
   };
 
   beforeEach(async () => {
     api = {
       listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getUploadAvailability: jasmine.createSpy('getUploadAvailability').and.returnValue(of({ available: false, maxArchiveBytes: 0 })),
       getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
       getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
       createProjectFromPlan: jasmine.createSpy('createProjectFromPlan').and.returnValue(of({ id: 'project-1' })),
@@ -982,6 +986,7 @@ describe('ProjectWizardComponent Coolify project choice', () => {
           provide: ApiService,
           useValue: {
             listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+            getUploadAvailability: jasmine.createSpy('getUploadAvailability').and.returnValue(of({ available: false, maxArchiveBytes: 0 })),
             getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] }))
           }
         },
@@ -1025,6 +1030,7 @@ describe('ProjectWizardComponent where it runs', () => {
   beforeEach(async () => {
     api = {
       listRepos: jasmine.createSpy('listRepos').and.returnValue(of({ repos: [] })),
+      getUploadAvailability: jasmine.createSpy('getUploadAvailability').and.returnValue(of({ available: false, maxArchiveBytes: 0 })),
       getCredentials: jasmine.createSpy('getCredentials').and.returnValue(of({ credentials: [] })),
       getEnvSchema: jasmine.createSpy('getEnvSchema').and.returnValue(of({ vars: [], inconclusive: false, searchedIn: [] })),
       listCoolifyInfrastructure: jasmine.createSpy('listCoolifyInfrastructure').and.returnValue(
@@ -1061,6 +1067,17 @@ describe('ProjectWizardComponent where it runs', () => {
       { id: 'own', name: 'Homelab (your Coolify)' },
       { id: 'platform', name: "DeployAt's servers" }
     ]);
+  });
+
+  it('carries an uploaded project through the wizard as its repository', () => {
+    component.selectUpload({
+      id: 'u1', name: 'my-shop', repositoryFullName: '_uploads/u1', defaultBranch: 'main', commitSha: 'c',
+      changed: true, fileCount: 3, secretFiles: [], skippedCount: 0, replacedChanges: []
+    });
+
+    expect(component.selectedRepo()).toEqual({ fullName: '_uploads/u1', defaultBranch: 'main', private: false });
+    expect(component.projectName).toBe('my-shop');
+    expect(component.requiresCoolifyGithubApp()).toBeFalse();
   });
 
   it("moves the plan onto DeployAt's servers and rereads that connection's servers and apps", () => {

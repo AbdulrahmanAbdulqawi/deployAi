@@ -146,6 +146,7 @@ public class DeployAIDbContext : DbContext
     public DbSet<PlatformApplication> PlatformApplications => Set<PlatformApplication>();
     public DbSet<DedicatedServer> DedicatedServers => Set<DedicatedServer>();
     public DbSet<PlatformDnsRecord> PlatformDnsRecords => Set<PlatformDnsRecord>();
+    public DbSet<SourceUpload> SourceUploads => Set<SourceUpload>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -214,6 +215,19 @@ public class DeployAIDbContext : DbContext
             entity.Property(e => e.ZoneId).HasMaxLength(128);
             entity.Property(e => e.RecordId).HasMaxLength(128);
             entity.Property(e => e.Address).HasMaxLength(64);
+        });
+
+        modelBuilder.Entity<SourceUpload>(entity =>
+        {
+            entity.ToTable("source_uploads");
+            entity.HasKey(e => e.Id);
+            entity.HasIndex(e => e.UserId);
+            entity.Property(e => e.Name).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.DefaultBranch).HasMaxLength(100).IsRequired();
+            // Two deploys of one app can each commit a generated file; without this the second would move
+            // the branch back over the first one's commit.
+            entity.Property(e => e.Revision).IsConcurrencyToken();
+            entity.HasOne(e => e.User).WithMany().HasForeignKey(e => e.UserId);
         });
 
         modelBuilder.Entity<Project>(entity =>
