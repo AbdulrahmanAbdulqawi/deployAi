@@ -11,4 +11,7 @@ public class EmailOptions
     public string? SmtpUsername { get; set; }
     public string? SmtpPassword { get; set; }
     public bool UseSsl { get; set; } = true;
+
+    /// <summary>Whether an email handed to the sender goes anywhere. When false it is only written to the log.</summary>
+    public bool CanSend => Enabled && !string.IsNullOrWhiteSpace(SmtpHost);
 }

@@ -47,6 +47,7 @@ export class ProjectWorkspaceContext {
   readonly projectState = signal(LoadState.Loading);
   readonly servicesState = signal(LoadState.Loading);
   readonly deploymentsState = signal(LoadState.Loading);
+  readonly readinessState = signal(LoadState.Loading);
 
   readonly publishState = computed(() =>
     this.publishing() ? PublishState.Working : publishState(this.latestDeployment()?.status)
@@ -148,6 +149,7 @@ export class ProjectWorkspaceContext {
     this.projectState.set(LoadState.Loading);
     this.servicesState.set(LoadState.Loading);
     this.deploymentsState.set(LoadState.Loading);
+    this.readinessState.set(LoadState.Loading);
     // An answer for the app the user has already left must not land on the one they opened after it.
     const current = () => this.projectId() === projectId;
 
@@ -160,20 +162,12 @@ export class ProjectWorkspaceContext {
         this.projectState.set(LoadState.Ready);
         // Read for every app: it was gated on the AI switch (removed, D-L), which left the drift banner
         // and the setup strip blind to split origin on every device that had never turned it on.
-        this.loadDeploymentReadiness(projectId, project.defaultBranch);
+        this.loadDeploymentReadiness();
       },
       error: (err) => current() && this.projectState.set(err?.status === 404 ? LoadState.NotFound : LoadState.Failed)
     });
 
-    this.api.getProjectServices(projectId).subscribe({
-      next: (response) => {
-        if (current()) {
-          this.services.set(response);
-          this.servicesState.set(LoadState.Ready);
-        }
-      },
-      error: () => current() && this.servicesState.set(LoadState.Failed)
-    });
+    this.loadServices();
 
     this.api.listDeployments(projectId).subscribe({
       next: (response) => {
@@ -183,6 +177,27 @@ export class ProjectWorkspaceContext {
         }
       },
       error: () => current() && this.deploymentsState.set(LoadState.Failed)
+    });
+  }
+
+  /** The app's parts and databases. Read again after a database was added, without emptying the page. */
+  loadServices(): void {
+    const projectId = this.projectId();
+    if (!projectId) {
+      return;
+    }
+    const current = () => this.projectId() === projectId;
+    if (!this.services()) {
+      this.servicesState.set(LoadState.Loading);
+    }
+    this.api.getProjectServices(projectId).subscribe({
+      next: (response) => {
+        if (current()) {
+          this.services.set(response);
+          this.servicesState.set(LoadState.Ready);
+        }
+      },
+      error: () => current() && this.servicesState.set(LoadState.Failed)
     });
   }
 
@@ -207,10 +222,22 @@ export class ProjectWorkspaceContext {
     void this.projectsStore.triggerDeploy(projectId);
   }
 
-  private loadDeploymentReadiness(projectId: string, defaultBranch: string): void {
-    this.api.getProjectDeploymentReadiness(projectId, defaultBranch).subscribe({
-      next: (result) => this.projectId() === projectId && this.deploymentReadiness.set(result),
-      error: () => undefined
+  /** What the code still needs. Asked again after files were added, which changes the answer. */
+  loadDeploymentReadiness(): void {
+    const project = this.project();
+    if (!project) {
+      return;
+    }
+    const current = () => this.projectId() === project.id;
+    this.readinessState.set(LoadState.Loading);
+    this.api.getProjectDeploymentReadiness(project.id, project.defaultBranch).subscribe({
+      next: (result) => {
+        if (current()) {
+          this.deploymentReadiness.set(result);
+          this.readinessState.set(LoadState.Ready);
+        }
+      },
+      error: () => current() && this.readinessState.set(LoadState.Failed)
     });
   }
 }

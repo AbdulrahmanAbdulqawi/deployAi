@@ -2,9 +2,11 @@ using DeployAI.Api.Services;
 using DeployAI.Core.Exceptions;
 using DeployAI.Data;
 using DeployAI.Data.Entities;
+using DeployAI.Infrastructure.Options;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace DeployAI.Api.Controllers;
 
@@ -18,11 +20,16 @@ public sealed class NotificationsController : ControllerBase
 {
     private readonly DeployAIDbContext _db;
     private readonly ICurrentUserService _currentUser;
+    private readonly EmailOptions _email;
 
-    public NotificationsController(DeployAIDbContext db, ICurrentUserService currentUser)
+    public NotificationsController(
+        DeployAIDbContext db,
+        ICurrentUserService currentUser,
+        IOptions<EmailOptions> email)
     {
         _db = db;
         _currentUser = currentUser;
+        _email = email.Value;
     }
 
     /// <summary>
@@ -35,7 +42,7 @@ public sealed class NotificationsController : ControllerBase
     {
         var userId = RequireUserId();
         var prefs = await GetOrCreatePreferencesAsync(userId, cancellationToken);
-        return Ok(MapPreferences(prefs));
+        return Ok(await MapPreferencesAsync(prefs, cancellationToken));
     }
 
     /// <summary>
@@ -54,7 +61,7 @@ public sealed class NotificationsController : ControllerBase
         prefs.EmailOnFailure = request.EmailOnFailure;
         prefs.UpdatedAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(cancellationToken);
-        return Ok(MapPreferences(prefs));
+        return Ok(await MapPreferencesAsync(prefs, cancellationToken));
     }
 
     private async Task<NotificationPreference> GetOrCreatePreferencesAsync(Guid userId, CancellationToken cancellationToken)
@@ -77,12 +84,27 @@ public sealed class NotificationsController : ControllerBase
         return prefs;
     }
 
-    private static object MapPreferences(NotificationPreference prefs) => new
+    /// <summary>
+    /// The choices, with what decides whether any email leaves at all. GitHub gives an address only when the
+    /// person shows one on their profile, and most do not, so a switch that was on sent nothing and the page
+    /// still said where it went.
+    /// </summary>
+    private async Task<object> MapPreferencesAsync(NotificationPreference prefs, CancellationToken cancellationToken)
     {
-        emailOnSuccess = prefs.EmailOnSuccess,
-        emailOnFailure = prefs.EmailOnFailure,
-        emailOnComplete = prefs.EmailOnSuccess
-    };
+        var address = await _db.Users
+            .Where(u => u.Id == prefs.UserId)
+            .Select(u => u.Email)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return new
+        {
+            emailOnSuccess = prefs.EmailOnSuccess,
+            emailOnFailure = prefs.EmailOnFailure,
+            emailOnComplete = prefs.EmailOnSuccess,
+            emailAddress = string.IsNullOrWhiteSpace(address) ? null : address,
+            canSendEmail = _email.CanSend
+        };
+    }
 
     private Guid RequireUserId() =>
         _currentUser.UserId ?? throw new DeployAIException("unauthorized", "Sign in to continue.");

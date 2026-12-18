@@ -1,7 +1,7 @@
 @if (environments(); as list) {
   <app-ui-section
     heading="Copies of this app"
-    hint="The live one, and a separate copy for each pull request you preview."
+    hint="The one your visitors use, and a separate copy for each suggested change you preview."
     icon="copy">
     @if (list.length > 0) {
       <ul class="ui-rows">
@@ -15,7 +15,7 @@
                 } @else if (environment.previewUrl) {
                   <a class="environment__link" [href]="environment.previewUrl" target="_blank" rel="noopener">{{ environment.previewUrl }}</a>
                 } @else {
-                  <span class="ui-row__text">No address yet; it gets one on its first deploy</span>
+                  <span class="ui-row__text">No address yet. It gets one when it is first published.</span>
                 }
               } @else {
                 <span class="ui-row__text">{{ coolify(environment) }}</span>
@@ -28,7 +28,7 @@
         }
       </ul>
     } @else {
-      <p class="ui-text">The live one is set up the next time you publish.</p>
+      <p class="ui-text">The live one is made the next time you publish.</p>
     }
   </app-ui-section>
 }

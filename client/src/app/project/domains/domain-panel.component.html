@@ -1,132 +1,188 @@
-<app-ui-section
-  heading="Your address"
-  hint="Use a domain you own. We point it at your app and set up the padlock."
-  icon="globe">
-  @if (error()) {
-    <p class="ui-note ui-note--bad" role="alert">{{ error() }}</p>
+@if (!canHaveOwnAddress && state() === LoadState.Ready && domains().length === 0) {
+  <app-ui-section heading="Your own address" icon="globe">
+    <p class="ui-text">
+      This app runs on {{ host }}, and DeployAt cannot set up your own address there yet. You can add it in your
+      {{ host }} account. The address your app has now keeps working.
+    </p>
+  </app-ui-section>
+} @else {
+  <app-ui-section
+    heading="Your own address"
+    hint="Use a domain you own. We connect it to your app and make it safe to visit."
+    icon="globe">
+    @switch (state()) {
+      @case (LoadState.Loading) {
+        <div class="u-skeleton domains__skeleton" role="status" aria-label="Loading your addresses"></div>
+      }
+      @case (LoadState.Failed) {
+        <div class="ui-note ui-note--unknown" role="alert">
+          <p>We could not load your addresses. They are not affected.</p>
+        </div>
+        <div class="ui-buttons">
+          <app-ui-button variant="secondary" icon="refresh" (click)="refresh()">Try again</app-ui-button>
+        </div>
+      }
+      @default {
+        <ul class="ui-rows" aria-live="polite">
+          @for (domain of domains(); track domain.id) {
+            <li class="ui-row domain" [attr.data-tone]="presentation(domain.status).tone">
+              <div class="ui-row__main">
+                <h3 class="ui-row__title">
+                  @if (isLive(domain)) {
+                    <a class="u-link domain__open" [href]="'https://' + domain.hostname" target="_blank" rel="noopener">{{ domain.hostname }}</a>
+                  } @else {
+                    {{ domain.hostname }}
+                  }
+                  @if (domain.isPrimary && domains().length > 1) {
+                    <span class="ui-chip">Main</span>
+                  }
+                  <span
+                    class="ui-chip"
+                    [class.ui-chip--good]="presentation(domain.status).tone === 'live'"
+                    [class.ui-chip--waiting]="presentation(domain.status).tone === 'working'"
+                    [class.ui-chip--bad]="presentation(domain.status).tone === 'attention'"
+                    [class.ui-chip--unknown]="presentation(domain.status).tone === 'unknown'"
+                    >{{ presentation(domain.status).label }}</span>
+                </h3>
+                <p class="ui-row__text">{{ words(domain) }}</p>
+                @if (isLive(domain) && domain.certificateNotAfter) {
+                  <p class="ui-row__text">
+                    Safe to visit: its certificate is good until {{ domain.certificateNotAfter | date: 'longDate' }}, and is normally renewed before then.
+                  </p>
+                }
+              </div>
+
+              <div class="ui-row__end">
+                @if (isSettled(domain)) {
+                  <app-ui-button
+                    variant="secondary"
+                    icon="refresh"
+                    [ariaLabel]="'Check again: ' + domain.hostname"
+                    [disabled]="busyId() !== null"
+                    [loading]="busyId() === domain.id"
+                    (click)="recheck(domain)">Check again</app-ui-button>
+                }
+                <app-ui-button
+                  variant="quiet"
+                  tone="danger"
+                  [ariaLabel]="'Remove ' + domain.hostname"
+                  [disabled]="busyId() !== null"
+                  (click)="remove(domain)">Remove</app-ui-button>
+              </div>
+
+              <!--
+                Only shown while the user still has something to do about it. A name under our own zone,
+                or one we wrote the record for, never needs these.
+              -->
+              @if (showsInstruction(domain)) {
+                <div class="ui-row__more">
+                  <div class="ui-note ui-note--waiting">
+                    @if (isSettled(domain)) {
+                      <p><b>What it should be:</b> sign in where you bought the domain, open its DNS settings and make the record look like this.</p>
+                    } @else {
+                      <p><b>What to do:</b> sign in where you bought the domain, open its DNS settings and add this record.</p>
+                    }
+                    <dl class="ui-facts">
+                      <div><dt>Type</dt><dd>{{ domain.instruction!.type }}</dd></div>
+                      <div><dt>Name</dt><dd>{{ domain.instruction!.name }}</dd></div>
+                      <div><dt>Points to</dt><dd><code>{{ domain.instruction!.value }}</code></dd></div>
+                    </dl>
+                    <div class="ui-buttons">
+                      <app-ui-button
+                        variant="secondary"
+                        [icon]="copied() === domain.instruction!.value ? 'check' : 'copy'"
+                        (click)="copy(domain.instruction!.value)">
+                        {{ copied() === domain.instruction!.value ? 'Copied' : 'Copy the number' }}
+                      </app-ui-button>
+                    </div>
+                    <p class="ui-row__text">
+                      Some companies want only the part in front of your domain as the name, such as “shop”, or “&#64;” when
+                      there is nothing in front. If there is a switch called “proxy”, turn it off.
+                    </p>
+                  </div>
+                </div>
+              }
+            </li>
+          } @empty {
+            <li class="ui-text">You have not added one yet. Until then, your app uses the address it got when it went online.</li>
+          }
+        </ul>
+      }
+    }
+
+    @if (error()) {
+      <p class="ui-note ui-note--bad" role="alert">{{ error() }}</p>
+    }
+
+    @if (canHaveOwnAddress) {
+      <div class="domain-add">
+        <div class="ui-fields">
+          <label class="ui-field">
+            Add an address
+            <input
+              type="text"
+              [(ngModel)]="typedDomain"
+              (keyup.enter)="add()"
+              placeholder="yourname.com or shop.yourname.com"
+              autocapitalize="off"
+              autocomplete="off"
+              inputmode="url"
+              spellcheck="false"
+              [disabled]="busy()" />
+          </label>
+          <app-ui-button icon="plus" (click)="add()" [disabled]="busy()" [loading]="busy()">
+            {{ busy() ? 'Adding' : 'Add address' }}
+          </app-ui-button>
+        </div>
+
+        @if (canWriteRecords()) {
+          <p class="ui-text">We can do everything for addresses that end in {{ readyNames() }}. For any other, we show you what to add.</p>
+        } @else {
+          <p class="ui-text">We show you what to do next. When the address leads here, we publish your app once more so it answers there.</p>
+        }
+
+        @if (options()?.suggestedSubdomain; as suggested) {
+          <p class="ui-text">
+            No domain of your own?
+            <button type="button" class="domain-add__free" [disabled]="busy()" (click)="useSuggested()">Use {{ suggested }}</button>
+            for free.
+          </p>
+        }
+      </div>
+    }
+  </app-ui-section>
+
+  @if (canHaveOwnAddress && !canWriteRecords() && zonesAreKnown()) {
+    <!--
+      Shown rather than tucked into a disclosure. This is the moment the offer pays off — the user
+      is one step from being handed a record to copy into someone else's dashboard — and behind a
+      summary reading "rather not touch DNS yourself?" it was a footnote beside the very work it
+      removes, found only by someone curious enough to open it. Whoever does not open it does the
+      work by hand, which is the outcome the product exists to prevent.
+
+      Gated on the answer having arrived, not merely on there being no zones yet: rendered while
+      the lookup is still in flight, it appears in full and then vanishes for every user who
+      already has an account connected.
+    -->
+    <app-ui-section
+      class="domains__connect-offer"
+      heading="Let us set it up at your domain company"
+      hint="Connect the account where you manage your domain, and we do it for you. Nothing to copy."
+      icon="link"
+      tone="mint">
+      @if (stuckZones().length > 0) {
+        <app-dns-zone-list [zones]="stuckZones()" />
+      }
+      <app-dns-connect (connected)="onDnsConnected()" />
+    </app-ui-section>
   }
 
-  <ul class="ui-rows">
-    @for (domain of domains(); track trackById($index, domain)) {
-      <li class="ui-row domain" [attr.data-tone]="presentation(domain.status).tone">
-        <div class="ui-row__main">
-          <span class="ui-row__title">
-            {{ domain.hostname }}
-            @if (domain.isPrimary) {
-              <span class="ui-chip">Main</span>
-            }
-            <span
-              class="ui-chip"
-              [class.ui-chip--good]="presentation(domain.status).tone === 'live'"
-              [class.ui-chip--waiting]="presentation(domain.status).tone === 'working'"
-              [class.ui-chip--bad]="presentation(domain.status).tone === 'attention'"
-              [class.ui-chip--unknown]="presentation(domain.status).tone === 'unknown'"
-              >{{ presentation(domain.status).label }}</span>
-          </span>
-          <span class="ui-row__text">{{ domain.statusMessage }}</span>
-          @if (domain.certificateNotAfter) {
-            <span class="ui-row__text">
-              Padlock from {{ domain.certificateIssuer }}, valid until
-              {{ domain.certificateNotAfter | date: 'mediumDate' }}
-            </span>
-          }
-        </div>
-
-        <div class="ui-row__end">
-          @if (isSettled(domain)) {
-            <app-ui-button variant="secondary" icon="refresh" (click)="recheck(domain)">Check again</app-ui-button>
-          }
-          <app-ui-button variant="quiet" tone="danger" (click)="remove(domain)">Remove</app-ui-button>
-        </div>
-
-        <!--
-          Only shown while the user still has something to do about it. A name under our own zone,
-          or one we wrote the record for, never needs these.
-        -->
-        @if (showsInstruction(domain)) {
-          <div class="ui-row__more">
-            <div class="ui-note ui-note--waiting">
-              <p><b>Add this at your domain provider:</b></p>
-              <dl class="ui-facts">
-                <div><dt>Type</dt><dd>{{ domain.instruction!.type }}</dd></div>
-                <div><dt>Name</dt><dd>{{ domain.instruction!.name }}</dd></div>
-                <div><dt>Points to</dt><dd><code>{{ domain.instruction!.value }}</code></dd></div>
-              </dl>
-              <div class="ui-buttons">
-                <app-ui-button
-                  variant="secondary"
-                  [icon]="copied() === domain.instruction!.value ? 'check' : 'copy'"
-                  (click)="copy(domain.instruction!.value)">
-                  {{ copied() === domain.instruction!.value ? 'Copied' : 'Copy the address' }}
-                </app-ui-button>
-              </div>
-              <p class="ui-row__text">{{ domain.instruction!.hint }}</p>
-            </div>
-          </div>
-        }
-      </li>
-    } @empty {
-      <li class="ui-text">No domain yet. Your app is on the temporary address your server generated.</li>
-    }
-  </ul>
-
-  <div class="domain-add">
-    <div class="ui-fields">
-      <label class="ui-field">
-        Add a domain
-        <input
-          type="text"
-          [(ngModel)]="typedDomain"
-          (keyup.enter)="add()"
-          placeholder="shop.example.com"
-          autocapitalize="off"
-          spellcheck="false"
-          [disabled]="busy()" />
-      </label>
-      <app-ui-button icon="plus" (click)="add()" [disabled]="busy()" [loading]="busy()">
-        {{ busy() ? 'Adding…' : 'Add domain' }}
-      </app-ui-button>
-    </div>
-
-    @if (options()?.suggestedSubdomain; as suggested) {
-      <p class="ui-text">
-        Don't have one yet?
-        <button type="button" class="domain-add__free" (click)="useSuggested()">Use {{ suggested }}</button>
-        It is free and works straight away.
-      </p>
-    }
-
-    @if (canWriteRecords()) {
-      <p class="ui-text">Your DNS account is connected, so we'll point the domain for you.</p>
-    }
-  </div>
-</app-ui-section>
-
-@if (!canWriteRecords() && zonesAreKnown()) {
-  <!--
-    Shown rather than tucked into a disclosure. This is the moment the offer pays off — the user
-    is one step from being handed a record to copy into someone else's dashboard — and behind a
-    summary reading "rather not touch DNS yourself?" it was a footnote beside the very work it
-    removes, found only by someone curious enough to open it. Whoever does not open it does the
-    work by hand, which is the outcome the product exists to prevent.
-
-    Gated on the answer having arrived, not merely on there being no zones yet: rendered while
-    the lookup is still in flight, it appears in full and then vanishes for every user who
-    already has an account connected.
-  -->
-  <app-ui-section
-    class="domains__connect-offer"
-    heading="Let us point it for you"
-    hint="Connect the account where your domain lives. Nothing to copy, and no dashboard to open."
-    icon="link"
-    tone="mint">
-    <app-dns-connect [compact]="false" (connected)="onDnsConnected()" />
-  </app-ui-section>
+  @if (canHaveOwnAddress) {
+    <app-ui-section heading="No domain yet?" hint="See if the name you want is free, and buy it here." icon="search" tone="peach">
+      <app-domain-buy
+        [projectId]="projectId"
+        [deployTargetId]="deployTargetId"
+        (bought)="onDomainBought()" />
+    </app-ui-section>
+  }
 }
-
-<app-ui-section heading="Need a domain?" hint="Find one and buy it here. We set it up for this app." icon="search" tone="peach">
-  <app-domain-buy
-    [projectId]="projectId"
-    [deployTargetId]="deployTargetId"
-    (bought)="onDomainBought()" />
-</app-ui-section>

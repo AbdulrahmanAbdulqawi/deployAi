@@ -1,0 +1,59 @@
+<app-ui-section
+  [heading]="isNewest() ? 'What the last publish said' : 'What that publish said'"
+  hint="Every step that was written down while your app was put online."
+  icon="log">
+  @switch (state()) {
+    @case (LoadState.Loading) {
+      <div class="u-skeleton publish__skeleton" role="status" aria-label="Loading the last publish"></div>
+    }
+    @case (LoadState.Ready) {
+      @if (run(); as current) {
+        <p class="ui-text">{{ story() }}</p>
+
+        <ul class="ui-rows">
+          @for (part of parts(); track part.id) {
+            <li class="publish__part">
+              <div class="ui-row__title">
+                <h3>{{ part.name }}</h3>
+                <app-status-badge [status]="part.status" [labelOverride]="part.label" />
+              </div>
+              @if (part.words) {
+                <p class="ui-text">{{ part.words }}</p>
+              }
+              <details>
+                <summary class="ui-fold">See every step<span class="u-visually-hidden"> for the {{ part.name.toLowerCase() }}</span></summary>
+                @if (part.lines.length > 0) {
+                  <app-live-log-panel [embedded]="true" [showProviderPrefix]="false" [title]="part.name" [lines]="part.lines" />
+                } @else if (logsFailed()) {
+                  <p class="ui-text">We could not load the steps. Open the publish to try again.</p>
+                } @else {
+                  <p class="ui-text">{{ part.status === 'skipped' ? 'Nothing was done for this part.' : 'No steps were written down for this part.' }}</p>
+                }
+              </details>
+            </li>
+          } @empty {
+            <li class="ui-text">No part of your app was touched.</li>
+          }
+        </ul>
+
+        <div class="ui-buttons">
+          @if (needsYou()) {
+            <app-ui-button icon="arrow-right" (click)="open(current)">{{ openLabel() }}</app-ui-button>
+          } @else {
+            <a class="u-link publish__open" [routerLink]="['/projects', current.projectId, 'deploy', current.id]">{{ openLabel() }}</a>
+          }
+        </div>
+      } @else {
+        <p class="ui-text">Nothing yet. This app has not been published.</p>
+      }
+    }
+    @default {
+      <div class="ui-note ui-note--unknown" role="alert">
+        <p>We could not load this publish. Your app is not affected.</p>
+      </div>
+      <div class="ui-buttons">
+        <app-ui-button variant="secondary" icon="refresh" (click)="load()">Try again</app-ui-button>
+      </div>
+    }
+  }
+</app-ui-section>

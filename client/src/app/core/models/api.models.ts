@@ -737,7 +737,7 @@ export interface FleetCheckState {
   status: VerificationCheckStatus;
   message: string;
   url?: string | null;
-  suggestedAction?: string | null;
+  suggestedAction?: VerificationSuggestedAction | null;
   /** The last answer that was actually about the app — never inconclusive, never skipped. */
   lastConclusiveStatus?: VerificationCheckStatus | null;
   lastConclusiveAt?: string | null;
@@ -781,6 +781,10 @@ export interface NotificationPreferencesResponse {
   emailOnSuccess: boolean;
   emailOnFailure: boolean;
   emailOnComplete: boolean;
+  /** Null when GitHub gave us none, and then no email is sent whatever the switches say. */
+  emailAddress: string | null;
+  /** Whether this DeployAt is set up to send email at all. */
+  canSendEmail: boolean;
 }
 
 export interface EnvironmentSyncState {
@@ -1073,36 +1077,18 @@ export interface DeploymentDetail {
   }[];
 }
 
-export type DeploymentVerificationScope = 'website' | 'server' | 'both';
 /**
  * `skipped` means the check does not apply here; `inconclusive` means it applies and could not be
  * run. They must render differently — showing "couldn't reach Coolify" in the same red as a real
  * failure is what makes a monitor untrustworthy in both directions.
  */
 export type VerificationCheckStatus = 'passed' | 'failed' | 'warning' | 'skipped' | 'inconclusive';
-export type VerificationSuggestedAction =
-  | 'reconnect'
-  | 'redeploy_website'
-  | 'redeploy_server'
-  | 'fix_output_directory';
-
-export interface DeploymentVerificationCheck {
-  id: string;
-  target: 'website' | 'server' | 'connection';
-  label: string;
-  status: VerificationCheckStatus;
-  message: string;
-  url?: string | null;
-  suggestedAction?: VerificationSuggestedAction | null;
-  canRequestClaudeFix: boolean;
-  referencedFiles: string[];
-}
-
-export interface DeploymentVerificationResult {
-  success: boolean;
-  scope: DeploymentVerificationScope;
-  completedAt: string;
-  checks: DeploymentVerificationCheck[];
+/** What a check says would help. Values match the API. */
+export enum VerificationSuggestedAction {
+  Reconnect = 'reconnect',
+  RedeployWebsite = 'redeploy_website',
+  RedeployServer = 'redeploy_server',
+  FixOutputDirectory = 'fix_output_directory'
 }
 
 export interface DeploymentLogLine {

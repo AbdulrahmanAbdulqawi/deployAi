@@ -12,6 +12,7 @@ import {
   ServiceKind
 } from '../../../../core/models/api.models';
 import { parseTargetConfig } from '../../../../core/utils/target-config';
+import { cronInWords } from '../../../../core/utils/cron-words';
 import { ButtonComponent } from '../../../../shared/ui/button/button.component';
 import { SectionComponent } from '../../../../shared/ui/section/section.component';
 import { ConfirmService } from '../../../../shared/ui/confirm/confirm.service';
@@ -39,6 +40,7 @@ export class ProjectAppServicesPanelComponent implements OnInit {
 
   readonly ServiceKind = ServiceKind;
   readonly CronRunsState = CronRunsState;
+  readonly cronInWords = cronInWords;
 
   readonly services = signal<AppService[]>([]);
   readonly loading = signal(false);
@@ -84,7 +86,7 @@ export class ProjectAppServicesPanelComponent implements OnInit {
       },
       error: err => {
         this.loading.set(false);
-        this.loadError.set(err?.error?.error?.message ?? "Couldn't load this app's services.");
+        this.loadError.set(err?.error?.error?.message ?? 'Try again in a moment.');
       }
     });
   }
@@ -106,13 +108,13 @@ export class ProjectAppServicesPanelComponent implements OnInit {
       case ServiceKind.Static:
         return 'Website';
       case ServiceKind.Web:
-        return this.isWebsite(service) ? 'Website' : 'Public server';
+        return this.isWebsite(service) ? 'Website' : 'Server';
       case ServiceKind.Private:
-        return 'Private server';
+        return 'Server without a public address';
       case ServiceKind.Worker:
-        return 'Background worker';
+        return 'Works in the background';
       case ServiceKind.Cron:
-        return 'Scheduled job';
+        return 'Runs on a timer';
       default:
         return service.kind;
     }
@@ -138,7 +140,7 @@ export class ProjectAppServicesPanelComponent implements OnInit {
   }
 
   confirmLabel(service: AppService): string {
-    return service.kind === ServiceKind.Cron ? 'Schedule this job' : 'Run this worker';
+    return service.kind === ServiceKind.Cron ? 'Run it on its timer' : 'Run it';
   }
 
   isActing(service: AppService): boolean {
@@ -154,19 +156,19 @@ export class ProjectAppServicesPanelComponent implements OnInit {
       },
       error: err => {
         this.setActing(service.id, false);
-        this.toast.error(err?.error?.error?.message ?? `Couldn't confirm ${service.name}.`);
+        this.toast.error(err?.error?.error?.message ?? `We could not start ${service.name}. Try again in a moment.`);
       }
     });
   }
 
   async unconfirm(service: AppService): Promise<void> {
-    const what = service.kind === ServiceKind.Cron ? 'scheduling' : 'running';
     const ok = await this.confirmService.ask({
-      title: `Stop ${what} ${service.name}?`,
+      title: `Stop ${service.name}?`,
       message:
-        `DeployAt will not run ${service.name} until you turn it back on here. Nothing is deleted: ` +
-        'the service and its settings are kept.',
-      confirmLabel: 'Stop running',
+        `${service.name} does not run until you turn it back on here. Nothing is deleted: ` +
+        'it keeps its settings.',
+      confirmLabel: 'Stop it',
+      cancelLabel: 'Keep it running',
       destructive: true
     });
     if (!ok) {
@@ -183,7 +185,7 @@ export class ProjectAppServicesPanelComponent implements OnInit {
       },
       error: err => {
         this.setActing(service.id, false);
-        this.toast.error(err?.error?.error?.message ?? `Couldn't stop ${service.name}.`);
+        this.toast.error(err?.error?.error?.message ?? `We could not stop ${service.name}. Try again in a moment.`);
       }
     });
   }
@@ -203,7 +205,7 @@ export class ProjectAppServicesPanelComponent implements OnInit {
         this.setActing(service.id, false);
         // The [checked] binding did not change, so Angular will not put the switch back by itself.
         input.checked = service.kind === ServiceKind.Web;
-        this.toast.error(err?.error?.error?.message ?? `Couldn't change who can reach ${service.name}.`);
+        this.toast.error(err?.error?.error?.message ?? `We could not change who can reach ${service.name}.`);
       }
     });
   }
@@ -236,7 +238,7 @@ export class ProjectAppServicesPanelComponent implements OnInit {
         this.runsLoading.update(state => ({ ...state, [service.id]: false }));
         this.runsError.update(state => ({
           ...state,
-          [service.id]: err?.error?.error?.message ?? 'DeployAt did not answer.'
+          [service.id]: err?.error?.error?.message ?? 'nothing answered.'
         }));
       }
     });
@@ -245,6 +247,20 @@ export class ProjectAppServicesPanelComponent implements OnInit {
 
   runsFor(service: AppService): CronRunsResult | undefined {
     return this.runs()[service.id];
+  }
+
+  /** The host's own word when it is one we have no plainer one for. */
+  runWord(run: CronRun): string {
+    switch (run.status.toLowerCase()) {
+      case 'success':
+        return 'Worked';
+      case 'failed':
+        return 'Failed';
+      case 'running':
+        return 'Running now';
+      default:
+        return run.status;
+    }
   }
 
   duration(run: CronRun): string | null {

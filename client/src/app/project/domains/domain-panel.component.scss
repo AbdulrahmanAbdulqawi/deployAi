@@ -4,6 +4,17 @@
   gap: var(--space-5);
 }
 
+.domains__skeleton {
+  height: 6rem;
+  border-radius: var(--radius-md);
+}
+
+.domain__open {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+}
+
 .domain-add {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

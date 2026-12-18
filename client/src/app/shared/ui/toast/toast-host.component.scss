@@ -1,44 +1,72 @@
-.toast-host {
+.toasts {
   position: fixed;
-  bottom: var(--space-6);
   right: var(--space-6);
+  bottom: var(--space-6);
   z-index: 1000;
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: var(--space-3);
-  max-width: min(360px, calc(100vw - 2rem));
+  width: min(26rem, calc(100vw - 2 * var(--space-4)));
+  max-height: calc(100dvh - 2 * var(--space-6));
+  overflow-y: auto;
+  // Room for the printed edge, which a scrolling box would cut off.
+  padding: 0 6px 6px 0;
 }
 
 .toast {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-3);
-  background: var(--surface-popover);
-  border: 1px solid var(--border-default);
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-4);
+  border: 2px solid var(--border-ink);
   border-radius: var(--radius-md);
-  box-shadow: var(--shadow-raised);
+  background: var(--surface-popover);
+  box-shadow: var(--mk-offset-sm);
   color: var(--text-primary);
-  font-size: var(--font-size-sm);
+  font-size: var(--font-size-base);
+  font-weight: 600;
 
   &--success {
-    border-color: var(--status-success);
     background: var(--status-success-bg);
-    color: var(--status-success);
   }
 
   &--error {
-    border-color: var(--status-danger);
     background: var(--status-danger-bg);
-    color: var(--status-danger);
   }
 
-  &__dismiss {
-    margin-left: auto;
-    padding: var(--space-1);
-    border: none;
+  app-ui-icon {
+    flex: none;
+  }
+
+  p {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    padding: var(--space-2) 0;
+    overflow-wrap: anywhere;
+  }
+
+  button {
+    flex: none;
+    align-self: start;
+    display: grid;
+    place-items: center;
+    width: var(--control-height);
+    height: var(--control-height);
+    border: 0;
+    border-radius: var(--radius-sm);
     background: transparent;
     cursor: pointer;
-    border-radius: var(--radius-sm);
+
+    &:hover {
+      background: var(--surface-card);
+    }
+  }
+}
+
+// Above the bar with the three places to go, which a message used to cover.
+@media (max-width: 640px) {
+  .toasts {
+    right: var(--space-4);
+    bottom: calc(5.25rem + env(safe-area-inset-bottom));
   }
 }

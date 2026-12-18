@@ -8,6 +8,14 @@
   padding: 0;
 }
 
+.buy__link {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  min-height: var(--control-height);
+  font-weight: 700;
+}
+
 .buy__confirm {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

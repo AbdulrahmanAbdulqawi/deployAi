@@ -47,13 +47,13 @@ export class DetectionEvidenceComponent {
 
     const files = (key: string): string[] => evidence[key] ?? [];
     const rows: EvidenceRow[] = [
-      { key: 'framework', label: 'Framework', value: formatFramework(this.part.framework), files: files('framework') },
-      { key: 'buildContext', label: 'Built from', value: folderLabel(this.part.rootDirectory), files: files('buildContext') }
+      { key: 'framework', label: 'Built with', value: formatFramework(this.part.framework), files: files('framework') },
+      { key: 'buildContext', label: 'Folder', value: folderLabel(this.part.rootDirectory), files: files('buildContext') }
     ];
     // Output belongs to a site and a port to a server; asking either of the other would read as a
     // gap ("could not tell") about something that part never has.
     if (this.part.role === 'website') {
-      rows.push({ key: 'outputDirectory', label: 'Output', value: this.part.outputDirectory ?? null, files: files('outputDirectory') });
+      rows.push({ key: 'outputDirectory', label: 'Finished site', value: this.part.outputDirectory ?? null, files: files('outputDirectory') });
     }
     if (this.part.role === 'server') {
       rows.push({ key: 'port', label: 'Port', value: null, files: files('port') });
@@ -66,7 +66,7 @@ function folderLabel(path: string | null | undefined): string | null {
   if (path === null || path === undefined) {
     return null;
   }
-  return path === '' ? 'the repository root' : path;
+  return path === '' ? 'the main folder' : path;
 }
 
 function formatFramework(framework: string | null | undefined): string | null {
@@ -94,6 +94,6 @@ function formatFramework(framework: string | null | undefined): string | null {
     case 'node':
       return 'Node.js';
     default:
-      return framework;
+      return framework.charAt(0).toUpperCase() + framework.slice(1);
   }
 }

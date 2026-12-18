@@ -1,14 +1,14 @@
 @if (!hidden()) {
-  <app-ui-section heading="Removals" hint="Things DeployAt made for this app and no longer needs. Nothing is deleted unless you approve it." icon="trash" tone="peach">
+  <app-ui-section heading="Removals" hint="Things we made for your app that it no longer seems to use. Nothing here is deleted unless you say so." icon="trash" tone="peach">
     @if (notice()) {
       <p class="ui-note ui-note--bad" role="alert">{{ notice() }}</p>
     }
 
     @if (loading() && removals().length === 0) {
-      <p class="ui-text">Loading proposed removals…</p>
+      <p class="ui-text">Reading what could be removed</p>
     } @else if (loadError()) {
       <div class="ui-row">
-        <p class="ui-text ui-text--problem">{{ loadError() }}</p>
+        <p class="ui-note ui-note--unknown">{{ loadError() }}</p>
         <app-ui-button variant="secondary" (click)="load()">Try again</app-ui-button>
       </div>
     } @else {
@@ -28,16 +28,17 @@
                 </div>
                 <div class="ui-row__end">
                   <app-ui-button
+                    variant="secondary"
+                    [disabled]="isActing(removal)"
+                    (click)="dismiss(removal)"
+                  >Keep it</app-ui-button>
+                  <app-ui-button
+                    variant="secondary"
                     tone="danger"
                     [loading]="isActing(removal)"
                     [disabled]="isActing(removal)"
                     (click)="approve(removal)"
-                  >Approve</app-ui-button>
-                  <app-ui-button
-                    variant="secondary"
-                    [disabled]="isActing(removal)"
-                    (click)="dismiss(removal)"
-                  >Dismiss</app-ui-button>
+                  >Delete it</app-ui-button>
                 </div>
               </li>
             }
@@ -47,7 +48,7 @@
 
       @if (approved().length > 0) {
         <div class="removals__group" data-section="approved">
-          <h3 class="ui-rows__heading">Approved - removed on the next deploy</h3>
+          <h3 class="ui-rows__heading">Deleted the next time you publish</h3>
           <ul class="ui-rows">
             @for (removal of approved(); track removal.id) {
               <li class="ui-row" [attr.data-removal-id]="removal.id">
@@ -67,7 +68,7 @@
       @if (recent().length > 0) {
         <div data-section="recent">
           <details>
-            <summary class="ui-fold">Recent ({{ recent().length }})</summary>
+            <summary class="ui-fold">Decided before ({{ recent().length }})</summary>
             <ul class="ui-rows">
               @for (removal of recent(); track removal.id) {
                 <li class="ui-row" [attr.data-removal-id]="removal.id">
@@ -90,7 +91,7 @@
                         [loading]="isActing(removal)"
                         [disabled]="isActing(removal)"
                         (click)="approve(removal)"
-                      >Approve</app-ui-button>
+                      >Delete it after all</app-ui-button>
                     </div>
                   }
                 </li>

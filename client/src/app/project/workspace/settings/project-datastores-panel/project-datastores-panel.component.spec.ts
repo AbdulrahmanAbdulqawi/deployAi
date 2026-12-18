@@ -94,15 +94,15 @@ describe('ProjectDatastoresPanelComponent', () => {
 
     expect(row('ds-1')!.textContent).toContain('MySQL');
     expect(row('ds-1')!.textContent).toContain('8.0');
-    expect(row('ds-1')!.textContent).toContain('declared in docker-compose.yml');
-    expect(row('ds-1')!.textContent).toContain('running');
-    expect(button(row('ds-1'), 'Create')).toBeUndefined();
+    expect(row('ds-1')!.textContent).toContain('your code asks for it in docker-compose.yml');
+    expect(row('ds-1')!.textContent).toContain('Running');
+    expect(button(row('ds-1'), 'Make it')).toBeUndefined();
 
     expect(row('ds-2')!.textContent).toContain('added by you');
-    expect(row('ds-2')!.textContent).toContain('will be created on the next deploy');
-    expect(button(row('ds-2'), 'Create')).toBeUndefined();
+    expect(row('ds-2')!.textContent).toContain('Made the next time you publish');
+    expect(button(row('ds-2'), 'Make it')).toBeUndefined();
 
-    expect(button(row('ds-3'), 'Create')).toBeTruthy();
+    expect(button(row('ds-3'), 'Make it')).toBeTruthy();
   });
 
   it('asks for a datastore on Create and shows what DeployAt did', () => {
@@ -114,13 +114,13 @@ describe('ProjectDatastoresPanelComponent', () => {
       }) as any
     );
 
-    button(row('ds-3'), 'Create')!.click();
+    button(row('ds-3'), 'Make it')!.click();
     fixture.detectChanges();
 
     expect(api.requestProjectDatastore).toHaveBeenCalledWith('proj-1', 'ds-3');
     expect(text()).toContain('MariaDB reports will be created on your next deploy.');
-    expect(row('ds-3')!.textContent).toContain('will be created on the next deploy');
-    expect(button(row('ds-3'), 'Create')).toBeUndefined();
+    expect(row('ds-3')!.textContent).toContain('Made the next time you publish');
+    expect(button(row('ds-3'), 'Make it')).toBeUndefined();
   });
 
   it('posts the chosen engine and version when adding a database', () => {
@@ -174,7 +174,7 @@ describe('ProjectDatastoresPanelComponent', () => {
     fixture = TestBed.createComponent(ProjectDatastoresPanelComponent);
     fixture.detectChanges();
 
-    expect(text()).toContain("Couldn't load this app's databases");
+    expect(text()).toContain('We could not load these databases');
     expect(text()).toContain('Coolify did not answer.');
     expect(button(fixture.nativeElement, 'Try again')).toBeTruthy();
   });

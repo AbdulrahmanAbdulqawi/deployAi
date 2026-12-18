@@ -52,7 +52,7 @@ public class SslStreamCertificateInspectorTests
         Assert.False(inspection.IsIssued);
         Assert.False(inspection.IsInconclusive);
         Assert.Contains(inspection.Findings, f =>
-            f.Contains("ran and failed", StringComparison.OrdinalIgnoreCase));
+            f.Contains("asked for one and did not get it", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

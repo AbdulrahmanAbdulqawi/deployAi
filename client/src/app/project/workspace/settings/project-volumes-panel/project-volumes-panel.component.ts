@@ -62,7 +62,7 @@ export class ProjectVolumesPanelComponent implements OnInit {
       const key = volume.serviceId ?? '';
       let group = groups.find(g => g.serviceId === key);
       if (!group) {
-        group = { serviceId: key, serviceName: volume.serviceName || 'Unknown service', volumes: [] };
+        group = { serviceId: key, serviceName: volume.serviceName || 'A part we do not know', volumes: [] };
         groups.push(group);
       }
       group.volumes.push(volume);
@@ -97,7 +97,7 @@ export class ProjectVolumesPanelComponent implements OnInit {
         this.loading.set(false);
         // "Could not look" must not read as "this app has no volumes": keep the panel, with a retry.
         const detail = this.messageOf(err);
-        this.loadError.set(`Couldn't load this app's volumes${detail ? `: ${detail}` : '.'}`);
+        this.loadError.set(`We could not load the folders it keeps${detail ? `: ${detail}` : '.'}`);
       }
     });
     this.loadServices();
@@ -116,28 +116,28 @@ export class ProjectVolumesPanelComponent implements OnInit {
       error: err => {
         this.services.set(null);
         const detail = this.messageOf(err);
-        this.servicesError.set(`Couldn't load this app's services${detail ? `: ${detail}` : '.'}`);
+        this.servicesError.set(`We could not read this app's parts${detail ? `: ${detail}` : '.'}`);
       }
     });
   }
 
   origin(volume: ProjectVolume): string {
     if (volume.origin === ProjectVolumeOrigin.Declared) {
-      return volume.declaredIn ? `from ${volume.declaredIn}` : 'from your repository';
+      return volume.declaredIn ? `Your code asks for it, from ${volume.declaredIn}` : 'Your code asks for it';
     }
-    return 'added by you';
+    return 'Added by you';
   }
 
   state(volume: ProjectVolume): string {
     if (volume.removed) {
-      return 'removal pending your approval in Removals';
+      return 'Waiting for your answer under Removals';
     }
     if (volume.created) {
-      return 'created';
+      return 'Kept on your server';
     }
     // Owner decision D-A: a declared volume is created on the next deploy with no OK asked for, so a
     // volume not yet made reads the same whether the user added it or the repository declared it.
-    return 'Created on the next deploy';
+    return 'Made the next time you publish';
   }
 
   isActing(volume: ProjectVolume): boolean {
@@ -149,13 +149,13 @@ export class ProjectVolumesPanelComponent implements OnInit {
       return;
     }
     const ok = await this.confirmService.ask({
-      title: `Remove the volume ${volume.name}?`,
+      title: `Stop keeping ${volume.name}?`,
       message: volume.created
-        ? `${volume.serviceName || 'The service'} stops using ${volume.mountPath}. Its files are deleted only after ` +
-          'you approve the removal in Removals; until then they are kept.'
-        : 'Nothing has been created for this volume yet, so there are no files to delete. Files are deleted ' +
-          'only after you approve a removal in Removals.',
-      confirmLabel: 'Remove volume',
+        ? `${volume.serviceName || 'Your app'} stops using ${volume.mountPath}. The files in it are deleted only ` +
+          'after you say yes under Removals at the top of this page.'
+        : 'It has not been made yet, so there are no files to delete.',
+      confirmLabel: 'Stop keeping it',
+      cancelLabel: 'Keep it',
       destructive: true
     });
     if (!ok) {
@@ -173,7 +173,7 @@ export class ProjectVolumesPanelComponent implements OnInit {
         }
         this.info.set(response.message || null);
       },
-      error: err => this.failed(volume, err, "Couldn't remove this volume. Try again.")
+      error: err => this.failed(volume, err, 'We could not do that. Try again in a moment.')
     });
   }
 
@@ -204,7 +204,7 @@ export class ProjectVolumesPanelComponent implements OnInit {
         error: err => {
           this.adding.set(false);
           // The API's own words: it knows why a path is refused or taken, and says which service has it.
-          this.notice.set(this.messageOf(err) ?? "Couldn't add this volume. Try again.");
+          this.notice.set(this.messageOf(err) ?? 'We could not add this folder. Try again in a moment.');
         }
       });
   }

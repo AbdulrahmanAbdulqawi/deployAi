@@ -2,3 +2,39 @@
 :host .ui-blocks > :empty {
   display: none;
 }
+
+:host .ui-blocks > [id] {
+  scroll-margin-top: var(--space-4);
+}
+
+// Below the bar that stays along the top of a phone.
+@media (max-width: 640px) {
+  :host .ui-blocks > [id] {
+    scroll-margin-top: 5.5rem;
+  }
+}
+
+.jump {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+// Two classes deep, because the site-wide link colour is more specific than one.
+.jump .jump__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  padding: 0 var(--space-4);
+  border: 2px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+  text-decoration: none;
+
+  &:hover {
+    border-color: var(--border-ink);
+  }
+}

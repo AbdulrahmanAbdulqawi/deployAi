@@ -114,13 +114,14 @@ describe('ProjectAppServicesPanelComponent', () => {
     const text = fixture.nativeElement.textContent as string;
     expect(text).toContain('api');
     expect(text).toContain('mailer');
-    expect(row('svc-worker').textContent).toContain('Background worker');
+    expect(row('svc-worker').textContent).toContain('Works in the background');
     expect(row('svc-worker').textContent).toContain('from your Procfile');
     expect(row('svc-worker').textContent).toContain('worker');
     expect(row('svc-worker').textContent).toContain('node worker.js');
-    expect(row('svc-cron').textContent).toContain('Scheduled job');
+    expect(row('svc-cron').textContent).toContain('Runs on a timer');
+    expect(row('svc-cron').textContent).toContain('every day at 03:00');
     expect(row('svc-cron').textContent).toContain('0 3 * * *');
-    expect(row('svc-api').textContent).toContain('Public server');
+    expect(row('svc-api').textContent).toContain('Server');
   });
 
   it('offers to run an unconfirmed declared worker, and confirms it', () => {
@@ -128,20 +129,20 @@ describe('ProjectAppServicesPanelComponent', () => {
     api.confirmAppService.and.returnValue(of({ ...worker, confirmed: true }) as any);
 
     const r = row('svc-worker');
-    expect(r.textContent).toContain('DeployAt runs it from your next deploy');
-    const run = button(r, 'Run this worker');
+    expect(r.textContent).toContain('It starts the next time you publish');
+    const run = button(r, 'Run it');
     expect(run).withContext('Run this worker button').toBeDefined();
     run!.click();
     fixture.detectChanges();
 
     expect(api.confirmAppService).toHaveBeenCalledWith('proj-1', 'svc-worker');
-    expect(button(row('svc-worker'), 'Stop running')).toBeDefined();
+    expect(button(row('svc-worker'), 'Stop it')).toBeDefined();
   });
 
   it('offers to schedule an unconfirmed declared cron job', () => {
     create([{ ...cron, confirmed: false }]);
 
-    expect(button(row('svc-cron'), 'Schedule this job')).toBeDefined();
+    expect(button(row('svc-cron'), 'Run it on its timer')).toBeDefined();
   });
 
   it('stops a confirmed declared service only after a confirmation that says nothing is deleted', fakeAsync(() => {
@@ -150,21 +151,21 @@ describe('ProjectAppServicesPanelComponent', () => {
       of({ service: { ...worker, confirmed: false }, message: 'Nothing was deleted.' }) as any
     );
 
-    button(row('svc-worker'), 'Stop running')!.click();
+    button(row('svc-worker'), 'Stop it')!.click();
     flush();
     fixture.detectChanges();
 
     expect(confirm.ask).toHaveBeenCalled();
     expect(confirm.ask.calls.mostRecent().args[0].message).toMatch(/nothing is deleted/i);
     expect(api.unconfirmAppService).toHaveBeenCalledWith('proj-1', 'svc-worker');
-    expect(button(row('svc-worker'), 'Run this worker')).toBeDefined();
+    expect(button(row('svc-worker'), 'Run it')).toBeDefined();
   }));
 
   it('does not stop a service when the confirmation is declined', fakeAsync(() => {
     create([{ ...worker, confirmed: true }]);
     confirm.ask.and.returnValue(Promise.resolve(false));
 
-    button(row('svc-worker'), 'Stop running')!.click();
+    button(row('svc-worker'), 'Stop it')!.click();
     flush();
 
     expect(api.unconfirmAppService).not.toHaveBeenCalled();
@@ -186,7 +187,7 @@ describe('ProjectAppServicesPanelComponent', () => {
     fixture.detectChanges();
 
     expect(api.setAppServiceKind).toHaveBeenCalledWith('proj-1', 'svc-api', ServiceKind.Private);
-    expect(row('svc-api').textContent).toContain('Private server');
+    expect(row('svc-api').textContent).toContain('Server without a public address');
   });
 
   // Owner decision D-F: when a role change to website clears the private kind the user chose, Settings
@@ -222,23 +223,23 @@ describe('ProjectAppServicesPanelComponent', () => {
     it('says a job that was never scheduled is not scheduled', () => {
       const text = openRuns({ state: CronRunsState.NotScheduled, reason: 'The app has not been created yet.', runs: [] });
 
-      expect(text).toContain('Not scheduled yet: deploy to schedule it.');
-      expect(text).not.toContain("hasn't run");
+      expect(text).toContain('Its timer is not set yet. Publish to set it.');
+      expect(text).not.toContain('has not run');
     });
 
     it('says when the server could not be asked, with the reason, never as an empty list', () => {
       const text = openRuns({ state: CronRunsState.CouldNotRead, reason: 'the server timed out', runs: [] });
 
-      expect(text).toContain("Couldn't reach your server to read the runs");
+      expect(text).toContain('We could not reach your server to read the last runs');
       expect(text).toContain('the server timed out');
-      expect(text).not.toContain("hasn't run");
-      expect(text).not.toContain('Not scheduled yet');
+      expect(text).not.toContain('has not run');
+      expect(text).not.toContain('timer is not set');
     });
 
     it('says a scheduled job with no runs has not run yet', () => {
       const text = openRuns({ state: CronRunsState.Found, runs: [] });
 
-      expect(text).toContain("It hasn't run yet.");
+      expect(text).toContain('It has not run yet.');
     });
 
     it('renders each run with status, start time, duration and a collapsed message', () => {
@@ -254,7 +255,7 @@ describe('ProjectAppServicesPanelComponent', () => {
         ]
       });
 
-      expect(text).toContain('success');
+      expect(text).toContain('Worked');
       expect(text).toContain('1m 5s');
       const details = row('svc-cron').querySelector('details') as HTMLDetailsElement;
       expect(details).not.toBeNull();
@@ -269,8 +270,8 @@ describe('ProjectAppServicesPanelComponent', () => {
       fixture.detectChanges();
 
       const text = row('svc-cron').textContent ?? '';
-      expect(text).toContain("Couldn't load the runs");
-      expect(text).not.toContain("hasn't run");
+      expect(text).toContain('We could not read the last runs');
+      expect(text).not.toContain('has not run');
     });
 
     it('ignores an answer that arrives after the runs were closed and reopened', () => {

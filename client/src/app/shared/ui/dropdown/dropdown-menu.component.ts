@@ -64,6 +64,12 @@ export class DropdownMenuComponent implements OnDestroy {
     this.openMenuPortal();
   }
 
+  /** Back to the three dots: the thing the keyboard was on is about to disappear. */
+  private closeAndReturn(): void {
+    this.close();
+    this.trigger?.nativeElement.focus();
+  }
+
   close(): void {
     this.unbindScrollListener();
 
@@ -85,7 +91,7 @@ export class DropdownMenuComponent implements OnDestroy {
     }
 
     this.select.emit(item.id);
-    this.close();
+    this.closeAndReturn();
   }
 
   @HostListener('document:click', ['$event'])
@@ -105,7 +111,29 @@ export class DropdownMenuComponent implements OnDestroy {
 
   @HostListener('document:keydown.escape')
   onEscape(): void {
-    this.close();
+    if (this.open()) {
+      this.closeAndReturn();
+    }
+  }
+
+  onMenuKey(event: KeyboardEvent): void {
+    if (event.key === 'Tab') {
+      // The menu hangs at the end of the page, so Tab from here would leave the page altogether.
+      event.preventDefault();
+      this.closeAndReturn();
+      return;
+    }
+    const choices = this.choices();
+    const at = choices.indexOf(this.document.activeElement as HTMLElement);
+    const next = { ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: choices.length - 1 }[event.key];
+    if (next !== undefined) {
+      event.preventDefault();
+      choices.at(next % choices.length)?.focus();
+    }
+  }
+
+  private choices(): HTMLElement[] {
+    return Array.from(this.menuPanel!.nativeElement.querySelectorAll<HTMLElement>('a, button:not(:disabled)'));
   }
 
   @HostListener('window:resize')
@@ -147,7 +175,8 @@ export class DropdownMenuComponent implements OnDestroy {
     this.renderer.addClass(menu, 'dropdown__menu--portaled');
     this.portaledMenu = menu;
     this.bindScrollListener();
-    requestAnimationFrame(() => this.updateMenuPosition(menu));
+    this.updateMenuPosition(menu);
+    this.choices()[0]?.focus({ preventScroll: true });
   }
 
   private bindScrollListener(): void {
@@ -182,9 +211,14 @@ export class DropdownMenuComponent implements OnDestroy {
     let left = rect.right - menuWidth;
     left = Math.max(viewportPadding, Math.min(left, window.innerWidth - menuWidth - viewportPadding));
 
-    const top = rect.bottom + 8;
+    // Under the dots, or over them when the bottom of the screen is too near.
+    const below = rect.bottom + 8;
+    const above = rect.top - 8 - menu.offsetHeight;
+    const top = below + menu.offsetHeight > window.innerHeight - viewportPadding && above >= viewportPadding ? above : below;
 
     this.renderer.setStyle(menu, 'top', `${top}px`);
     this.renderer.setStyle(menu, 'left', `${left}px`);
+    // The stylesheet holds it to the right too, which stretched it to the edge of the screen.
+    this.renderer.setStyle(menu, 'right', 'auto');
   }
 }

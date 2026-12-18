@@ -1,6 +1,8 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, OnInit, computed, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute, Router } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
+import { Observable } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
 import {
   CredentialSummary,
@@ -9,95 +11,156 @@ import {
   ProviderName,
   StorageConnectionSummary
 } from '../../core/models/api.models';
-import { DnsConnectComponent } from '../../shared/dns-connect/dns-connect.component';
-import { DnsZoneListComponent } from '../../shared/dns-connect/dns-zone-list.component';
-import { DatePipe } from '@angular/common';
 import { ConnectionsStore } from '../../core/stores/connections.store';
 import { LEGACY_PROVIDERS_ENABLED } from '../../core/feature-flags';
+import { longDate, timeAgo } from '../../core/utils/publish-state';
+import { DnsConnectComponent } from '../../shared/dns-connect/dns-connect.component';
+import { DnsZoneListComponent } from '../../shared/dns-connect/dns-zone-list.component';
 import { ButtonComponent } from '../../shared/ui/button/button.component';
+import { ConfirmService } from '../../shared/ui/confirm/confirm.service';
 import { InputComponent } from '../../shared/ui/input/input.component';
 import { SectionComponent } from '../../shared/ui/section/section.component';
 import { ToastService } from '../../shared/ui/toast/toast.service';
-import { ConfirmService } from '../../shared/ui/confirm/confirm.service';
-import { StatusBadgeComponent } from '../../shared/status-badge/status-badge.component';
 
-type ProviderKey = ProviderName.Vercel | ProviderName.Railway | ProviderName.Coolify;
+/** Which form is open. One at a time, so a message under a form can only be about that form. */
+export enum ConnectionForm {
+  Server = 'server',
+  Storage = 'storage',
+  StorageCopy = 'storage-copy',
+  Domains = 'domains',
+  Vercel = 'vercel',
+  Railway = 'railway'
+}
+
+/** Whether we know what is connected. "Could not look" must never read as "nothing there". */
+export enum ReadState {
+  Reading = 'reading',
+  Read = 'read',
+  Failed = 'failed'
+}
+
+type LinkedProvider = ProviderName.Vercel | ProviderName.Railway;
+type Refusal = { error?: { error?: { message?: string } } };
+
+/** Vercel and Railway: the older way to publish, shown to someone who already connected one. */
+const LINKED_ACCOUNTS = [
+  {
+    provider: ProviderName.Vercel as LinkedProvider,
+    form: ConnectionForm.Vercel,
+    name: 'Vercel',
+    hint: 'Runs websites.',
+    tokenPage: 'https://vercel.com/account/tokens'
+  },
+  {
+    provider: ProviderName.Railway as LinkedProvider,
+    form: ConnectionForm.Railway,
+    name: 'Railway',
+    hint: 'Runs servers and databases.',
+    tokenPage: 'https://railway.com/account/tokens'
+  }
+];
+
+/** What the server calls a connection nobody named. Shown, it read as a setting: "Porkbun · Default". */
+const UNNAMED = 'Default';
+const STORAGE_NAME = 'My file storage';
 
 @Component({
   selector: 'app-connections',
   standalone: true,
   imports: [
     FormsModule,
+    NgTemplateOutlet,
+    RouterLink,
     ButtonComponent,
     InputComponent,
     SectionComponent,
-    StatusBadgeComponent,
     DnsConnectComponent,
-    DnsZoneListComponent,
-    DatePipe
+    DnsZoneListComponent
   ],
   templateUrl: './connections.component.html',
   styleUrl: './connections.component.scss'
 })
 export class ConnectionsComponent implements OnInit {
-  readonly ProviderName = ProviderName;
+  readonly Form = ConnectionForm;
+  readonly ReadState = ReadState;
+  readonly timeAgo = timeAgo;
+  readonly longDate = longDate;
+
+  readonly openForm = signal<ConnectionForm | null>(null);
+  /** Waiting for an answer about what the open form holds. */
   readonly saving = signal(false);
-  readonly connectingOAuth = signal(false);
-  readonly connectingRailwayOAuth = signal(false);
-  readonly showAdvanced = signal(false);
-  readonly showAdvancedRailway = signal(false);
-  readonly showAdvancedCoolify = signal(false);
-  readonly savingRailway = signal(false);
-  readonly savingCoolify = signal(false);
-  readonly showAdvancedStorage = signal(false);
-  readonly savingStorage = signal(false);
-  /** Could not be read, which is not the same as not connected. */
-  readonly storageUnread = signal(false);
-  readonly dnsUnread = signal(false);
+  /** Why the open form was refused. Kept beside it: a message that fades takes the reason with it. */
+  readonly problem = signal<string | null>(null);
+  /** Why something was not removed, under the thing itself. */
+  readonly removalProblem = signal<{ id: string; text: string } | null>(null);
+  /** A sign-in at Vercel or Railway that did not work out. */
+  readonly signInProblem = signal<string | null>(null);
+
   readonly storageConnections = signal<StorageConnectionSummary[]>([]);
+  readonly storageRead = signal(ReadState.Reading);
   readonly dnsConnections = signal<DnsConnectionSummary[]>([]);
+  readonly dnsRead = signal(ReadState.Reading);
   readonly dnsZones = signal<Record<string, DnsZone[]>>({});
   /** What the provider answered about each account, shown where its list of domains is empty. */
   readonly dnsMessages = signal<Record<string, string>>({});
   readonly loadingDnsZones = signal(false);
-  readonly showDnsForm = signal(false);
-  readonly showImportPanel = signal(false);
-  readonly importCandidates = signal<{ id: string; name: string }[]>([]);
-  readonly loadingImportCandidates = signal(false);
-  readonly importingFrom = signal<string | null>(null);
-  /** Vercel and Railway are the legacy path now — kept, but folded away by default. */
-  readonly showLegacyProviders = signal(false);
-  /** Hidden while DeployAt is Coolify-only, except to someone who already connected one. */
-  readonly offerLegacyProviders = computed(() =>
-    LEGACY_PROVIDERS_ENABLED || !!this.vercelCredential() || !!this.railwayCredential());
+  /** The company to open the domain form on, when an account there has to be connected again. */
+  readonly domainCompany = signal<string | null>(null);
+
+  readonly appsToCopyFrom = signal<{ id: string; name: string }[]>([]);
+  readonly loadingApps = signal(false);
+  readonly copyingFrom = signal<string | null>(null);
   readonly providerHealth = signal<{ name: string; status: string; message?: string | null }[]>([]);
 
-  readonly healthAlert = computed(() =>
-    this.providerHealth().find(p => p.status === 'degraded' || p.status === 'incident')
-  );
+  /** The server or storage whose token or keys are being changed; null when a new one is being connected. */
+  readonly changingServer = signal<CredentialSummary | null>(null);
+  readonly changingStorage = signal<StorageConnectionSummary | null>(null);
 
-  readonly vercelCredential = computed(() => this.store.credentialFor(ProviderName.Vercel));
-  readonly railwayCredential = computed(() => this.store.credentialFor(ProviderName.Railway));
-  readonly coolifyCredentials = computed(() =>
-    this.store.credentials().filter(c => c.providerName === ProviderName.Coolify)
-  );
-  readonly vercelConnected = computed(() => this.store.isConnected(ProviderName.Vercel));
-  readonly railwayConnected = computed(() => this.store.isConnected(ProviderName.Railway));
-  readonly coolifyConnected = computed(() => this.store.isConnected(ProviderName.Coolify));
+  readonly servers = computed(() =>
+    this.store.credentials().filter(c => c.providerName === ProviderName.Coolify));
+  readonly serversRead = computed(() => {
+    if (this.store.error()) {
+      return ReadState.Failed;
+    }
+    return this.store.loading() && this.store.credentials().length === 0 ? ReadState.Reading : ReadState.Read;
+  });
 
-  token = '';
-  label = 'Personal';
-  railwayToken = '';
-  railwayLabel = 'Personal';
-  coolifyInstanceUrl = '';
-  coolifyToken = '';
-  coolifyLabel = 'Homelab';
-  storageEndpoint = '';
+  readonly linkedAccounts = computed(() => LINKED_ACCOUNTS
+    .map(account => ({
+      ...account,
+      credential: this.store.credentialFor(account.provider),
+      trouble: this.providerHealth().find(p =>
+        p.name === account.provider && (p.status === 'degraded' || p.status === 'incident'))
+    }))
+    .filter(account => LEGACY_PROVIDERS_ENABLED || account.credential));
+
+  readonly anythingUnread = computed(() =>
+    [this.serversRead(), this.storageRead(), this.dnsRead()].includes(ReadState.Failed));
+
+  readonly intro = computed(() => {
+    if (this.serversRead() !== ReadState.Read) {
+      return 'The accounts your apps use: your server, your file storage and your domains.';
+    }
+    if (this.servers().length > 0 || this.linkedAccounts().length > 0) {
+      return 'The accounts your apps use. Connect file storage or your domains when an app asks for them.';
+    }
+    return this.store.platformServers()
+      ? 'Your apps run on DeployAt’s servers, so there is nothing you have to connect here.'
+      : 'Start with your server: DeployAt needs one to put your apps on. The rest can wait until an app asks for it.';
+  });
+
+  serverAddress = '';
+  serverToken = '';
+  serverName = '';
+  storageAddress = '';
   storageRegion = '';
   storageAccessKey = '';
   storageSecretKey = '';
-  storageLabel = 'Hetzner';
-  private returnUrl: string | null = null;
+  accountToken = '';
+
+  /** Where the person was when they were sent here, such as halfway through a new app. */
+  returnUrl: string | null = null;
+  returnStep: string | null = null;
 
   constructor(
     readonly store: ConnectionsStore,
@@ -109,25 +172,22 @@ export class ConnectionsComponent implements OnInit {
   ) {}
 
   ngOnInit(): void {
-    this.returnUrl = this.route.snapshot.queryParamMap.get('returnUrl');
+    const params = this.route.snapshot.queryParamMap;
+    this.returnUrl = params.get('returnUrl');
+    this.returnStep = params.get('step');
     this.api.getProviderHealth().subscribe({
       next: (response) => this.providerHealth.set(response.providers),
       error: () => this.providerHealth.set([])
     });
-    const vercelStatus = this.route.snapshot.queryParamMap.get('vercel');
-    if (vercelStatus === 'connected') {
-      this.toast.success('Connected to Vercel');
-      this.navigateBackIfNeeded();
-    } else if (vercelStatus === 'error' || vercelStatus === 'invalid_state') {
-      this.toast.error('Vercel connection did not go through. Try again.');
-    }
 
-    const railwayStatus = this.route.snapshot.queryParamMap.get('railway');
-    if (railwayStatus === 'connected') {
-      this.toast.success('Connected to Railway');
-      this.navigateBackIfNeeded();
-    } else if (railwayStatus === 'error' || railwayStatus === 'invalid_state') {
-      this.toast.error('Railway connection did not go through. Try again.');
+    for (const account of LINKED_ACCOUNTS) {
+      const outcome = params.get(account.provider);
+      if (outcome === 'connected') {
+        this.toast.success(`${account.name} connected`);
+        this.goBackIfSent();
+      } else if (outcome === 'error' || outcome === 'invalid_state') {
+        this.signInProblem.set(`${account.name} was not connected, and nothing changed. Try again.`);
+      }
     }
 
     this.loadAll();
@@ -135,21 +195,17 @@ export class ConnectionsComponent implements OnInit {
 
   loadAll(): void {
     this.store.load();
-    this.loadStorageConnections();
+    this.loadStorage();
     this.loadDnsConnections();
   }
 
-  anythingUnread(): boolean {
-    return !!this.store.error() || this.storageUnread() || this.dnsUnread();
-  }
-
-  loadStorageConnections(): void {
+  loadStorage(): void {
     this.api.listStorageConnections().subscribe({
       next: (response) => {
         this.storageConnections.set(response.connections);
-        this.storageUnread.set(false);
+        this.storageRead.set(ReadState.Read);
       },
-      error: () => this.storageUnread.set(true)
+      error: () => this.storageRead.set(ReadState.Failed)
     });
   }
 
@@ -157,10 +213,10 @@ export class ConnectionsComponent implements OnInit {
     this.api.listDnsConnections().subscribe({
       next: (response) => {
         this.dnsConnections.set(response.connections);
-        this.dnsUnread.set(false);
+        this.dnsRead.set(ReadState.Read);
         this.loadDnsZones();
       },
-      error: () => this.dnsUnread.set(true)
+      error: () => this.dnsRead.set(ReadState.Failed)
     });
   }
 
@@ -219,18 +275,279 @@ export class ConnectionsComponent implements OnInit {
     return this.dnsMessages()[connection.id] || null;
   }
 
-  toggleStorageForm(): void {
-    this.showAdvancedStorage.update(open => !open);
+  domainAccountName(connection: DnsConnectionSummary): string {
+    return connection.label && connection.label !== UNNAMED
+      ? `${connection.displayName} (${connection.label})`
+      : connection.displayName;
   }
 
-  toggleDnsForm(): void {
-    this.showDnsForm.update(open => !open);
+  toggle(form: ConnectionForm): void {
+    if (this.openForm() === form) {
+      this.close();
+    } else {
+      this.open(form);
+    }
+  }
+
+  /** A secret is never kept once its form is closed or it is stored. */
+  close(): void {
+    this.serverToken = '';
+    this.storageAccessKey = '';
+    this.storageSecretKey = '';
+    this.accountToken = '';
+    this.problem.set(null);
+    this.openForm.set(null);
+    this.changingServer.set(null);
+    this.changingStorage.set(null);
+    this.domainCompany.set(null);
+  }
+
+  private open(form: ConnectionForm): void {
+    this.close();
+    this.openForm.set(form);
+  }
+
+  connectNewServer(): void {
+    if (this.openForm() === ConnectionForm.Server && !this.changingServer()) {
+      this.close();
+      return;
+    }
+    this.open(ConnectionForm.Server);
+    this.serverAddress = '';
+    this.serverName = this.serverNameTaken('My server') ? '' : 'My server';
+  }
+
+  /**
+   * The name is not offered for changing here. The server finds the connection to update by its name, so
+   * an edited one stored the new token as a second connection and left the broken one in place.
+   */
+  changeToken(server: CredentialSummary): void {
+    if (this.changingServer()?.id === server.id) {
+      this.close();
+      return;
+    }
+    this.open(ConnectionForm.Server);
+    this.changingServer.set(server);
+    this.serverAddress = server.instanceUrl ?? '';
+  }
+
+  connectNewStorage(): void {
+    this.toggle(ConnectionForm.Storage);
+    this.storageAddress = '';
+    this.storageRegion = '';
+  }
+
+  changeKeys(storage: StorageConnectionSummary): void {
+    if (this.changingStorage()?.id === storage.id) {
+      this.close();
+      return;
+    }
+    this.open(ConnectionForm.Storage);
+    this.changingStorage.set(storage);
+    this.storageAddress = storage.endpoint ?? '';
+    this.storageRegion = storage.region ?? '';
+  }
+
+  connectDomainsAgain(connection: DnsConnectionSummary): void {
+    this.open(ConnectionForm.Domains);
+    this.domainCompany.set(connection.providerName);
+  }
+
+  /** Saving under a name that is in use would point that server's apps at this one. */
+  serverNameTaken(name: string): boolean {
+    const wanted = name.trim().toLowerCase();
+    return this.servers().some(server => server.label.trim().toLowerCase() === wanted);
+  }
+
+  canSaveServer(): boolean {
+    const named = !!this.changingServer() || (!!this.serverName.trim() && !this.serverNameTaken(this.serverName));
+    return !!this.serverAddress.trim() && !!this.serverToken.trim() && named;
+  }
+
+  saveServer(): void {
+    if (!this.canSaveServer() || this.saving()) {
+      return;
+    }
+    const changing = this.changingServer();
+    this.save(
+      this.store.addCredential(
+        ProviderName.Coolify, this.serverToken, changing?.label ?? this.serverName.trim(), this.serverAddress.trim()),
+      changing ? `${changing.label} has its new token` : 'Your server is connected');
+  }
+
+  saveAccount(provider: LinkedProvider, name: string): void {
+    if (!this.accountToken.trim() || this.saving()) {
+      return;
+    }
+    this.save(
+      this.store.addCredential(provider, this.accountToken, this.store.credentialFor(provider)?.label ?? 'Personal'),
+      `${name} connected`);
+  }
+
+  private save(request: Observable<unknown>, done: string): void {
+    this.saving.set(true);
+    this.problem.set(null);
+    request.subscribe({
+      next: () => {
+        this.saving.set(false);
+        this.close();
+        this.toast.success(done);
+        this.store.load();
+        this.goBackIfSent();
+      },
+      error: (err) => this.refuse(err, 'We could not connect it, and nothing was saved. Try again in a moment.')
+    });
+  }
+
+  private refuse(err: Refusal, fallback: string): void {
+    this.saving.set(false);
+    this.problem.set(err?.error?.error?.message ?? fallback);
+  }
+
+  canSaveStorage(): boolean {
+    return !!this.storageAddress.trim() && !!this.storageAccessKey.trim() && !!this.storageSecretKey.trim();
+  }
+
+  saveStorage(): void {
+    if (!this.canSaveStorage() || this.saving()) {
+      return;
+    }
+    this.saving.set(true);
+    this.problem.set(null);
+    this.api.createStorageConnection({
+      endpoint: this.storageAddress.trim(),
+      region: regionIn(this.storageAddress) || this.storageRegion.trim(),
+      accessKey: this.storageAccessKey,
+      secretKey: this.storageSecretKey,
+      label: this.changingStorage()?.label ?? STORAGE_NAME
+    }).subscribe({
+      next: () => {
+        this.saving.set(false);
+        this.close();
+        this.toast.success('File storage connected');
+        this.loadStorage();
+      },
+      error: (err) => this.refuse(err, 'We could not connect that storage, and nothing was saved. Try again in a moment.')
+    });
   }
 
   onDnsConnected(): void {
-    this.showDnsForm.set(false);
+    this.close();
     this.loadDnsConnections();
-    this.toast.success('DNS account connected.');
+    this.toast.success('Domain account connected');
+  }
+
+  /**
+   * Hetzner issues S3 credentials only through their Console, so a connection can't be created
+   * from nothing. It can be copied out of an app that is already using one — which spares
+   * retyping a secret key, and keeps it server-side rather than routing it through a form.
+   */
+  toggleCopy(): void {
+    this.toggle(ConnectionForm.StorageCopy);
+    if (this.openForm() === ConnectionForm.StorageCopy) {
+      this.loadAppsToCopyFrom();
+    }
+  }
+
+  /** The first server we can still get into, or the first one, whose refusal then says why. */
+  private serverToRead(): CredentialSummary | undefined {
+    return this.servers().find(server => server.isValid) ?? this.servers()[0];
+  }
+
+  loadAppsToCopyFrom(): void {
+    const server = this.serverToRead();
+    if (!server) {
+      return;
+    }
+    this.problem.set(null);
+    this.loadingApps.set(true);
+    this.api.listProviderProjects(server.id).subscribe({
+      next: (response) => {
+        this.appsToCopyFrom.set(response.projects.map(p => ({ id: p.id, name: p.name })));
+        this.loadingApps.set(false);
+      },
+      error: (err) => {
+        this.loadingApps.set(false);
+        this.refuse(err, 'We could not read the apps on your server. Try again in a moment.');
+      }
+    });
+  }
+
+  copyFrom(app: { id: string; name: string }): void {
+    const server = this.serverToRead();
+    if (!server) {
+      return;
+    }
+    this.copyingFrom.set(app.id);
+    this.problem.set(null);
+    this.api.importStorageConnection({
+      credentialId: server.id,
+      providerProjectId: app.id,
+      label: STORAGE_NAME
+    }).subscribe({
+      next: () => {
+        this.copyingFrom.set(null);
+        this.close();
+        this.toast.success(`File storage connected, copied from ${app.name}`);
+        this.loadStorage();
+      },
+      error: (err) => {
+        this.copyingFrom.set(null);
+        this.refuse(err, 'We could not read the storage settings of that app. Try again in a moment.');
+      }
+    });
+  }
+
+  /** Sends the person to Vercel or Railway to say yes there; they come back to this page. */
+  signIn(provider: LinkedProvider, name: string): void {
+    this.saving.set(true);
+    this.signInProblem.set(null);
+    const path = this.returnUrl ?? '/settings/connections';
+    const back = this.returnStep ? `${path}?step=${this.returnStep}` : path;
+    const request = provider === ProviderName.Vercel
+      ? this.api.getVercelLoginUrl(back)
+      : this.api.getRailwayLoginUrl(back);
+    request.subscribe({
+      next: (response) => {
+        window.location.href = response.url;
+      },
+      error: (err) => {
+        this.saving.set(false);
+        this.signInProblem.set(err?.error?.error?.message ?? `We could not open ${name}. Try again in a moment.`);
+      }
+    });
+  }
+
+  private goBackIfSent(): void {
+    if (this.returnUrl) {
+      void this.router.navigate([this.returnUrl], {
+        queryParams: this.returnStep ? { step: this.returnStep } : undefined
+      });
+    }
+  }
+
+  removeServer(server: CredentialSummary): Promise<void> {
+    return this.remove(server.id, server.label,
+      'DeployAt forgets this server and its token. Nothing on the server is touched, and you can connect it again later.',
+      () => this.store.remove(server.id), () => this.store.load());
+  }
+
+  removeAccount(credential: CredentialSummary, name: string): Promise<void> {
+    return this.remove(credential.id, name,
+      `DeployAt forgets your ${name} account. Nothing at ${name} is touched, and you can connect it again later.`,
+      () => this.store.remove(credential.id), () => this.store.load());
+  }
+
+  /**
+   * The old words said apps would "fall back to local disk on their next deploy". They do not: the keys
+   * stay on the app. What does happen is that the next storage connected here becomes theirs, so files
+   * saved in this one stop showing, and nothing warned of that.
+   */
+  removeStorage(storage: StorageConnectionSummary): Promise<void> {
+    return this.remove(storage.id, storage.label,
+      'No file is deleted, and apps that already save files there keep working. But if you connect another storage ' +
+      'later, those apps move to it the next time you publish, and the files in this one no longer show in them.',
+      () => this.api.deleteStorageConnection(storage.id), () => this.loadStorage());
   }
 
   /**
@@ -245,351 +562,36 @@ export class ConnectionsComponent implements OnInit {
         error: () => resolve('')
       });
     });
+    await this.remove(connection.id, this.domainAccountName(connection),
+      impact || 'We could not check which of your domains use this account. A domain that already works keeps ' +
+        'working. One that is still being set up loses the record we added for it.',
+      () => this.api.deleteDnsConnection(connection.id), () => this.loadDnsConnections());
+  }
 
+  private async remove(
+    id: string, name: string, message: string, request: () => Observable<unknown>, reload: () => void
+  ): Promise<void> {
+    this.removalProblem.set(null);
     const confirmed = await this.confirm.ask({
-      title: `Remove ${connection.label}?`,
-      message: impact || 'DeployAt will stop managing DNS for this account.',
-      confirmLabel: 'Remove',
-      destructive: true
-    });
-
-    if (!confirmed) {
-      return;
-    }
-
-    this.api.deleteDnsConnection(connection.id).subscribe({
-      next: () => {
-        this.toast.success(`${connection.displayName} disconnected.`);
-        this.loadDnsConnections();
-      },
-      error: (err) =>
-        this.toast.error(err?.error?.error?.message ?? 'Could not remove that connection.')
-    });
-  }
-
-  /**
-   * Hetzner issues S3 credentials only through their Console, so a connection can't be created
-   * from nothing. It can be copied out of an app that is already using one — which spares
-   * retyping a secret key, and keeps it server-side rather than routing it through a form.
-   */
-  toggleImportPanel(): void {
-    const opening = !this.showImportPanel();
-    this.showImportPanel.set(opening);
-
-    if (opening && this.importCandidates().length === 0) {
-      this.loadImportCandidates();
-    }
-  }
-
-  loadImportCandidates(): void {
-    const coolify = this.coolifyCredentials()[0];
-    if (!coolify) {
-      this.toast.error('Connect Coolify first: that is where we read the settings from.');
-      return;
-    }
-
-    this.loadingImportCandidates.set(true);
-    this.api.listProviderProjects(coolify.id).subscribe({
-      next: (response) => {
-        this.importCandidates.set(response.projects.map(p => ({ id: p.id, name: p.name })));
-        this.loadingImportCandidates.set(false);
-      },
-      error: (err) => {
-        this.loadingImportCandidates.set(false);
-        this.toast.error(err?.error?.error?.message ?? 'Could not list your apps.');
-      }
-    });
-  }
-
-  importFrom(app: { id: string; name: string }): void {
-    const coolify = this.coolifyCredentials()[0];
-    if (!coolify) {
-      return;
-    }
-
-    this.importingFrom.set(app.id);
-    this.api.importStorageConnection({
-      credentialId: coolify.id,
-      providerProjectId: app.id,
-      label: 'Hetzner'
-    }).subscribe({
-      next: (response) => {
-        this.importingFrom.set(null);
-        this.showImportPanel.set(false);
-        this.toast.success(`Storage connected. Found bucket "${response.bucket}"`);
-        this.loadStorageConnections();
-      },
-      error: (err) => {
-        this.importingFrom.set(null);
-        this.toast.error(err?.error?.error?.message ?? 'Could not read storage settings from that app.');
-      }
-    });
-  }
-
-  toggleLegacyProviders(): void {
-    this.showLegacyProviders.update(open => !open);
-  }
-
-  connectStorage(): void {
-    this.savingStorage.set(true);
-    this.api.createStorageConnection({
-      endpoint: this.storageEndpoint,
-      region: this.storageRegion,
-      accessKey: this.storageAccessKey,
-      secretKey: this.storageSecretKey,
-      label: this.storageLabel
-    }).subscribe({
-      next: () => {
-        this.savingStorage.set(false);
-        this.showAdvancedStorage.set(false);
-        // Never keep the secret in memory after it has been persisted.
-        this.storageAccessKey = '';
-        this.storageSecretKey = '';
-        this.toast.success('Object storage connected');
-        this.loadStorageConnections();
-      },
-      error: (err) => {
-        this.savingStorage.set(false);
-        this.toast.error(err?.error?.error?.message ?? 'Could not connect that storage account.');
-      }
-    });
-  }
-
-  async removeStorage(id: string): Promise<void> {
-    const confirmed = await this.confirm.ask({
-      title: 'Remove storage connection?',
-      message: 'Apps wired to this connection will fall back to local disk on their next deploy.',
-      confirmLabel: 'Remove'
-    });
-
-    if (!confirmed) {
-      return;
-    }
-
-    this.api.deleteStorageConnection(id).subscribe({
-      next: () => {
-        this.toast.success('Storage connection removed');
-        this.loadStorageConnections();
-      },
-      error: (err) => this.toast.error(err?.error?.error?.message ?? 'Could not remove that connection.')
-    });
-  }
-
-  introMessage(): string {
-    // Coolify first: it is the default deploy target, so the copy should not open by
-    // offering the platforms we now treat as the legacy path.
-    const connected = [
-      this.coolifyConnected() ? 'Coolify' : null,
-      this.storageConnections().length > 0 ? 'file storage' : null,
-      this.vercelConnected() ? 'Vercel' : null,
-      this.railwayConnected() ? 'Railway' : null
-    ].filter((name): name is string => name !== null);
-
-    if (connected.length === 0 && this.anythingUnread()) {
-      return 'The accounts your apps use: your server, your file storage and your domains.';
-    }
-
-    if (connected.length === 0) {
-      return 'Connect your Coolify server to publish apps, and file storage if your app keeps uploads.';
-    }
-
-    return `${connected.join(', ').replace(/, ([^,]*)$/, ' and $1')} connected.`;
-  }
-
-  statusFor(credential: CredentialSummary | undefined): { status: string; label: string } {
-    if (!credential) {
-      return this.notConnected(!!this.store.error());
-    }
-    if (credential.isValid) {
-      return { status: 'success', label: 'Connected' };
-    }
-    return { status: 'failed', label: 'Needs reconnecting' };
-  }
-
-  storageBadge(): { status: string; label: string } {
-    return this.storageConnections().length > 0
-      ? { status: 'success', label: 'Connected' }
-      : this.notConnected(this.storageUnread());
-  }
-
-  private notConnected(unread: boolean): { status: string; label: string } {
-    return unread ? { status: 'unknown', label: 'Could not check' } : { status: 'idle', label: 'Not connected' };
-  }
-
-  oauthLabel(hasCredential: boolean, connected: boolean): string {
-    return connected || hasCredential ? 'Reconnect' : 'Connect';
-  }
-
-  oauthIcon(hasCredential: boolean, connected: boolean): 'refresh' | 'link' {
-    return connected || hasCredential ? 'refresh' : 'link';
-  }
-
-  tokenToggleLabel(hasCredential: boolean, open: boolean): string {
-    if (open) {
-      return 'Hide token';
-    }
-    return hasCredential ? 'Update its token' : 'Use a token instead';
-  }
-
-  tokenSaveLabel(hasCredential: boolean): string {
-    return hasCredential ? 'Update' : 'Save';
-  }
-
-  formatValidated(at?: string): string | null {
-    if (!at) {
-      return null;
-    }
-    return new Intl.DateTimeFormat(undefined, {
-      dateStyle: 'medium',
-      timeStyle: 'short'
-    }).format(new Date(at));
-  }
-
-  connectWithVercel(): void {
-    this.connectingOAuth.set(true);
-    const returnPath = this.returnUrl ?? '/settings/connections';
-    const step = this.route.snapshot.queryParamMap.get('step');
-    const returnUrl = step ? `${returnPath}?step=${step}` : returnPath;
-
-    this.api.getVercelLoginUrl(returnUrl).subscribe({
-      next: (response) => {
-        window.location.href = response.url;
-      },
-      error: (err) => {
-        this.toast.error(err?.error?.error?.message ?? 'Could not start Vercel connection.');
-        this.connectingOAuth.set(false);
-      }
-    });
-  }
-
-  connectWithToken(): void {
-    const updating = !!this.vercelCredential();
-    this.saving.set(true);
-    this.store.addCredential(ProviderName.Vercel, this.token, this.label).subscribe({
-      next: () => {
-        this.token = '';
-        this.toast.success(updating ? 'Vercel token updated' : 'Connected to Vercel');
-        this.saving.set(false);
-        this.showAdvanced.set(false);
-        this.store.load();
-        this.navigateBackIfNeeded();
-      },
-      error: (err) => {
-        this.toast.error(err?.error?.error?.message ?? 'Connection did not go through.');
-        this.saving.set(false);
-      }
-    });
-  }
-
-  connectWithRailway(): void {
-    this.connectingRailwayOAuth.set(true);
-    const returnPath = this.returnUrl ?? '/settings/connections';
-    const step = this.route.snapshot.queryParamMap.get('step');
-    const returnUrl = step ? `${returnPath}?step=${step}` : returnPath;
-
-    this.api.getRailwayLoginUrl(returnUrl).subscribe({
-      next: (response) => {
-        window.location.href = response.url;
-      },
-      error: (err) => {
-        this.toast.error(err?.error?.error?.message ?? 'Could not start Railway connection.');
-        this.connectingRailwayOAuth.set(false);
-      }
-    });
-  }
-
-  connectRailwayWithToken(): void {
-    const updating = !!this.railwayCredential();
-    this.savingRailway.set(true);
-    this.store.addCredential(ProviderName.Railway, this.railwayToken, this.railwayLabel).subscribe({
-      next: () => {
-        this.railwayToken = '';
-        this.toast.success(updating ? 'Railway token updated' : 'Connected to Railway');
-        this.savingRailway.set(false);
-        this.showAdvancedRailway.set(false);
-        this.store.load();
-        this.navigateBackIfNeeded();
-      },
-      error: (err) => {
-        this.toast.error(err?.error?.error?.message ?? 'Connection did not go through.');
-        this.savingRailway.set(false);
-      }
-    });
-  }
-
-  connectCoolify(): void {
-    this.savingCoolify.set(true);
-    this.store
-      .addCredential(ProviderName.Coolify, this.coolifyToken, this.coolifyLabel, this.coolifyInstanceUrl)
-      .subscribe({
-        next: () => {
-          this.coolifyToken = '';
-          this.toast.success('Connected to Coolify');
-          this.savingCoolify.set(false);
-          this.showAdvancedCoolify.set(false);
-          this.store.load();
-          this.navigateBackIfNeeded();
-        },
-        error: (err) => {
-          this.toast.error(err?.error?.error?.message ?? 'Connection did not go through.');
-          this.savingCoolify.set(false);
-        }
-      });
-  }
-
-  toggleToken(provider: ProviderKey): void {
-    if (provider === ProviderName.Vercel) {
-      this.showAdvanced.update(open => !open);
-      return;
-    }
-    if (provider === ProviderName.Railway) {
-      this.showAdvancedRailway.update(open => !open);
-      return;
-    }
-
-    this.showAdvancedCoolify.update(open => {
-      const next = !open;
-      if (next) {
-        const cred = this.coolifyCredentials()[0];
-        if (cred?.instanceUrl) {
-          this.coolifyInstanceUrl = cred.instanceUrl;
-        }
-        if (cred?.label) {
-          this.coolifyLabel = cred.label;
-        }
-      }
-      return next;
-    });
-  }
-
-  private navigateBackIfNeeded(): void {
-    if (this.returnUrl) {
-      const step = this.route.snapshot.queryParamMap.get('step');
-      void this.router.navigate([this.returnUrl], {
-        queryParams: step ? { step } : undefined
-      });
-    }
-  }
-
-  async askRemove(id: string): Promise<void> {
-    const confirmed = await this.confirm.ask({
-      title: 'Remove connection?',
-      message: 'DeployAt will stop using this connection.',
-      confirmLabel: 'Remove',
-      destructive: true
+      title: `Remove ${name}?`, message, confirmLabel: 'Remove', destructive: true
     });
     if (!confirmed) {
       return;
     }
-
-    this.store.remove(id).subscribe({
+    request().subscribe({
       next: () => {
-        this.toast.success('Connection removed');
-        this.store.load();
+        this.close();
+        this.toast.success(`${name} removed`);
+        reload();
       },
-      error: (err) => {
-        this.toast.error(err?.error?.error?.message ?? 'Could not remove that connection.');
-      }
+      error: (err: Refusal) => this.removalProblem.set({
+        id, text: err?.error?.error?.message ?? 'It was not removed. Try again in a moment.'
+      })
     });
   }
+}
+
+/** Hetzner puts the region in the address, so nobody has to be asked for it twice. */
+function regionIn(address: string): string {
+  return /^https?:\/\/([a-z0-9-]+)\.your-objectstorage\.com/i.exec(address.trim())?.[1].toLowerCase() ?? '';
 }

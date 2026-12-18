@@ -34,8 +34,7 @@
       [elapsedMs]="generating() ? generateElapsedMs() : null"
       [durationMs]="generateDurationMs()"
       [showElapsed]="generating()"
-      [showDuration]="!generating() && generateDurationMs() !== null"
-      [compact]="compact()" />
+      [showDuration]="!generating() && generateDurationMs() !== null" />
   }
 
   @if (showClaudeActivity()) {

@@ -33,7 +33,7 @@ public class DeploymentPlanShapesTests
         var summary = DeploymentPlanShapes.BuildPlainSummary(
             "vite", "node", null, NoDatabase, hasWebsite: true, hasServer: true, preferCoolify: true);
 
-        Assert.Equal("Looks like an app with a Vite web app and a Node server. We'll deploy everything to your Coolify server.", summary);
+        Assert.Equal("Looks like an app with a Vite web app and a Node server. We'll run it all on one server.", summary);
     }
 
     [Theory]
@@ -46,7 +46,7 @@ public class DeploymentPlanShapesTests
         var summary = DeploymentPlanShapes.BuildPlainSummary(
             null, framework, null, NoDatabase, hasWebsite: false, hasServer: true, preferCoolify: true);
 
-        Assert.Equal("Looks like a Python server. We'll run it on your Coolify server.", summary);
+        Assert.Equal("Looks like a Python server. We'll run it on one server.", summary);
     }
 
     [Theory]
@@ -59,7 +59,7 @@ public class DeploymentPlanShapesTests
         var summary = DeploymentPlanShapes.BuildPlainSummary(
             null, framework, null, NoDatabase, hasWebsite: false, hasServer: true, preferCoolify: true);
 
-        Assert.Equal($"Looks like {described}. We'll run it on your Coolify server.", summary);
+        Assert.Equal($"Looks like {described}. We'll run it on one server.", summary);
     }
 
     [Fact]

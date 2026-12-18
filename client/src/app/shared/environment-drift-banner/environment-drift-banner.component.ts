@@ -45,7 +45,7 @@ export class EnvironmentDriftBannerComponent implements OnInit {
       next: (result) => {
         this.syncing.set(false);
         if (result.skipped) {
-          this.toast.show(result.skipReason ?? 'There was nothing to reconnect.', 'info');
+          this.toast.show(result.skipReason ?? 'There was nothing to reconnect.');
           return;
         }
 

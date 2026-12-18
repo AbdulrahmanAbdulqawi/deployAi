@@ -65,61 +65,68 @@ public static class DnsObservationCombiner
         return result with { Findings = Describe(result, observations) };
     }
 
+    /// <summary>
+    /// What was found, first what it means and what to change. These sentences reach people who have never
+    /// edited a DNS record, on the Domains page and in emails: "resolves to a CDN edge, proxied records
+    /// break the HTTP-01 challenge" told them nothing they could act on.
+    /// </summary>
     private static List<string> Describe(
         DnsCheckResult result,
         IReadOnlyList<DnsObservation> observations)
     {
         var findings = new List<string>();
 
-        foreach (var unreachable in observations.Where(o => !o.Answered))
-        {
-            findings.Add($"{unreachable.Resolver} did not answer: {unreachable.Note ?? "no reply"}.");
-        }
+        var unanswered = observations
+            .Where(o => !o.Answered)
+            .Select(o => $"{o.Resolver} did not answer: {o.Note ?? "no reply"}.");
 
         if (result.IsInconclusive)
         {
             findings.Add(
-                $"Could not check where {result.Hostname} points — no resolver answered. This says " +
-                "nothing about the domain's records.");
+                $"Could not check where {result.Hostname} points, because nobody we asked answered. " +
+                "That says nothing about your domain.");
+            findings.AddRange(unanswered);
             return findings;
         }
 
         if (result.PointsAtTarget)
         {
-            findings.Add($"{result.Hostname} resolves to {result.ExpectedAddress}.");
+            findings.Add($"{result.Hostname} points to {result.ExpectedAddress}, as it should.");
         }
         else if (result.IsProxiedByCdn)
         {
             findings.Add(
-                $"{result.Hostname} resolves to a CDN edge ({string.Join(", ", result.ObservedAddresses)}) " +
-                $"rather than to {result.ExpectedAddress}. Proxied records break the HTTP-01 challenge, " +
-                "so the record has to be DNS-only until the certificate is issued.");
+                $"Your domain company stands between visitors and your app: {result.Hostname} points to " +
+                $"{string.Join(", ", result.ObservedAddresses)}, not to {result.ExpectedAddress}. Switch off " +
+                "the proxy for this record (often called \"DNS only\"). You can switch it on again once the " +
+                "address works.");
         }
         else if (result.AliasTarget is not null)
         {
             findings.Add(
-                $"{result.Hostname} is a CNAME to {result.AliasTarget}. An A record pointing at " +
-                $"{result.ExpectedAddress} is required instead.");
+                $"{result.Hostname} has a CNAME record that leads to {result.AliasTarget}. Remove that record " +
+                $"and add an A record that points to {result.ExpectedAddress}.");
         }
         else if (result.ObservedAddresses.Count == 0)
         {
-            findings.Add($"{result.Hostname} has no address records yet.");
+            findings.Add($"{result.Hostname} does not point anywhere yet. The record is missing, or it needs more time.");
         }
         else
         {
             findings.Add(
-                $"{result.Hostname} resolves to {string.Join(", ", result.ObservedAddresses)}, " +
-                $"not to {result.ExpectedAddress}.");
+                $"{result.Hostname} points to {string.Join(", ", result.ObservedAddresses)}. " +
+                $"It should point to {result.ExpectedAddress}.");
         }
 
         if (result.BlocksLetsEncrypt)
         {
             findings.Add(
-                $"The domain's CAA records allow only {string.Join(", ", result.CertificateAuthorities)}, " +
-                "so Let's Encrypt cannot issue for it. Every certificate attempt will fail until a " +
-                "CAA record for letsencrypt.org is added.");
+                "Your domain does not let Let's Encrypt make its certificate, so browsers would warn people. " +
+                "Add a CAA record for letsencrypt.org at your domain company. It now allows only " +
+                $"{string.Join(", ", result.CertificateAuthorities)}.");
         }
 
+        findings.AddRange(unanswered);
         return findings;
     }
 }

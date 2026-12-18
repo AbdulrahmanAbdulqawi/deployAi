@@ -153,6 +153,6 @@ describe('ProjectWizardComponent on DeployAt servers', () => {
     component.loadCoolifyInfrastructure();
 
     expect(component.platformGithubAppInstall()).toBeNull();
-    expect(component.coolifyCreateBlockedReason()).toBe('Connect a GitHub App in Coolify to deploy private repositories.');
+    expect(component.coolifyCreateBlockedReason()).toContain('your Coolify has no GitHub App to read it with');
   });
 });

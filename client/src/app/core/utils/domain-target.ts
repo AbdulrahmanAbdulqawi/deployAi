@@ -1,4 +1,5 @@
-import { ProjectTarget } from '../models/api.models';
+import { DeploymentPartRole, ProjectTarget } from '../models/api.models';
+import { parseTargetConfig } from './target-config';
 
 /**
  * The browser-facing part is where a domain belongs. A compose app deploys as one website-role
@@ -6,15 +7,14 @@ import { ProjectTarget } from '../models/api.models';
  * the domain here. The role lives inside the target's config blob rather than on the target.
  */
 export function pickDomainTargetId(targets: ProjectTarget[]): string | null {
-  const website = targets.find((target) => {
-    try {
-      return target.config ? JSON.parse(target.config)?.role === 'website' : false;
-    } catch {
-      return false;
-    }
+  const withRole = (role: DeploymentPartRole) => targets.find((target) => parseTargetConfig(target.config).role === role);
+  // Nobody can open a database or a file store, and the first part of an app without a website can be one.
+  const openable = targets.find((target) => {
+    const role = parseTargetConfig(target.config).role;
+    return role !== DeploymentPartRole.Database && role !== DeploymentPartRole.Storage;
   });
 
-  return website?.id ?? targets[0]?.id ?? null;
+  return (withRole(DeploymentPartRole.Website) ?? withRole(DeploymentPartRole.Server) ?? openable)?.id ?? null;
 }
 
 /** Addresses that come with the hosting, as opposed to a name the user bought. */

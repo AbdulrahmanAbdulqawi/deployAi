@@ -4,6 +4,7 @@ import {
   DeploymentPlanDeclaredDatastore,
   RequestedDatastore
 } from '../../core/models/api.models';
+import { ButtonComponent } from '../../shared/ui/button/button.component';
 
 /** The engines provisioned only on Coolify (plan 3.27), offered here and nowhere else. */
 export const COOLIFY_ONLY_ENGINES: readonly DatastoreEngine[] = [
@@ -37,7 +38,7 @@ const declaredKey = (datastore: DeploymentPlanDeclaredDatastore): string =>
 @Component({
   selector: 'app-wizard-datastores',
   standalone: true,
-  imports: [],
+  imports: [ButtonComponent],
   templateUrl: './wizard-datastores.component.html',
   styleUrl: './wizard-datastores.component.scss'
 })

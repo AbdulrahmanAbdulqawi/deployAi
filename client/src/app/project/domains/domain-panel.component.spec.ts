@@ -1,6 +1,8 @@
-import { TestBed } from '@angular/core/testing';
+import { TestBed, discardPeriodicTasks, fakeAsync, flush, tick } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
+import { provideRouter } from '@angular/router';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
+import { ConfirmService } from '../../shared/ui/confirm/confirm.service';
 import { DomainPanelComponent } from './domain-panel.component';
 import { DomainSource, DomainStatus, ProjectDomain } from '../../core/models/api.models';
 
@@ -34,7 +36,7 @@ describe('DomainPanelComponent', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [DomainPanelComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
     });
 
     fixture = TestBed.createComponent(DomainPanelComponent);
@@ -44,7 +46,10 @@ describe('DomainPanelComponent', () => {
     http = TestBed.inject(HttpTestingController);
   });
 
-  afterEach(() => http.verify());
+  afterEach(() => {
+    fixture.destroy();
+    http.verify();
+  });
 
   function flushInitialRequests(domains: ProjectDomain[] = []): void {
     fixture.detectChanges();
@@ -81,7 +86,7 @@ describe('DomainPanelComponent', () => {
 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain('46.225.80.188');
-    expect(text).toContain('Add this at your domain provider');
+    expect(text).toContain('add this record');
   });
 
   // A name under DeployAI's own zone is already covered by a wildcard record, so asking the user
@@ -90,14 +95,14 @@ describe('DomainPanelComponent', () => {
     flushInitialRequests([domain({ source: DomainSource.PlatformSubdomain })]);
 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
-    expect(text).not.toContain('Add this at your domain provider');
+    expect(text).not.toContain('add this record');
   });
 
   it('hides the record instructions once the domain is live', () => {
     flushInitialRequests([domain({ status: DomainStatus.Active })]);
 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
-    expect(text).not.toContain('Add this at your domain provider');
+    expect(text).not.toContain('add this record');
   });
 
   it('offers a check-again button only once a domain has stopped moving', () => {
@@ -150,7 +155,7 @@ describe('DomainPanelComponent', () => {
     fixture.detectChanges();
 
     expect(fixture.nativeElement.querySelector('.domains__connect-offer')).toBeNull();
-    expect(fixture.nativeElement.textContent).toContain('DNS account is connected');
+    expect(fixture.nativeElement.textContent).toContain('We can do everything for addresses that end in example.com');
   });
 
   it('surfaces the reason a domain was rejected', () => {
@@ -165,5 +170,136 @@ describe('DomainPanelComponent', () => {
     );
 
     expect(component.error()).toContain('Wildcard');
+  });
+
+  const text = () => (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
+  const press = (label: string) => {
+    const buttons = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'));
+    buttons.find((b) => b.textContent!.trim() === label)!.click();
+    fixture.detectChanges();
+  };
+
+  // It stayed on the first step until the page was reloaded by hand.
+  it('keeps looking while an address is being set up, and stops when it is done', fakeAsync(() => {
+    flushInitialRequests([domain({ source: DomainSource.ManagedZone })]);
+    expect(text()).toContain('Step 1 of 3.');
+
+    tick(DomainPanelComponent.LookAgainMs);
+    http.expectOne('/api/projects/project-1/domains').flush([domain({ status: DomainStatus.CertificatePending })]);
+    fixture.detectChanges();
+    expect(text()).toContain('Step 3 of 3.');
+
+    tick(DomainPanelComponent.LookAgainMs);
+    http.expectOne('/api/projects/project-1/domains').flush([domain({ status: DomainStatus.Active })]);
+    fixture.detectChanges();
+    expect(text()).toContain('People can open your app here.');
+
+    tick(DomainPanelComponent.LookAgainMs * 3);
+    http.expectNone('/api/projects/project-1/domains');
+  }));
+
+  it('keeps what it knew when one look fails, and looks again', fakeAsync(() => {
+    flushInitialRequests([domain()]);
+
+    tick(DomainPanelComponent.LookAgainMs);
+    http.expectOne('/api/projects/project-1/domains').flush(null, { status: 502, statusText: 'Bad Gateway' });
+    fixture.detectChanges();
+    expect(text()).toContain('app.example.com');
+    expect(text()).not.toContain('could not load');
+
+    tick(DomainPanelComponent.LookAgainMs);
+    http.expectOne('/api/projects/project-1/domains').flush([domain({ status: DomainStatus.Active })]);
+  }));
+
+  it('stops looking when the page is left', fakeAsync(() => {
+    flushInitialRequests([domain()]);
+    fixture.destroy();
+    tick(DomainPanelComponent.LookAgainMs * 2);
+    http.expectNone('/api/projects/project-1/domains');
+  }));
+
+  // An empty list and a list that did not load both said "No domain yet".
+  it('tells no address yet from addresses that could not be loaded', () => {
+    fixture.detectChanges();
+    expect(text()).not.toContain('You have not added one yet.');
+    http.expectOne('/api/projects/project-1/domains').flush(null, { status: 500, statusText: 'Error' });
+    http.expectOne('/api/projects/project-1/domains/options').flush({ suggestedSubdomain: null, zones: [] });
+    fixture.detectChanges();
+    http.match('/api/dns/providers').forEach((r) => r.flush({ providers: [] }));
+    expect(text()).toContain('We could not load your addresses.');
+    expect(text()).not.toContain('You have not added one yet.');
+
+    press('Try again');
+    http.expectOne('/api/projects/project-1/domains').flush([]);
+    fixture.detectChanges();
+    expect(text()).toContain('You have not added one yet.');
+  });
+
+  // One press took the address away.
+  it('asks before it removes an address, and says what that means', fakeAsync(() => {
+    flushInitialRequests([domain({ status: DomainStatus.Active })]);
+    const ask = spyOn(TestBed.inject(ConfirmService), 'ask').and.resolveTo(false);
+
+    press('Remove');
+    flush();
+    expect(ask.calls.mostRecent().args[0].message).toContain('take away the record you added');
+    http.expectNone((request) => request.method === 'DELETE');
+
+    ask.and.resolveTo(true);
+    press('Remove');
+    tick();
+    http.expectOne((request) => request.method === 'DELETE').flush(null);
+    fixture.detectChanges();
+    expect(text()).toContain('You have not added one yet.');
+    discardPeriodicTasks();
+  }));
+
+  it('says why an address cannot be removed', fakeAsync(() => {
+    flushInitialRequests([domain({ status: DomainStatus.Active, source: DomainSource.PlatformSubdomain })]);
+    spyOn(TestBed.inject(ConfirmService), 'ask').and.resolveTo(true);
+
+    press('Remove');
+    tick();
+    http
+      .expectOne((request) => request.method === 'DELETE')
+      .flush({ error: { message: 'This address comes with every app.' } }, { status: 400, statusText: 'Bad Request' });
+    fixture.detectChanges();
+    expect(text()).toContain('This address comes with every app.');
+  }));
+
+  // The server answers with the one that is there; the page listed it twice.
+  it('lists an address once when it is added again', () => {
+    flushInitialRequests([domain({ status: DomainStatus.Active })]);
+    component.typedDomain = 'app.example.com';
+    component.add();
+    http.expectOne('/api/projects/project-1/domains').flush(domain({ status: DomainStatus.Active }));
+
+    expect(component.domains().length).toBe(1);
+  });
+
+  it('stops asking for the record once the address leads here', () => {
+    expect(component.showsInstruction(domain({ status: DomainStatus.DnsFailed }))).toBeTrue();
+    expect(component.showsInstruction(domain({ status: DomainStatus.CertificatePending }))).toBeFalse();
+    expect(component.showsInstruction(domain({ status: DomainStatus.CertificateFailed }))).toBeFalse();
+  });
+
+  it('links an address only when it works', () => {
+    flushInitialRequests([domain({ status: DomainStatus.Active })]);
+    expect(fixture.nativeElement.querySelector('a[href="https://app.example.com"]')).not.toBeNull();
+
+    component.domains.set([domain({ status: DomainStatus.CertificateFailed })]);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('a[href="https://app.example.com"]')).toBeNull();
+  });
+
+  // The server can only do this on Coolify; elsewhere the address ended in "could not check".
+  it('says so when the app runs where an own address cannot be set up', () => {
+    component.providerName = 'vercel';
+    fixture.detectChanges();
+    http.expectOne('/api/projects/project-1/domains').flush([]);
+    fixture.detectChanges();
+
+    expect(text()).toContain('This app runs on Vercel');
+    expect(fixture.nativeElement.querySelector('input')).toBeNull();
   });
 });

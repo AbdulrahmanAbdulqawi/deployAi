@@ -1,23 +1,15 @@
 @if (isCoolify() || automatic().length > 0) {
   <div class="datastores">
-    <p class="u-label-caps">Databases</p>
-
-    @if (automatic().length > 0) {
-      <ul class="datastores__list">
+    @if (automatic().length > 0 || (isCoolify() && (selectable().length > 0 || added().length > 0))) {
+      <h3 class="ui-rows__heading">Databases</h3>
+      <ul class="ui-rows">
         @for (datastore of automatic(); track datastore.sourcePath + ':' + datastore.name) {
-          <li class="datastores__automatic">
-            {{ label(datastore) }} — set up automatically
-          </li>
+          <li class="ui-row datastores__row">{{ label(datastore) }}, set up automatically</li>
         }
-      </ul>
-    }
-
-    @if (isCoolify()) {
-      @if (selectable().length > 0) {
-        <ul class="datastores__list">
+        @if (isCoolify()) {
           @for (datastore of selectable(); track datastore.sourcePath + ':' + datastore.name) {
-            <li>
-              <label class="datastores__row">
+            <li class="datastores__row">
+              <label class="ui-tick">
                 <input
                   type="checkbox"
                   [checked]="isTicked(datastore)"
@@ -26,30 +18,33 @@
               </label>
             </li>
           }
-        </ul>
-      }
-
-      @if (added().length > 0) {
-        <ul class="datastores__list">
           @for (engine of added(); track $index) {
-            <li class="datastores__row datastores__row--added">
-              <span>{{ engineLabel(engine) }} — Coolify's default version</span>
-              <button type="button" class="datastores__remove" (click)="remove($index)">Remove</button>
+            <li class="ui-row datastores__row">
+              <span>{{ engineLabel(engine) }}, Coolify's default version</span>
+              <app-ui-button variant="quiet" icon="trash" [ariaLabel]="'Remove ' + engineLabel(engine)" (click)="remove($index)">Remove</app-ui-button>
             </li>
           }
-        </ul>
-      }
+        }
+      </ul>
+    }
 
-      <label class="datastores__add">
-        <span>Add a database</span>
+    @if (isCoolify()) {
+      <!-- Folded: the plan already says which databases it makes, and most apps need no other. -->
+      <details>
+      <summary class="ui-fold">Add a database DeployAt missed</summary>
+      <label class="ui-field datastores__add">
+        Which one?
         <select #engineSelect (change)="add(engineSelect.value, engineSelect)">
-          <option value="">Choose…</option>
+          <option value="">Choose one…</option>
           @for (engine of addableEngines; track engine) {
             <option [value]="engine">{{ engineLabel(engine) }}</option>
           }
         </select>
+        <span class="ui-field__help">
+          Only if your app uses one the plan doesn't mention. You get Coolify's default version.
+        </span>
       </label>
-      <p class="datastores__hint">An added database uses Coolify's default version.</p>
+      </details>
     }
   </div>
 }

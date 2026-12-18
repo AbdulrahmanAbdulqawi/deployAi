@@ -1,10 +1,13 @@
 import { Component, EventEmitter, Input, OnChanges, Output, SimpleChanges, signal } from '@angular/core';
 import { ApiService } from '../../core/services/api.service';
 import { GitHubContentDirectory } from '../../core/models/api.models';
+import { ButtonComponent } from '../ui/button/button.component';
+import { IconComponent } from '../ui/icon/icon.component';
 
 @Component({
   selector: 'app-repo-folder-picker',
   standalone: true,
+  imports: [ButtonComponent, IconComponent],
   templateUrl: './repo-folder-picker.component.html',
   styleUrl: './repo-folder-picker.component.scss'
 })
@@ -75,7 +78,7 @@ export class RepoFolderPickerComponent implements OnChanges {
       },
       error: (err) => {
         this.loading.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not load folders from GitHub.');
+        this.error.set(err?.error?.error?.message ?? 'GitHub did not answer.');
       }
     });
   }

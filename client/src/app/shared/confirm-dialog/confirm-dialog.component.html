@@ -1,23 +1,25 @@
-<div class="backdrop" (click)="cancel.emit()">
-  <div
-    class="dialog"
-    [class.dialog--destructive]="destructive"
-    role="alertdialog"
-    aria-modal="true"
-    [attr.aria-label]="title"
-    (click)="$event.stopPropagation()">
+<dialog
+  #dialog
+  role="alertdialog"
+  aria-labelledby="confirm-title"
+  aria-describedby="confirm-message"
+  (mousedown)="pressedOutside = $event.target === dialog"
+  (click)="pressedOutside && $event.target === dialog && cancel.emit()"
+  (cancel)="$event.preventDefault(); cancel.emit()"
+  (close)="cancel.emit()">
+  <div class="dialog" [class.dialog--destructive]="destructive">
     <div class="dialog__head">
       <span class="dialog__icon" aria-hidden="true">
         <app-ui-icon [name]="destructive ? 'trash' : 'info'" [statusClass]="destructive ? 'danger' : 'accent'" />
       </span>
-      <div class="dialog__body">
-        <h2 class="dialog__title">{{ title }}</h2>
-        @for (line of message.split('\n'); track $index) {
-          <p class="dialog__message">{{ line }}</p>
-        }
-      </div>
+      <h2 id="confirm-title">{{ title }}</h2>
     </div>
-    <div class="actions">
+    <div id="confirm-message" class="dialog__message">
+      @for (line of message.split('\n'); track $index) {
+        <p>{{ line }}</p>
+      }
+    </div>
+    <div class="dialog__actions">
       <app-ui-button variant="secondary" (click)="cancel.emit()">{{ cancelLabel }}</app-ui-button>
       <app-ui-button
         variant="primary"
@@ -28,4 +30,4 @@
       </app-ui-button>
     </div>
   </div>
-</div>
+</dialog>

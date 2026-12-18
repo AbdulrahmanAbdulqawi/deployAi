@@ -82,21 +82,6 @@ export function plainTargetSummary(targets: { providerName: string }[]): string 
   return [...parts, ...other].join(' + ') || 'App';
 }
 
-export function serviceStatusLabel(status?: string): string {
-  switch (status) {
-    case 'running':
-      return 'Running';
-    case 'deploying':
-      return 'Starting';
-    case 'failed':
-      return 'Needs attention';
-    case 'not_deployed':
-      return 'Not started';
-    default:
-      return 'Checking…';
-  }
-}
-
 /**
  * Whether a website framework renders pages on a server rather than building files. The backend's
  * SsrFrontendFrameworks.RendersOnServer is the same list; Astro counts only with a start command.

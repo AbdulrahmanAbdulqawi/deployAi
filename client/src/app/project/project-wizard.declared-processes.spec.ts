@@ -163,11 +163,11 @@ describe('ProjectWizardComponent declared processes', () => {
 
     expect(section()).not.toBeNull();
     const text = section()!.textContent ?? '';
-    expect(text).toContain('Background workers and scheduled jobs found in your repository');
+    expect(text).toContain('Background work found in your project');
     expect(text).toContain('backend/Procfile');
     expect(text).toContain('node worker.js');
     expect(text).toContain('0 3 * * *');
-    expect(text).toContain('You can confirm these later in Settings, Services');
+    expect(text).toContain('You can also decide later, in Settings.');
     expect(rows().length).toBe(2);
     expect(checkboxFor('queue').checked).toBeFalse();
     expect(checkboxFor('nightly-report').checked).toBeFalse();
@@ -231,13 +231,13 @@ describe('ProjectWizardComponent declared processes', () => {
 
     expect(checkboxFor('cleanup').disabled).toBeTrue();
     expect(checkboxFor('queue').disabled).toBeFalse();
-    expect(section()!.textContent).toContain('Add a schedule in backend/package.json to run it as a cron job');
+    expect(section()!.textContent).toContain('It has no schedule yet. Add one in backend/package.json to run it.');
   });
 
   it('disables every row on a plan with no server on Coolify, and sends none', () => {
     plan([worker, nightly], ProviderName.Railway);
 
-    expect(section()!.textContent).toContain('Workers and cron jobs run only on Coolify for now');
+    expect(section()!.textContent).toContain('Background work and scheduled jobs run only on Coolify for now');
     expect(checkboxFor('queue').disabled).toBeTrue();
     expect(checkboxFor('nightly-report').disabled).toBeTrue();
 

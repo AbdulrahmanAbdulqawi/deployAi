@@ -9,10 +9,12 @@ import {
   ProviderName
 } from '../../core/models/api.models';
 import { isCoolifyProvider } from '../../core/utils/provider-branding';
-import { hasSetupRequirements } from '../../core/utils/readiness-scorecard';
+import { hasSetupRequirements } from '../../core/utils/setup-requirements';
 import { ButtonComponent } from '../ui/button/button.component';
-import { IconComponent } from '../ui/icon/icon.component';
-import { rendersOnServer } from '../../core/utils/target-config';
+import { SectionComponent } from '../ui/section/section.component';
+import { partName } from '../../core/utils/part-name';
+
+const DATABASE_NAMES: Record<string, string> = { postgres: 'PostgreSQL', redis: 'Redis' };
 
 interface BuildConfigRow {
   label: string;
@@ -22,7 +24,7 @@ interface BuildConfigRow {
 @Component({
   selector: 'app-deploy-plan',
   standalone: true,
-  imports: [FormsModule, ButtonComponent, IconComponent],
+  imports: [FormsModule, ButtonComponent, SectionComponent],
   templateUrl: './deploy-plan.component.html',
   styleUrl: './deploy-plan.component.scss'
 })
@@ -33,6 +35,9 @@ export class DeployPlanComponent {
   @Input() showManualOverride = false;
   @Input() deploying = false;
   @Input() missingConnections: string[] = [];
+  /** The branch the plan was read from; empty for an uploaded project, which has only the one. */
+  @Input() branch = '';
+  @Output() changeBranch = new EventEmitter<void>();
   /** Projects on the target server. Only surfaced when there is a genuine choice to make. */
   @Input() destinations: { id: string; name: string }[] = [];
   @Input() selectedDestinationId = '';
@@ -169,54 +174,21 @@ export class DeployPlanComponent {
   @Output() connectProviders = new EventEmitter<void>();
   @Output() back = new EventEmitter<void>();
 
-  roleLabel(role: string): string {
-    switch (role) {
-      case 'website':
-        return 'Your site';
-      case 'server':
-        return 'Your API';
-      case 'database':
-        return 'Your database';
-      default:
-        return role;
-    }
+  roleLabel(part: DeploymentPlanPart): string {
+    return partName(part.role, part.providerName);
   }
 
-  roleDescription(role: string): string {
-    if (this.isSingleOriginComposePlan()) {
-      // Under compose these are services inside one deployment, not separately-addressed apps —
-      // calling the site a "Static site on Coolify" implies a second URL that doesn't exist.
-      switch (role) {
-        case 'website':
-          return 'Web service — serves the site and proxies /api';
-        case 'server':
-          return 'API service — reached through the site, not its own domain';
-        case 'database':
-          return 'PostgreSQL on Coolify';
-        default:
-          return '';
-      }
+  /** What the part is and what DeployAt does with it, with nothing the scan did not find. */
+  partDescription(part: DeploymentPlanPart): string {
+    if (part.role === 'database') {
+      const engine = part.databaseEngine ? DATABASE_NAMES[part.databaseEngine] : undefined;
+      return engine ? `${engine}, set up for you.` : 'Set up for you.';
     }
-
-    switch (role) {
-      case 'website':
-        if (!this.isCoolifyFullStackPlan()) {
-          return 'Fast global hosting';
-        }
-        // A Next.js/Nuxt/etc. app runs a Node server on Coolify, not a static bundle.
-        return this.isServerRenderedWebsite() ? 'Web app on Coolify' : 'Static site on Coolify';
-      case 'server':
-        return this.isCoolifyFullStackPlan() ? 'API on Coolify' : 'Always-on server';
-      case 'database':
-        return this.isCoolifyFullStackPlan() ? 'PostgreSQL on Coolify' : 'Managed database';
-      default:
-        return '';
-    }
-  }
-
-  private isServerRenderedWebsite(): boolean {
-    const website = this.plan?.parts.find(part => part.role === 'website');
-    return rendersOnServer(website?.framework);
+    const builtWith = part.framework ? `Built with ${this.formatFramework(part.framework)}. ` : '';
+    const role = part.role === 'website' ? 'What your visitors see.' : 'The part that works behind your website.';
+    const host = isCoolifyProvider(part.providerName) ? '' : ` Goes to ${this.destinationProviderLabel(part)}.`;
+    const alone = part.role === 'server' && !this.websitePart();
+    return `${builtWith}${alone ? 'Keeps running and answers requests.' : role}${host}`;
   }
 
   isSingleOriginComposePlan(): boolean {
@@ -247,20 +219,9 @@ export class DeployPlanComponent {
     return part.providerName;
   }
 
+  /** The plan itself is the summary under this; a shape's name ("single-origin compose") told a user nothing. */
   planTitle(): string {
-    if (this.isSingleOriginComposePlan()) {
-      return 'Single-origin Coolify setup';
-    }
-    return this.isCoolifyFullStackPlan() ? 'Coolify full-stack setup' : 'AI Recommended Setup';
-  }
-
-  planSubtitle(): string {
-    if (this.isSingleOriginComposePlan()) {
-      return 'One Docker Compose deployment on your Coolify server, served from a single domain';
-    }
-    return this.isCoolifyFullStackPlan()
-      ? 'Website, API, and database on your Coolify server'
-      : 'Based on source code analysis';
+    return "Here's the plan";
   }
 
   websitePart(): DeploymentPlanPart | undefined {
@@ -271,31 +232,6 @@ export class DeployPlanComponent {
     return this.activeParts.find(part => part.role === 'server');
   }
 
-  detectedFramework(): string {
-    const website = this.websitePart();
-    const server = this.serverPart();
-
-    if (website?.framework && server?.framework && website.framework !== server.framework) {
-      return `${this.formatFramework(website.framework)} + ${this.formatFramework(server.framework)}`;
-    }
-
-    const framework = website?.framework ?? server?.framework;
-    return framework ? this.formatFramework(framework) : 'Detected from repository';
-  }
-
-  runtimeEnvironment(): string {
-    const server = this.serverPart();
-    if (server?.dockerfilePath) {
-      return 'Docker container';
-    }
-
-    if (server?.framework) {
-      return `${this.formatFramework(server.framework)} runtime`;
-    }
-
-    return 'Node.js 20.x';
-  }
-
   buildConfigRows(): BuildConfigRow[] {
     const part = this.websitePart() ?? this.serverPart();
     if (!part) {
@@ -304,16 +240,16 @@ export class DeployPlanComponent {
 
     const rows: BuildConfigRow[] = [];
     if (part.buildCommand) {
-      rows.push({ label: 'Build Command:', value: part.buildCommand });
+      rows.push({ label: 'Build command', value: part.buildCommand });
     }
     if (part.startCommand) {
-      rows.push({ label: 'Start Command:', value: part.startCommand });
+      rows.push({ label: 'Start command', value: part.startCommand });
     }
     if (part.outputDirectory) {
-      rows.push({ label: 'Output Dir:', value: part.outputDirectory });
+      rows.push({ label: 'Finished site goes to', value: part.outputDirectory });
     }
     if (part.installCommand) {
-      rows.push({ label: 'Install Cmd:', value: part.installCommand });
+      rows.push({ label: 'Install command', value: part.installCommand });
     }
 
     return rows;
@@ -337,7 +273,7 @@ export class DeployPlanComponent {
       case '.net':
         return '.NET';
       default:
-        return framework;
+        return framework.charAt(0).toUpperCase() + framework.slice(1);
     }
   }
 }

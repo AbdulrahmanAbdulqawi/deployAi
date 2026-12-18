@@ -9,6 +9,7 @@
   [class.ui-btn--block]="block"
   [attr.aria-label]="ariaLabel || null"
   [attr.title]="ariaLabel || null"
+  [attr.aria-expanded]="expanded ?? null"
   [disabled]="disabled || loading">
   @if (displayIcon) {
     <app-ui-icon [name]="displayIcon" size="sm" />

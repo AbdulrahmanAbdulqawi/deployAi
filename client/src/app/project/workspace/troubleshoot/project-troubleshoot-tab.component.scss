@@ -1,14 +1,4 @@
 .troubleshoot__skeleton {
-  height: 10rem;
+  height: 12rem;
   border-radius: var(--radius-lg);
-}
-
-.troubleshoot__logs {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-
-  // Parts of one section, so a line between them instead of a card around each.
-  > * + * {
-    border-top: 2px solid var(--border-subtle);
-  }
 }

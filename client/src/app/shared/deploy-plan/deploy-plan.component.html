@@ -1,58 +1,17 @@
 @if (loading) {
-  <div class="plan-card u-glass-panel plan-card--loading">
-    <div class="plan-card__header">
-      <div class="plan-card__icon">
-        <app-ui-icon name="loader" size="sm" statusClass="accent" />
-      </div>
-      <div>
-        <h2 class="plan-card__title">Analyzing your repository…</h2>
-        <p class="plan-card__subtitle">DeployAt is inspecting your code to recommend a setup.</p>
-      </div>
-    </div>
-  </div>
+  <app-ui-section heading="Looking at your project…" icon="search" hint="DeployAt is reading your files to work out how to put your app online.">
+    <p class="ui-text" role="status">A big project can take a minute.</p>
+  </app-ui-section>
 } @else if (!showManualOverride && showsPlan()) {
-  <div class="plan-card u-glass-panel">
-    <div class="plan-card__watermark" aria-hidden="true">
-      <app-ui-icon name="code" size="md" />
-    </div>
-
-    <div class="plan-card__header">
-      <div class="plan-card__icon">
-        <app-ui-icon name="rocket" size="sm" statusClass="accent" />
-      </div>
-      <div>
-        <h2 class="plan-card__title">{{ planTitle() }}</h2>
-        <p class="plan-card__subtitle">{{ planSubtitle() }}</p>
-      </div>
-    </div>
-
-    @if (plan!.plainSummary) {
-      <p class="plan-card__summary">{{ plan!.plainSummary }}</p>
-    }
-
-    <div class="plan-card__grid">
-      <div class="plan-card__stat">
-        <span class="u-label-caps">Detected Framework</span>
-        <div class="plan-card__stat-value">
-          <app-ui-icon name="code" size="sm" statusClass="accent" />
-          <span>{{ detectedFramework() }}</span>
-        </div>
-      </div>
-      <div class="plan-card__stat">
-        <span class="u-label-caps">Runtime Environment</span>
-        <div class="plan-card__stat-value">
-          <app-ui-icon name="log" size="sm" statusClass="accent" />
-          <span>{{ runtimeEnvironment() }}</span>
-        </div>
-      </div>
-    </div>
-
+  <app-ui-section [heading]="planTitle()" icon="rocket" [hint]="plan!.plainSummary">
     @if (activeParts.length > 0) {
-      <ul class="plan-card__destinations">
+      <ul class="ui-rows">
         @for (part of activeParts; track part.role + part.providerName) {
-          <li>
-            <strong>{{ roleLabel(part.role) }}</strong>
-            <span>{{ destinationProviderLabel(part) }} · {{ roleDescription(part.role) }}</span>
+          <li class="ui-row">
+            <div class="ui-row__main">
+              <strong class="ui-row__title">{{ roleLabel(part) }}</strong>
+              <span class="ui-row__text">{{ partDescription(part) }}</span>
+            </div>
           </li>
         }
       </ul>
@@ -61,226 +20,216 @@
     <!-- Why each part was chosen, and the questions detection could not answer alone (plan item 1.36). -->
     <ng-content select="[planDetection]"></ng-content>
 
+    <div class="plan-card__where">
+      <h3 class="ui-rows__heading">Where it goes</h3>
+      <div class="ui-rows">
+        @if (branch) {
+          <div class="ui-row">
+            <span class="ui-row__main">Branch: {{ branch }}</span>
+            <app-ui-button variant="quiet" (click)="changeBranch.emit()">Change</app-ui-button>
+          </div>
+        }
+
+        <!--
+          Where the app runs. With DeployAt's servers and the user's own Coolify both connected, the first
+          connection used to be taken silently (2026-12-15); one is not a choice, so only several are asked.
+        -->
+        @if (connections.length > 1) {
+          <label class="ui-field plan-card__choice">
+            Where it runs
+            <select
+              aria-label="Where it runs"
+              [ngModel]="selectedConnectionId"
+              (ngModelChange)="connectionChange.emit($event)">
+              @for (connection of connections; track connection.id) {
+                <option [value]="connection.id">{{ connection.name }}</option>
+              }
+            </select>
+          </label>
+        } @else if (connections.length === 1) {
+          <div class="ui-row"><span class="ui-row__main">Runs on {{ connections[0].name }}</span></div>
+        }
+
+        <!--
+          Where the app lands, always said in words (4.15: nothing implied). The default is a new
+          project named after the app (4.23); the list of existing ones is behind "Change".
+        -->
+        @if (destinations.length > 0) {
+          @if (!showsDestinationChoice()) {
+            <div class="ui-row">
+              <span class="ui-row__main">{{ destinationSummary() }}</span>
+              <app-ui-button variant="quiet" (click)="changingDestination.set(true)">Change</app-ui-button>
+            </div>
+          } @else {
+            <div class="plan-card__choice plan-card__destination">
+              <label class="ui-field">
+                Coolify project
+                <select
+                  [ngModel]="selectedDestinationId"
+                  (ngModelChange)="destinationChange.emit($event)">
+                  <option value="" disabled>Choose a project…</option>
+                  @for (destination of destinations; track destination.id) {
+                    <option [value]="destination.id">{{ destination.name }}</option>
+                  }
+                </select>
+                <span class="ui-field__help">A project is the folder Coolify keeps an app in.</span>
+              </label>
+              @if (isCreatingDestination()) {
+                <label class="ui-field">
+                  New project name
+                  <input
+                    type="text"
+                    placeholder="my-app"
+                    [ngModel]="newDestinationName"
+                    (ngModelChange)="newDestinationNameChange.emit($event)" />
+                  <span class="ui-field__help">Made when you publish. If your Coolify already has a project with this name, your app goes into that one.</span>
+                </label>
+              }
+            </div>
+          }
+        }
+
+        <!--
+          With two servers the recommended path used to pick servers[0] — whichever Coolify listed
+          first — and say nothing. Asked for one machine, an app could land on another. One server is
+          not a choice, so the question only appears when there is a real one to make.
+        -->
+        @if (servers.length > 1) {
+          <!-- Plan item 4.24: a server chosen for an earlier app is named here, not asked again. -->
+          @if (selectedServerId && !changingServer()) {
+            <div class="ui-row">
+              <span class="ui-row__main">Server: {{ nameOf(servers, selectedServerId) }}</span>
+              <app-ui-button variant="quiet" (click)="changingServer.set(true)">Change</app-ui-button>
+            </div>
+          } @else {
+            <label class="ui-field plan-card__choice">
+              Server
+              <select
+                aria-label="Server"
+                [ngModel]="selectedServerId"
+                (ngModelChange)="serverChange.emit($event)">
+                <option value="" disabled>Choose a server…</option>
+                @for (server of servers; track server.id) {
+                  <option [value]="server.id">{{ server.name }}</option>
+                }
+              </select>
+              <span class="ui-field__help">Your Coolify has more than one machine. DeployAt remembers the one you pick.</span>
+            </label>
+          }
+        }
+
+        <!--
+          A private repo needs a Coolify GitHub App to grant read access, chosen here rather than
+          only in the advanced panel — without it the deploy silently blocks on the plan card.
+        -->
+        @if (requireGithubApp) {
+          @if (githubApps.length === 0) {
+            <div class="ui-row">
+              <p class="ui-note ui-note--waiting">Your code is private, and your Coolify has no GitHub App to read it with. Add one in Coolify under Sources, then come back here.</p>
+            </div>
+          } @else if (selectedGithubAppId && !changingGithubApp()) {
+            <div class="ui-row">
+              <span class="ui-row__main">GitHub App: {{ nameOf(githubApps, selectedGithubAppId) }}</span>
+              <app-ui-button variant="quiet" (click)="changingGithubApp.set(true)">Change</app-ui-button>
+            </div>
+          } @else {
+            <label class="ui-field plan-card__choice">
+              GitHub App
+              <select
+                aria-label="GitHub App for this private repository"
+                [ngModel]="selectedGithubAppId"
+                (ngModelChange)="githubAppChange.emit($event)">
+                <option value="">Choose…</option>
+                @for (app of githubApps; track app.id) {
+                  <option [value]="app.id">{{ app.name }}</option>
+                }
+              </select>
+              <span class="ui-field__help">Your code is private. Pick the GitHub App in your Coolify that is allowed to read it.</span>
+            </label>
+          }
+        }
+
+        <!--
+          Plan item 4.25: no domain question here. A compose app's domain cannot route until a deploy
+          has parsed its compose file, so asking up front only delayed the first deploy; the API gives
+          the web service a free address (5967a81), and a domain is added from Domains afterwards.
+        -->
+        @if (isCoolifyFullStackPlan() || hasCoolifyPart()) {
+          <div class="ui-row">
+            <span class="ui-row__main">
+              It starts on a free address. Once it is online you can add your own from its Domains page.
+            </span>
+          </div>
+        }
+      </div>
+    </div>
+
     @if (buildConfigRows().length > 0) {
-      <div class="plan-card__config">
-        <div class="plan-card__config-header">
-          <span class="u-label-caps">Build Configuration</span>
-          <button type="button" class="plan-card__config-edit" (click)="override.emit()">
-            <app-ui-icon name="pencil" size="sm" statusClass="accent" />
-            Edit
-          </button>
-        </div>
-        <dl class="plan-card__config-grid">
+      <details>
+        <summary class="ui-fold">Technical details</summary>
+        <dl class="ui-facts">
           @for (row of buildConfigRows(); track row.label) {
-            <dt>{{ row.label }}</dt>
-            <dd class="u-code-sm">{{ row.value }}</dd>
+            <div>
+              <dt>{{ row.label }}</dt>
+              <dd><code>{{ row.value }}</code></dd>
+            </div>
           }
         </dl>
-      </div>
-    }
-
-    <!--
-      Where the app runs. With DeployAt's servers and the user's own Coolify both connected, the first
-      connection used to be taken silently (2026-12-15); one is not a choice, so only several are asked.
-    -->
-    @if (connections.length > 1) {
-      <div class="plan-card__config">
-        <div class="plan-card__config-header">
-          <span class="u-label-caps">Where it runs</span>
-        </div>
-        <label class="plan-card__destination">
-          <span class="u-visually-hidden">Where it runs</span>
-          <select
-            aria-label="Where it runs"
-            [ngModel]="selectedConnectionId"
-            (ngModelChange)="connectionChange.emit($event)">
-            @for (connection of connections; track connection.id) {
-              <option [value]="connection.id">{{ connection.name }}</option>
-            }
-          </select>
-        </label>
-      </div>
-    }
-
-    <!--
-      Where the app lands, always said in words (4.15: nothing implied). The default is a new
-      project named after the app (4.23); the list of existing ones is behind "Change".
-    -->
-    @if (destinations.length > 0) {
-      <div class="plan-card__config">
-        <div class="plan-card__config-header">
-          <span class="u-label-caps">Deploy into</span>
-        </div>
-        @if (!showsDestinationChoice()) {
-          <div class="plan-card__default-choice">
-            <span>{{ destinationSummary() }}</span>
-            <button type="button" class="plan-card__link" (click)="changingDestination.set(true)">Change</button>
-          </div>
-        } @else {
-        <label class="plan-card__destination">
-          <span class="u-visually-hidden">Project on your server</span>
-          <select
-            [ngModel]="selectedDestinationId"
-            (ngModelChange)="destinationChange.emit($event)">
-            <option value="" disabled>Choose a project…</option>
-            @for (destination of destinations; track destination.id) {
-              <option [value]="destination.id">{{ destination.name }}</option>
-            }
-          </select>
-        </label>
-        @if (isCreatingDestination()) {
-          <label class="plan-card__destination">
-            <span class="u-label-caps">New project name</span>
-            <input
-              type="text"
-              placeholder="my-app"
-              [ngModel]="newDestinationName"
-              (ngModelChange)="newDestinationNameChange.emit($event)" />
-            <span class="plan-card__hint">Created on your server when you deploy, with a <code>production</code> environment. Reused if one with this name already exists.</span>
-          </label>
-        }
-        }
-      </div>
-    }
-
-    <!--
-      With two servers the recommended path used to pick servers[0] — whichever Coolify listed
-      first — and say nothing. Asked for one machine, an app could land on another. One server is
-      not a choice, so the question only appears when there is a real one to make.
-    -->
-    @if (servers.length > 1) {
-      <div class="plan-card__config">
-        <div class="plan-card__config-header">
-          <span class="u-label-caps">Server</span>
-        </div>
-        <!-- Plan item 4.24: a server chosen for an earlier app is named here, not asked again. -->
-        @if (selectedServerId && !changingServer()) {
-          <div class="plan-card__default-choice">
-            <span>Server: {{ nameOf(servers, selectedServerId) }}</span>
-            <button type="button" class="plan-card__link" (click)="changingServer.set(true)">Change</button>
-          </div>
-        } @else {
-          <label class="plan-card__destination">
-            <select
-              aria-label="Server"
-              [ngModel]="selectedServerId"
-              (ngModelChange)="serverChange.emit($event)">
-              <option value="" disabled>Choose a server…</option>
-              @for (server of servers; track server.id) {
-                <option [value]="server.id">{{ server.name }}</option>
-              }
-            </select>
-          </label>
-          <p class="plan-card__hint">The machine your app runs on. Your Coolify instance has more than one; DeployAt remembers the one you pick.</p>
-        }
-      </div>
-    }
-
-    <!--
-      Plan item 4.25: no domain question here. A compose app's domain cannot route until a deploy
-      has parsed its compose file, so asking up front only delayed the first deploy; the API gives
-      the web service a free address (5967a81), and a domain is added from Domains afterwards.
-    -->
-    @if (isCoolifyFullStackPlan() || hasCoolifyPart()) {
-      <p class="plan-card__hint">
-        Your app publishes on a free address first. Add your own domain from its Domains page after the first deploy.
-      </p>
-    }
-
-    <!--
-      A private repo needs a Coolify GitHub App to grant read access, chosen here rather than
-      only in the advanced panel — without it the deploy silently blocks on the plan card.
-    -->
-    @if (requireGithubApp) {
-      <div class="plan-card__config">
-        <div class="plan-card__config-header">
-          <span class="u-label-caps">GitHub App</span>
-        </div>
-        @if (githubApps.length === 0) {
-          <p class="plan-card__hint">This is a private repo. Add a GitHub App in Coolify so it can read the code, then try again.</p>
-        } @else if (selectedGithubAppId && !changingGithubApp()) {
-          <div class="plan-card__default-choice">
-            <span>GitHub App: {{ nameOf(githubApps, selectedGithubAppId) }}</span>
-            <button type="button" class="plan-card__link" (click)="changingGithubApp.set(true)">Change</button>
-          </div>
-        } @else {
-          <label class="plan-card__destination">
-            <span class="u-visually-hidden">GitHub App for this private repository</span>
-            <select
-              [ngModel]="selectedGithubAppId"
-              (ngModelChange)="githubAppChange.emit($event)">
-              <option value="">Choose…</option>
-              @for (app of githubApps; track app.id) {
-                <option [value]="app.id">{{ app.name }}</option>
-              }
-            </select>
-          </label>
-          <p class="plan-card__hint">Private repository — pick the Coolify GitHub App that can access it.</p>
-        }
-      </div>
+      </details>
     }
 
     @if (missingConnections.length > 0) {
-      <p class="plan-card__notice">Connect {{ missingConnections.join(' and ') }} first to deploy.</p>
+      <p class="ui-note ui-note--waiting">
+        Connect {{ missingConnections.join(' and ') }} first, so DeployAt has somewhere to run your app. You come
+        straight back here afterwards.
+      </p>
     }
 
     @if (blockingFindings(); as blocking) {
       @if (blocking.length > 0) {
-        <div class="plan-card__notice plan-card__notice--blocking">
-          <p><strong>Your repository is missing files this plan needs.</strong></p>
-          <ul>
+        <div class="ui-note ui-note--waiting">
+          <p><strong>Your project is missing files this plan needs.</strong></p>
+          <ul class="plan-card__files">
             @for (file of blocking; track file.path + file.reason) {
-              <li><code>{{ file.path }}</code> — {{ file.reason }}</li>
+              <li><code>{{ file.path }}</code>: {{ file.reason }}</li>
             }
           </ul>
-          <p>Use <strong>Manual override</strong> to change what gets deployed.</p>
+          <p>Add them to your project, then go back and choose it again.</p>
         </div>
       }
     }
 
     @if (filesDeployAtAdds(); as adds) {
       @if (adds.length > 0) {
-        <p class="plan-card__notice">
-          DeployAt adds {{ adds.length === 1 ? 'one file' : adds.length + ' files' }} to your repository when you
-          deploy, and asks you once before it does.
+        <p class="ui-note">
+          DeployAt adds {{ adds.length === 1 ? 'one file' : adds.length + ' files' }} to your project when you
+          publish, and asks you once before it does.
         </p>
       }
     }
 
-    <div class="plan-card__actions">
+    <div class="ui-buttons plan-card__actions">
       <app-ui-button variant="secondary" icon="arrow-left" (click)="back.emit()">Back</app-ui-button>
-      <div class="plan-card__actions-end">
-        @if (missingConnections.length > 0) {
-          <app-ui-button variant="primary" icon="link" (click)="connectProviders.emit()">Connect hosting</app-ui-button>
-        } @else {
-          <app-ui-button variant="secondary" icon="settings" (click)="override.emit()">Manual override</app-ui-button>
-          <app-ui-button
-            variant="primary"
-            icon="arrow-right"
-            [disabled]="!canAccept()"
-            [loading]="deploying"
-            (click)="accept.emit()">
-            Yes, deploy it
-          </app-ui-button>
-        }
-      </div>
+      @if (missingConnections.length > 0) {
+        <app-ui-button variant="primary" icon="link" (click)="connectProviders.emit()">Connect {{ missingConnections.join(' and ') }}</app-ui-button>
+      } @else {
+        <app-ui-button
+          variant="primary"
+          icon="arrow-right"
+          [disabled]="!canAccept()"
+          [loading]="deploying"
+          (click)="accept.emit()">
+          Yes, publish it
+        </app-ui-button>
+      }
+      <app-ui-button variant="quiet" [disabled]="deploying" (click)="override.emit()">Choose the parts myself</app-ui-button>
     </div>
-  </div>
+  </app-ui-section>
 } @else if (!showManualOverride && plan?.clarifyingQuestion) {
-  <div class="plan-card u-glass-panel">
-    <div class="plan-card__header">
-      <div class="plan-card__icon">
-        <app-ui-icon name="info" size="sm" statusClass="accent" />
-      </div>
-      <div>
-        <h2 class="plan-card__title">{{ plan!.clarifyingQuestion!.prompt }}</h2>
-        <p class="plan-card__subtitle">Choose the setup that best matches your project.</p>
-      </div>
-    </div>
-
-    <div class="plan-card__choices">
+  <app-ui-section [heading]="plan!.clarifyingQuestion!.prompt" icon="info" hint="Pick the one that sounds most like your app.">
+    <div class="ui-choices">
       @for (option of plan!.clarifyingQuestion!.options; track option.id) {
-        <button type="button" class="plan-card__choice" [disabled]="deploying" (click)="selectOption.emit(option.id)">
+        <button type="button" class="ui-choice" [disabled]="deploying" (click)="selectOption.emit(option.id)">
           <strong>{{ option.label }}</strong>
           @if (option.description) {
             <span>{{ option.description }}</span>
@@ -289,11 +238,11 @@
       }
     </div>
 
-    <div class="plan-card__actions">
+    <div class="ui-buttons plan-card__actions">
       <app-ui-button variant="secondary" icon="arrow-left" (click)="back.emit()">Back</app-ui-button>
-      <button type="button" class="plan-card__link" (click)="override.emit()">Manual override</button>
+      <app-ui-button variant="quiet" (click)="override.emit()">Choose the parts myself</app-ui-button>
     </div>
-  </div>
+  </app-ui-section>
 } @else {
   <ng-content />
 }

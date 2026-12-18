@@ -98,12 +98,68 @@ describe('ProjectConfigPanelComponent', () => {
     expect(component.message()).toBe('Nope');
   });
 
+  describe('what is not saved yet', () => {
+    const root = () => fixture.nativeElement as HTMLElement;
+    const words = () => (root().textContent ?? '').replace(/\s+/g, ' ');
+    const press = (label: string) => {
+      Array.from(root().querySelectorAll('button')).find(b => b.textContent?.trim() === label)!.click();
+      fixture.detectChanges();
+    };
+
+    it('offers to save only once something changed, and says so', () => {
+      expect(words()).not.toContain('Not saved yet');
+      expect(words()).not.toContain('Save changes');
+
+      component.name = 'New name';
+      fixture.detectChanges();
+
+      expect(words()).toContain('Not saved yet');
+      expect(words()).toContain('Save changes');
+      // A name is not part of what runs, so nobody is told to publish for it.
+      expect(words()).not.toContain('the next time you publish');
+    });
+
+    // The stored values were never updated after a save, so everything just saved still read as unsaved.
+    it('has nothing left to save after a save', () => {
+      api.updateProject.and.returnValue(of({ ...project, name: 'New name' }) as any);
+      component.name = 'New name';
+      fixture.detectChanges();
+      press('Save changes');
+
+      expect(component.hasUnsavedChanges()).toBeFalse();
+      expect(words()).toContain('Changes saved.');
+      expect(words()).not.toContain('Not saved yet');
+    });
+
+    it('puts back what was there on Undo, without sending anything', () => {
+      component.name = 'New name';
+      fixture.detectChanges();
+      press('Undo');
+
+      expect(component.name).toBe('Demo App');
+      expect(words()).not.toContain('Not saved yet');
+      expect(api.updateProject).not.toHaveBeenCalled();
+    });
+
+    it('can be loaded again after it failed to load', () => {
+      api.getProject.and.returnValue(throwError(() => ({ status: 500 })));
+      fixture = TestBed.createComponent(ProjectConfigPanelComponent);
+      component = fixture.componentInstance;
+      fixture.detectChanges();
+      expect(words()).toContain('We could not load this part of the page');
+
+      api.getProject.and.returnValue(of(project) as any);
+      press('Try again');
+      expect(component.name).toBe('Demo App');
+    });
+  });
+
   // Plan item 5.3: an opt-in, off unless the project says otherwise, saved with the rest of the page.
   describe('waiting for GitHub checks before deploying', () => {
     function checksToggle(): HTMLInputElement | null {
       const root = fixture.nativeElement as HTMLElement;
       const label = Array.from(root.querySelectorAll('label'))
-        .find(l => l.textContent?.includes('Wait for my GitHub checks to pass before deploying'));
+        .find(l => l.textContent?.includes('Wait for my GitHub checks to pass first'));
       return label?.querySelector('input[type="checkbox"]') ?? null;
     }
 
@@ -344,6 +400,12 @@ describe('ProjectConfigPanelComponent', () => {
     const text = (): string =>
       ((fixture.nativeElement as HTMLElement).textContent ?? '').replace(/\s+/g, ' ');
 
+    const press = (label: string): void => {
+      Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('button'))
+        .find(b => b.textContent?.includes(label))!.click();
+      fixture.detectChanges();
+    };
+
     const pickers = (): number =>
       (fixture.nativeElement as HTMLElement).querySelectorAll('app-repo-folder-picker').length;
 
@@ -362,6 +424,18 @@ describe('ProjectConfigPanelComponent', () => {
     it('renders the folder picker for a Coolify website target', () => {
       load([coolifyTarget('website-id', { role: 'website', rootDirectory: 'web' })]);
 
+      // Every part's whole folder tree was open at once, on a page where hardly anybody changes a folder.
+      expect(pickers()).toBe(0);
+      expect(text()).toContain('Its folder: web');
+
+      press('Change folder');
+      expect(pickers()).toBe(1);
+    });
+
+    it('opens the folders by itself for a part that has none, since it cannot be published without', () => {
+      load([{ ...coolifyTarget('site', { role: 'website' }), providerName: 'vercel' }]);
+
+      expect(text()).toContain('No folder chosen');
       expect(pickers()).toBe(1);
     });
 
@@ -372,7 +446,7 @@ describe('ProjectConfigPanelComponent', () => {
       ]);
 
       expect(pickers()).toBe(0);
-      expect(text()).toContain('This app deploys from a compose file; its folders are set in the compose file.');
+      expect(text()).toContain('Its folders are set in its compose file, in your code, so there is nothing to choose here.');
     });
 
     it('re-detects a Coolify server through the server endpoint, chosen by role', () => {
@@ -427,8 +501,8 @@ describe('ProjectConfigPanelComponent', () => {
       load([coolifyTarget('server-id', { role: 'server', rootDirectory: 'backend' })]);
       api.detectServerBuildProfile.and.returnValue(of(serverProfile) as any);
 
-      component.redetectBuildSettings(target('server-id'));
-      fixture.detectChanges();
+      press('Change folder');
+      press('Read the folder again');
 
       expect(text()).toContain('.NET');
       expect(text()).toContain('because backend/src/Api/Api.csproj');
@@ -450,7 +524,7 @@ describe('ProjectConfigPanelComponent', () => {
       component.redetectBuildSettings(target('website-id'));
       fixture.detectChanges();
 
-      expect(text()).toContain('DeployAt could not detect this folder: more than one app at web');
+      expect(text()).toContain('We could not tell what is in this folder: more than one app at web');
       expect(target('website-id').detectionUnitPath).toBe('web');
       // An answer with no unit carries no values; it must not blank the ones the target has.
       expect(target('website-id').rootDirectory).toBe('web');
@@ -523,8 +597,8 @@ describe('ProjectConfigPanelComponent', () => {
       expect(api.listSpecOverrides).toHaveBeenCalledWith('proj-1');
       expect(input('releaseCommand')!.value).toBe('npx prisma migrate deploy');
       expect(input('healthPath')!.value).toBe('/healthz');
-      expect(text()).toContain('Runs before the new version starts, for example npx prisma migrate deploy. If it fails, the new version does not start.');
-      expect(text()).toContain('A path your app answers with 200 when it is ready. DeployAt switches traffic only after it answers.');
+      expect(text()).toContain('A command, often one that updates the database. If it fails, the new version does not start.');
+      expect(text()).toContain('An address inside your app that answers with 200 when it is ready. Visitors reach the new version only after it answers.');
     });
 
     it('editing the release command sends one PUT for that field and nothing for the untouched one', async () => {
@@ -563,7 +637,7 @@ describe('ProjectConfigPanelComponent', () => {
 
       expect(input('releaseCommand')).toBeNull();
       expect(input('healthPath')).toBeNull();
-      expect(text()).toContain('Deploy once so DeployAt can find this app, then set these.');
+      expect(text()).toContain('Publish once so we can find this part, then come back to set these.');
     });
 
     it('shows the inputs for a target bound to the repository root, whose unit path is empty', async () => {
@@ -586,7 +660,7 @@ describe('ProjectConfigPanelComponent', () => {
         item('api', 'releaseCommand', 'npm run migrate', { stillApplies: false, notAppliedReason: 'api is no longer an app DeployAt deploys.' })
       ]);
 
-      expect(text()).toContain('Your repository changed since you chose this');
+      expect(text()).toContain('Your code changed since you chose this');
       expect(text()).toContain('api is no longer an app DeployAt deploys.');
     });
 
@@ -681,7 +755,7 @@ describe('ProjectConfigPanelComponent', () => {
       component = fixture.componentInstance;
       fixture.detectChanges();
 
-      expect(text()).toContain('Could not read your release settings; what you type here replaces them.');
+      expect(text()).toContain('We could not read what is set here now. What you type replaces it.');
     });
 
     it('says why a stored choice could not be checked against the repository', async () => {
@@ -693,7 +767,7 @@ describe('ProjectConfigPanelComponent', () => {
         })
       ]);
 
-      expect(text()).toContain('Could not check this against your repository: GitHub did not answer.');
+      expect(text()).toContain('We could not check this against your code: GitHub did not answer.');
     });
 
     it('keeps a value just saved when reading the settings back fails, and does not send it again', async () => {
@@ -782,8 +856,8 @@ describe('ProjectConfigPanelComponent', () => {
 
       expect(confirm.ask).toHaveBeenCalledTimes(1);
       expect(confirm.ask.calls.mostRecent().args[0].message).toBe(
-        'DeployAt will create a second Coolify app, applyat-api, for your API, next to the one your site keeps. ' +
-        'Your site keeps its address; the API gets a new one. Continue?');
+        'We create a second app on your host, applyat-api, for your server. ' +
+        'Your website keeps its address and your server gets a new one.');
       expect(api.changeProjectShape).toHaveBeenCalledTimes(1);
     });
 
@@ -794,7 +868,7 @@ describe('ProjectConfigPanelComponent', () => {
       await clickSwitch(root);
 
       expect(confirm.ask.calls.mostRecent().args[0].message).toBe(
-        'Your API will run inside the site\'s app again. DeployAt will ask before removing the separate API app. Continue?');
+        'Your server runs inside your website\'s app again, at your website\'s address. We ask before deleting the separate server app.');
       expect(api.changeProjectShape).toHaveBeenCalledTimes(1);
     });
 

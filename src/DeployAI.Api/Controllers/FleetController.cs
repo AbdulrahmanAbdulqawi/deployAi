@@ -74,7 +74,9 @@ public sealed class FleetController : ControllerBase
         var rows = projects.Select(p =>
         {
             var health = ProjectHealthState.Parse(p.HealthJson);
-            var checks = byProject[p.Id].OrderBy(s => s.Target).ThenBy(s => s.CheckId).ToList();
+            var checks = byProject[p.Id]
+                .Where(s => BelongsToLatestRun(s, health))
+                .OrderBy(s => s.Target).ThenBy(s => s.CheckId).ToList();
 
             return new
             {
@@ -169,6 +171,14 @@ public sealed class FleetController : ControllerBase
             summary = run.Summary
         });
     }
+
+    /// <summary>
+    /// A check no later run repeated keeps its row for a week, so its last answer was shown beside the fresh
+    /// ones: an app that had gone online still read "not online yet", and one run that took too long read as
+    /// "could not check" for days. The second allows for PostgreSQL rounding a run's one time to microseconds.
+    /// </summary>
+    private static bool BelongsToLatestRun(ProjectCheckState check, ProjectHealthState? health) =>
+        health is null || check.LastObservedAt >= health.LastCheckedAt.AddSeconds(-1);
 
     private static object MapCheck(ProjectCheckState state) => new
     {

@@ -20,6 +20,8 @@ export class ButtonComponent {
   @Input() icon?: IconName;
   @Input() loading = false;
   @Input() ariaLabel?: string;
+  /** For a button that opens and closes something: whether it is open now. */
+  @Input() expanded?: boolean;
 
   get displayIcon(): IconName | undefined {
     if (this.loading) {

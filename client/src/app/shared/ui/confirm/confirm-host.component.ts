@@ -6,18 +6,7 @@ import { ConfirmService } from './confirm.service';
   selector: 'app-ui-confirm-host',
   standalone: true,
   imports: [ConfirmDialogComponent],
-  template: `
-    @if (confirm.request(); as request) {
-      <app-confirm-dialog
-        [title]="request.title"
-        [message]="request.message"
-        [confirmLabel]="request.confirmLabel ?? 'Confirm'"
-        [cancelLabel]="request.cancelLabel ?? 'Cancel'"
-        [destructive]="request.destructive ?? false"
-        (confirm)="confirm.resolve(true)"
-        (cancel)="confirm.resolve(false)" />
-    }
-  `
+  templateUrl: './confirm-host.component.html'
 })
 export class ConfirmHostComponent {
   constructor(readonly confirm: ConfirmService) {}

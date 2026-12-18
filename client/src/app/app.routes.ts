@@ -5,6 +5,7 @@ import { AppShellComponent } from './shared/app-shell/app-shell.component';
 export const routes: Routes = [
   {
     path: 'login',
+    title: 'Sign in · DeployAt',
     loadComponent: () => import('./auth/login/login.component').then(m => m.LoginComponent),
     canActivate: [guestGuard]
   },
@@ -46,10 +47,12 @@ export const routes: Routes = [
       { path: '', pathMatch: 'full', redirectTo: 'dashboard' },
       {
         path: 'dashboard',
+        title: 'Your apps · DeployAt',
         loadComponent: () => import('./dashboard/dashboard.component').then(m => m.DashboardComponent)
       },
       {
         path: 'fleet',
+        title: 'Health · DeployAt',
         loadComponent: () => import('./fleet/fleet-health.component').then(m => m.FleetHealthComponent)
       },
       {
@@ -59,24 +62,29 @@ export const routes: Routes = [
           { path: '', pathMatch: 'full', redirectTo: 'connections' },
           {
             path: 'connections',
+            title: 'Connections · DeployAt',
             loadComponent: () => import('./settings/connections/connections.component').then(m => m.ConnectionsComponent)
           },
           {
             path: 'notifications',
+            title: 'Notifications · DeployAt',
             loadComponent: () => import('./settings/notifications/notifications.component').then(m => m.NotificationsComponent)
           },
           {
             path: 'account',
+            title: 'Account · DeployAt',
             loadComponent: () => import('./settings/account/account.component').then(m => m.AccountComponent)
           }
         ]
       },
       {
         path: 'projects/new',
+        title: 'Add an app · DeployAt',
         loadComponent: () => import('./project/project-wizard.component').then(m => m.ProjectWizardComponent)
       },
       {
         path: 'projects/:projectId/deploy/:deploymentId',
+        title: 'Publishing · DeployAt',
         loadComponent: () => import('./publish/publish-view.component').then(m => m.PublishViewComponent)
       },
       {

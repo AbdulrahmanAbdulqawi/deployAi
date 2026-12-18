@@ -24,7 +24,7 @@ public sealed class SmtpEmailSender : IEmailSender
 
     public Task SendAsync(string toAddress, string subject, string body, CancellationToken cancellationToken)
     {
-        if (!_options.Enabled || string.IsNullOrWhiteSpace(_options.SmtpHost))
+        if (!_options.CanSend)
         {
             _logger.LogInformation(
                 "Email skipped (SMTP not configured). To={To} Subject={Subject} Body={Body}",

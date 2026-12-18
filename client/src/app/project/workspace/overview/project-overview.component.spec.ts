@@ -102,6 +102,13 @@ describe('ProjectOverviewComponent', () => {
     expect(ownAddress).not.toContain('first publish');
   });
 
+  it('does not say an online app has no address when its address could not be read', () => {
+    const { front } = render({ published: true, deployments: LoadState.Failed });
+
+    expect(front).toContain('We could not read its address.');
+    expect(front).not.toContain('It has no address');
+  });
+
   it('names the parts by what they are, not by a status nobody checked', () => {
     const { parts } = render({});
 

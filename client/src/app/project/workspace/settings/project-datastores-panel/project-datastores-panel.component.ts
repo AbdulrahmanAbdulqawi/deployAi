@@ -76,20 +76,20 @@ export class ProjectDatastoresPanelComponent implements OnInit {
         this.loading.set(false);
         // "Could not look" must not read as "this app has no databases": keep the panel, with a retry.
         const detail = this.messageOf(err);
-        this.loadError.set(`Couldn't load this app's databases${detail ? `: ${detail}` : '.'}`);
+        this.loadError.set(`We could not load these databases${detail ? `: ${detail}` : '.'}`);
       }
     });
   }
 
   origin(datastore: ProjectDatastore): string {
     if (datastore.origin === ProjectDatastoreOrigin.Declared) {
-      return datastore.declaredIn ? `declared in ${datastore.declaredIn}` : 'declared in your repository';
+      return datastore.declaredIn ? `your code asks for it in ${datastore.declaredIn}` : 'your code asks for it';
     }
     return 'added by you';
   }
 
   version(datastore: ProjectDatastore): string {
-    return datastore.version ? `Version ${datastore.version}` : "Coolify's default version";
+    return datastore.version ? `Version ${datastore.version}` : "Your server's usual version";
   }
 
   isActing(datastore: ProjectDatastore): boolean {
@@ -113,7 +113,7 @@ export class ProjectDatastoresPanelComponent implements OnInit {
       },
       error: err => {
         this.setActing(datastore.id, false);
-        this.notice.set(this.messageOf(err) ?? "Couldn't ask for this database. Try again.");
+        this.notice.set(this.messageOf(err) ?? 'We could not ask for this database. Try again in a moment.');
         // 409: the row moved on since this page loaded; read it again rather than leave a dead button.
         if (err instanceof HttpErrorResponse && err.status === 409) {
           this.load();
@@ -146,7 +146,7 @@ export class ProjectDatastoresPanelComponent implements OnInit {
         },
         error: err => {
           this.adding.set(false);
-          this.notice.set(this.messageOf(err) ?? "Couldn't add this database. Try again.");
+          this.notice.set(this.messageOf(err) ?? 'We could not add this database. Try again in a moment.');
         }
       });
   }

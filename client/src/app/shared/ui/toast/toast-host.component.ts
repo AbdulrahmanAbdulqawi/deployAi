@@ -1,6 +1,6 @@
 import { Component } from '@angular/core';
-import { ToastService } from './toast.service';
-import { IconComponent } from '../icon/icon.component';
+import { IconComponent, IconName } from '../icon/icon.component';
+import { ToastKind, ToastService } from './toast.service';
 
 @Component({
   selector: 'app-ui-toast-host',
@@ -10,5 +10,11 @@ import { IconComponent } from '../icon/icon.component';
   styleUrl: './toast-host.component.scss'
 })
 export class ToastHostComponent {
+  readonly icons: Record<ToastKind, IconName> = {
+    [ToastKind.Success]: 'check',
+    [ToastKind.Error]: 'alert',
+    [ToastKind.Info]: 'info'
+  };
+
   constructor(readonly toast: ToastService) {}
 }

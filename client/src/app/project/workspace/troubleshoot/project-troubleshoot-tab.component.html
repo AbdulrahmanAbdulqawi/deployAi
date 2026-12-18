@@ -1,77 +1,43 @@
-@if (pageLoading()) {
-  <div class="ui-blocks" role="status" aria-label="Loading troubleshooting">
-    <div class="u-skeleton troubleshoot__skeleton"></div>
-    <div class="u-skeleton troubleshoot__skeleton"></div>
-  </div>
-} @else if (loadError()) {
-  <app-ui-section heading="We could not open this page" [hint]="loadError()" icon="alert" />
-} @else if (project()) {
-  <div class="ui-blocks">
-    <header class="ui-page-head">
-      <div>
-        <h1>Troubleshoot</h1>
-        <p>When something is wrong, look here: is it working right now, what did the last publish say, and does your code have what it needs.</p>
-      </div>
-    </header>
+<div class="ui-blocks">
+  <header class="ui-page-head">
+    <div>
+      <h1>Troubleshoot</h1>
+      <p>When something is wrong, look here first. Start at the top.</p>
+    </div>
+  </header>
 
-    @if (canShowVerificationPanel() && deployment() && repoOwner() && repoName()) {
-      <app-deployment-verification-panel
-        [deploymentId]="deployment()!.id"
-        [projectId]="projectId"
-        [repoOwner]="repoOwner()"
-        [repo]="repoName()"
-        [branch]="deployment()!.branch"
-        [targets]="deployment()!.targets"
-        [deploymentComplete]="true"
-        [canReconnect]="canSyncUrls()"
-        [reconnecting]="syncingUrls()"
-        [redeploying]="redeployingTargets()"
-        (reconnect)="syncUrls()"
-        (redeploy)="redeployTarget($event)" />
-    } @else {
-      <app-ui-section
-        heading="Is it working?"
-        hint="Publish this app at least once to run live health checks against your website and API."
-        icon="pulse"
-        tone="mint" />
-    }
+  @if (context.deploymentsState() === LoadState.Loading && !deploymentId) {
+    <div class="u-skeleton troubleshoot__skeleton" role="status" aria-label="Loading"></div>
+  } @else if (publishFirst()) {
+    <ng-container [ngTemplateOutlet]="publish" />
+    <ng-container [ngTemplateOutlet]="checks" />
+  } @else {
+    <ng-container [ngTemplateOutlet]="checks" />
+    <ng-container [ngTemplateOutlet]="publish" />
+  }
 
-    <app-ui-section heading="What the last publish said" icon="log" [hint]="deployment() ? 'Open a part to read every line your host wrote while building and starting it.' : 'Publish this app at least once to review build and deploy output from your hosting.'">
-      @if (deployment(); as run) {
-        <div class="troubleshoot__logs">
-          @for (target of run.targets; track target.id) {
-            <app-provider-status-card
-              [roleLabel]="targetName(target)"
-              [providerName]="target.providerName"
-              [status]="target.status"
-              [deployUrl]="target.deployUrl"
-              [startedAt]="target.startedAt"
-              [checkedAt]="target.completedAt"
-              [showProviderName]="false"
-              [showOpenLink]="false"
-              [expanded]="isLogTargetExpanded(target.id)"
-              [lines]="linesForProvider(target.providerName)"
-              [connecting]="false"
-              [canRedeploy]="canRedeployTarget(target)"
-              [redeploying]="isRedeploying(target.id)"
-              (expandedChange)="setLogTargetExpanded(target.id, $event)"
-              (redeploy)="redeployTarget(target)" />
-          }
+  @if (context.project(); as project) {
+    @if (context.readinessState() === LoadState.Failed) {
+      <app-ui-section heading="Files your app needs to go live" icon="code">
+        <div class="ui-note ui-note--unknown" role="alert">
+          <p>We could not read your project, so we do not know if a file is missing.</p>
         </div>
-      }
-    </app-ui-section>
-
-    @if (loadingReadiness()) {
-      <div class="u-skeleton troubleshoot__skeleton" role="status" aria-label="Checking what your code needs"></div>
-    } @else if (showSetupPanel() && repoOwner() && repoName()) {
+        <div class="ui-buttons">
+          <app-ui-button variant="secondary" icon="refresh" (click)="context.loadDeploymentReadiness()">Try again</app-ui-button>
+        </div>
+      </app-ui-section>
+    } @else if (showSetupPanel()) {
       <app-deployment-setup-panel
-        [owner]="repoOwner()!"
-        [repo]="repoName()!"
-        [gitRef]="project()!.defaultBranch"
+        [owner]="owner()"
+        [repo]="repo()"
+        [gitRef]="project.defaultBranch"
         [parts]="planParts()"
-        [projectId]="projectId"
-        [readiness]="deploymentReadiness()"
-        (setupComplete)="onSetupComplete()" />
+        [projectId]="project.id"
+        [readiness]="context.deploymentReadiness()"
+        (setupComplete)="context.loadDeploymentReadiness()" />
     }
-  </div>
-}
+  }
+</div>
+
+<ng-template #checks><app-checks /></ng-template>
+<ng-template #publish><app-last-publish [deploymentId]="deploymentId" /></ng-template>

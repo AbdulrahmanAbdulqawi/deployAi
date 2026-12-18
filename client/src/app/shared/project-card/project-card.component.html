@@ -4,7 +4,7 @@
     <div class="shop__head">
       <div class="shop__logo" aria-hidden="true">
         @if (hasLogo) {
-          <app-app-logo [logoKey]="project.logoKey ?? null" variant="picker" />
+          <app-app-logo [logoKey]="project.logoKey ?? null" />
         } @else {
           {{ initial }}
         }

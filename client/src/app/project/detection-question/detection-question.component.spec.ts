@@ -105,10 +105,10 @@ describe('DetectionQuestionComponent', () => {
       reason: "found a PHP app at api; DeployAt cannot detect PHP yet. Deploy the website alone, or pick the server's folder if it is somewhere else."
     };
 
-    it("offers 'Deploy the website alone' and 'Somewhere else…', never a bare 'false'", () => {
+    it("offers 'Publish the website alone' and 'Somewhere else…', never a bare 'false'", () => {
       render(deployAlone);
 
-      expect(radio('Deploy the website alone')).toBeTruthy();
+      expect(radio('Publish the website alone')).toBeTruthy();
       expect(radio('Somewhere else')).toBeTruthy();
       expect(host().querySelectorAll('input[type="radio"]').length).toBe(2);
       expect(Array.from(host().querySelectorAll('label')).map(label => (label.textContent ?? '').trim()))
@@ -116,10 +116,10 @@ describe('DetectionQuestionComponent', () => {
       expect(host().textContent).toContain('DeployAt cannot detect PHP yet');
     });
 
-    it("answers 'Deploy the website alone' as deploy=false on the server's folder", () => {
+    it("answers 'Publish the website alone' as deploy=false on the server's folder", () => {
       render(deployAlone);
 
-      radio('Deploy the website alone').click();
+      radio('Publish the website alone').click();
       fixture.detectChanges();
 
       expect(answers).toEqual([{ unitPath: 'api', field: SpecOverrideField.Deploy, value: SpecOverrideDeployValue.False }]);
@@ -143,10 +143,10 @@ describe('DetectionQuestionComponent', () => {
       fixture.detectChanges();
       const picker = fixture.debugElement.query(el => el.componentInstance instanceof RepoFolderPickerComponent);
       (picker.componentInstance as RepoFolderPickerComponent).pathSelected.emit('legacy');
-      fixture.componentRef.setInput('problem', 'DeployAt cannot deploy legacy either: No server unit at legacy.');
+      fixture.componentRef.setInput('problem', "DeployAt can't run legacy either: No server unit at legacy.");
       fixture.detectChanges();
 
-      expect(host().textContent).toContain('DeployAt cannot deploy legacy either: No server unit at legacy.');
+      expect(host().textContent).toContain("DeployAt can't run legacy either: No server unit at legacy.");
       expect(host().textContent).not.toContain('You chose');
     });
   });

@@ -1,9 +1,18 @@
 <div class="ui-blocks">
-  <app-project-config-panel />
-  <app-project-environments-panel />
-  <app-project-app-services-panel />
-  <app-project-datastores-panel />
-  <app-project-volumes-panel />
+  <nav class="jump" aria-label="On this page">
+    @for (place of places; track place.id) {
+      <a class="jump__link" [routerLink]="[]" [fragment]="place.id" (click)="jump(place.id)">{{ place.label }}</a>
+    }
+  </nav>
+  <!-- What waits for an answer, then what people come for. What only a developer changes is further down,
+       and deleting the app is last. -->
   <app-project-removals-panel />
-  <app-project-services-panel />
+  <app-project-values-panel id="values" />
+  <app-project-config-panel id="basics" />
+  <app-project-services-panel id="parts" />
+  <app-project-datastores-panel />
+  <app-project-volumes-panel id="files" />
+  <app-project-app-services-panel />
+  <app-project-environments-panel />
+  <app-project-delete-panel id="delete" />
 </div>

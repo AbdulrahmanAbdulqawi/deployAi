@@ -1,4 +1,5 @@
-import { Component, OnInit, computed, signal } from '@angular/core';
+import { Component, ElementRef, OnDestroy, OnInit, computed, effect, signal, viewChild } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { catchError, forkJoin, from, map, Observable, of, switchMap, throwError } from 'rxjs';
@@ -40,9 +41,10 @@ import { DetectionQuestionComponent, isDeployAloneQuestion } from './detection-q
 import { RepoFolderPickerComponent } from '../shared/repo-folder-picker/repo-folder-picker.component';
 import { DeployPlanComponent } from '../shared/deploy-plan/deploy-plan.component';
 import { DeploymentSetupPanelComponent } from '../shared/deployment-setup-panel/deployment-setup-panel.component';
-import { ReadinessScorecardComponent } from '../shared/readiness-scorecard/readiness-scorecard.component';
-import { hasSetupRequirements, usesCoolifySetupScaffold } from '../core/utils/readiness-scorecard';
+import { hasSetupRequirements } from '../core/utils/setup-requirements';
 import { ButtonComponent } from '../shared/ui/button/button.component';
+import { SectionComponent } from '../shared/ui/section/section.component';
+import { uploadIdOf } from '../core/utils/uploaded-project';
 import { IconComponent } from '../shared/ui/icon/icon.component';
 import { AppLogoPickerComponent } from '../shared/app-logo-picker/app-logo-picker.component';
 import { ProjectsStore } from '../core/stores/projects.store';
@@ -56,6 +58,44 @@ interface EnvRow {
   key: string;
   value: string;
 }
+
+const PROVIDER_NAMES: [ProviderName, string][] = [
+  [ProviderName.Vercel, 'Vercel'],
+  [ProviderName.Railway, 'Railway'],
+  [ProviderName.Coolify, 'Coolify']
+];
+
+/** Whether the GitHub list arrived: a list that failed to load must not read as an account with no projects. */
+export enum ReposState {
+  Loading = 'loading',
+  Ready = 'ready',
+  Failed = 'failed'
+}
+
+/** Which app "Create new / Use existing" is being asked about on the hosting step. */
+export enum HostingSlot {
+  Vercel = 'vercel',
+  Railway = 'railway',
+  Coolify = 'coolify',
+  CoolifyWebsite = 'coolify-website',
+  CoolifyServer = 'coolify-server'
+}
+
+/**
+ * What the wizard keeps while the user is away connecting a provider. Leaving for Connections (or a
+ * provider's own sign-in) and coming back used to land on an empty first step, or on the hosting step
+ * with no project chosen and no way on.
+ */
+interface WizardDraft {
+  repo: GitHubRepo;
+  branch: string | null;
+  projectName: string;
+  logoKey: string | null;
+}
+
+const DraftKey = 'deployai_wizard_draft';
+
+const SearchPauseMs = 250;
 
 type DeploymentMode = 'website' | 'server' | 'both' | 'coolify' | 'coolify-fullstack';
 
@@ -105,6 +145,15 @@ function folderOf(answer: string, candidates: string[]): string {
   return answer;
 }
 
+function readDraft(saved: string): WizardDraft | null {
+  try {
+    const draft = JSON.parse(saved) as WizardDraft;
+    return draft?.repo?.fullName ? draft : null;
+  } catch {
+    return null;
+  }
+}
+
 function isAppPart(part: DeploymentPlanPart): boolean {
   return part.role === 'website' || part.role === 'server';
 }
@@ -112,13 +161,24 @@ function isAppPart(part: DeploymentPlanPart): boolean {
 @Component({
   selector: 'app-project-wizard',
   standalone: true,
-  imports: [FormsModule, RepoFolderPickerComponent, DeployPlanComponent, DeploymentSetupPanelComponent, ReadinessScorecardComponent, ButtonComponent, IconComponent, AppLogoPickerComponent, DetectionEvidenceComponent, DetectionQuestionComponent, WizardDatastoresComponent, ProjectUploadComponent],
+  imports: [FormsModule, NgTemplateOutlet, SectionComponent, RepoFolderPickerComponent, DeployPlanComponent, DeploymentSetupPanelComponent, ButtonComponent, IconComponent, AppLogoPickerComponent, DetectionEvidenceComponent, DetectionQuestionComponent, WizardDatastoresComponent, ProjectUploadComponent],
   templateUrl: './project-wizard.component.html',
   styleUrl: './project-wizard.component.scss'
 })
-export class ProjectWizardComponent implements OnInit {
+export class ProjectWizardComponent implements OnInit, OnDestroy {
+  readonly reposStates = ReposState;
+  readonly slots = HostingSlot;
   readonly step = signal(1);
   readonly repos = signal<GitHubRepo[]>([]);
+  readonly reposState = signal(ReposState.Loading);
+  readonly reposProblem = signal('');
+  readonly moreRepos = signal(false);
+  readonly openingRepo = signal(false);
+  /** Why the plan could not be asked for, or null. It is not a plan to fill in by hand: trying again usually works. */
+  readonly planProblem = signal<string | null>(null);
+  private readonly problemNote = viewChild<ElementRef<HTMLElement>>('problem');
+  private reposRequest = 0;
+  private searchTimer?: ReturnType<typeof setTimeout>;
   readonly branches = signal<GitHubBranch[]>([]);
   readonly credentials = signal<CredentialSummary[]>([]);
   readonly vercelProjects = signal<ProviderProject[]>([]);
@@ -150,6 +210,7 @@ export class ProjectWizardComponent implements OnInit {
   readonly saving = signal(false);
   readonly error = signal<string | null>(null);
   readonly loadingCredentials = signal(true);
+  readonly credentialsFailed = signal(false);
   readonly loadingVercelProjects = signal(false);
   readonly loadingRailwayProjects = signal(false);
   readonly connectingVercelOAuth = signal(false);
@@ -158,7 +219,6 @@ export class ProjectWizardComponent implements OnInit {
   readonly creatingRailwayProject = signal(false);
   readonly vercelHostingMode = signal<'existing' | 'create'>('existing');
   readonly railwayHostingMode = signal<'existing' | 'create'>('existing');
-  readonly showAdvancedEnv = signal(false);
   readonly websiteBuildProfile = signal<FrontendBuildProfile | null>(null);
   readonly detectingWebsiteProfile = signal(false);
   readonly serverBuildProfile = signal<ServerBuildProfile | null>(null);
@@ -345,67 +405,78 @@ export class ProjectWizardComponent implements OnInit {
   /** The ref detection read: the picker browses it and overrides are fingerprinted against it. */
   readonly scannedRef = computed(() => this.planDetection()?.commitSha || this.selectedBranch() || '');
 
-  readonly stepTotal = computed(() => {
-    if (this.showManualOverride() || this.step() > 3) {
-      return 5;
-    }
-    return 3;
+  /** Whether the user is saying what the project holds: they asked to, or the scan was too unsure to plan it. */
+  readonly describesParts = computed(() => {
+    const plan = this.deploymentPlan();
+    return this.showManualOverride()
+      || (!!plan && !this.planUnread() && plan.confidence !== 'high' && !plan.clarifyingQuestion && !this.detectionReviewable());
   });
 
-  readonly wizardSteps = computed(() => {
-    if (this.stepTotal() === 5) {
-      return [
-        { num: 1, label: 'Repository' },
-        { num: 2, label: 'Branch' },
-        { num: 3, label: 'Parts' },
-        { num: 4, label: 'Destination' },
-        { num: 5, label: 'Confirm' }
-      ];
+  /**
+   * The steps as the user meets them, which are not the numbers the code uses. Counting those said
+   * "Step 1 of 3" and then "Step 3 of 3", because choosing a branch is skipped whenever there is a main one.
+   */
+  readonly stages = computed(() =>
+    this.describesParts() || this.step() > 3
+      ? ['Choose your project', 'Say what is in it', 'Choose where it runs', 'Check and add']
+      : ['Choose your project', 'Check the plan', 'Publish']
+  );
+
+  /** Where the user is in `stages`, counted from 1. Picking a branch is part of choosing the project. */
+  readonly place = computed(() => {
+    const step = this.step();
+    if (step <= 2) {
+      return 1;
     }
-    return [
-      { num: 1, label: 'Repository' },
-      { num: 2, label: 'Branch' },
-      { num: 3, label: 'Confirm' }
-    ];
+    if (step > 3) {
+      return step - 1;
+    }
+    return !this.describesParts() && (this.showEnvStep() || this.deployedWithNotices()) ? 3 : 2;
   });
 
-  currentStepLabel(): string {
-    return this.wizardSteps().find(s => s.num === this.step())?.label ?? '';
-  }
+  readonly stageLabel = computed(() => this.stages()[this.place() - 1]);
 
   introTitle(): string {
     switch (this.step()) {
-      case 1:
-        return 'Add app';
       case 2:
-        return 'Select branch';
+        return 'Which branch should we publish?';
       case 3:
-        return this.showManualOverride() ? 'What to deploy' : 'Deployment Plan';
+        if (this.deployedWithNotices()) {
+          return 'Your app is on its way';
+        }
+        if (this.showEnvStep()) {
+          return 'One last thing';
+        }
+        return this.describesParts() ? 'Tell us about your project' : 'Check the plan';
       case 4:
-        return 'Hosting setup';
+        return 'Choose where it runs';
       case 5:
-        return 'Review & save';
+        return 'Check and add';
       default:
-        return 'Add app';
+        return 'Add an app';
     }
   }
 
   introSubtitle(): string {
     switch (this.step()) {
-      case 1:
-        return 'Choose a GitHub repository, or upload your project from this computer.';
       case 2:
-        return 'Pick the branch DeployAt will use for deployment.';
+        return 'This is the copy of your code that people will see.';
       case 3:
-        return this.showManualOverride()
-          ? 'Tell us what parts of your repository should be deployed.'
-          : 'We\'ve analyzed your repository and prepared a recommended configuration.';
+        if (this.deployedWithNotices()) {
+          return 'DeployAt is putting it online now.';
+        }
+        if (this.showEnvStep()) {
+          return 'Give your app what it needs, and it goes online.';
+        }
+        return this.describesParts()
+          ? 'You know it best. Say what it holds and where, and DeployAt does the rest.'
+          : 'Nothing goes online until you say so.';
       case 4:
-        return 'Connect or select the hosting targets for your deployment.';
+        return 'Your app needs a server to live on.';
       case 5:
-        return 'Confirm your app details before saving.';
+        return 'Have a look before DeployAt adds it.';
       default:
-        return 'We\'ll figure out where your code should live.';
+        return 'Choose the project you want to put online.';
     }
   }
 
@@ -439,17 +510,103 @@ export class ProjectWizardComponent implements OnInit {
     private readonly router: Router,
     private readonly route: ActivatedRoute,
     private readonly projectsStore: ProjectsStore
-  ) {}
+  ) {
+    // The message sits at the top and the button that caused it at the bottom, often out of sight.
+    effect(() => this.problemNote()?.nativeElement.scrollIntoView?.({ block: 'nearest' }));
+  }
 
   ngOnInit(): void {
     this.loadRepos();
     this.loadCredentials();
 
-    const stepParam = this.route.snapshot.queryParamMap.get('step');
-    if (stepParam === '4' || this.route.snapshot.queryParamMap.get('vercel') === 'connected' ||
-        this.route.snapshot.queryParamMap.get('railway') === 'connected') {
-      this.step.set(4);
+    this.resumeAfterConnecting();
+  }
+
+  ngOnDestroy(): void {
+    clearTimeout(this.searchTimer);
+  }
+
+  /** Back from connecting a provider: the project chosen before leaving is chosen again, and its plan read again. */
+  private resumeAfterConnecting(): void {
+    const params = this.route.snapshot.queryParamMap;
+    const returning = params.has('step') || params.get('vercel') === 'connected' || params.get('railway') === 'connected';
+    const saved = sessionStorage.getItem(DraftKey);
+    sessionStorage.removeItem(DraftKey);
+    if (!returning || !saved) {
+      return;
     }
+    const draft = readDraft(saved);
+    if (!draft) {
+      return;
+    }
+    this.selectedRepo.set(draft.repo);
+    this.projectName = draft.projectName;
+    this.onProjectNameChange();
+    this.selectedLogoKey.set(draft.logoKey);
+    this.selectedBranch.set(draft.branch);
+    if (draft.branch) {
+      // Read again so "Change" has branches to offer; the plan does not wait for them.
+      const [owner, name] = draft.repo.fullName.split('/');
+      this.api.listBranches(owner, name).subscribe({
+        next: response => this.branches.set(response.branches),
+        error: () => this.branches.set([{ name: draft.branch! }])
+      });
+      this.enterPartsStep();
+    }
+  }
+
+  private keepForReturn(): void {
+    const repo = this.selectedRepo();
+    if (!repo) {
+      return;
+    }
+    const draft: WizardDraft = {
+      repo, branch: this.selectedBranch(), projectName: this.projectName, logoKey: this.selectedLogoKey()
+    };
+    sessionStorage.setItem(DraftKey, JSON.stringify(draft));
+  }
+
+  /** Moves to a step, leaving behind a message that was about the one before. */
+  goTo(step: number): void {
+    this.error.set(null);
+    this.step.set(step);
+  }
+
+  backFromParts(): void {
+    this.showManualOverride.set(false);
+    this.forgetShape();
+    // Opened from the plan, the plan is what is behind it; with no plan to go back to, the project is.
+    if (this.describesParts() || !this.deploymentPlan()) {
+      this.goTo(1);
+    }
+  }
+
+  isUpload(): boolean {
+    return uploadIdOf(this.selectedRepo()?.fullName) !== null;
+  }
+
+  setHostingMode(slot: HostingSlot, mode: 'existing' | 'create'): void {
+    switch (slot) {
+      case HostingSlot.Vercel:
+        return this.setVercelHostingMode(mode);
+      case HostingSlot.Railway:
+        return this.setRailwayHostingMode(mode);
+      case HostingSlot.CoolifyWebsite:
+        return this.setCoolifyWebsiteHostingMode(mode);
+      case HostingSlot.CoolifyServer:
+        return this.setCoolifyServerHostingMode(mode);
+      default:
+        return this.setCoolifyHostingMode(mode);
+    }
+  }
+
+  /** Whether anything on the hosting step is about to be made in Coolify, and so needs a place to go. */
+  createsCoolifyApp(): boolean {
+    if (this.publishCoolify) {
+      return this.coolifyHostingMode() === 'create';
+    }
+    return this.coolifyWebsiteHostingMode() === 'create'
+      || (!this.isSingleOriginComposePlan() && this.coolifyServerHostingMode() === 'create');
   }
 
   repoOwner(): string | null {
@@ -486,12 +643,14 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.loadingCredentials.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not load your connections.');
+        this.credentialsFailed.set(true);
+        this.error.set(err?.error?.error?.message ?? "We couldn't load your connections. Reload the page to try again.");
       }
     });
   }
 
   connectWithVercel(): void {
+    this.keepForReturn();
     this.connectingVercelOAuth.set(true);
     this.api.getVercelLoginUrl('/projects/new?step=4').subscribe({
       next: (response) => {
@@ -499,12 +658,13 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.connectingVercelOAuth.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not start Vercel connection.');
+        this.error.set(err?.error?.error?.message ?? "We couldn't open Vercel. Try again in a moment.");
       }
     });
   }
 
   connectWithRailway(): void {
+    this.keepForReturn();
     this.connectingRailwayOAuth.set(true);
     this.api.getRailwayLoginUrl('/projects/new?step=4').subscribe({
       next: (response) => {
@@ -512,12 +672,13 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.connectingRailwayOAuth.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not start Railway connection.');
+        this.error.set(err?.error?.error?.message ?? "We couldn't open Railway. Try again in a moment.");
       }
     });
   }
 
   goToConnections(): void {
+    this.keepForReturn();
     void this.router.navigate(['/settings/connections'], {
       queryParams: { returnUrl: '/projects/new', step: 3 }
     });
@@ -556,34 +717,38 @@ export class ProjectWizardComponent implements OnInit {
    * analysis step now produces for exactly this stack.
    */
   coolifyFullStackHint(): string {
-    if (this.deploymentPlan()?.planKind === DeploymentPlanKind.CoolifyCompose) {
-      return 'DeployAt will create one Docker Compose deployment on your server — the site is ' +
-        'served from your domain and forwards /api to the API service internally, so there is no ' +
-        'second URL and no CORS to configure.';
+    if (this.isSingleOriginComposePlan()) {
+      return 'Your website and your server run side by side and share one address.';
     }
-
-    return 'DeployAt will create two Coolify applications (website and API), wire environment ' +
-      'variables between them, and provision PostgreSQL when needed.';
+    return 'Your website and your server each become their own app in Coolify. DeployAt connects them to each ' +
+      'other, and adds a database if your server needs one.';
   }
 
+  /**
+   * The providers this app needs that are not connected. Read from the plan until a shape is chosen:
+   * it used to be empty until the user accepted, so the first press of the button did nothing visible,
+   * and on the settings step it did nothing at all.
+   */
   missingConnections(): string[] {
-    const missing: string[] = [];
-    if (this.isCoolifyFullStack()) {
-      if (this.coolifyCredentials().length === 0) {
-        missing.push('Coolify');
+    const connected = new Set(this.credentials().map(credential => credential.providerName));
+    const needed = new Set<string>();
+    if (this.deploymentMode === null) {
+      if (this.loadingCredentials() || this.credentialsFailed()) {
+        return [];
       }
-      return missing;
+      this.activePlanParts().filter(isAppPart).forEach(part => needed.add(part.providerName));
+    } else {
+      if (this.publishWebsite) {
+        needed.add(ProviderName.Vercel);
+      }
+      if (this.publishServer) {
+        needed.add(ProviderName.Railway);
+      }
+      if (this.publishCoolify || this.isCoolifyFullStack()) {
+        needed.add(ProviderName.Coolify);
+      }
     }
-    if (this.publishWebsite && this.vercelCredentials().length === 0) {
-      missing.push('Vercel');
-    }
-    if (this.publishServer && this.railwayCredentials().length === 0) {
-      missing.push('Railway');
-    }
-    if (this.publishCoolify && this.coolifyCredentials().length === 0) {
-      missing.push('Coolify');
-    }
-    return missing;
+    return PROVIDER_NAMES.filter(([provider]) => needed.has(provider) && !connected.has(provider)).map(([, name]) => name);
   }
 
   vercelCredentials(): CredentialSummary[] {
@@ -598,10 +763,32 @@ export class ProjectWizardComponent implements OnInit {
     return this.credentials().filter(c => c.providerName === ProviderName.Coolify);
   }
 
+  /** Waits for a pause in the typing, so a name is one question to GitHub rather than one per letter. */
+  searchRepos(): void {
+    clearTimeout(this.searchTimer);
+    this.searchTimer = setTimeout(() => this.loadRepos(), SearchPauseMs);
+  }
+
   loadRepos(): void {
-    this.api.listRepos(1, 30, this.search || undefined).subscribe({
-      next: (response) => this.repos.set(response.repos),
-      error: (err) => this.error.set(err?.error?.error?.message ?? 'Could not load your GitHub apps.')
+    // Answers can arrive out of order; only the last question asked counts.
+    const request = ++this.reposRequest;
+    this.reposState.set(ReposState.Loading);
+    this.api.listRepos(1, 30, this.search.trim() || undefined).subscribe({
+      next: (response) => {
+        if (request !== this.reposRequest) {
+          return;
+        }
+        this.repos.set(response.repos);
+        this.moreRepos.set(response.hasMore ?? false);
+        this.reposState.set(ReposState.Ready);
+      },
+      error: (err) => {
+        if (request !== this.reposRequest) {
+          return;
+        }
+        this.reposProblem.set(err?.error?.error?.message ?? 'GitHub did not answer.');
+        this.reposState.set(ReposState.Failed);
+      }
     });
   }
 
@@ -641,20 +828,25 @@ export class ProjectWizardComponent implements OnInit {
     const repo = this.selectedRepo();
     if (!repo) return;
     const [owner, name] = repo.fullName.split('/');
+    this.error.set(null);
+    this.openingRepo.set(true);
     this.api.listBranches(owner, name).subscribe({
       next: (response) => {
+        this.openingRepo.set(false);
         this.branches.set(response.branches);
-        this.selectedBranch.set(repo.defaultBranch);
+        this.selectedBranch.set(response.branches.some(branch => branch.name === repo.defaultBranch) ? repo.defaultBranch : null);
         // Plan item 4.22: the default branch is what nearly everyone publishes, so the plan opens on
-        // it and "Back" there is how another branch is picked. A repository without a usable default
-        // still asks.
+        // it and names it, with "Change" for another. A repository without a usable default still asks.
         if (repo.defaultBranch && response.branches.some(branch => branch.name === repo.defaultBranch)) {
           this.enterPartsStep();
         } else {
           this.step.set(2);
         }
       },
-      error: (err) => this.error.set(err?.error?.error?.message ?? 'Could not load versions for that app.')
+      error: (err) => {
+        this.openingRepo.set(false);
+        this.error.set(err?.error?.error?.message ?? "We couldn't open that project on GitHub. Try again in a moment.");
+      }
     });
   }
 
@@ -705,7 +897,7 @@ export class ProjectWizardComponent implements OnInit {
     if (!owner || !name) {
       return;
     }
-    const where = folder === '' ? 'the repository root' : folder;
+    const where = folder === '' ? 'the main folder' : folder;
     this.detectionChecking.update(current => ({ ...current, [key]: true }));
     this.api.detectServerBuildProfile(owner, name, folder, this.scannedRef()).subscribe({
       next: profile => {
@@ -713,7 +905,7 @@ export class ProjectWizardComponent implements OnInit {
         const unitPath = profile?.detection?.source === DeploymentPlanSource.Detection ? profile.unitPath ?? null : null;
         if (unitPath === null) {
           const reason = profile?.detection?.reason ?? 'it found no server there';
-          this.detectionProblems.update(current => ({ ...current, [key]: `DeployAt cannot deploy ${where} either: ${reason}` }));
+          this.detectionProblems.update(current => ({ ...current, [key]: `DeployAt can't run ${where} either: ${reason}` }));
           return;
         }
         this.elsewhereServers.update(current => ({ ...current, [key]: profile }));
@@ -722,7 +914,7 @@ export class ProjectWizardComponent implements OnInit {
       error: err => {
         this.detectionChecking.update(current => withoutKey(current, key));
         const reason = err?.error?.error?.message ?? 'the request failed';
-        this.detectionProblems.update(current => ({ ...current, [key]: `DeployAt could not read ${where}: ${reason}` }));
+        this.detectionProblems.update(current => ({ ...current, [key]: `We couldn't read ${where}: ${reason}` }));
       }
     });
   }
@@ -894,8 +1086,8 @@ export class ProjectWizardComponent implements OnInit {
           map((): string | null => null),
           catchError(err => {
             const reason = err?.error?.error?.message ?? 'the server did not accept it';
-            const where = request.unitPath === '' ? 'the repository root' : request.unitPath;
-            return of(`Your choice for ${request.field} (${where}) was used for this deploy but not saved for later ones: ${reason}`);
+            const where = request.unitPath === '' ? 'the main folder' : request.unitPath;
+            return of(`Your answer about ${where} was used this time but could not be saved, so DeployAt may ask again: ${reason}`);
           })
         )
       )
@@ -904,6 +1096,14 @@ export class ProjectWizardComponent implements OnInit {
         this.specOverrideNotices.set(notices.filter((notice): notice is string => notice !== null));
       })
     );
+  }
+
+  /** A shape chosen on an earlier visit belongs to that visit: the plan says what it needs itself. */
+  private forgetShape(): void {
+    this.deploymentMode = null;
+    this.publishWebsite = false;
+    this.publishServer = false;
+    this.publishCoolify = false;
   }
 
   goToStartedDeploy(): void {
@@ -918,6 +1118,7 @@ export class ProjectWizardComponent implements OnInit {
     this.showManualOverride.set(false);
     this.activePlanParts.set([]);
     this.deploymentPlan.set(null);
+    this.forgetShape();
     this.selectedProcessKeys.set(new Set());
     this.selectedDatastores.set([]);
     this.loadDeploymentPlan();
@@ -933,6 +1134,8 @@ export class ProjectWizardComponent implements OnInit {
 
     this.loadingDeploymentPlan.set(true);
     this.error.set(null);
+    this.planProblem.set(null);
+    this.showEnvStep.set(false);
     this.detectionAnswers.set({});
     this.elsewhereServers.set({});
     this.detectionProblems.set({});
@@ -958,8 +1161,7 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.loadingDeploymentPlan.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not inspect that app.');
-        this.showManualOverride.set(true);
+        this.planProblem.set(err?.error?.error?.message ?? 'DeployAt did not get an answer from GitHub.');
       }
     });
   }
@@ -996,12 +1198,12 @@ export class ProjectWizardComponent implements OnInit {
     }
 
     if (this.needsCoolifyProjectName()) {
-      this.error.set('Give the new Coolify project a name, or pick an existing one.');
+      this.error.set('Give the new Coolify project a name, or pick one you already have.');
       return;
     }
 
     if (this.unansweredDetectionQuestions().length > 0) {
-      this.error.set('Answer the questions above so DeployAt deploys the right folder.');
+      this.error.set('Answer the questions in the plan first, so DeployAt publishes the right folder.');
       return;
     }
 
@@ -1042,17 +1244,24 @@ export class ProjectWizardComponent implements OnInit {
       return;
     }
 
+    // The answer completes the plan. Only the parts used to change, so the card went on showing the same
+    // question and choosing an answer looked like it did nothing.
+    this.deploymentPlan.update(plan => plan && ({
+      ...plan, parts: option.resolvesToParts, confidence: 'high', clarifyingQuestion: undefined
+    }));
     this.activePlanParts.set(option.resolvesToParts);
     this.applyPlanParts(option.resolvesToParts);
+    if (option.resolvesToParts.some(part => part.providerName === ProviderName.Coolify)) {
+      this.ensureCoolifyDestinations();
+    }
     this.loadDeploymentReadiness();
   }
 
   showManualConfiguration(): void {
+    this.error.set(null);
+    this.planProblem.set(null);
     this.showManualOverride.set(true);
-    this.deploymentMode = null;
-    this.publishWebsite = false;
-    this.publishServer = false;
-    this.publishCoolify = false;
+    this.forgetShape();
     this.websiteRootPath = '';
     this.serverRootPath = '';
     this.websiteFolderSelected = false;
@@ -1077,12 +1286,8 @@ export class ProjectWizardComponent implements OnInit {
     this.loadDeploymentReadiness();
   }
 
-  showReadinessScorecard(readiness: DeploymentReadinessResult): boolean {
-    return hasSetupRequirements(readiness);
-  }
-
   showDeploymentSetupPanel(readiness: DeploymentReadinessResult): boolean {
-    return usesCoolifySetupScaffold(readiness);
+    return hasSetupRequirements(readiness);
   }
 
   /**
@@ -1096,12 +1301,14 @@ export class ProjectWizardComponent implements OnInit {
   canSetUpFilesFromPlan(): boolean {
     const readiness = this.deploymentReadiness();
     return !this.showManualOverride() &&
-      usesCoolifySetupScaffold(readiness) &&
+      hasSetupRequirements(readiness) &&
       !readiness!.isReady;
   }
 
   deployFromPlan(): void {
-    if (this.missingConnections().length > 0) {
+    const missing = this.missingConnections();
+    if (missing.length > 0) {
+      this.error.set(`Connect ${missing.join(' and ')} first. Go back to the plan and press Connect.`);
       return;
     }
 
@@ -1147,7 +1354,7 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.saving.set(false);
-        this.error.set(err?.error?.error?.message ?? err?.message ?? 'Could not deploy your app.');
+        this.error.set(err?.error?.error?.message ?? err?.message ?? "We couldn't publish your app. Try again in a moment.");
       }
     });
   }
@@ -1224,7 +1431,7 @@ export class ProjectWizardComponent implements OnInit {
     const repo = this.selectedRepo();
     const branch = this.selectedBranch();
     if (!repo || !branch) {
-      return throwError(() => new Error('Choose an app and version first.'));
+      return throwError(() => new Error('Choose a project and a branch first.'));
     }
 
     // A compose plan deploys as one application, so only the website part becomes a target — but
@@ -1297,7 +1504,7 @@ export class ProjectWizardComponent implements OnInit {
       .filter((part): part is NonNullable<typeof part> => part !== null);
 
     if (parts.length === 0) {
-      return throwError(() => new Error('Hosting setup is incomplete.'));
+      return throwError(() => new Error('The place for this app is not ready yet. Go back and choose where it runs.'));
     }
 
     const dbProfile = this.databaseRequirements();
@@ -1320,7 +1527,7 @@ export class ProjectWizardComponent implements OnInit {
     const repo = this.selectedRepo();
     const branch = this.selectedBranch();
     if (!repo || !branch) {
-      return throwError(() => new Error('Choose an app and version first.'));
+      return throwError(() => new Error('Choose a project and a branch first.'));
     }
 
     const targets: { providerName: string; credentialId: string; providerProjectId: string; config?: string }[] = [];
@@ -1328,7 +1535,7 @@ export class ProjectWizardComponent implements OnInit {
     if (this.publishWebsite) {
       const vercelProjectId = this.selectedVercelProjectId();
       if (!vercelProjectId || !this.selectedVercelCredentialId) {
-        return throwError(() => new Error('Vercel setup is incomplete.'));
+        return throwError(() => new Error('The place for this app on Vercel is not ready yet.'));
       }
       targets.push({
         providerName: ProviderName.Vercel,
@@ -1341,7 +1548,7 @@ export class ProjectWizardComponent implements OnInit {
     if (this.publishServer) {
       const railwayProjectId = this.selectedRailwayProjectId();
       if (!railwayProjectId || !this.selectedRailwayCredentialId) {
-        return throwError(() => new Error('Railway setup is incomplete.'));
+        return throwError(() => new Error('The place for this app on Railway is not ready yet.'));
       }
       targets.push({
         providerName: ProviderName.Railway,
@@ -1354,7 +1561,7 @@ export class ProjectWizardComponent implements OnInit {
     if (this.publishCoolify) {
       const coolifyProjectId = this.selectedCoolifyProjectId();
       if (!coolifyProjectId || !this.selectedCoolifyCredentialId) {
-        return throwError(() => new Error('Coolify setup is incomplete.'));
+        return throwError(() => new Error('The place for this app in Coolify is not ready yet.'));
       }
       targets.push({
         providerName: ProviderName.Coolify,
@@ -1371,7 +1578,7 @@ export class ProjectWizardComponent implements OnInit {
       const websiteProjectId = this.selectedCoolifyWebsiteProjectId();
       const serverProjectId = this.selectedCoolifyServerProjectId();
       if (!websiteProjectId || !serverProjectId || !this.selectedCoolifyCredentialId) {
-        return throwError(() => new Error('Coolify setup is incomplete.'));
+        return throwError(() => new Error('The place for this app in Coolify is not ready yet.'));
       }
       targets.push({
         providerName: ProviderName.Coolify,
@@ -1402,7 +1609,7 @@ export class ProjectWizardComponent implements OnInit {
   private createVercelProjectRequest(): Observable<{ project: ProviderProject }> {
     const repo = this.selectedRepo();
     if (!repo || !this.selectedVercelCredentialId || !this.newVercelProjectName) {
-      return throwError(() => new Error('Missing Vercel connection.'));
+      return throwError(() => new Error('Connect Vercel first, then try again.'));
     }
 
     return this.api.createVercelProject(
@@ -1421,7 +1628,7 @@ export class ProjectWizardComponent implements OnInit {
   private createRailwayProjectRequest(): Observable<{ project: ProviderProject }> {
     const repo = this.selectedRepo();
     if (!repo || !this.selectedRailwayCredentialId || !this.newRailwayProjectName) {
-      return throwError(() => new Error('Missing Railway connection.'));
+      return throwError(() => new Error('Connect Railway first, then try again.'));
     }
 
     return this.api.createRailwayProject(
@@ -1444,7 +1651,7 @@ export class ProjectWizardComponent implements OnInit {
     const repo = this.selectedRepo();
     const branch = this.selectedBranch();
     if (!repo || !branch || !this.selectedCoolifyCredentialId || !projectName) {
-      return throwError(() => new Error('Missing Coolify connection.'));
+      return throwError(() => new Error('Connect Coolify first, then try again.'));
     }
     // Every create path, not only the buttons that show the reason: the plan card's deploy creates too.
     const blocked = this.coolifyCreateBlockedReason();
@@ -1615,10 +1822,10 @@ export class ProjectWizardComponent implements OnInit {
 
   partsStepBlockedHint(): string {
     if (this.planUnread()) {
-      return 'DeployAt could not read this repository, so it cannot deploy it yet.';
+      return 'DeployAt could not read this project, so it cannot publish it yet.';
     }
     if (this.deploymentMode === null) {
-      return 'Choose what you want to publish.';
+      return 'Pick what is in the project to continue.';
     }
     if (this.publishCoolify || this.isCoolifyFullStack()) {
       if (this.isCoolifyFullStack()) {
@@ -1626,7 +1833,7 @@ export class ProjectWizardComponent implements OnInit {
           return 'Choose the website folder to continue.';
         }
         if (!this.serverFolderSelected) {
-          return 'Choose the API folder to continue.';
+          return 'Choose the server folder to continue.';
         }
       }
       return '';
@@ -1644,24 +1851,24 @@ export class ProjectWizardComponent implements OnInit {
     if (this.isCoolifyFullStack()) {
       if (!this.selectedCoolifyWebsiteProjectId()) {
         return this.isSingleOriginComposePlan()
-          ? 'Select or create the Coolify app for your site and API.'
-          : 'Select or create a Coolify app for your website.';
+          ? 'Create the app for your website and server to continue.'
+          : 'Create or pick the app for your website to continue.';
       }
       if (!this.isSingleOriginComposePlan() && !this.selectedCoolifyServerProjectId()) {
-        return 'Select or create a Coolify app for your API.';
+        return 'Create or pick the app for your server to continue.';
       }
-      return 'Finish hosting setup to continue.';
+      return 'Finish choosing where it runs to continue.';
     }
     if (this.publishWebsite && !this.selectedVercelProjectId()) {
-      return 'Select or create a Vercel app to continue.';
+      return 'Create or pick the Vercel app to continue.';
     }
     if (this.publishServer && !this.selectedRailwayProjectId()) {
-      return 'Select or create a Railway service to continue.';
+      return 'Create or pick the Railway app to continue.';
     }
     if (this.publishCoolify && !this.selectedCoolifyProjectId()) {
-      return 'Select or create a Coolify application to continue.';
+      return 'Create or pick the app to continue.';
     }
-    return 'Finish hosting setup to continue.';
+    return 'Finish choosing where it runs to continue.';
   }
 
   canContinueFromHostingStep(): boolean {
@@ -1790,8 +1997,8 @@ export class ProjectWizardComponent implements OnInit {
     if (profile?.isInconclusive) {
       // "Could not look" is not "needs none" (plan item 1.43): the scan read no server here, so its
       // all-false answer says nothing about whether the app needs a database.
-      const reason = profile.detection?.reason ?? 'DeployAt found no server it could read.';
-      return `DeployAt could not check whether this app needs a database: ${reason}`;
+      const reason = profile.detection?.reason ?? 'it found no server it could read.';
+      return `We couldn't check whether this app needs a database: ${reason}`;
     }
     if (!profile || (!profile.requiresPostgres && !profile.requiresRedis)) {
       return '';
@@ -1820,7 +2027,7 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.loadingVercelProjects.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not load your Vercel apps.');
+        this.error.set(err?.error?.error?.message ?? "We couldn't load your Vercel apps.");
       }
     });
   }
@@ -1836,7 +2043,7 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.loadingRailwayProjects.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not load your Railway services.');
+        this.error.set(err?.error?.error?.message ?? "We couldn't load your Railway apps.");
       }
     });
   }
@@ -1851,7 +2058,7 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.loadingCoolifyProjects.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not load your Coolify applications.');
+        this.error.set(err?.error?.error?.message ?? "We couldn't load your Coolify apps.");
       }
     });
   }
@@ -1875,7 +2082,7 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.creatingVercelProject.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not create that Vercel app.');
+        this.error.set(err?.error?.error?.message ?? "We couldn't create that app on Vercel.");
       }
     });
   }
@@ -1901,7 +2108,7 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.creatingRailwayProject.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not create that Railway service.');
+        this.error.set(err?.error?.error?.message ?? "We couldn't create that app on Railway.");
         this.loadRailwayProjects();
       }
     });
@@ -1959,7 +2166,7 @@ export class ProjectWizardComponent implements OnInit {
       },
       error: (err) => {
         this.creatingCoolifyProject.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not create that Coolify application.');
+        this.error.set(err?.error?.error?.message ?? "We couldn't create that app in Coolify.");
         this.loadCoolifyProjects();
       }
     });
@@ -1996,7 +2203,7 @@ export class ProjectWizardComponent implements OnInit {
       error: (err) => {
         this.loadingCoolifyInfrastructure.set(false);
         this.coolifyEnvironments.set([]);
-        this.error.set(err?.error?.error?.message ?? 'Could not load your Coolify infrastructure.');
+        this.error.set(err?.error?.error?.message ?? "We couldn't load the servers in your Coolify.");
       }
     });
   }
@@ -2134,6 +2341,15 @@ export class ProjectWizardComponent implements OnInit {
     return this.envSchema().filter(v => v.hasDefault);
   }
 
+  /** Whether the value still shown is the one DeployAt made up, not one the user typed. */
+  madeUpForYou(variable: EnvSchemaVar): boolean {
+    return variable.isSecret && !!variable.suggestedValue && this.envValues[variable.name] === variable.suggestedValue;
+  }
+
+  offersMadeUpSecrets(): boolean {
+    return this.requiredEnvVars().some(variable => variable.isSecret && !variable.suggestedFrom);
+  }
+
   missingRequiredEnv(): string[] {
     return this.requiredEnvVars()
       .filter(v => !(this.envValues[v.name] ?? '').trim())
@@ -2220,6 +2436,7 @@ export class ProjectWizardComponent implements OnInit {
   }
 
   backToPlanFromEnv(): void {
+    this.error.set(null);
     this.showEnvStep.set(false);
   }
 
@@ -2348,15 +2565,15 @@ export class ProjectWizardComponent implements OnInit {
     }
     const install = this.platformGithubAppInstall();
     if (install?.blocking) {
-      return `Install DeployAt's GitHub App on ${install.repository} so DeployAt's servers can fetch your code, then check again.`;
+      return `Install DeployAt's GitHub App on ${install.repository} first, so DeployAt can read your code.`;
     }
     const repo = this.selectedRepo();
     if (repo?.private && !this.selectedCoolifyGithubAppId && !this.usesPlatform()) {
       const apps = this.coolifyInfrastructure()?.githubApps ?? [];
       if (apps.length === 0) {
-        return 'Connect a GitHub App in Coolify to deploy private repositories.';
+        return 'Your code is private, and your Coolify has no GitHub App to read it with. Add one in Coolify under Sources, then come back here.';
       }
-      return 'Choose the Coolify GitHub App for this private repository.';
+      return 'Your code is private. Choose the GitHub App that is allowed to read it.';
     }
     return null;
   }
@@ -2562,7 +2779,7 @@ export class ProjectWizardComponent implements OnInit {
         }
       },
       error: (err) => {
-        this.error.set(err?.error?.error?.message ?? 'Could not save that app.');
+        this.error.set(err?.error?.error?.message ?? "We couldn't add that app. Try again in a moment.");
         this.saving.set(false);
       }
     });
@@ -2707,24 +2924,36 @@ export class ProjectWizardComponent implements OnInit {
       return;
     }
 
-    if (this.publishWebsite || this.isCoolifyFullStack()) {
+    // What the scan already found is the best suggestion there is; the guesses below are for when it found none.
+    const planned = (role: string) => this.deploymentPlan()?.parts.find(part => part.role === role);
+    const website = planned('website');
+    const server = planned('server');
+
+    if ((this.publishWebsite || this.isCoolifyFullStack()) && website) {
+      this.onWebsiteFolderSelected(website.rootDirectory ?? '');
+    } else if (this.publishWebsite || this.isCoolifyFullStack()) {
       this.api.listRepoContents(owner, name, '', branch).subscribe({
         next: (response) => {
           const names = new Set(response.directories.map(d => d.name.toLowerCase()));
           if (names.has('client')) {
             this.onWebsiteFolderSelected('client');
           }
-        }
+        },
+        // Only a suggestion: without one the user picks the folder, and the picker reports its own trouble.
+        error: () => undefined
       });
     }
 
-    if (this.publishServer || this.isCoolifyFullStack()) {
+    if ((this.publishServer || this.isCoolifyFullStack()) && server) {
+      this.onServerFolderSelected(server.serviceDirectory ?? server.rootDirectory ?? '');
+    } else if (this.publishServer || this.isCoolifyFullStack()) {
       this.api.detectServerBuildProfile(owner, name, '', branch).subscribe({
         next: (profile) => {
           if (profile.serviceDirectory || profile.rootDirectory) {
             this.onServerFolderSelected(profile.serviceDirectory ?? profile.rootDirectory);
           }
-        }
+        },
+        error: () => undefined
       });
     }
   }

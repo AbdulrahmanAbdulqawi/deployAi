@@ -134,14 +134,16 @@ the one actually answering queries.
   `AttachAsync` marks a just-bought domain `UserProvided`, and `TryWriteRecordAsync` then overwrites
   it to `ManagedZone`. So disconnecting hands it back as though the user had brought it, and nothing
   can distinguish "they own this elsewhere" from "we sold it to them and owe them a renewal."
-- **A stored DNS connection that holds no zones renders blank.** A valid credential on an empty
-  account can now be stored, which is what makes buying the first domain possible — but the panel
-  shows a header and empty space. The message explaining *why* it is empty is written at connect
-  time and never persisted, so the state that most needs an explanation is the one with none.
-- **Two DNS connections can be labelled identically.** Both default to `Default`, so the settings
-  page shows two `Remove Default` buttons with nothing to tell them apart. Removing the wrong one
-  hands a live domain's DNS back to the user by accident. Only reachable since an empty account
-  became storable, i.e. since there could be two.
+- ~~A stored DNS connection that holds no zones renders blank.~~ **Closed 2026-12-18.** A valid
+  credential on an empty account can be stored, which is what makes buying the first domain possible,
+  but the Settings page showed a header and empty space; a working Porkbun connection was taken for a
+  broken one. Nothing needed persisting: `GET /api/dns/connections/{id}/zones` re-asks the provider on
+  every visit and already answered with the reason, and the page dropped it. It is now shown where the
+  list is empty, and a read that failed says it could not check.
+- ~~Two DNS connections can be labelled identically.~~ **Closed** (2026-12-18). Both defaulted to `Default`,
+  so the settings page showed two `Remove Default` buttons, and removing the wrong one hands a live domain's
+  DNS back to the user. An account now goes by its company's name, in the list and in the question before
+  it is removed; a label is shown only when someone gave one.
 - ~~The approval flow has no UI, and its round trip is unproven.~~ **Closed.** Approval is offered
   wherever a provider declares `supportsApproval`, with the key form behind "enter keys instead",
   and the picker opens on an approvable provider so the one-button path is not the one behind a tab.

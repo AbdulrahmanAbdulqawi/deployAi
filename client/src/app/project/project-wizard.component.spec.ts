@@ -83,10 +83,10 @@ describe('ProjectWizardComponent env scan coverage', () => {
     component.envScanSearchedIn.set(['src/Api', 'src/Api/appsettings.json']);
     fixture.detectChanges();
 
-    expect(text()).toContain("couldn't read this app's configuration");
+    expect(text()).toContain("couldn't check which settings this app needs");
     expect(text()).toContain('src/Api');
     // The reassurance belongs to the other branch and must not appear here.
-    expect(text()).not.toContain('should run as-is');
+    expect(text()).not.toContain('nothing to fill in');
   });
 
   it('reassures only when the repository was actually read and declared nothing', () => {
@@ -94,8 +94,8 @@ describe('ProjectWizardComponent env scan coverage', () => {
     component.envScanInconclusive.set(false);
     fixture.detectChanges();
 
-    expect(text()).toContain('should run as-is');
-    expect(text()).not.toContain("couldn't read this app's configuration");
+    expect(text()).toContain('We found no settings in your code');
+    expect(text()).not.toContain("couldn't check which settings this app needs");
   });
 
   /**
@@ -113,7 +113,7 @@ describe('ProjectWizardComponent env scan coverage', () => {
 
     expect(component.envScanInconclusive()).toBeTrue();
     expect(component.envSchema().length).toBe(0);
-    expect(text()).not.toContain('should run as-is');
+    expect(text()).not.toContain('nothing to fill in');
   });
 
   it('carries a successful scan through without claiming a blind spot', () => {
@@ -222,7 +222,7 @@ describe('ProjectWizardComponent detection questions', () => {
   });
 
   const deployButton = (): HTMLButtonElement | undefined =>
-    Array.from(host().querySelectorAll('button')).find(button => (button.textContent ?? '').includes('Yes, deploy it'));
+    Array.from(host().querySelectorAll('button')).find(button => (button.textContent ?? '').includes('Yes, publish it'));
 
   const radio = (label: string): HTMLInputElement | null => {
     const match = Array.from(host().querySelectorAll('label')).find(item => (item.textContent ?? '').includes(label));
@@ -348,7 +348,7 @@ describe('ProjectWizardComponent detection questions', () => {
   it('says which folders it could not read when detection was inconclusive', () => {
     loadPlan(detectionPlan({ inconclusive: true, ambiguities: [], reasons: ['could not read apps/web'] }));
 
-    expect(text()).toContain('We could not read all of your repository; check these folders');
+    expect(text()).toContain('We could not read all of your project.');
     expect(text()).toContain('could not read apps/web');
   });
 
@@ -380,7 +380,7 @@ describe('ProjectWizardComponent detection questions', () => {
     };
     loadPlan(unread);
 
-    expect(text()).toContain('DeployAt could not read your repository');
+    expect(text()).toContain('DeployAt could not read your project');
     expect(text()).toContain('Detection could not read tester/shop at main.');
     expect(deployButton()).toBeUndefined();
 
@@ -389,8 +389,9 @@ describe('ProjectWizardComponent detection questions', () => {
     component.websiteFolderSelected = true;
     fixture.detectChanges();
     expect(component.canContinueFromPartsStep()).toBeFalse();
-    const next = Array.from(host().querySelectorAll('button')).find(button => (button.textContent ?? '').trim() === 'Continue');
-    expect(next?.disabled).toBeTrue();
+    const labels = Array.from(host().querySelectorAll('button')).map(button => (button.textContent ?? '').trim());
+    expect(labels).not.toContain('Continue');
+    expect(labels).withContext('a read that failed can be tried again').toContain('Try again');
   });
 
   /**
@@ -398,7 +399,7 @@ describe('ProjectWizardComponent detection questions', () => {
    * question — deploy the website alone, or point at the server's folder. Answering "alone" deploys
    * the website and stores deploy=false on the server's folder, so the next detection does not ask.
    */
-  it("asks about a server it cannot read, and stores 'Deploy the website alone' as deploy=false", async () => {
+  it("asks about a server it cannot read, and stores 'Publish the website alone' as deploy=false", async () => {
     const websitePart = {
       role: 'website',
       providerName: ProviderName.Coolify,
@@ -427,7 +428,7 @@ describe('ProjectWizardComponent detection questions', () => {
     expect(deployButton()).withContext('the plan card').toBeDefined();
     expect(deployButton()!.disabled).toBeTrue();
 
-    radio('Deploy the website alone')!.click();
+    radio('Publish the website alone')!.click();
     fixture.detectChanges();
     expect(deployButton()!.disabled).toBeFalse();
 
@@ -510,7 +511,7 @@ describe('ProjectWizardComponent detection questions', () => {
       });
       fixture.detectChanges();
 
-      expect(text()).toContain('DeployAt cannot deploy legacy either: No server unit at legacy.');
+      expect(text()).toContain("DeployAt can't run legacy either: No server unit at legacy.");
       expect(deployButton()!.disabled).withContext('the question is still unanswered').toBeTrue();
       expect(component.activePlanParts().map(part => part.role)).toEqual(['website']);
     });
@@ -573,7 +574,7 @@ describe('ProjectWizardComponent detection questions', () => {
     });
 
     expect(component.detectedDatabaseSummary())
-      .toBe('DeployAt could not check whether this app needs a database: No server unit at api.');
+      .toBe("We couldn't check whether this app needs a database: No server unit at api.");
   });
 });
 

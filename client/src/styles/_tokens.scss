@@ -7,25 +7,9 @@
 // GREEN IS GO, RED IS STOP. The landing page's main button is tomato; the app's is green. Inside the
 // app red already means "failed" or "delete", and a red Publish beside a red Delete is a mistake
 // waiting for a hurried person. Tomato is left to the logo and the awning.
-//
-// NAMES ARE UNCHANGED ON PURPOSE. `--brand-indigo` no longer holds an indigo — it holds the
-// accent — because it has ~48 consumers across the app and renaming them is a separate,
-// riskier change than restyling. The names are now inaccurate and that is a known debt, listed
-// under "Legacy names" at the bottom of this file.
 
 :root {
-  --black: #000000;
   --white: #ffffff;
-
-  // Kept dark. These back the provider/service logo tiles, which stay dark whatever the page
-  // does, because they are other companies' brand chrome rather than our surface.
-  --neutral-950: #0a0a0a;
-  --neutral-900: #111111;
-  --neutral-850: #141414;
-  --neutral-800: #1a1a1a;
-  --neutral-750: #222222;
-  --neutral-700: #2a2a2a;
-  --neutral-600: #404040;
 
   // ── Surfaces ──────────────────────────────────────────────────────────────
   // Cream, lighter than the landing page's: people look at this one all day.
@@ -46,7 +30,6 @@
   --text-primary: #1f1b16;
   --text-secondary: #3a332b;
   --text-muted: #5c5246;
-  --text-on-accent: var(--white);
   --text-link: #1e5c38;
 
   // ── Status ────────────────────────────────────────────────────────────────
@@ -54,7 +37,6 @@
   --status-success-bg: #dcefe2;
   --status-accent: #1e5c38;
   --status-accent-bg: #fff1c2;
-  --status-accent-strong: #17482b;
   --status-danger: #a82a17;
   --status-danger-bg: #fbe2dd;
   --status-danger-border: #e9a99c;
@@ -72,11 +54,8 @@
   // (see --border-unknown) so it is distinguishable without relying on colour at all.
   --status-unknown: #5c5246;
   --status-unknown-bg: #f6efe3;
-  --status-unknown-border: #b5a78f;
 
-  --status-emerald: #1e5c38;
-  --status-emerald-bg: #dcefe2;
-  --status-emerald-border: #9fcdb1;
+  --status-success-border: #9fcdb1;
 
   // ── Buttons ───────────────────────────────────────────────────────────────
   --btn-primary-bg: #2e7d4f;
@@ -90,50 +69,12 @@
   --btn-secondary-hover: #fff1c2;
   --btn-secondary-icon: #1e5c38;
 
-  --btn-success-bg: #2e7d4f;
-  --btn-success-hover: #256a42;
-  --btn-success-text: var(--white);
-  --btn-success-border: #1f1b16;
-
-  // ── Accents ───────────────────────────────────────────────────────────────
-  // One accent: the green of an OPEN sign.
-  --brand-indigo: #1e5c38;
-  --brand-blue: #1e5c38;
-  --brand-cyan: #1e5c38;
-  --brand-violet: #5a4a6b;
-  --brand-emerald: #2e7d4f;
-
-  // Flat, not gradients. These four tokens still exist under their old names because
-  // `.u-brand-text` and three progress-bar rules consume them; a solid value works unchanged
-  // through `background-clip: text` and through a bar fill, so no consumer needed editing.
-  --brand-text-gradient: #1f1b16;
-  --brand-bar-gradient: #2e7d4f;
-  --btn-primary-gradient: #2e7d4f;
-  --btn-primary-hover-gradient: #256a42;
-  --btn-success-gradient: #2e7d4f;
-  --btn-success-hover-gradient: #256a42;
-
-  --border-accent: #1f1b16;
-  --glow-accent: none;
-
-  // ── Provider chrome ───────────────────────────────────────────────────────
-  // Other companies' colours. Not ours to restyle.
-  --provider-vercel: var(--black);
-  --provider-railway: #853bce;
-  --provider-railway-bg: #0b0d19;
-  --provider-coolify-bg: #1a2e1a;
-  --provider-coolify-fg: #5cdb5c;
-  --provider-storage-bg: #1a2333;
-  --provider-storage-fg: #7aa7ff;
-
   // ── Borders ───────────────────────────────────────────────────────────────
   --border-default: #e3d3b6;
   --border-strong: #b9a682;
-  --border-dashed: #b9a682;
   // The sign's outline: cards, buttons and fields. Rows and tiles inside a card use the quiet ones.
   --border-ink: #1f1b16;
   --border-subtle: #efe4d0;
-  --border-faint: #efe4d0;
 
   // Pair with `border-style: dashed`. Reserved for the unknown state above — a dashed edge
   // must never be used for decoration, or it stops meaning "nobody looked".
@@ -159,7 +100,6 @@
   --font-size-headline-md: 1.875rem;
   --font-size-display-lg: 3rem;
   --font-size-code-sm: 0.8125rem;
-  --font-size-code-md: 0.875rem;
 
   --control-height: 42px;
 
@@ -175,7 +115,6 @@
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 16px;
-  --radius-xl: 18px;
   --radius-pill: 999px;
 
   --motion-fast: 150ms;
@@ -183,8 +122,6 @@
   --motion-ease: cubic-bezier(0.4, 0, 0.2, 1);
 
   --focus-ring: 0 0 0 3px var(--mk-butter), 0 0 0 5px var(--mk-ink);
-  --shadow-raised: none;
-  --shadow-card-hover: none;
   --shadow-overlay: var(--mk-offset);
 
   // ── Terminal ──────────────────────────────────────────────────────────────
@@ -243,13 +180,3 @@
   --logo-font: 'Young Serif', Georgia, serif;
   --mk-font-mono: 'DM Mono', ui-monospace, monospace;
 }
-
-// ── Legacy names ────────────────────────────────────────────────────────────
-// These carry today's values under names describing the old palette. Renaming them is a
-// mechanical change across ~80 consumers and belongs in its own commit, not this one:
-//
-//   --brand-indigo        (~48 consumers)  → should be --accent
-//   --brand-cyan          (~14 consumers)  → should be --accent-partner
-//   --status-emerald      (~19 consumers)  → duplicates --status-success; should be deleted
-//   --brand-blue, --brand-violet           → no consumers; should be deleted
-//   --*-gradient           (6 tokens)      → no longer gradients; should be --accent-fill etc.

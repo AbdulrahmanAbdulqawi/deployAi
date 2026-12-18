@@ -55,7 +55,7 @@ describe('ProjectEnvironmentsPanelComponent', () => {
     const rows = fixture.nativeElement.querySelectorAll('[data-environment-id]');
     expect(rows.length).toBe(1);
     expect(rows[0].textContent).toContain('Production');
-    expect(rows[0].textContent).toContain('Coolify environment “production”');
+    expect(rows[0].textContent).toContain('Your host calls it “production”');
   });
 
   it('says the Coolify environment is not known yet rather than leaving it blank', () => {
@@ -63,7 +63,7 @@ describe('ProjectEnvironmentsPanelComponent', () => {
     fixture.detectChanges();
 
     expect(text()).toContain('Production');
-    expect(text()).toContain('not recorded yet');
+    expect(text()).toContain('has not told us its name yet');
   });
 
   // Plan item 5.8: a pull request's preview is listed with its number, its address and when it goes away.
@@ -88,7 +88,7 @@ describe('ProjectEnvironmentsPanelComponent', () => {
     fixture.detectChanges();
 
     const row: HTMLElement = fixture.nativeElement.querySelector('[data-environment-id="env-row-12"]');
-    expect(row.textContent).toContain('PR #12');
+    expect(row.textContent).toContain('pull request 12');
     const link = row.querySelector('a') as HTMLAnchorElement;
     expect(link.href).toContain('pr-12-web.203.0.113.7.sslip.io');
     expect(link.target).toBe('_blank');
@@ -102,7 +102,7 @@ describe('ProjectEnvironmentsPanelComponent', () => {
 
     const row: HTMLElement = fixture.nativeElement.querySelector('[data-environment-id="env-row-12"]');
     expect(row.querySelector('a')).toBeNull();
-    expect(row.textContent).toContain('first deploy');
+    expect(row.textContent).toContain('when it is first published');
   });
 
   it('says why a refused preview was not built', () => {

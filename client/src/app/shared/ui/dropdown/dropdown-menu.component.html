@@ -17,6 +17,7 @@
     [class.dropdown__menu--closed]="!open()"
     role="menu"
     [attr.aria-hidden]="!open()"
+    (keydown)="onMenuKey($event)"
     (click)="$event.stopPropagation()">
     @for (item of items; track item.id) {
       @if (item.href) {

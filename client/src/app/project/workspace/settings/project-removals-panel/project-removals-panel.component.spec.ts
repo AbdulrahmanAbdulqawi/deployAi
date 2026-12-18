@@ -79,9 +79,9 @@ describe('ProjectRemovalsPanelComponent', () => {
     expect(r).withContext('proposed row').not.toBeNull();
     expect(r!.textContent).toContain('old-api');
     expect(r!.textContent).toContain('The latest plan no longer has this service.');
-    expect(r!.textContent).toContain('Service');
-    expect(button(r, 'Approve')).withContext('Approve').toBeDefined();
-    expect(button(r, 'Dismiss')).withContext('Dismiss').toBeDefined();
+    expect(r!.textContent).toContain('Part');
+    expect(button(r, 'Delete it')).withContext('Delete it').toBeDefined();
+    expect(button(r, 'Keep it')).withContext('Keep it').toBeDefined();
   });
 
   it('labels an env-key removal a Setting, showing the key name', () => {
@@ -90,7 +90,7 @@ describe('ProjectRemovalsPanelComponent', () => {
     const r = row('r-key');
     expect(r).not.toBeNull();
     expect(r!.textContent).toContain('Setting');
-    expect(r!.textContent).not.toContain('Service');
+    expect(r!.textContent).not.toContain('Part');
     expect(r!.textContent).toContain('REDIS_URL');
   });
 
@@ -106,16 +106,16 @@ describe('ProjectRemovalsPanelComponent', () => {
 
     const r = row('r-vol');
     expect(r).not.toBeNull();
-    expect(r!.textContent).toContain('Volume');
+    expect(r!.textContent).toContain('Kept files');
     expect(r!.textContent).not.toContain('Setting');
     expect(r!.textContent).toContain('uploads');
 
     api.approveRemoval.and.returnValue(of({ ...oldVolume, status: RemovalStatus.Approved }) as any);
-    button(r, 'Approve')!.click();
+    button(r, 'Delete it')!.click();
     flush();
     const message = confirm.ask.calls.mostRecent().args[0].message;
-    expect(message).toContain('the volume uploads');
-    expect(message).toContain('this deletes the files in it');
+    expect(message).toContain('the folder uploads');
+    expect(message).toContain('every file in it');
   }));
 
   it('approves only after a confirmation that says it cannot be undone and happens on the next deploy', fakeAsync(() => {
@@ -124,11 +124,11 @@ describe('ProjectRemovalsPanelComponent', () => {
       of({ ...oldApi, status: RemovalStatus.Approved, decidedAt: '2026-12-10T10:00:00Z' }) as any
     );
 
-    button(row('r-app'), 'Approve')!.click();
+    button(row('r-app'), 'Delete it')!.click();
     expect(confirm.ask).toHaveBeenCalled();
     const message = confirm.ask.calls.mostRecent().args[0].message;
-    expect(message).toMatch(/cannot be undone/i);
-    expect(message).toMatch(/next deploy/i);
+    expect(message).toMatch(/nobody can get it back/i);
+    expect(message).toMatch(/next time you publish/i);
     flush();
     fixture.detectChanges();
 
@@ -136,7 +136,7 @@ describe('ProjectRemovalsPanelComponent', () => {
     expect(row('r-app', section('waiting'))).toBeNull();
     const approved = section('approved');
     expect(approved).withContext('approved section').not.toBeNull();
-    expect(approved!.textContent).toContain('Approved - removed on the next deploy');
+    expect(approved!.textContent).toContain('Deleted the next time you publish');
     expect(row('r-app', approved)).not.toBeNull();
   }));
 
@@ -144,7 +144,7 @@ describe('ProjectRemovalsPanelComponent', () => {
     create([oldApi]);
     confirm.ask.and.returnValue(Promise.resolve(false));
 
-    button(row('r-app'), 'Approve')!.click();
+    button(row('r-app'), 'Delete it')!.click();
     flush();
     fixture.detectChanges();
 
@@ -158,7 +158,7 @@ describe('ProjectRemovalsPanelComponent', () => {
       of({ ...oldApi, status: RemovalStatus.Dismissed, decidedAt: '2026-12-10T10:00:00Z' }) as any
     );
 
-    button(row('r-app'), 'Dismiss')!.click();
+    button(row('r-app'), 'Keep it')!.click();
     fixture.detectChanges();
 
     expect(confirm.ask).not.toHaveBeenCalled();
@@ -182,7 +182,7 @@ describe('ProjectRemovalsPanelComponent', () => {
       of({ removals: [{ ...oldApi, status: RemovalStatus.Withdrawn }] }) as any
     );
 
-    button(row('r-app'), 'Dismiss')!.click();
+    button(row('r-app'), 'Keep it')!.click();
     fixture.detectChanges();
 
     expect(api.listRemovals).toHaveBeenCalledTimes(2);
@@ -207,8 +207,8 @@ describe('ProjectRemovalsPanelComponent', () => {
     expect(details).withContext('collapsed details').not.toBeNull();
     expect(details!.open).toBeFalse();
     expect(recent!.textContent).toContain('Coolify refused the delete: 403.');
-    expect(button(row('r-app', recent), 'Approve')).withContext('Approve on dismissed').toBeDefined();
-    expect(button(row('r-key', recent), 'Approve')).toBeUndefined();
+    expect(button(row('r-app', recent), 'Delete it after all')).withContext('Approve on dismissed').toBeDefined();
+    expect(button(row('r-key', recent), 'Delete it')).toBeUndefined();
     expect(section('waiting')).toBeNull();
   });
 
@@ -225,7 +225,7 @@ describe('ProjectRemovalsPanelComponent', () => {
     fixture.detectChanges();
 
     const text = fixture.nativeElement.textContent as string;
-    expect(text).toContain("Couldn't load what DeployAt proposes to remove");
+    expect(text).toContain('We could not load what is waiting for you here');
     const retry = button(fixture.nativeElement, 'Try again');
     expect(retry).withContext('retry').toBeDefined();
 

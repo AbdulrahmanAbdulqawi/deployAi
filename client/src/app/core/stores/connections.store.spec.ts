@@ -34,6 +34,7 @@ describe('ConnectionsStore', () => {
 
     expect(store.credentials()).toEqual([]);
     expect(store.isConnected(ProviderName.Coolify)).toBeFalse();
+    expect(store.platformServers()).toBeTrue();
   });
 
   it('still lists a Coolify the user connected', () => {
@@ -42,5 +43,9 @@ describe('ConnectionsStore', () => {
 
     expect(store.credentials().map(c => c.id)).toEqual(['own']);
     expect(store.isConnected(ProviderName.Coolify)).toBeTrue();
+  });
+
+  it('does not count on DeployAt servers that are out of reach', () => {
+    expect(load([{ ...platform, isValid: false }]).platformServers()).toBeFalse();
   });
 });

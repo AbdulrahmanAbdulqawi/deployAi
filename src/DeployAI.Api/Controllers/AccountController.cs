@@ -30,6 +30,20 @@ public sealed class AccountController : ControllerBase
         _currentUser = currentUser;
     }
 
+    /// <summary>Whose account this is, so someone with more than one GitHub account can tell which is open.</summary>
+    [HttpGet]
+    public async Task<IActionResult> Get(CancellationToken cancellationToken)
+    {
+        var userId = RequireUserId();
+        var login = await _db.Users
+            .Where(u => u.Id == userId)
+            .Select(u => u.GitHubLogin)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new DeployAIException("user_not_found", "We couldn't find your account.");
+
+        return Ok(new { gitHubLogin = login });
+    }
+
     /// <summary>
     /// Which credentials are saved — names only.
     /// </summary>

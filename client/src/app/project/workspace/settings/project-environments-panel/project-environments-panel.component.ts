@@ -33,7 +33,7 @@ export class ProjectEnvironmentsPanelComponent {
 
   label(environment: ProjectEnvironment): string {
     if (this.isPreview(environment) && environment.pullRequestNumber != null) {
-      return `Preview of PR #${environment.pullRequestNumber}`;
+      return `Preview of pull request ${environment.pullRequestNumber}`;
     }
     return KIND_LABELS[environment.kind] ?? environment.name;
   }
@@ -52,7 +52,7 @@ export class ProjectEnvironmentsPanelComponent {
 
   coolify(environment: ProjectEnvironment): string {
     return environment.coolifyEnvironmentName
-      ? `Coolify environment “${environment.coolifyEnvironmentName}”`
-      : 'Coolify environment not recorded yet; the next deploy records it';
+      ? `The one your visitors use. Your host calls it “${environment.coolifyEnvironmentName}”.`
+      : 'The one your visitors use. Your host has not told us its name yet.';
   }
 }

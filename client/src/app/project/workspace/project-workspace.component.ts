@@ -1,4 +1,5 @@
-import { Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, OnInit, computed, effect, inject, signal } from '@angular/core';
+import { Title } from '@angular/platform-browser';
 import { ActivatedRoute, Router, RouterLink, RouterOutlet } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { LoadState, ProjectWorkspaceContext } from './project-workspace-context.service';
@@ -40,8 +41,11 @@ export class ProjectWorkspaceComponent implements OnInit {
   constructor(
     readonly context: ProjectWorkspaceContext,
     private readonly route: ActivatedRoute,
-    private readonly router: Router
-  ) {}
+    private readonly router: Router,
+    title: Title
+  ) {
+    effect(() => title.setTitle(`${this.context.project()?.name ?? 'Your app'} · DeployAt`));
+  }
 
   ngOnInit(): void {
     this.route.paramMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
