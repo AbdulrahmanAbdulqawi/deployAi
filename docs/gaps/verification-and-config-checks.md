@@ -331,3 +331,11 @@ Run against the real fleet on 2026-08-17, three projects, no seeded data:
 
 **What remains**: the sweep records, surfaces and notifies, but still never blocks a deploy — chosen
 deliberately, since a false positive would lock a user out of the one action that might fix things.
+
+- **Emails reach almost nobody** (found 2026-12-18). Publish and health emails go to `User.Email`, filled from
+  `GET /user` at sign-in. GitHub returns an address there only when the person made one public on their profile, and the
+  sign-in asks for the `repo` scope alone, so for most people it is null and both notification services return without
+  a word. Separately, `docker-compose.coolify.yml` passes no `Email__*` settings, so production would send none anyway.
+  Settings > Notifications now says which of the two it is. The fix is to ask for `user:email` at sign-in and read the
+  primary verified address from `GET /user/emails`, which makes everyone approve DeployAt on GitHub once more, so it
+  waits for the owner's decision.

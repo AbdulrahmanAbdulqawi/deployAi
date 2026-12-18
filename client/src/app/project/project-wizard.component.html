@@ -1,33 +1,35 @@
 <section class="wizard">
-  <div class="wizard-stepper" role="status" [attr.aria-label]="'Step ' + step() + ' of ' + stepTotal() + ' — ' + currentStepLabel()">
+  <div class="wizard-stepper" role="status" [attr.aria-label]="'Step ' + place() + ' of ' + stages().length + ': ' + stageLabel()">
     <div class="wizard-stepper__segments" aria-hidden="true">
-      @for (segment of wizardSteps(); track segment.num) {
-        <div class="wizard-stepper__segment" [class.wizard-stepper__segment--filled]="segment.num <= step()"></div>
+      @for (stage of stages(); track $index) {
+        <div class="wizard-stepper__segment" [class.wizard-stepper__segment--filled]="$index < place()"></div>
       }
     </div>
-    <span class="wizard-stepper__caption">Step {{ step() }} of {{ stepTotal() }} — {{ currentStepLabel() }}</span>
+    <span class="wizard-stepper__caption">Step {{ place() }} of {{ stages().length }}: {{ stageLabel() }}</span>
   </div>
 
-  <header class="wizard__intro">
-    <h1 class="u-headline-md">{{ introTitle() }}</h1>
-    <p class="wizard__subtitle">{{ introSubtitle() }}</p>
+  <header class="ui-page-head">
+    <div>
+      <h1>{{ introTitle() }}</h1>
+      <p>{{ introSubtitle() }}</p>
+    </div>
   </header>
 
-  @if (error()) {
-    <p class="wizard__error">{{ error() }}</p>
+  @if (error(); as message) {
+    <p #problem class="ui-note ui-note--bad" role="alert">{{ message }}</p>
   }
 
   <!-- DeployAt's servers fetch code through DeployAt's GitHub App (plan item 6.7); asked before anything is created. -->
   @if (platformGithubAppInstall(); as install) {
-    <div class="wizard__install" [class.wizard__install--blocking]="install.blocking" role="status">
+    <div class="ui-note" [class.ui-note--waiting]="install.blocking" [class.ui-note--unknown]="!install.blocking" role="status">
       @if (install.blocking) {
-        <p>DeployAt's GitHub App isn't installed on <strong>{{ install.repository }}</strong> yet, so DeployAt's servers can't fetch your code. Install it on this repository, then check again.</p>
+        <p><strong>One thing to do on GitHub first.</strong> DeployAt isn't allowed to read <strong>{{ install.repository }}</strong> yet. Install DeployAt's GitHub App there, then check again.</p>
       } @else {
-        <p>We couldn't confirm DeployAt's GitHub App can read <strong>{{ install.repository }}</strong>. If the build can't fetch your code, install the app on this repository.</p>
+        <p>We couldn't check whether DeployAt is allowed to read <strong>{{ install.repository }}</strong>. If publishing can't get your code, install DeployAt's GitHub App there.</p>
       }
-      <div class="wizard__install-actions">
+      <div class="ui-buttons">
         @if (install.url) {
-          <a class="wizard__link" [href]="install.url" target="_blank" rel="noopener noreferrer">Install DeployAt's GitHub App</a>
+          <a class="wizard__link" [href]="install.url" target="_blank" rel="noopener noreferrer">Install DeployAt's GitHub App <app-ui-icon name="external" size="sm" /></a>
         }
         <button type="button" class="wizard__link" data-test="platform-github-app-recheck" (click)="loadCoolifyInfrastructure()">I've installed it, check again</button>
       </div>
@@ -36,120 +38,126 @@
 
   @switch (step()) {
     @case (1) {
-      <div class="wizard__panel u-glass-panel">
-        <div class="wizard__section-header">
-          <app-ui-icon name="link" size="sm" statusClass="accent" />
-          <h2>Repository</h2>
-        </div>
-
-        <label class="wizard__field">
-          <span class="u-label-caps">Search repositories</span>
-          <div class="wizard__search">
-            <app-ui-icon name="folder" size="sm" statusClass="muted" />
-            <input type="search" [(ngModel)]="search" (ngModelChange)="loadRepos()" placeholder="Search repos" />
-          </div>
+      <app-ui-section heading="Your projects on GitHub" icon="github" hint="Pick the one you want to put online. GitHub calls each one a repository.">
+        <label class="wizard__search">
+          <app-ui-icon name="search" size="sm" />
+          <input type="search" [(ngModel)]="search" (ngModelChange)="searchRepos()" placeholder="Search by name" aria-label="Search your GitHub projects" />
         </label>
 
-        <div class="wizard__options">
-          @for (repo of repos(); track repo.fullName) {
-            <button
-              type="button"
-              class="wizard__option"
-              [class.wizard__option--selected]="selectedRepo()?.fullName === repo.fullName"
-              (click)="selectRepo(repo)">
-              <app-ui-icon name="folder" size="sm" statusClass="accent" />
-              <span class="u-code-md">{{ repo.fullName }}</span>
-            </button>
+        @if (reposState() === reposStates.Failed) {
+          <div class="ui-note ui-note--unknown" role="alert">
+            <p><strong>We couldn't load your projects from GitHub.</strong> {{ reposProblem() }}</p>
+            <div class="ui-buttons">
+              <app-ui-button variant="secondary" icon="refresh" (click)="loadRepos()">Try again</app-ui-button>
+            </div>
+          </div>
+        } @else if (reposState() === reposStates.Loading && repos().length === 0) {
+          <p class="ui-text" role="status">Asking GitHub for your projects…</p>
+        } @else if (repos().length === 0) {
+          <p class="ui-text" role="status">
+            @if (search.trim()) {
+              Nothing on GitHub matches “{{ search.trim() }}”. Try a shorter part of the name.
+            } @else {
+              There are no projects in your GitHub account yet. Put your code there first, then come back.
+            }
+          </p>
+        } @else {
+          <div class="wizard__list" role="group" aria-label="Your GitHub projects">
+            @for (repo of repos(); track repo.fullName) {
+              <button
+                type="button"
+                class="ui-choice"
+                [attr.aria-pressed]="selectedRepo()?.fullName === repo.fullName"
+                (click)="selectRepo(repo)">
+                <strong>{{ repo.fullName.split('/').pop() }}</strong>
+                <span>{{ repo.fullName.split('/')[0] }}{{ repo.private ? ' · private' : '' }}</span>
+              </button>
+            }
+          </div>
+          @if (moreRepos()) {
+            <p class="ui-row__text">These are the first {{ repos().length }}. Search to find another one.</p>
           }
-        </div>
-
-        <app-project-upload (uploaded)="selectUpload($event)" />
-
-        @if (selectedRepo()) {
-          <label class="wizard__field">
-            <span class="u-label-caps">App name</span>
-            <input type="text" [(ngModel)]="projectName" (ngModelChange)="onProjectNameChange()" placeholder="my-app" />
-          </label>
         }
 
-        <div class="wizard__actions">
-          <app-ui-button variant="primary" icon="arrow-right" [disabled]="!selectedRepo()" (click)="nextFromRepo()">
-            Continue
-          </app-ui-button>
-        </div>
+        <app-project-upload (uploaded)="selectUpload($event)" />
+      </app-ui-section>
+
+      @if (selectedRepo()) {
+        <app-ui-section heading="What should we call it?" icon="pencil" hint="This is how you will find it in DeployAt." tone="mint">
+          <label class="ui-field wizard__name">
+            Name
+            <input type="text" [(ngModel)]="projectName" (ngModelChange)="onProjectNameChange()" placeholder="my-app" />
+          </label>
+          <app-app-logo-picker [(selectedLogoKey)]="selectedLogoKey" />
+        </app-ui-section>
+      }
+
+      <div class="ui-buttons">
+        <app-ui-button
+          variant="primary"
+          icon="arrow-right"
+          [disabled]="!selectedRepo() || !projectName.trim() || openingRepo()"
+          [loading]="openingRepo()"
+          (click)="nextFromRepo()">
+          Continue
+        </app-ui-button>
+        @if (!selectedRepo()) {
+          <span class="ui-text">Pick a project to continue.</span>
+        }
       </div>
     }
     @case (2) {
-      <div class="wizard__panel u-glass-panel">
-        <div class="wizard__section-header">
-          <app-ui-icon name="code" size="sm" statusClass="accent" />
-          <h2>Branch</h2>
-        </div>
-
-        <div class="wizard__options">
+      <app-ui-section heading="Branches" icon="code" hint="A branch is one copy of your code. If you are not sure, pick the one called main.">
+        <div class="wizard__list" role="group" aria-label="Branches">
           @for (branch of branches(); track branch.name) {
             <button
               type="button"
-              class="wizard__option"
-              [class.wizard__option--selected]="selectedBranch() === branch.name"
+              class="ui-choice"
+              [attr.aria-pressed]="selectedBranch() === branch.name"
               (click)="selectedBranch.set(branch.name)">
-              <app-ui-icon name="code" size="sm" statusClass="accent" />
-              <span class="u-code-md">{{ branch.name }}</span>
+              <strong>{{ branch.name }}</strong>
+              @if (branch.name === selectedRepo()?.defaultBranch) {
+                <span>The one GitHub shows first</span>
+              }
             </button>
+          } @empty {
+            <p class="ui-text">This project has no branches yet, so there is no code to publish. Add your code on GitHub, then come back.</p>
           }
         </div>
 
-        <div class="wizard__actions">
-          <app-ui-button variant="secondary" icon="arrow-left" (click)="step.set(1)">Back</app-ui-button>
+        <div class="ui-buttons">
+          <app-ui-button variant="secondary" icon="arrow-left" (click)="goTo(1)">Back</app-ui-button>
           <app-ui-button variant="primary" icon="arrow-right" [disabled]="!selectedBranch()" (click)="enterPartsStep()">
             Continue
           </app-ui-button>
         </div>
-      </div>
+      </app-ui-section>
     }
     @case (3) {
-      <div class="wizard__logo-panel u-glass-panel">
-        <app-app-logo-picker [(selectedLogoKey)]="selectedLogoKey" [compact]="true" />
-      </div>
-
       @if (deployedWithNotices()) {
         <!--
           The deploy has started and the project exists; an answer that was not saved only matters to
           later re-detection. Shown before leaving so it is read rather than navigated past.
         -->
-        <div class="wizard__panel u-glass-panel">
-          <div class="wizard__section-header">
-            <app-ui-icon name="info" size="sm" statusClass="accent" />
-            <h2>Your app is deploying</h2>
-          </div>
-          <p class="wizard__hint">This deploy uses your answers, but not all of them were saved for later deploys:</p>
-          <ul class="wizard__notices">
+        <app-ui-section heading="Publishing has started" icon="rocket" hint="Your answers are used this time, but not all of them could be saved for next time.">
+          <div class="ui-note ui-note--waiting">
             @for (notice of specOverrideNotices(); track notice) {
-              <li>{{ notice }}</li>
+              <p>{{ notice }}</p>
             }
-          </ul>
-          <div class="wizard__actions">
-            <app-ui-button variant="primary" icon="arrow-right" (click)="goToStartedDeploy()">Go to your deploy</app-ui-button>
           </div>
-        </div>
+          <div class="ui-buttons">
+            <app-ui-button variant="primary" icon="arrow-right" (click)="goToStartedDeploy()">See how it's going</app-ui-button>
+          </div>
+        </app-ui-section>
       } @else if (showEnvStep()) {
         <!--
           Env collection sits between accepting the plan and deploying, because a compose app
           boots straight into its env — deployed without it, the API crash-loops on missing
           secrets and the proxy answers 502.
         -->
-        <div class="wizard__panel u-glass-panel wizard__env">
-          <div class="wizard__section-header">
-            <app-ui-icon name="settings" size="sm" statusClass="accent" />
-            <h2>App settings</h2>
-          </div>
-          <p class="wizard__hint">
-            We read your app's configuration and found the settings it needs to run. Secrets
-            were generated for you — change anything you like.
-          </p>
-
+        <app-ui-section heading="Settings your app reads" icon="settings" hint="Things like passwords, keys and email addresses that your code expects to be given.">
           @if (loadingEnvSchema()) {
-            <p class="wizard__hint">Reading your app's configuration…</p>
+            <p class="ui-text" role="status">Looking through your code for settings…</p>
           } @else if (envScanInconclusive()) {
             <!--
               An empty scan used to say "your app should run as-is" whether the repository declared
@@ -157,114 +165,126 @@
               nothing set and crash-looped on missing Jwt settings, so it now says what happened
               rather than reassuring.
             -->
-            <div class="wizard__warning">
+            <div class="ui-note ui-note--unknown">
               <p>
-                <strong>We couldn't read this app's configuration.</strong>
-                That's not the same as it needing none — if it does need settings, it will start
-                without them and may fail once it's running.
+                <strong>We couldn't check which settings this app needs.</strong>
+                It may need none. If it does need some, it can stop right after it starts.
               </p>
               @if (envScanSearchedIn().length > 0) {
-                <p class="wizard__hint">
-                  Looked in: {{ envScanSearchedIn().join(', ') || 'the repository root' }}
-                </p>
+                <p>We looked in: {{ envScanSearchedIn().join(', ') || 'the main folder' }}</p>
               }
-              <p class="wizard__hint">
-                You can continue and add settings afterwards from the app's page.
-              </p>
+              <p>You can publish now and add settings later from the app's Settings page.</p>
             </div>
           } @else if (envSchema().length === 0) {
-            <p class="wizard__hint">No settings detected — your app should run as-is.</p>
+            <p class="ui-text">We found no settings in your code, so there is nothing to fill in.</p>
           } @else {
             @if (databaseFilledEnvVars().length > 0) {
-              <p class="wizard__hint">
-                @for (variable of databaseFilledEnvVars(); track variable.name) {
-                  <code>{{ variable.name }}</code>{{ $last ? '' : ', ' }}
-                }
-                {{ databaseFilledEnvVars().length === 1 ? 'is' : 'are' }} set for you from the database DeployAt creates.
+              <p class="ui-note ui-note--good">
+                <span>
+                  @for (variable of databaseFilledEnvVars(); track variable.name) {
+                    <code>{{ variable.name }}</code>{{ $last ? '' : ', ' }}
+                  }
+                  {{ databaseFilledEnvVars().length === 1 ? 'is' : 'are' }} filled in for you from the database DeployAt creates.
+                </span>
               </p>
             }
             @if (requiredEnvVars().length > 0) {
-              <p class="u-label-caps">Required</p>
-              <p class="wizard__hint">
-                Your app reads these. Fill in what you have now; anything left empty can be added later in
-                Settings. If the app stops because one is missing, DeployAt will say which.
+              <p class="ui-text">
+                Fill in what you have now. You can add the rest later in Settings, and if your app stops because
+                one is missing, DeployAt tells you which.
               </p>
               @for (variable of requiredEnvVars(); track variable.name) {
-                <label class="wizard__env-field">
-                  <span class="wizard__env-name">
-                    {{ variable.name }}
-                    @if (variable.isSecret) { <em>secret</em> }
-                  </span>
-                  <span class="wizard__env-row">
+                <div class="wizard__setting">
+                  <label class="ui-field">
+                    <span class="wizard__setting-name">
+                      <code>{{ variable.name }}</code>
+                      @if (variable.isSecret) { <span class="ui-chip">Secret</span> }
+                    </span>
                     <input
                       [type]="variable.isSecret ? 'password' : 'text'"
                       [(ngModel)]="envValues[variable.name]"
                       [name]="variable.name"
                       autocomplete="off" />
-                    <!--
-                      Generate is only honest for a value this app signs with. Offering it for a
-                      credential that authenticates somewhere else produces a container that starts,
-                      passes /health and fails every real call — so a setting DeployAI recognises as
-                      belonging to a linked connection does not get the button.
-                    -->
-                    @if (variable.isSecret && !variable.suggestedFrom) {
-                      <button type="button" class="wizard__env-generate" (click)="regenerateSecret(variable.name)">
-                        Generate
-                      </button>
+                    @if (variable.suggestedFrom) {
+                      <span class="ui-field__help">Filled in from {{ variable.suggestedFrom }}.</span>
+                    } @else if (madeUpForYou(variable)) {
+                      <span class="ui-field__help">We made this one up for you. Keep it, or put in your own.</span>
                     }
-                  </span>
-                  @if (variable.suggestedFrom) {
-                    <small class="wizard__env-source">Filled from {{ variable.suggestedFrom }}.</small>
+                    @if (variable.suggestionExposure) {
+                      <span class="ui-field__help">{{ variable.suggestionExposure }}</span>
+                    }
+                  </label>
+                  <!--
+                    Generate is only honest for a value this app signs with. Offering it for a
+                    credential that authenticates somewhere else produces a container that starts,
+                    passes /health and fails every real call — so a setting DeployAI recognises as
+                    belonging to a linked connection does not get the button.
+                  -->
+                  @if (variable.isSecret && !variable.suggestedFrom) {
+                    <app-ui-button variant="secondary" [ariaLabel]="'Make up a value for ' + variable.name" (click)="regenerateSecret(variable.name)">Make one up</app-ui-button>
                   }
-                  @if (variable.suggestionExposure) {
-                    <small class="wizard__env-exposure">{{ variable.suggestionExposure }}</small>
-                  }
-                </label>
+                </div>
+              }
+              @if (offersMadeUpSecrets()) {
+                <p class="ui-row__text">
+                  “Make one up” is for secrets only your app uses, such as a signing key. A key from another
+                  company has to come from them.
+                </p>
               }
             }
 
             @if (optionalEnvVars().length > 0) {
-              <p class="u-label-caps">Optional — defaults applied</p>
-              @for (variable of optionalEnvVars(); track variable.name) {
-                <label class="wizard__env-field">
-                  <span class="wizard__env-name">{{ variable.name }}</span>
-                  <span class="wizard__env-row">
-                    <input
-                      [type]="variable.isSecret ? 'password' : 'text'"
-                      [(ngModel)]="envValues[variable.name]"
-                      [name]="variable.name"
-                      [placeholder]="variable.defaultValue ?? ''"
-                      autocomplete="off" />
-                  </span>
-                </label>
-              }
+              <details>
+                <summary class="ui-fold">{{ optionalEnvVars().length }} more with a value already in your code</summary>
+                <div class="ui-blocks">
+                  @for (variable of optionalEnvVars(); track variable.name) {
+                    <label class="ui-field">
+                      <code>{{ variable.name }}</code>
+                      <input
+                        [type]="variable.isSecret ? 'password' : 'text'"
+                        [(ngModel)]="envValues[variable.name]"
+                        [name]="variable.name"
+                        [placeholder]="variable.defaultValue ?? ''"
+                        autocomplete="off" />
+                    </label>
+                  }
+                </div>
+              </details>
             }
           }
 
-          <div class="wizard__actions">
-            <app-ui-button variant="secondary" icon="arrow-left" (click)="backToPlanFromEnv()">Back</app-ui-button>
+          <div class="ui-buttons">
+            <app-ui-button variant="secondary" icon="arrow-left" [disabled]="saving()" (click)="backToPlanFromEnv()">Back</app-ui-button>
             <app-ui-button
               variant="primary"
               icon="arrow-right"
               [disabled]="saving() || loadingEnvSchema()"
               [loading]="saving()"
               (click)="confirmEnvAndDeploy()">
-              Save settings & deploy
+              {{ envSchema().length > 0 ? 'Save and publish' : 'Publish' }}
             </app-ui-button>
           </div>
-          @if (error(); as message) {
-            <p class="wizard__hint wizard__hint--error">{{ message }}</p>
-          }
-        </div>
+        </app-ui-section>
+      } @else if (planProblem()) {
+        <app-ui-section heading="We couldn't look at your project" icon="alert" tone="peach" hint="Nothing was changed, and nothing was published.">
+          <p class="ui-note ui-note--unknown" role="alert">{{ planProblem() }}</p>
+          <div class="ui-buttons">
+            <app-ui-button variant="secondary" icon="arrow-left" (click)="goTo(1)">Back</app-ui-button>
+            <app-ui-button variant="primary" icon="refresh" (click)="loadDeploymentPlan()">Try again</app-ui-button>
+            <app-ui-button variant="quiet" (click)="showManualConfiguration()">Choose the parts myself</app-ui-button>
+          </div>
+        </app-ui-section>
       } @else {
       <app-deploy-plan
         [loading]="loadingDeploymentPlan()"
         [plan]="deploymentPlan()"
         [activeParts]="activePlanParts()"
         [showManualOverride]="showManualOverride()"
-        [deploying]="saving()"
+        [deploying]="saving() || loadingEnvSchema()"
         [missingConnections]="missingConnections()"
-        [destinations]="coolifyDestinations()"
+        [branch]="isUpload() ? '' : selectedBranch() ?? ''"
+        (changeBranch)="goTo(2)"
+        [destinations]="usesPlatform() ? [] : coolifyDestinations()"
         [selectedDestinationId]="selectedCoolifyProjectUuid"
         [newDestinationId]="newCoolifyProjectId"
         [newDestinationName]="coolifyProjectToCreate"
@@ -286,7 +306,7 @@
         (override)="showManualConfiguration()"
         (selectOption)="selectClarifyingOption($event)"
         (connectProviders)="goToConnections()"
-        (back)="step.set(2)"
+        (back)="goTo(1)"
         [reviewable]="detectionReviewable()"
         [acceptBlocked]="unansweredDetectionQuestions().length > 0">
         <!--
@@ -294,26 +314,9 @@
           An unread plan carries neither, and this renders nothing for it.
         -->
         <div planDetection class="wizard__detection">
-          <!-- Plan item 4.22: the reasons are there for whoever asks, not a screen everyone reads. -->
-          @if (planDetection() && evidenceParts().length > 0) {
-            <details class="wizard__evidence">
-              <summary class="u-label-caps">Why DeployAt chose this</summary>
-              @for (part of evidenceParts(); track part.role) {
-                <div class="wizard__evidence-part">
-                  <p class="wizard__evidence-title">
-                    <strong>{{ part.role === 'website' ? 'Your site' : 'Your API' }}</strong>
-                    @if (part.unitPath !== null && part.unitPath !== undefined) {
-                      <code>{{ part.unitPath || '/' }}</code>
-                    }
-                  </p>
-                  <app-detection-evidence [part]="part" />
-                </div>
-              }
-            </details>
-          }
           @if (detectionQuestions().length > 0 && repoOwner() && repoName()) {
             <div class="wizard__questions">
-              <p class="u-label-caps">Before deploying, tell us</p>
+              <h3 class="ui-rows__heading">Help us with this first</h3>
               @for (question of detectionQuestions(); track question.field + ':' + question.unitPath) {
                 <app-detection-question
                   [ambiguity]="question"
@@ -327,45 +330,58 @@
               }
             </div>
           }
+          <!-- Plan item 4.22: the reasons are there for whoever asks, not a screen everyone reads. -->
+          @if (planDetection() && evidenceParts().length > 0) {
+            <details>
+              <summary class="ui-fold">Why DeployAt chose this</summary>
+              <div class="ui-blocks">
+                @for (part of evidenceParts(); track part.role) {
+                  <div class="wizard__evidence-part">
+                    <strong>{{ part.role === 'website' ? 'Website' : 'Server' }}</strong>
+                    <app-detection-evidence [part]="part" />
+                  </div>
+                }
+              </div>
+            </details>
+          }
           <!--
             Declared is not confirmed (plan item 3.28): every row starts unticked, and only the rows
             ticked here are sent with the project, so nothing runs that the user did not choose.
           -->
           @if (declaredProcesses().length > 0) {
             <div class="wizard__processes">
-              <p class="u-label-caps">Background workers and scheduled jobs found in your repository</p>
-              @if (!processesRunnable()) {
-                <p>Workers and cron jobs run only on Coolify for now.</p>
-              }
-              <ul class="wizard__processes-list">
+              <h3 class="ui-rows__heading">Background work found in your project</h3>
+              <p class="ui-row__text">
+                @if (processesRunnable()) {
+                  Tick what should keep running next to your app. You can also decide later, in Settings.
+                } @else {
+                  Background work and scheduled jobs run only on Coolify for now.
+                }
+              </p>
+              <ul class="ui-rows">
                 @for (process of declaredProcesses(); track process.unitPath + ':' + process.name) {
-                  <li>
-                    <label
-                      class="wizard__process"
-                      [class.wizard__process--disabled]="!canSelectProcess(process)">
+                  <li class="wizard__process">
+                    <label class="ui-tick">
                       <input
                         type="checkbox"
                         [checked]="isProcessSelected(process)"
                         [disabled]="!canSelectProcess(process)"
                         (change)="toggleProcess(process, $any($event.target).checked)" />
-                      <span class="wizard__process-body">
-                        <strong>{{ process.name }}</strong>
-                        <span class="wizard__process-meta">
-                          {{ processKindLabel(process) }} · {{ process.declaredIn }}
-                        </span>
-                        <code>{{ process.command }}</code>
-                        @if (process.schedule) {
-                          <span class="wizard__process-meta">Runs on <code>{{ process.schedule }}</code></span>
-                        }
-                        @if (!process.schedulable) {
-                          <span class="wizard__process-meta">Add a schedule in {{ process.declaredIn }} to run it as a cron job.</span>
-                        }
-                      </span>
+                      <span>{{ process.name }}</span>
                     </label>
+                    <div class="ui-row__text wizard__process-facts">
+                      <span>{{ processKindLabel(process) }}, from <code>{{ process.declaredIn }}</code></span>
+                      <span>Runs <code>{{ process.command }}</code></span>
+                      @if (process.schedule) {
+                        <span>Schedule <code>{{ process.schedule }}</code></span>
+                      }
+                      @if (!process.schedulable) {
+                        <span>It has no schedule yet. Add one in {{ process.declaredIn }} to run it.</span>
+                      }
+                    </div>
                   </li>
                 }
               </ul>
-              <p>You can confirm these later in Settings, Services.</p>
             </div>
           }
           <!--
@@ -379,39 +395,36 @@
               (selectionChange)="onDatastoresChange($event)" />
           }
         </div>
-        <div class="wizard__panel u-glass-panel">
-          <div class="wizard__section-header">
-            <app-ui-icon name="rocket" size="sm" statusClass="accent" />
-            <h2>What to deploy</h2>
-          </div>
 
+        @if (planUnread(); as unread) {
+          <!--
+            Unread: detection could not read the repository at all, so there is no plan to review
+            and nothing can be deployed from here. Until plan item 1.43 the classifier answered
+            instead, with a plan read a different way from what the deploy then did.
+          -->
+          <app-ui-section heading="DeployAt could not read your project" icon="alert" tone="peach" hint="So there is no plan yet, and nothing can be published from here.">
+            <div class="ui-note ui-note--unknown">
+              @for (reason of unread.reasons; track reason) {
+                <p>{{ reason }}</p>
+              }
+            </div>
+            <div class="ui-buttons">
+              <app-ui-button variant="secondary" icon="arrow-left" (click)="goTo(1)">Back</app-ui-button>
+              <app-ui-button variant="primary" icon="refresh" (click)="loadDeploymentPlan()">Try again</app-ui-button>
+            </div>
+          </app-ui-section>
+        } @else {
+        <app-ui-section heading="What is in this project?" icon="rocket" hint="Pick what it holds, then show us the folders.">
           <!--
             "Found nothing" and "could not look" are different answers: a plan built from a partial
             read says which folders it could not read instead of passing for a complete one.
           -->
-          @if (planUnread(); as unread) {
-            <!--
-              Unread: detection could not read the repository at all, so there is no plan to review
-              and nothing can be deployed from here. Until plan item 1.43 the classifier answered
-              instead, with a plan read a different way from what the deploy then did.
-            -->
-            <div class="wizard__detection-inconclusive">
-              <p>DeployAt could not read your repository, so it cannot plan or deploy it yet.</p>
-              <ul>
-                @for (reason of unread.reasons; track reason) {
-                  <li>{{ reason }}</li>
-                }
-              </ul>
-            </div>
-          }
           @if (planDetection()?.inconclusive) {
-            <div class="wizard__detection-inconclusive">
-              <p>We could not read all of your repository; check these folders.</p>
-              <ul>
-                @for (reason of planDetection()!.reasons; track reason) {
-                  <li>{{ reason }}</li>
-                }
-              </ul>
+            <div class="ui-note ui-note--unknown">
+              <p><strong>We could not read all of your project.</strong> Check these before you go on:</p>
+              @for (reason of planDetection()!.reasons; track reason) {
+                <p>{{ reason }}</p>
+              }
             </div>
           }
 
@@ -420,51 +433,62 @@
             can go to more than one platform, and leading with "Frontend on Vercel" told people
             the tool only did that.
           -->
-          <div class="wizard__mode-grid">
-            <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'coolify-fullstack'" (click)="setDeploymentMode('coolify-fullstack')">
-              <strong>Site and API together</strong>
-              <span>One deployment on your own server</span>
+          <div class="ui-choices" role="group" aria-label="What is in this project">
+            <button type="button" class="ui-choice" [attr.aria-pressed]="deploymentMode === 'coolify-fullstack'" (click)="setDeploymentMode('coolify-fullstack')">
+              <strong>A website and a server</strong>
+              <span>Pages people see, and code that works behind them</span>
             </button>
             @if (offerLegacyModes()) {
-              <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'website'" (click)="setDeploymentMode('website')">
-                <strong>Site only</strong>
-                <span>A website with no backend of its own</span>
+              <button type="button" class="ui-choice" [attr.aria-pressed]="deploymentMode === 'website'" (click)="setDeploymentMode('website')">
+                <strong>Only a website, on Vercel</strong>
+                <span>Pages with no server of their own</span>
               </button>
-              <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'server'" (click)="setDeploymentMode('server')">
-                <strong>API only</strong>
-                <span>A service with no website in this repo</span>
+              <button type="button" class="ui-choice" [attr.aria-pressed]="deploymentMode === 'server'" (click)="setDeploymentMode('server')">
+                <strong>Only a server, on Railway</strong>
+                <span>No website in this project</span>
               </button>
-              <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'both'" (click)="setDeploymentMode('both')">
-                <strong>Site and API separately</strong>
-                <span>Two hosts, two domains, wired together</span>
+              <button type="button" class="ui-choice" [attr.aria-pressed]="deploymentMode === 'both'" (click)="setDeploymentMode('both')">
+                <strong>Both, in two places</strong>
+                <span>The website on Vercel and the server on Railway</span>
               </button>
             }
-            <button type="button" class="wizard__mode" [class.wizard__mode--selected]="deploymentMode === 'coolify'" (click)="setDeploymentMode('coolify')">
-              <strong>Existing app</strong>
-              <span>Redeploy something already set up on your server</span>
+            <button type="button" class="ui-choice" [attr.aria-pressed]="deploymentMode === 'coolify'" (click)="setDeploymentMode('coolify')">
+              <strong>Just one app</strong>
+              <span>A website or a server by itself, new or already on your Coolify</span>
             </button>
           </div>
 
           @if (isCoolifyFullStack()) {
-            <p class="wizard__hint">
-              {{ coolifyFullStackHint() }}
-            </p>
+            <p class="ui-text">{{ coolifyFullStackHint() }}</p>
           }
 
-          @if (publishCoolify && !isCoolifyFullStack()) {
-            <p class="wizard__hint">
-              Publish tells Coolify to rebuild from the Git branch already configured in your Coolify application.
-            </p>
+          @if (isCoolifyFullStack() || publishWebsite) {
+            <div class="wizard__folder">
+              <h3 class="ui-rows__heading">Which folder is the website in?</h3>
+              <app-repo-folder-picker
+                [owner]="repoOwner()!"
+                [repo]="repoName()!"
+                [gitRef]="selectedBranch()!"
+                [initialPath]="websiteRootPath"
+                [confirmedSelection]="websiteFolderSelected ? websiteRootPath : null"
+                (pathSelected)="onWebsiteFolderSelected($event)" />
+            </div>
+          }
+          @if (isCoolifyFullStack() || publishServer) {
+            <div class="wizard__folder">
+              <h3 class="ui-rows__heading">Which folder is the server in?</h3>
+              <app-repo-folder-picker
+                [owner]="repoOwner()!"
+                [repo]="repoName()!"
+                [gitRef]="selectedBranch()!"
+                [initialPath]="serverRootPath"
+                [confirmedSelection]="serverFolderSelected ? serverRootPath : null"
+                (pathSelected)="onServerFolderSelected($event)" />
+            </div>
           }
 
           @if (deploymentReadiness(); as readiness) {
-            @if (showReadinessScorecard(readiness)) {
-              <app-readiness-scorecard
-                [readiness]="readiness"
-                [compact]="true" />
-            }
-
-            @if (showDeploymentSetupPanel(readiness) && repoOwner() && repoName() && selectedBranch()) {
+            @if (deploymentMode && !readiness.isReady && showDeploymentSetupPanel(readiness) && repoOwner() && repoName() && selectedBranch()) {
               <app-deployment-setup-panel
                 [owner]="repoOwner()!"
                 [repo]="repoName()!"
@@ -475,623 +499,371 @@
             }
           }
 
-          @if (publishWebsite && !isCoolifyFullStack()) {
-            <div class="wizard__folder">
-              <p class="u-label-caps">Website folder</p>
-              @if (repoOwner() && repoName() && selectedBranch()) {
-                <app-repo-folder-picker
-                  [owner]="repoOwner()!"
-                  [repo]="repoName()!"
-                  [gitRef]="selectedBranch()!"
-                  [initialPath]="websiteRootPath"
-                  [confirmedSelection]="websiteFolderSelected ? websiteRootPath : null"
-                  (pathSelected)="onWebsiteFolderSelected($event)" />
-              }
-            </div>
-          }
-
-          @if (publishServer && !isCoolifyFullStack()) {
-            <div class="wizard__folder">
-              <p class="u-label-caps">Server folder</p>
-              @if (repoOwner() && repoName() && selectedBranch()) {
-                <app-repo-folder-picker
-                  [owner]="repoOwner()!"
-                  [repo]="repoName()!"
-                  [gitRef]="selectedBranch()!"
-                  [initialPath]="serverRootPath"
-                  [confirmedSelection]="serverFolderSelected ? serverRootPath : null"
-                  (pathSelected)="onServerFolderSelected($event)" />
-              }
-            </div>
-          }
-
-          @if (isCoolifyFullStack()) {
-            <div class="wizard__folder">
-              <p class="u-label-caps">Website folder</p>
-              @if (repoOwner() && repoName() && selectedBranch()) {
-                <app-repo-folder-picker
-                  [owner]="repoOwner()!"
-                  [repo]="repoName()!"
-                  [gitRef]="selectedBranch()!"
-                  [initialPath]="websiteRootPath"
-                  [confirmedSelection]="websiteFolderSelected ? websiteRootPath : null"
-                  (pathSelected)="onWebsiteFolderSelected($event)" />
-              }
-            </div>
-            <div class="wizard__folder">
-              <p class="u-label-caps">API folder</p>
-              @if (repoOwner() && repoName() && selectedBranch()) {
-                <app-repo-folder-picker
-                  [owner]="repoOwner()!"
-                  [repo]="repoName()!"
-                  [gitRef]="selectedBranch()!"
-                  [initialPath]="serverRootPath"
-                  [confirmedSelection]="serverFolderSelected ? serverRootPath : null"
-                  (pathSelected)="onServerFolderSelected($event)" />
-              }
-            </div>
-          }
-
-          <div class="wizard__actions">
-            <app-ui-button variant="secondary" icon="arrow-left" (click)="step.set(2)">Back</app-ui-button>
-            @if (partsStepBlockedHint()) {
-              <p class="wizard__hint">{{ partsStepBlockedHint() }}</p>
-            }
+          <div class="ui-buttons">
+            <app-ui-button variant="secondary" icon="arrow-left" (click)="backFromParts()">Back</app-ui-button>
             <app-ui-button variant="primary" icon="arrow-right" [disabled]="!canContinueFromPartsStep()" (click)="enterHostingStep()">
               Continue
             </app-ui-button>
+            @if (partsStepBlockedHint(); as hint) {
+              <span class="ui-text">{{ hint }}</span>
+            }
           </div>
-        </div>
+        </app-ui-section>
+        }
       </app-deploy-plan>
       }
     }
     @case (4) {
-      <div class="wizard__panel u-glass-panel">
-        <div class="wizard__section-header">
-          <app-ui-icon name="settings" size="sm" statusClass="accent" />
-          <h2>Hosting setup</h2>
-        </div>
-
-        @if (publishWebsite && !isCoolifyFullStack()) {
-          <section class="wizard__host-block">
-            <h3 class="wizard__host-title">Your site</h3>
-            @if (loadingCredentials()) {
-              <p class="wizard__muted">Loading…</p>
-            } @else if (vercelCredentials().length === 0) {
-              <div class="wizard__callout">
-                <app-ui-button variant="primary" icon="link" [disabled]="connectingVercelOAuth()" [loading]="connectingVercelOAuth()" (click)="connectWithVercel()">
-                  Connect hosting
-                </app-ui-button>
-                <app-ui-button variant="quiet" icon="settings" (click)="goToConnections()">Settings</app-ui-button>
-              </div>
-            } @else {
-              <label class="wizard__field">
-                <span class="u-label-caps">Connection</span>
-                <select [(ngModel)]="selectedVercelCredentialId" (ngModelChange)="onVercelCredentialChange()">
-                  @for (cred of vercelCredentials(); track cred.id) {
-                    <option [value]="cred.id">{{ cred.label }}</option>
-                  }
-                </select>
-              </label>
-              <div class="wizard__mode-toggle">
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="vercelHostingMode() === 'existing'" (click)="setVercelHostingMode('existing')">Use existing</button>
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="vercelHostingMode() === 'create'" (click)="setVercelHostingMode('create')">Create new</button>
-              </div>
-              @if (vercelHostingMode() === 'existing') {
-                @if (loadingVercelProjects()) {
-                  <p class="wizard__muted">Loading…</p>
-                } @else {
-                  <div class="wizard__options">
-                    @for (project of vercelProjects(); track project.id) {
-                      <button type="button" class="wizard__option" [class.wizard__option--selected]="selectedVercelProjectId() === project.id" (click)="selectedVercelProjectId.set(project.id)">
-                        {{ project.name }}
-                      </button>
-                    }
-                  </div>
+      @if (publishWebsite && !isCoolifyFullStack()) {
+        <app-ui-section heading="Your website on Vercel" icon="globe">
+          @if (loadingCredentials()) {
+            <p class="ui-text" role="status">Loading your connections…</p>
+          } @else if (vercelCredentials().length === 0) {
+            <p class="ui-text">Vercel isn't connected yet. You come straight back here afterwards.</p>
+            <div class="ui-buttons">
+              <app-ui-button variant="primary" icon="link" [disabled]="connectingVercelOAuth()" [loading]="connectingVercelOAuth()" (click)="connectWithVercel()">
+                Connect Vercel
+              </app-ui-button>
+            </div>
+          } @else {
+            <label class="ui-field wizard__name">
+              Connection
+              <select [(ngModel)]="selectedVercelCredentialId" (ngModelChange)="onVercelCredentialChange()">
+                @for (cred of vercelCredentials(); track cred.id) {
+                  <option [value]="cred.id">{{ cred.label }}</option>
                 }
-              } @else {
-                <label class="wizard__field">
-                  <span class="u-label-caps">New app name</span>
-                  <input type="text" [(ngModel)]="newVercelProjectName" placeholder="my-app" />
-                </label>
+              </select>
+            </label>
+            <ng-container [ngTemplateOutlet]="newOrExisting" [ngTemplateOutletContext]="{ mode: vercelHostingMode(), slot: slots.Vercel }" />
+            @if (vercelHostingMode() === 'existing') {
+              <ng-container [ngTemplateOutlet]="appList" [ngTemplateOutletContext]="{ apps: vercelProjects(), loading: loadingVercelProjects(), chosen: selectedVercelProjectId }" />
+            } @else {
+              <label class="ui-field wizard__name">
+                Name on Vercel
+                <input type="text" [(ngModel)]="newVercelProjectName" placeholder="my-app" />
+              </label>
+              <div class="ui-buttons">
                 <app-ui-button variant="secondary" icon="plus" [disabled]="!newVercelProjectName || creatingVercelProject()" [loading]="creatingVercelProject()" (click)="createVercelProject()">
-                  Create
+                  Create it
                 </app-ui-button>
-              }
+              </div>
             }
-          </section>
-        }
+          }
+        </app-ui-section>
+      }
 
-        @if (publishServer && !isCoolifyFullStack()) {
-          <section class="wizard__host-block">
-            <h3 class="wizard__host-title">Your API</h3>
-            @if (loadingCredentials()) {
-              <p class="wizard__muted">Loading…</p>
-            } @else if (railwayCredentials().length === 0) {
-              <div class="wizard__callout">
-                <app-ui-button variant="primary" icon="link" [disabled]="connectingRailwayOAuth()" [loading]="connectingRailwayOAuth()" (click)="connectWithRailway()">
-                  Connect hosting
-                </app-ui-button>
-                <app-ui-button variant="quiet" icon="settings" (click)="goToConnections()">Settings</app-ui-button>
-              </div>
-            } @else {
-              <label class="wizard__field">
-                <span class="u-label-caps">Connection</span>
-                <select [(ngModel)]="selectedRailwayCredentialId" (ngModelChange)="onRailwayCredentialChange()">
-                  @for (cred of railwayCredentials(); track cred.id) {
-                    <option [value]="cred.id">{{ cred.label }}</option>
-                  }
-                </select>
-              </label>
-              <div class="wizard__mode-toggle">
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="railwayHostingMode() === 'existing'" (click)="setRailwayHostingMode('existing')">Use existing</button>
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="railwayHostingMode() === 'create'" (click)="setRailwayHostingMode('create')">Create new</button>
-              </div>
-              @if (railwayHostingMode() === 'existing') {
-                @if (loadingRailwayProjects()) {
-                  <p class="wizard__muted">Loading…</p>
-                } @else {
-                  <div class="wizard__options">
-                    @for (project of railwayProjects(); track project.id) {
-                      <button type="button" class="wizard__option" [class.wizard__option--selected]="selectedRailwayProjectId() === project.id" (click)="selectedRailwayProjectId.set(project.id)">
-                        {{ project.name }}
-                      </button>
-                    }
-                  </div>
+      @if (publishServer && !isCoolifyFullStack()) {
+        <app-ui-section heading="Your server on Railway" icon="settings">
+          @if (loadingCredentials()) {
+            <p class="ui-text" role="status">Loading your connections…</p>
+          } @else if (railwayCredentials().length === 0) {
+            <p class="ui-text">Railway isn't connected yet. You come straight back here afterwards.</p>
+            <div class="ui-buttons">
+              <app-ui-button variant="primary" icon="link" [disabled]="connectingRailwayOAuth()" [loading]="connectingRailwayOAuth()" (click)="connectWithRailway()">
+                Connect Railway
+              </app-ui-button>
+            </div>
+          } @else {
+            <label class="ui-field wizard__name">
+              Connection
+              <select [(ngModel)]="selectedRailwayCredentialId" (ngModelChange)="onRailwayCredentialChange()">
+                @for (cred of railwayCredentials(); track cred.id) {
+                  <option [value]="cred.id">{{ cred.label }}</option>
                 }
-              } @else {
-                <label class="wizard__field">
-                  <span class="u-label-caps">New service name</span>
-                  <input type="text" [(ngModel)]="newRailwayProjectName" placeholder="my-api" />
-                </label>
+              </select>
+            </label>
+            <ng-container [ngTemplateOutlet]="newOrExisting" [ngTemplateOutletContext]="{ mode: railwayHostingMode(), slot: slots.Railway }" />
+            @if (railwayHostingMode() === 'existing') {
+              <ng-container [ngTemplateOutlet]="appList" [ngTemplateOutletContext]="{ apps: railwayProjects(), loading: loadingRailwayProjects(), chosen: selectedRailwayProjectId }" />
+            } @else {
+              <label class="ui-field wizard__name">
+                Name on Railway
+                <input type="text" [(ngModel)]="newRailwayProjectName" placeholder="my-api" />
+              </label>
+              <div class="ui-buttons">
                 <app-ui-button variant="secondary" icon="plus" [disabled]="!newRailwayProjectName || creatingRailwayProject()" [loading]="creatingRailwayProject()" (click)="createRailwayProject()">
-                  Create
+                  Create it
                 </app-ui-button>
-              }
-
-              @if (detectingDatabaseRequirements()) {
-                <p class="wizard__muted">Checking DB…</p>
-              } @else if (detectedDatabaseSummary()) {
-                <p class="wizard__detected">{{ detectedDatabaseSummary() }}</p>
-              }
-            }
-          </section>
-        }
-
-        @if (isCoolifyFullStack()) {
-          <section class="wizard__host-block">
-            <h3 class="wizard__host-title">Coolify connection</h3>
-            @if (loadingCredentials()) {
-              <p class="wizard__muted">Loading…</p>
-            } @else if (coolifyCredentials().length === 0) {
-              <div class="wizard__callout">
-                <app-ui-button variant="quiet" icon="settings" (click)="goToConnections()">Connect Coolify in Settings</app-ui-button>
               </div>
-            } @else {
-              <label class="wizard__field">
-                <span class="u-label-caps">Connection</span>
+            }
+            <ng-container [ngTemplateOutlet]="databaseNote" />
+          }
+        </app-ui-section>
+      }
+
+      @if (isCoolifyFullStack() || publishCoolify) {
+        <app-ui-section heading="Where it runs" icon="shop" hint="The server your app will live on.">
+          @if (loadingCredentials()) {
+            <p class="ui-text" role="status">Loading your connections…</p>
+          } @else if (coolifyCredentials().length === 0) {
+            <p class="ui-text">Coolify isn't connected yet, so there is nowhere to run your app. You come straight back here afterwards.</p>
+            <div class="ui-buttons">
+              <app-ui-button variant="primary" icon="link" (click)="goToConnections()">Connect Coolify</app-ui-button>
+            </div>
+          } @else {
+            @if (coolifyCredentials().length > 1) {
+              <label class="ui-field wizard__name">
+                Connection
                 <select [(ngModel)]="selectedCoolifyCredentialId" (ngModelChange)="onCoolifyCredentialChange()">
-                  @for (cred of coolifyCredentials(); track cred.id) {
-                    <option [value]="cred.id">{{ cred.label }}</option>
+                  @for (connection of planConnections(); track connection.id) {
+                    <option [value]="connection.id">{{ connection.name }}</option>
                   }
                 </select>
               </label>
-            }
-          </section>
-
-          <section class="wizard__host-block">
-            <h3 class="wizard__host-title">{{ isSingleOriginComposePlan() ? 'Your site and API on Coolify' : 'Your site on Coolify' }}</h3>
-            @if (coolifyChoicesOpen()) {
-              <div class="wizard__mode-toggle">
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'existing'" (click)="setCoolifyWebsiteHostingMode('existing')">Use existing</button>
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyWebsiteHostingMode() === 'create'" (click)="setCoolifyWebsiteHostingMode('create')">Create new</button>
-              </div>
-            } @else if (coolifyProjectSummary()) {
-              <p class="wizard__default-choice">
-                <span>{{ coolifyProjectSummary() }}</span>
-                @if (!usesPlatform()) {<button type="button" class="wizard__link" (click)="openCoolifyChoices()">Change</button>}
-              </p>
-            }
-            @if (coolifyWebsiteHostingMode() === 'existing') {
-              @if (loadingCoolifyProjects()) {
-                <p class="wizard__muted">Loading…</p>
-              } @else {
-                <div class="wizard__options">
-                  @for (project of coolifyProjects(); track project.id) {
-                    <button type="button" class="wizard__option" [class.wizard__option--selected]="selectedCoolifyWebsiteProjectId() === project.id" (click)="selectedCoolifyWebsiteProjectId.set(project.id)">
-                      {{ project.name }}
-                    </button>
-                  }
-                </div>
-              }
             } @else {
-              <label class="wizard__field">
-                <span class="u-label-caps">New website app name</span>
-                <input type="text" [(ngModel)]="newCoolifyWebsiteProjectName" placeholder="my-app" />
-              </label>
-              @if (loadingCoolifyInfrastructure()) {
-                <p class="wizard__muted">Loading Coolify servers…</p>
-              } @else if (coolifyInfrastructure()) {
-                @if (coolifyChoicesOpen() || !selectedCoolifyProjectUuid) {
-                <label class="wizard__field">
-                  <span class="u-label-caps">Coolify project</span>
-                  <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
-                    <option value="" disabled>Choose a project…</option>
-                    @for (project of coolifyDestinations(); track project.id) {
-                      <option [value]="project.id">{{ project.name }}</option>
-                    }
-                  </select>
-                </label>
-                @if (isNewCoolifyProject()) {
-                  <label class="wizard__field">
-                    <span class="u-label-caps">New project name</span>
-                    <input type="text" [(ngModel)]="coolifyProjectToCreate" placeholder="my-app" />
-                    <span class="wizard__hint">Created in Coolify on publish, with a <code>production</code> environment. Reused if a project with this name already exists.</span>
-                  </label>
-                }
-                }
-                @if (coolifyInfrastructure()!.servers.length > 1) {
-                  <label class="wizard__field">
-                    <span class="u-label-caps">Server</span>
-                    <select aria-label="Server" [(ngModel)]="selectedCoolifyServerUuid">
-                      <option value="" disabled>Choose a server…</option>
-                      @for (server of coolifyInfrastructure()!.servers; track server.id) {
-                        <option [value]="server.id">{{ server.name }}</option>
-                      }
-                    </select>
-                  </label>
-                }
-                @if (loadingCoolifyEnvironments()) {
-                  <p class="wizard__muted">Loading environments…</p>
-                } @else if (coolifyEnvironments().length > 1) {
-                  <label class="wizard__field">
-                    <span class="u-label-caps">Environment</span>
-                    <select [(ngModel)]="selectedCoolifyEnvironmentName">
-                      @for (env of coolifyEnvironments(); track env.id) {
-                        <option [value]="env.name">{{ env.name }}</option>
-                      }
-                    </select>
-                  </label>
-                }
-                @if (selectedRepo()?.private && !usesPlatform()) {
-                  @if (coolifyInfrastructure()!.githubApps.length === 0) {
-                    <p class="wizard__muted">Private repos need a GitHub App configured in Coolify.</p>
-                  } @else {
-                    <label class="wizard__field">
-                      <span class="u-label-caps">GitHub App</span>
-                      <select [(ngModel)]="selectedCoolifyGithubAppId">
-                        <option value="">Choose…</option>
-                        @for (app of coolifyInfrastructure()!.githubApps; track app.id) {
-                          <option [value]="app.id">{{ app.name }}</option>
-                        }
-                      </select>
-                    </label>
-                  }
-                }
-              }
-              @if (coolifyCreateBlockedReason(); as blockedReason) {
-                <p class="wizard__hint">{{ blockedReason }}</p>
-              } @else {
-                <app-ui-button variant="secondary" icon="plus" [disabled]="!newCoolifyWebsiteProjectName || creatingCoolifyProject()" [loading]="creatingCoolifyProject()" (click)="createCoolifyWebsiteProject()">
-                  Create website app
-                </app-ui-button>
-              }
+              <p class="ui-text">Runs on <strong>{{ planConnections()[0].name }}</strong>.</p>
             }
-          </section>
-
-          <!-- A compose plan's API runs inside the one compose app chosen above. -->
-          @if (!isSingleOriginComposePlan()) {
-          <section class="wizard__host-block">
-            <h3 class="wizard__host-title">Your API on Coolify</h3>
-            @if (coolifyChoicesOpen()) {
-              <div class="wizard__mode-toggle">
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyServerHostingMode() === 'existing'" (click)="setCoolifyServerHostingMode('existing')">Use existing</button>
-                <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyServerHostingMode() === 'create'" (click)="setCoolifyServerHostingMode('create')">Create new</button>
+            @if (!coolifyChoicesOpen() && !usesPlatform() && coolifyProjectSummary(); as summary) {
+              <div class="wizard__settled">
+                <span>{{ summary }}</span>
+                <button type="button" class="wizard__link" (click)="openCoolifyChoices()">Change</button>
               </div>
+            }
+            @if (createsCoolifyApp()) {
+              <ng-container [ngTemplateOutlet]="coolifyPlace" />
+            }
+          }
+        </app-ui-section>
+      }
+
+      @if (isCoolifyFullStack() && coolifyCredentials().length > 0) {
+        <app-ui-section [heading]="isSingleOriginComposePlan() ? 'Your website and server' : 'Your website'" icon="globe" tone="mint">
+          @if (coolifyChoicesOpen()) {
+            <ng-container [ngTemplateOutlet]="newOrExisting" [ngTemplateOutletContext]="{ mode: coolifyWebsiteHostingMode(), slot: slots.CoolifyWebsite }" />
+          }
+          @if (coolifyWebsiteHostingMode() === 'existing') {
+            <ng-container [ngTemplateOutlet]="appList" [ngTemplateOutletContext]="{ apps: coolifyProjects(), loading: loadingCoolifyProjects(), chosen: selectedCoolifyWebsiteProjectId }" />
+          } @else {
+            <label class="ui-field wizard__name">
+              Name in Coolify
+              <input type="text" [(ngModel)]="newCoolifyWebsiteProjectName" placeholder="my-app" />
+            </label>
+            @if (coolifyCreateBlockedReason(); as blockedReason) {
+              <p class="ui-text">{{ blockedReason }}</p>
+            } @else {
+              <div class="ui-buttons">
+                <app-ui-button variant="secondary" icon="plus" [disabled]="!newCoolifyWebsiteProjectName || creatingCoolifyProject()" [loading]="creatingCoolifyProject()" (click)="createCoolifyWebsiteProject()">
+                  Create it
+                </app-ui-button>
+              </div>
+            }
+          }
+          @if (isSingleOriginComposePlan()) {
+            <ng-container [ngTemplateOutlet]="databaseNote" />
+          }
+        </app-ui-section>
+
+        <!-- A compose plan's API runs inside the one compose app chosen above. -->
+        @if (!isSingleOriginComposePlan()) {
+          <app-ui-section heading="Your server" icon="settings" tone="peach">
+            @if (coolifyChoicesOpen()) {
+              <ng-container [ngTemplateOutlet]="newOrExisting" [ngTemplateOutletContext]="{ mode: coolifyServerHostingMode(), slot: slots.CoolifyServer }" />
             }
             @if (coolifyServerHostingMode() === 'existing') {
-              @if (loadingCoolifyProjects()) {
-                <p class="wizard__muted">Loading…</p>
-              } @else {
-                <div class="wizard__options">
-                  @for (project of coolifyProjects(); track project.id) {
-                    <button type="button" class="wizard__option" [class.wizard__option--selected]="selectedCoolifyServerProjectId() === project.id" (click)="selectedCoolifyServerProjectId.set(project.id)">
-                      {{ project.name }}
-                    </button>
-                  }
-                </div>
-              }
+              <ng-container [ngTemplateOutlet]="appList" [ngTemplateOutletContext]="{ apps: coolifyProjects(), loading: loadingCoolifyProjects(), chosen: selectedCoolifyServerProjectId }" />
             } @else {
-              <label class="wizard__field">
-                <span class="u-label-caps">New API app name</span>
+              <label class="ui-field wizard__name">
+                Name in Coolify
                 <input type="text" [(ngModel)]="newCoolifyServerProjectName" placeholder="my-api" />
               </label>
-              @if (loadingCoolifyInfrastructure()) {
-                <p class="wizard__muted">Loading Coolify servers…</p>
-              } @else if (coolifyInfrastructure()) {
-                @if (coolifyChoicesOpen() || !selectedCoolifyProjectUuid) {
-                <label class="wizard__field">
-                  <span class="u-label-caps">Coolify project</span>
-                  <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
-                    <option value="" disabled>Choose a project…</option>
-                    @for (project of coolifyDestinations(); track project.id) {
-                      <option [value]="project.id">{{ project.name }}</option>
-                    }
-                  </select>
-                </label>
-                @if (isNewCoolifyProject()) {
-                  <label class="wizard__field">
-                    <span class="u-label-caps">New project name</span>
-                    <input type="text" [(ngModel)]="coolifyProjectToCreate" placeholder="my-app" />
-                    <span class="wizard__hint">Created in Coolify on publish, with a <code>production</code> environment. Reused if a project with this name already exists.</span>
-                  </label>
-                }
-                }
-                @if (coolifyInfrastructure()!.servers.length > 1) {
-                  <label class="wizard__field">
-                    <span class="u-label-caps">Server</span>
-                    <select aria-label="Server" [(ngModel)]="selectedCoolifyServerUuid">
-                      <option value="" disabled>Choose a server…</option>
-                      @for (server of coolifyInfrastructure()!.servers; track server.id) {
-                        <option [value]="server.id">{{ server.name }}</option>
-                      }
-                    </select>
-                  </label>
-                }
-                @if (loadingCoolifyEnvironments()) {
-                  <p class="wizard__muted">Loading environments…</p>
-                } @else if (coolifyEnvironments().length > 1) {
-                  <label class="wizard__field">
-                    <span class="u-label-caps">Environment</span>
-                    <select [(ngModel)]="selectedCoolifyEnvironmentName">
-                      @for (env of coolifyEnvironments(); track env.id) {
-                        <option [value]="env.name">{{ env.name }}</option>
-                      }
-                    </select>
-                  </label>
-                }
-                @if (selectedRepo()?.private && !usesPlatform()) {
-                  @if (coolifyInfrastructure()!.githubApps.length === 0) {
-                    <p class="wizard__muted">Private repos need a GitHub App configured in Coolify.</p>
-                  } @else {
-                    <label class="wizard__field">
-                      <span class="u-label-caps">GitHub App</span>
-                      <select [(ngModel)]="selectedCoolifyGithubAppId">
-                        <option value="">Choose…</option>
-                        @for (app of coolifyInfrastructure()!.githubApps; track app.id) {
-                          <option [value]="app.id">{{ app.name }}</option>
-                        }
-                      </select>
-                    </label>
-                  }
-                }
-              }
               @if (coolifyCreateBlockedReason(); as blockedReason) {
-                <p class="wizard__hint">{{ blockedReason }}</p>
+                <p class="ui-text">{{ blockedReason }}</p>
               } @else {
-                <app-ui-button variant="secondary" icon="plus" [disabled]="!newCoolifyServerProjectName || creatingCoolifyProject()" [loading]="creatingCoolifyProject()" (click)="createCoolifyServerProject()">
-                  Create API app
-                </app-ui-button>
-              }
-            }
-
-            @if (detectingDatabaseRequirements()) {
-              <p class="wizard__muted">Checking DB…</p>
-            } @else if (detectedDatabaseSummary()) {
-              <p class="wizard__detected">{{ detectedDatabaseSummary() }}</p>
-            }
-          </section>
-          } @else if (detectingDatabaseRequirements() || detectedDatabaseSummary()) {
-            <section class="wizard__host-block">
-              @if (detectingDatabaseRequirements()) {
-                <p class="wizard__muted">Checking DB…</p>
-              } @else {
-                <p class="wizard__detected">{{ detectedDatabaseSummary() }}</p>
-              }
-            </section>
-          }
-        }
-
-        @if (publishCoolify) {
-          <section class="wizard__host-block">
-            <h3 class="wizard__host-title">Coolify application</h3>
-            @if (loadingCredentials()) {
-              <p class="wizard__muted">Loading…</p>
-            } @else if (coolifyCredentials().length === 0) {
-              <div class="wizard__callout">
-                <app-ui-button variant="quiet" icon="settings" (click)="goToConnections()">Connect Coolify in Settings</app-ui-button>
-              </div>
-            } @else {
-              <label class="wizard__field">
-                <span class="u-label-caps">Connection</span>
-                <select [(ngModel)]="selectedCoolifyCredentialId" (ngModelChange)="onCoolifyCredentialChange()">
-                  @for (cred of coolifyCredentials(); track cred.id) {
-                    <option [value]="cred.id">{{ cred.label }}</option>
-                  }
-                </select>
-              </label>
-              @if (coolifyChoicesOpen()) {
-                <div class="wizard__mode-toggle">
-                  <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyHostingMode() === 'existing'" (click)="setCoolifyHostingMode('existing')">Use existing</button>
-                  <button type="button" class="wizard__toggle" [class.wizard__toggle--active]="coolifyHostingMode() === 'create'" (click)="setCoolifyHostingMode('create')">Create new</button>
-                </div>
-              } @else if (coolifyProjectSummary()) {
-                <p class="wizard__default-choice">
-                  <span>{{ coolifyProjectSummary() }}</span>
-                  @if (!usesPlatform()) {<button type="button" class="wizard__link" (click)="openCoolifyChoices()">Change</button>}
-                </p>
-              }
-              @if (coolifyHostingMode() === 'existing') {
-                @if (loadingCoolifyProjects()) {
-                  <p class="wizard__muted">Loading…</p>
-                } @else {
-                  <div class="wizard__options">
-                    @for (project of coolifyProjects(); track project.id) {
-                      <button type="button" class="wizard__option" [class.wizard__option--selected]="selectedCoolifyProjectId() === project.id" (click)="selectedCoolifyProjectId.set(project.id)">
-                        {{ project.name }}
-                      </button>
-                    }
-                  </div>
-                }
-              } @else {
-                <label class="wizard__field">
-                  <span class="u-label-caps">New application name</span>
-                  <input type="text" [(ngModel)]="newCoolifyProjectName" placeholder="my-app" />
-                </label>
-                @if (loadingCoolifyInfrastructure()) {
-                  <p class="wizard__muted">Loading Coolify servers…</p>
-                } @else if (coolifyInfrastructure()) {
-                  @if (coolifyChoicesOpen() || !selectedCoolifyProjectUuid) {
-                    <label class="wizard__field">
-                      <span class="u-label-caps">Coolify project</span>
-                      <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
-                        <option value="" disabled>Choose a project…</option>
-                        @for (project of coolifyDestinations(); track project.id) {
-                          <option [value]="project.id">{{ project.name }}</option>
-                        }
-                      </select>
-                    </label>
-                    @if (isNewCoolifyProject()) {
-                      <label class="wizard__field">
-                        <span class="u-label-caps">New project name</span>
-                        <input type="text" [(ngModel)]="coolifyProjectToCreate" placeholder="my-app" />
-                      </label>
-                    }
-                  }
-                  @if (coolifyInfrastructure()!.servers.length > 1) {
-                    <label class="wizard__field">
-                      <span class="u-label-caps">Server</span>
-                      <select aria-label="Server" [(ngModel)]="selectedCoolifyServerUuid">
-                        <option value="" disabled>Choose a server…</option>
-                        @for (server of coolifyInfrastructure()!.servers; track server.id) {
-                          <option [value]="server.id">{{ server.name }}</option>
-                        }
-                      </select>
-                    </label>
-                  }
-                  @if (loadingCoolifyEnvironments()) {
-                    <p class="wizard__muted">Loading environments…</p>
-                  } @else if (coolifyEnvironments().length > 1) {
-                    <label class="wizard__field">
-                      <span class="u-label-caps">Environment</span>
-                      <select [(ngModel)]="selectedCoolifyEnvironmentName">
-                        @for (env of coolifyEnvironments(); track env.id) {
-                          <option [value]="env.name">{{ env.name }}</option>
-                        }
-                      </select>
-                    </label>
-                  }
-                  @if (selectedRepo()?.private && !usesPlatform()) {
-                    @if (coolifyInfrastructure()!.githubApps.length === 0) {
-                      <p class="wizard__muted">Private repos need a GitHub App configured in Coolify.</p>
-                    } @else {
-                      <label class="wizard__field">
-                        <span class="u-label-caps">GitHub App</span>
-                        <select [(ngModel)]="selectedCoolifyGithubAppId">
-                          <option value="">Choose…</option>
-                          @for (app of coolifyInfrastructure()!.githubApps; track app.id) {
-                            <option [value]="app.id">{{ app.name }}</option>
-                          }
-                        </select>
-                      </label>
-                    }
-                  }
-                }
-                @if (coolifyCreateBlockedReason(); as blockedReason) {
-                  <p class="wizard__hint">{{ blockedReason }}</p>
-                } @else {
-                  <app-ui-button
-                    variant="secondary"
-                    icon="plus"
-                    [disabled]="!newCoolifyProjectName || creatingCoolifyProject()"
-                    [loading]="creatingCoolifyProject()"
-                    (click)="createCoolifyProject()">
-                    Create
+                <div class="ui-buttons">
+                  <app-ui-button variant="secondary" icon="plus" [disabled]="!newCoolifyServerProjectName || creatingCoolifyProject()" [loading]="creatingCoolifyProject()" (click)="createCoolifyServerProject()">
+                    Create it
                   </app-ui-button>
-                }
+                </div>
               }
             }
-          </section>
+            <ng-container [ngTemplateOutlet]="databaseNote" />
+          </app-ui-section>
         }
+      }
 
-        <div class="wizard__actions">
-          <app-ui-button variant="secondary" icon="arrow-left" (click)="step.set(3)">Back</app-ui-button>
-          @if (canContinueFromHostingStep()) {
-            <app-ui-button variant="primary" icon="arrow-right" (click)="step.set(5)">Continue</app-ui-button>
-          } @else {
-            <p class="wizard__hint">{{ hostingStepBlockedHint() }}</p>
+      @if (publishCoolify && coolifyCredentials().length > 0) {
+        <app-ui-section heading="Your app" icon="rocket" tone="mint">
+          @if (coolifyChoicesOpen()) {
+            <ng-container [ngTemplateOutlet]="newOrExisting" [ngTemplateOutletContext]="{ mode: coolifyHostingMode(), slot: slots.Coolify }" />
           }
-        </div>
+          @if (coolifyHostingMode() === 'existing') {
+            <p class="ui-text">Publishing rebuilds the app you pick here, from the branch it already uses in Coolify.</p>
+            <ng-container [ngTemplateOutlet]="appList" [ngTemplateOutletContext]="{ apps: coolifyProjects(), loading: loadingCoolifyProjects(), chosen: selectedCoolifyProjectId }" />
+          } @else {
+            <label class="ui-field wizard__name">
+              Name in Coolify
+              <input type="text" [(ngModel)]="newCoolifyProjectName" placeholder="my-app" />
+            </label>
+            @if (coolifyCreateBlockedReason(); as blockedReason) {
+              <p class="ui-text">{{ blockedReason }}</p>
+            } @else {
+              <div class="ui-buttons">
+                <app-ui-button variant="secondary" icon="plus" [disabled]="!newCoolifyProjectName || creatingCoolifyProject()" [loading]="creatingCoolifyProject()" (click)="createCoolifyProject()">
+                  Create it
+                </app-ui-button>
+              </div>
+            }
+          }
+        </app-ui-section>
+      }
+
+      <div class="ui-buttons">
+        <app-ui-button variant="secondary" icon="arrow-left" (click)="goTo(3)">Back</app-ui-button>
+        <app-ui-button variant="primary" icon="arrow-right" [disabled]="!canContinueFromHostingStep()" (click)="goTo(5)">Continue</app-ui-button>
+        @if (!canContinueFromHostingStep()) {
+          <span class="ui-text">{{ hostingStepBlockedHint() }}</span>
+        }
       </div>
     }
     @case (5) {
-      <div class="wizard__panel u-glass-panel">
-        <div class="wizard__section-header">
-          <app-ui-icon name="check" size="sm" statusClass="accent" />
-          <h2>Review</h2>
-        </div>
-
-        <label class="wizard__field">
-          <span class="u-label-caps">App name</span>
-          <input type="text" [(ngModel)]="projectName" />
-        </label>
-
-        <app-app-logo-picker [(selectedLogoKey)]="selectedLogoKey" />
-
-        <ul class="wizard__summary">
-          <li><span class="u-label-caps">App</span><span class="u-code-md">{{ selectedRepo()?.fullName }}</span></li>
-          <li><span class="u-label-caps">Version</span><span class="u-code-md">{{ selectedBranch() }}</span></li>
+      <app-ui-section heading="Is this right?" icon="check">
+        <dl class="ui-facts">
+          <div><dt>Name</dt><dd>{{ projectName }}</dd></div>
+          @if (isUpload()) {
+            <div><dt>Code</dt><dd>Uploaded from your computer</dd></div>
+          } @else {
+            <div><dt>Code</dt><dd>{{ selectedRepo()?.fullName }}</dd></div>
+            <div><dt>Branch</dt><dd>{{ selectedBranch() }}</dd></div>
+          }
           @if (publishWebsite && !isCoolifyFullStack()) {
-            <li><span class="u-label-caps">Site</span><span class="u-code-md">{{ websiteRootPath || 'app root' }}</span></li>
-            @if (websiteBuildProfile()) {
-              <li><span class="u-label-caps">Build output</span><span class="u-code-md">{{ websiteBuildProfile()!.outputDirectory }}</span></li>
-            }
+            <div><dt>Website folder</dt><dd>{{ websiteRootPath || 'The main folder' }}</dd></div>
           }
           @if (publishServer && !isCoolifyFullStack()) {
-            <li><span class="u-label-caps">API</span><span class="u-code-md">{{ serverRootPath || 'app root' }}</span></li>
-            @if (detectedDatabaseSummary()) {
-              <li><span class="u-label-caps">Database</span><span>{{ detectedDatabaseSummary() }}</span></li>
-            }
-            @if (serverBuildProfile()?.startCommand) {
-              <li><span class="u-label-caps">Start command</span><span class="u-code-md">{{ serverBuildProfile()!.startCommand }}</span></li>
-            }
+            <div><dt>Server folder</dt><dd>{{ serverRootPath || 'The main folder' }}</dd></div>
           }
           @if (isCoolifyFullStack()) {
-            <li><span class="u-label-caps">Site</span><span class="u-code-md">{{ selectedCoolifyWebsiteProjectName() }}</span></li>
-            <li><span class="u-label-caps">API</span><span class="u-code-md">{{ selectedCoolifyServerProjectName() }}</span></li>
-            @if (detectedDatabaseSummary()) {
-              <li><span class="u-label-caps">Database</span><span>{{ detectedDatabaseSummary() }}</span></li>
+            <div><dt>{{ isSingleOriginComposePlan() ? 'App in Coolify' : 'Website in Coolify' }}</dt><dd>{{ selectedCoolifyWebsiteProjectName() }}</dd></div>
+            @if (!isSingleOriginComposePlan()) {
+              <div><dt>Server in Coolify</dt><dd>{{ selectedCoolifyServerProjectName() }}</dd></div>
             }
           }
           @if (publishCoolify) {
-            <li><span class="u-label-caps">Coolify</span><span class="u-code-md">{{ selectedCoolifyProjectName() }}</span></li>
+            <div><dt>App in Coolify</dt><dd>{{ selectedCoolifyProjectName() }}</dd></div>
           }
-        </ul>
+        </dl>
 
-        @if (publishWebsite && !isCoolifyFullStack()) {
-          <button type="button" class="wizard__link" (click)="showAdvancedEnv.set(!showAdvancedEnv())">
-            {{ showAdvancedEnv() ? 'Hide env vars' : 'Env vars' }}
-          </button>
-          @if (showAdvancedEnv()) {
-            <div class="wizard__env">
-              @for (row of envRows; track $index) {
-                <div class="wizard__env-row">
-                  <input type="text" [(ngModel)]="row.key" placeholder="Setting name" />
-                  <input type="password" [(ngModel)]="row.value" placeholder="Value" />
-                </div>
-              }
-              <app-ui-button variant="secondary" icon="plus" (click)="addEnvRow()">Add row</app-ui-button>
-            </div>
-          }
+        @if (publishServer || isCoolifyFullStack()) {
+          <ng-container [ngTemplateOutlet]="databaseNote" />
         }
 
-        <div class="wizard__actions">
-          <app-ui-button variant="secondary" icon="arrow-left" (click)="step.set(4)">Back</app-ui-button>
-          <app-ui-button variant="primary" tone="success" icon="check" [disabled]="saving() || !projectName" [loading]="saving()" (click)="create()">
-            Save
+        @if (publishWebsite && !isCoolifyFullStack()) {
+          <details>
+            <summary class="ui-fold">Add settings your website needs</summary>
+            <div class="ui-blocks">
+              @for (row of envRows; track $index) {
+                <div class="ui-fields">
+                  <label class="ui-field">Name<input type="text" [(ngModel)]="row.key" placeholder="API_URL" /></label>
+                  <label class="ui-field">Value<input type="password" [(ngModel)]="row.value" autocomplete="off" /></label>
+                </div>
+              }
+              <div class="ui-buttons">
+                <app-ui-button variant="secondary" icon="plus" (click)="addEnvRow()">Add another</app-ui-button>
+              </div>
+            </div>
+          </details>
+        }
+
+        <p class="ui-text">Adding it doesn't put it online yet. You press Publish on its page when you are ready.</p>
+
+        <div class="ui-buttons">
+          <app-ui-button variant="secondary" icon="arrow-left" [disabled]="saving()" (click)="goTo(4)">Back</app-ui-button>
+          <app-ui-button variant="primary" icon="check" [disabled]="saving() || !projectName" [loading]="saving()" (click)="create()">
+            Add this app
           </app-ui-button>
         </div>
-      </div>
+      </app-ui-section>
     }
   }
 </section>
+
+<ng-template #newOrExisting let-mode="mode" let-slot="slot">
+  <div class="wizard__either" role="group" aria-label="New or existing">
+    <button type="button" class="ui-choice" [attr.aria-pressed]="mode === 'create'" (click)="setHostingMode(slot, 'create')"><strong>Create new</strong></button>
+    <button type="button" class="ui-choice" [attr.aria-pressed]="mode === 'existing'" (click)="setHostingMode(slot, 'existing')"><strong>Use existing</strong></button>
+  </div>
+</ng-template>
+
+<ng-template #appList let-apps="apps" let-loading="loading" let-chosen="chosen">
+  @if (loading) {
+    <p class="ui-text" role="status">Loading your apps…</p>
+  } @else {
+    <div class="wizard__list" role="group" aria-label="Existing apps">
+      @for (app of apps; track app.id) {
+        <button type="button" class="ui-choice" [attr.aria-pressed]="chosen() === app.id" (click)="chosen.set(app.id)"><strong>{{ app.name }}</strong></button>
+      } @empty {
+        <p class="ui-text">There are no apps to pick from here. Create a new one instead.</p>
+      }
+    </div>
+  }
+</ng-template>
+
+<ng-template #databaseNote>
+  @if (detectingDatabaseRequirements()) {
+    <p class="ui-text" role="status">Checking if your app needs a database…</p>
+  } @else if (detectedDatabaseSummary()) {
+    <p class="ui-note" [class.ui-note--unknown]="databaseRequirements()?.isInconclusive">{{ detectedDatabaseSummary() }}</p>
+  }
+</ng-template>
+
+<!-- One place for both halves of a two-part app: they share the project, the machine and the GitHub App. -->
+<ng-template #coolifyPlace>
+  @if (loadingCoolifyInfrastructure()) {
+    <p class="ui-text" role="status">Loading your servers…</p>
+  } @else if (coolifyInfrastructure()) {
+    @if (!usesPlatform() && (coolifyChoicesOpen() || !selectedCoolifyProjectUuid)) {
+      <label class="ui-field wizard__name">
+        Coolify project
+        <select [(ngModel)]="selectedCoolifyProjectUuid" (ngModelChange)="onCoolifyProjectUuidChange()">
+          <option value="" disabled>Choose a project…</option>
+          @for (project of coolifyDestinations(); track project.id) {
+            <option [value]="project.id">{{ project.name }}</option>
+          }
+        </select>
+        <span class="ui-field__help">A project is the folder Coolify keeps an app in.</span>
+      </label>
+      @if (isNewCoolifyProject()) {
+        <label class="ui-field wizard__name">
+          New project name
+          <input type="text" [(ngModel)]="coolifyProjectToCreate" placeholder="my-app" />
+          <span class="ui-field__help">If your Coolify already has a project with this name, your app goes into that one.</span>
+        </label>
+      }
+    }
+    @if (coolifyInfrastructure()!.servers.length > 1) {
+      <label class="ui-field wizard__name">
+        Server
+        <select aria-label="Server" [(ngModel)]="selectedCoolifyServerUuid">
+          <option value="" disabled>Choose a server…</option>
+          @for (server of coolifyInfrastructure()!.servers; track server.id) {
+            <option [value]="server.id">{{ server.name }}</option>
+          }
+        </select>
+      </label>
+    }
+    @if (loadingCoolifyEnvironments()) {
+      <p class="ui-text" role="status">Loading the project…</p>
+    } @else if (coolifyEnvironments().length > 1) {
+      <label class="ui-field wizard__name">
+        Environment
+        <select [(ngModel)]="selectedCoolifyEnvironmentName">
+          @for (env of coolifyEnvironments(); track env.id) {
+            <option [value]="env.name">{{ env.name }}</option>
+          }
+        </select>
+        <span class="ui-field__help">This Coolify project has more than one. “production” is the usual one for an app people use.</span>
+      </label>
+    }
+    @if (selectedRepo()?.private && !usesPlatform() && coolifyInfrastructure()!.githubApps.length > 0) {
+      <label class="ui-field wizard__name">
+        GitHub App
+        <select [(ngModel)]="selectedCoolifyGithubAppId">
+          <option value="">Choose…</option>
+          @for (app of coolifyInfrastructure()!.githubApps; track app.id) {
+            <option [value]="app.id">{{ app.name }}</option>
+          }
+        </select>
+        <span class="ui-field__help">Your code is private. Pick the one that is allowed to read it.</span>
+      </label>
+    }
+  }
+</ng-template>

@@ -65,7 +65,7 @@
   gap: var(--space-1);
   color: var(--terminal-live);
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--font-size-code-sm);
   font-weight: 500;
 }
 
@@ -105,7 +105,7 @@
   overflow: auto;
   padding: var(--space-3) var(--space-4);
   font-family: var(--font-mono);
-  font-size: 0.8125rem;
+  font-size: var(--font-size-code-sm);
   line-height: 1.45;
   color: var(--terminal-fg);
   background: var(--terminal-bg);
@@ -128,14 +128,13 @@
 .terminal__provider {
   flex: 0 0 4.5rem;
   color: var(--terminal-muted);
-  font-size: 0.75rem;
-  text-transform: capitalize;
+  font-size: var(--font-size-code-sm);
 }
 
 .terminal__time {
   flex: 0 0 4.5rem;
   color: var(--terminal-muted);
-  font-size: 0.75rem;
+  font-size: var(--font-size-code-sm);
 }
 
 .terminal__text {

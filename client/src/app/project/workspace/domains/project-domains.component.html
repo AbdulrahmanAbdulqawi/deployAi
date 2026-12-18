@@ -7,9 +7,9 @@
   </header>
 
   @if (context.projectId(); as projectId) {
-    @if (deployTargetId(); as targetId) {
-      <app-domain-panel [projectId]="projectId" [deployTargetId]="targetId" />
-    } @else {
+    @if (target(); as target) {
+      <app-domain-panel [projectId]="projectId" [deployTargetId]="target.id!" [providerName]="target.providerName" />
+    } @else if (context.project()) {
       <app-ui-section
         heading="Nothing to point an address at yet"
         hint="This app has no website or server to open. Add one in Settings and publish it, then give it an address here."

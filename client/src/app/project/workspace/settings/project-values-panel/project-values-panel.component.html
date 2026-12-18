@@ -1,0 +1,218 @@
+@if (needed().length > 0) {
+  <app-ui-section
+    class="needed-settings"
+    id="needed-settings"
+    heading="Your app needs these first"
+    hint="Without them some of it may not work. Fill in what you have. The rest can wait."
+    icon="alert">
+    <div class="values__stack">
+      @for (setting of needed(); track setting.name) {
+        <label class="ui-field">
+          <code class="needed-settings__name setting__name">{{ setting.name }}</code>
+          <input
+            [type]="setting.isSecret ? 'password' : 'text'"
+            [(ngModel)]="neededValues[setting.name]"
+            [name]="'needed-' + setting.name"
+            [attr.aria-label]="setting.name"
+            autocomplete="off" />
+          <span class="ui-field__help">{{ setting.reason }}</span>
+        </label>
+      }
+    </div>
+    <div class="ui-buttons">
+      <app-ui-button
+        icon="upload"
+        [disabled]="savingNeeded() || !hasNeededValue"
+        [loading]="savingNeeded()"
+        (click)="hasNeededValue && saveNeededAndPublish()">
+        {{ savingNeeded() ? 'Saving' : 'Save and publish' }}
+      </app-ui-button>
+    </div>
+  </app-ui-section>
+}
+
+<app-ui-section
+  heading="Settings and secrets"
+  hint="Keys, passwords and addresses your app uses. Whoever built it knows what each one is for."
+  icon="settings">
+  @if (waitsForPublish()) {
+    <div class="ui-note ui-note--waiting" role="status">
+      <p><b>Saved, but your app does not have it yet.</b> It gets the change the next time you publish.</p>
+      <div class="ui-buttons">
+        <app-ui-button icon="upload" [loading]="context.publishing()" [disabled]="context.publishing()" (click)="publish()">Publish now</app-ui-button>
+      </div>
+    </div>
+  }
+
+  @switch (state()) {
+    @case (LoadState.Loading) {
+      <div class="u-skeleton values__skeleton" role="status" aria-label="Loading your app's settings"></div>
+    }
+    @case (LoadState.Failed) {
+      <div class="ui-note ui-note--unknown" role="alert">
+        <p>We could not load this app's settings. They are still on your app.</p>
+      </div>
+      <div class="ui-buttons">
+        <app-ui-button variant="secondary" icon="refresh" (click)="load()">Try again</app-ui-button>
+      </div>
+    }
+    @default {
+      @for (target of unreadable(); track target.targetId) {
+        <div class="ui-note ui-note--unknown">
+          <p>We could not read the settings of your {{ roleLabel(target.targetRole) }}, so they are not in this list. They are still on your app.</p>
+          <p class="ui-row__text">{{ target.reason }}</p>
+        </div>
+      }
+
+      @for (group of groups(); track group.id) {
+        <div class="values__stack">
+          <h3 class="ui-rows__heading">{{ group.name }}</h3>
+          <ul class="ui-rows">
+            @for (item of group.items; track rowId(item)) {
+              <li class="setting">
+                <div class="setting__key">
+                  <code class="setting__name">{{ item.key }}</code>
+                  @if (item.isSecret) {
+                    <span class="ui-chip">Secret</span>
+                  }
+                </div>
+                <input
+                  [type]="item.isSecret && !isRevealed(item) ? 'password' : 'text'"
+                  [(ngModel)]="drafts[rowId(item)]"
+                  [attr.aria-label]="'Value of ' + item.key"
+                  autocomplete="off"
+                  spellcheck="false" />
+                <div class="setting__actions">
+                  @if (changed(item)) {
+                    <app-ui-button
+                      icon="check"
+                      [ariaLabel]="'Save ' + item.key"
+                      [disabled]="!drafts[rowId(item)] || savingKey() === rowId(item)"
+                      [loading]="savingKey() === rowId(item)"
+                      (click)="save(item)">Save</app-ui-button>
+                  }
+                  @if (item.isSecret) {
+                    <app-ui-button
+                      variant="quiet"
+                      [ariaLabel]="(isRevealed(item) ? 'Hide ' : 'Show ') + item.key"
+                      (click)="toggleReveal(item)">{{ isRevealed(item) ? 'Hide' : 'Show' }}</app-ui-button>
+                  }
+                  <app-ui-button
+                    variant="quiet"
+                    tone="danger"
+                    [ariaLabel]="'Delete ' + item.key"
+                    [disabled]="savingKey() === rowId(item)"
+                    (click)="remove(item)">Delete</app-ui-button>
+                </div>
+              </li>
+            }
+          </ul>
+        </div>
+      } @empty {
+        @if (unreadable().length === 0) {
+          <p class="ui-text">This app has no settings. Many apps never need one.</p>
+        }
+      }
+
+      <div class="values__add">
+        <h3 class="ui-rows__heading">Add a setting</h3>
+        <div class="ui-fields">
+          @if (parts().length > 1) {
+            <label class="ui-field">
+              Which part gets it
+              <select [(ngModel)]="newTargetId">
+                @for (part of parts(); track part.id) {
+                  <option [value]="part.id">{{ partLabel(part) }}</option>
+                }
+              </select>
+            </label>
+          }
+          <label class="ui-field">
+            Name
+            <input
+              type="text"
+              [ngModel]="newKey"
+              (ngModelChange)="nameTyped($event)"
+              placeholder="API_KEY"
+              autocapitalize="off"
+              autocomplete="off"
+              spellcheck="false" />
+          </label>
+          <label class="ui-field">
+            Value
+            <input
+              #newValueInput
+              [type]="newSecret ? 'password' : 'text'"
+              [(ngModel)]="newValue"
+              autocomplete="off"
+              spellcheck="false" />
+          </label>
+        </div>
+        <div class="ui-buttons">
+          <app-ui-button
+            variant="secondary"
+            icon="plus"
+            [disabled]="!newKey.trim() || !newValue || savingKey() === newKey.trim()"
+            [loading]="!!newKey && savingKey() === newKey.trim()"
+            (click)="add()">Add setting</app-ui-button>
+          <label class="ui-tick">
+            <input type="checkbox" [(ngModel)]="newSecret" />
+            Keep it secret
+          </label>
+          @if (newKey.trim() && !newValue) {
+            <app-ui-button variant="quiet" (click)="makeUpValue()">Make up a strong value for me</app-ui-button>
+          }
+        </div>
+      </div>
+    }
+  }
+
+  <div class="values__add">
+    <h3 class="ui-rows__heading">Something missing?</h3>
+    <p class="ui-text">An app often says which setting it lacks when it stops. We can read that for you.</p>
+    <div class="ui-buttons">
+      <app-ui-button
+        variant="secondary"
+        icon="search"
+        [disabled]="checkingMissing() || parts().length === 0"
+        [loading]="checkingMissing()"
+        (click)="checkMissing()">{{ checkingMissing() ? 'Reading' : 'Look for missing settings' }}</app-ui-button>
+      <app-ui-button variant="quiet" (click)="download()">Download a copy</app-ui-button>
+    </div>
+    <p class="ui-row__text">The copy holds your passwords as plain text. Keep it somewhere only you can open.</p>
+
+    <div role="status" class="values__stack">
+      @if (nothingMissing()) {
+        <p class="ui-note ui-note--good">Your {{ missingOn()?.toLowerCase() }} has not said that a setting is missing.</p>
+      }
+      @if (missingUnreadable(); as reason) {
+        <div class="ui-note ui-note--unknown">
+          <p>We could not look, so a setting may still be missing: {{ reason }}</p>
+          <p>An app that is not running has nothing to read. Restart it under “How it is doing”, then look again.</p>
+        </div>
+      }
+      @if (missing().length > 0) {
+        <div class="ui-note ui-note--waiting">
+          <p><b>Your {{ missingOn()?.toLowerCase() }} says {{ missing().length === 1 ? 'this is' : 'these are' }} missing:</b></p>
+          @for (item of missing(); track item.name) {
+            <div class="ui-row">
+              <div class="ui-row__main">
+                <span class="ui-row__title">
+                  <code class="setting__name">{{ item.name }}</code>
+                  @if (item.kind === 'section') {
+                    <span class="ui-chip">A group</span>
+                  }
+                </span>
+                <span class="ui-row__text">{{ item.evidence }}</span>
+                @if (item.kind === 'section') {
+                  <span class="ui-row__text">The app named a group of settings, not one, so you finish the name yourself.</span>
+                }
+              </div>
+              <app-ui-button variant="secondary" (click)="fillIn(item)">Add it</app-ui-button>
+            </div>
+          }
+        </div>
+      }
+    </div>
+  </div>
+</app-ui-section>

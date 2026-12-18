@@ -1,29 +1,49 @@
 <div class="buy">
   <div class="ui-fields">
     <label class="ui-field">
-      Name you would like
+      The name you would like
       <input
         type="text"
         [ngModel]="typed()"
         (ngModelChange)="typed.set($event)"
         (keyup.enter)="search()"
         placeholder="yourname.com"
+        autocomplete="off"
+        inputmode="url"
         autocapitalize="off"
         spellcheck="false"
         [disabled]="searching() || buying()" />
     </label>
     <app-ui-button variant="secondary" icon="search" (click)="search()" [disabled]="!canSearch()" [loading]="searching()">
-      {{ searching() ? 'Checking…' : 'See if it is free' }}
+      {{ searching() ? 'Looking' : 'See if it is free' }}
     </app-ui-button>
   </div>
 
   @if (error()) {
-    <p class="ui-note ui-note--bad" role="alert">{{ error() }}</p>
+    <div class="ui-note" [class.ui-note--bad]="!needsSeller()" [class.ui-note--waiting]="needsSeller()" role="alert">
+      <p>{{ error() }}</p>
+      @if (needsSeller()) {
+        <a class="u-link buy__link" routerLink="/settings/connections">Go to Connections</a>
+      }
+    </div>
+  }
+
+  @if (unsure()) {
+    <div class="ui-note ui-note--unknown" role="alert">
+      <p>
+        <b>We do not know if the domain was bought.</b> We did not hear back. Look in the account you pay for domains
+        with before you try again, so you do not pay twice.
+      </p>
+    </div>
   }
 
   @if (purchased(); as name) {
     <p class="ui-note ui-note--good" role="status">
-      <span><b>{{ name }}</b> is yours. We are setting it up now: it appears under “Your address” and goes live on its own.</span>
+      @if (purchasedUnattached()) {
+        <span><b>{{ name }}</b> is yours, but we could not put it on this app. Type it under “Add an address” above.</span>
+      } @else {
+        <span><b>{{ name }}</b> is yours. We are setting it up now. You can follow it at the top of this page.</span>
+      }
     </p>
   }
 
@@ -53,7 +73,7 @@
     is stated as plainly as the first-year one.
   -->
   @if (confirming(); as offer) {
-    <div class="buy__confirm" role="alertdialog" aria-label="Confirm domain purchase">
+    <div class="buy__confirm" role="alertdialog" aria-label="Confirm that you want to buy this domain">
       <h3 class="ui-rows__heading">Buy {{ offer.hostname }}?</h3>
 
       <dl class="ui-facts buy__prices">
@@ -69,26 +89,26 @@
 
       @if (offer.isFirstYearPromotional) {
         <p class="ui-note ui-note--waiting">
-          The first year is a promotional price. It renews at {{ money(offer.renewalCents) }}.
+          The first year is a special price. After that it costs {{ money(offer.renewalCents) }} a year.
         </p>
       }
 
       @if (offer.isPremium) {
-        <p class="ui-note ui-note--waiting">This is a premium name, priced by the registry.</p>
+        <p class="ui-note ui-note--waiting">Names like this cost more than most. That price is set by whoever runs the ending, not by us.</p>
       }
 
       <p class="ui-text">
         @if (offer.isSandbox) {
           This is a test purchase: no real money will be charged.
         } @else {
-          This charges your registrar account now, and domains can't be refunded. Buying it also
-          accepts the registrar's registration agreement.
+          You pay now, from the account you connected, and a domain can't be refunded. By buying it you agree to
+          the rules of the company that sells it.
         }
       </p>
 
       <div class="ui-buttons">
         <app-ui-button (click)="confirmBuy()" [disabled]="buying()" [loading]="buying()">
-          {{ buying() ? 'Buying…' : 'Yes, buy it' }}
+          {{ buying() ? 'Buying it' : 'Yes, buy it' }}
         </app-ui-button>
         <app-ui-button variant="secondary" (click)="cancel()" [disabled]="buying()">Cancel</app-ui-button>
       </div>

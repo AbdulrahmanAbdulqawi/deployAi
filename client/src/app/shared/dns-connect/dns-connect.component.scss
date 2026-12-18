@@ -1,53 +1,35 @@
 .dns-connect,
-.dns-connect__approval {
+.dns-connect__form {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   justify-items: start;
   gap: var(--space-4);
-}
+  width: 100%;
 
-.dns-connect__providers {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-}
-
-.dns-connect__provider {
-  min-height: var(--control-height);
-  padding: 0 var(--space-4);
-  border: 2px solid var(--border-default);
-  border-radius: var(--radius-pill);
-  background: var(--surface-card);
-  color: var(--text-secondary);
-  font-weight: 700;
-  cursor: pointer;
-
-  &:hover {
-    border-color: var(--border-ink);
-    color: var(--text-primary);
-  }
-
-  &--active {
-    border-color: var(--border-ink);
-    background: var(--surface-chip);
-    color: var(--text-primary);
+  .ui-text {
+    max-width: 44rem;
   }
 }
 
-.dns-connect__help {
+.dns-connect__pick {
+  display: grid;
+  gap: var(--space-3);
+  width: 100%;
   max-width: 44rem;
-  color: var(--text-secondary);
+}
 
-  p {
-    margin: 0 0 var(--space-2);
-  }
+.dns-connect__question {
+  margin: 0;
+  font-weight: 700;
 }
 
 .dns-connect__steps {
   display: grid;
   gap: var(--space-2);
-  margin: 0 0 var(--space-3);
+  max-width: 44rem;
+  margin: 0;
   padding-left: var(--space-5);
+  color: var(--text-secondary);
 }
 
 .dns-connect__field {

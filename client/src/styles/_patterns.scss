@@ -1,5 +1,4 @@
 // Shared layout and form patterns used across feature screens.
-// Keeps legacy class names working while honoring design tokens.
 
 section > h1 {
   margin: 0 0 var(--space-2);
@@ -9,124 +8,10 @@ section > h1 {
   line-height: 1.2;
 }
 
-.page-intro {
-  margin: 0 0 var(--space-6);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
-  border: 2px solid var(--border-default);
-  background: var(--surface-subtle);
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  line-height: 1.5;
-}
-
-section > h2,
-.card h2 {
+section > h2 {
   margin: 0;
   font-size: var(--font-size-lg);
   font-weight: 700;
-}
-
-.card {
-  margin-top: var(--space-4);
-  padding: var(--space-5);
-  display: grid;
-  gap: var(--space-3);
-}
-
-.steps,
-.hint,
-.muted,
-.detected {
-  color: var(--text-muted);
-}
-
-.steps {
-  display: none;
-}
-
-.wizard-stepper {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  margin: 0 0 var(--space-8);
-}
-
-.wizard-stepper__segments {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.wizard-stepper__segment {
-  flex: 1;
-  height: 4px;
-  border-radius: var(--radius-pill);
-  background: var(--border-default);
-  transition: background var(--motion-normal) var(--motion-ease);
-}
-
-.wizard-stepper__segment--filled {
-  background: var(--brand-indigo);
-}
-
-.wizard-stepper__caption {
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-muted);
-}
-
-.steps__track {
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--surface-inset);
-  border: 1px solid var(--border-default);
-  overflow: hidden;
-}
-
-.steps__fill {
-  height: 100%;
-  border-radius: inherit;
-  background: var(--brand-bar-gradient);
-  transition: width var(--motion-normal) var(--motion-ease);
-}
-
-.steps__label {
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  color: var(--brand-indigo);
-}
-
-.hint,
-.muted {
-  margin: 0;
-  font-size: var(--font-size-sm);
-}
-
-.error {
-  margin: 0;
-  color: var(--status-danger);
-}
-
-.notice {
-  margin: 0 0 var(--space-4);
-  color: var(--status-accent-strong);
-}
-
-.message.error {
-  color: var(--status-danger);
-}
-
-.message:not(.error) {
-  color: var(--status-success);
-}
-
-.nav {
-  display: flex;
-  gap: var(--space-3);
-  flex-wrap: wrap;
-  align-items: center;
 }
 
 label {
@@ -135,7 +20,7 @@ label {
   font-weight: 600;
 }
 
-// Legacy native inputs still used in wizard / project detail. Radios and checkboxes are left out: given
+// Every plain field in the app. Radios and checkboxes are left out: given
 // full width and a text-field's padding, each circle filled its row and pushed its label to the far
 // edge — the wizard's "tell us" questions rendered as a lone circle mid-row with the answer on the right.
 input:not(.ui-input):not([type='radio']):not([type='checkbox']),
@@ -184,45 +69,7 @@ textarea {
   }
 }
 
-.link-btn {
-  background: none;
-  border: none;
-  color: var(--text-link);
-  cursor: pointer;
-  padding: var(--space-1) 0;
-  text-align: left;
-  font-weight: 700;
-  font-size: var(--font-size-sm);
-  min-height: auto;
-
-  &:hover:not(:disabled) {
-    text-decoration: underline;
-  }
-}
-
-.advanced {
-  display: grid;
-  gap: var(--space-3);
-  padding-top: var(--space-3);
-  border-top: 1px solid var(--border-default);
-}
-
-.summary {
-  margin: 0;
-  padding-left: var(--space-5);
-  color: var(--text-secondary);
-}
-
 @media (max-width: 640px) {
-  .card {
-    padding: var(--space-4);
-  }
-
-  .nav {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
   .secondary {
     width: 100%;
   }
@@ -232,5 +79,6 @@ textarea {
 body > .dropdown__menu.dropdown__menu--portaled {
   position: fixed !important;
   display: grid !important;
-  z-index: 500;
+  // Over the messages (1000): an error stays until it is closed, and it lay on top of the open menu.
+  z-index: 1050;
 }

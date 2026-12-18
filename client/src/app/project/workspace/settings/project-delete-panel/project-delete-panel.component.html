@@ -1,0 +1,16 @@
+<app-ui-section
+  heading="Delete this app"
+  [hint]="'Takes it offline and deletes it, with its databases and everything in them. ' + codeStays()"
+  icon="trash"
+  tone="peach">
+  <app-ui-button
+    sectionAction
+    variant="secondary"
+    tone="danger"
+    [disabled]="deleting()"
+    [loading]="deleting()"
+    (click)="remove()">{{ deleting() ? 'Deleting' : 'Delete app' }}</app-ui-button>
+  @if (problem(); as text) {
+    <p class="ui-note ui-note--bad" role="alert">{{ text }}</p>
+  }
+</app-ui-section>

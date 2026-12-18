@@ -17,7 +17,6 @@ export class OperationProgressComponent {
   readonly durationMs = input<number | null>(null);
   readonly showElapsed = input(true);
   readonly showDuration = input(true);
-  readonly compact = input(false);
 
   readonly timingLabel = computed(() => {
     const duration = this.durationMs();

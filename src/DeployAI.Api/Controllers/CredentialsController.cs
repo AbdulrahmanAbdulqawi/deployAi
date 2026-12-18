@@ -104,10 +104,15 @@ public sealed class CredentialsController : ControllerBase
         var userId = RequireUserId();
         var provider = _providerFactory.GetProvider(request.ProviderName);
         var tokenToStore = BuildCredentialToken(provider.ProviderName, request);
-        var isValid = await provider.ValidateCredentialsAsync(new ProviderCredentials(tokenToStore), cancellationToken);
+        var isValid = await ConnectionProbe.AskAsync(
+            () => provider.ValidateCredentialsAsync(new ProviderCredentials(tokenToStore), cancellationToken),
+            request.InstanceUrl is { Length: > 0 } address
+                ? $"Nothing answered at {address.Trim()}. Check the address for a typing mistake, and that the server is on. Nothing was saved."
+                : $"We could not reach {provider.DisplayName} to check that token. Nothing was saved. Try again in a moment.",
+            cancellationToken);
         if (!isValid)
         {
-            throw new DeployAIException("provider_token_invalid", $"Your {provider.DisplayName} connection needs refreshing. Check the access key and try again.");
+            throw new DeployAIException("provider_token_invalid", $"{provider.DisplayName} did not accept that token. Copy it again, all of it, and check that it has not expired. Nothing was saved.");
         }
 
         var label = string.IsNullOrWhiteSpace(request.Label) ? "Default" : request.Label;
@@ -210,10 +215,25 @@ public sealed class CredentialsController : ControllerBase
             return NotFound(new { error = new { code = "not_found", message = "We couldn't find that connection." } });
         }
 
-        var inUse = await _db.DeployTargets.AnyAsync(t => t.CredentialId == id, cancellationToken);
-        if (inUse)
+        // Named, because "one of your apps" leaves someone with ten of them to guess which.
+        var apps = await _db.DeployTargets
+            .Where(t => t.CredentialId == id)
+            .Select(t => t.Project.Name)
+            .Distinct()
+            .OrderBy(name => name)
+            .ToListAsync(cancellationToken);
+        if (apps.Count > 0)
         {
-            throw new DeployAIException("credential_in_use", "This connection is still used by one of your apps. Update the app first, then remove the connection.");
+            var named = apps.Count switch
+            {
+                1 => apps[0],
+                2 => $"{apps[0]} and {apps[1]}",
+                _ => $"{apps[0]}, {apps[1]} and {apps.Count - 2} more"
+            };
+            throw new DeployAIException(
+                "credential_in_use",
+                $"{named} still {(apps.Count == 1 ? "uses" : "use")} this connection, so it was not removed. "
+                + $"Delete {(apps.Count == 1 ? "that app" : "those apps")} first. If you only have a new token, change the token instead.");
         }
 
         _db.ProviderCredentials.Remove(credential);
@@ -256,10 +276,21 @@ public sealed class CredentialsController : ControllerBase
 
         if (string.IsNullOrWhiteSpace(request.InstanceUrl))
         {
-            throw new DeployAIException("coolify_instance_url_required", "Enter your Coolify instance URL (for example, https://coolify.example.com).");
+            throw new DeployAIException("coolify_instance_url_required", "Enter the address of your Coolify, for example https://coolify.example.com.");
         }
 
-        return CoolifyCredentialStorage.Serialize(request.InstanceUrl, request.Token);
+        try
+        {
+            return CoolifyCredentialStorage.Serialize(request.InstanceUrl, request.Token);
+        }
+        catch (ArgumentException)
+        {
+            // Not guessed: a Coolify on a bare IP answers on http and one with a domain on https, and
+            // the token is about to be sent to whichever is picked.
+            throw new DeployAIException(
+                "coolify_instance_url_invalid",
+                "That address is not complete. Open Coolify in your browser and copy the whole address from the top, starting with http:// or https://.");
+        }
     }
 
     private async Task<string?> TryGetCoolifyInstanceUrlAsync(ProviderCredential credential, CancellationToken cancellationToken)

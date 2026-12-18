@@ -1,14 +1,14 @@
-<app-ui-section heading="Other databases" hint="MySQL, MariaDB and MongoDB. PostgreSQL and Redis are under Databases, further down." icon="folder" tone="peach">
+<app-ui-section heading="More kinds of database" hint="MySQL, MariaDB and MongoDB, if your code was written for one of them." icon="folder" tone="peach">
   @if (loading() && !loaded()) {
-    <p class="ui-text">Loading databases…</p>
+    <p class="ui-text">Reading your app's databases</p>
   } @else if (loadError()) {
     <div class="ui-row">
-      <p class="ui-text ui-text--problem">{{ loadError() }}</p>
+      <p class="ui-note ui-note--unknown">{{ loadError() }}</p>
       <app-ui-button variant="secondary" (click)="load()">Try again</app-ui-button>
     </div>
   } @else if (loaded()) {
     @if (!canProvision()) {
-      <p class="ui-text">{{ reason() || "DeployAt can't create databases for this app." }}</p>
+      <p class="ui-text">{{ reason() || "We cannot make these for this app." }}</p>
     }
 
     @if (notice()) {
@@ -36,26 +36,26 @@
             </div>
             <div class="ui-row__end">
               @if (datastore.provisioned) {
-                <span class="ui-chip ui-chip--good">running</span>
+                <span class="ui-chip ui-chip--good">Running</span>
               } @else if (!canProvision()) {
                 <!-- A request cannot be honoured with nowhere to create it; do not promise the next deploy. -->
-                <span class="ui-chip">not created</span>
+                <span class="ui-chip">Not made</span>
               } @else if (datastore.requested) {
-                <span class="ui-chip ui-chip--waiting">will be created on the next deploy</span>
+                <span class="ui-chip ui-chip--waiting">Made the next time you publish</span>
               } @else {
                 <app-ui-button
                   variant="secondary"
                   [loading]="isActing(datastore)"
                   [disabled]="isActing(datastore)"
                   (click)="create(datastore)"
-                >Create</app-ui-button>
+                >Make it</app-ui-button>
               }
             </div>
           </li>
         }
       </ul>
     } @else if (canProvision()) {
-      <p class="ui-text">This app has no databases besides the ones set up automatically.</p>
+      <p class="ui-text">This app uses none of these.</p>
     }
 
     @if (canProvision()) {
@@ -70,7 +70,7 @@
         </label>
         <label class="ui-field">
           Version (optional)
-          <input name="datastoreVersion" type="text" placeholder="Coolify's default"
+          <input name="datastoreVersion" type="text" placeholder="Leave empty if unsure"
             [value]="newVersion()"
             (input)="newVersion.set($any($event.target).value)" />
         </label>

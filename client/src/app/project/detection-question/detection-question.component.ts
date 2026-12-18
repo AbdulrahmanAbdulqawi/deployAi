@@ -66,7 +66,7 @@ export class DetectionQuestionComponent implements OnChanges {
 
   /**
    * A server detection cannot read beside a website it can (plan item 1.43): the one candidate is
-   * `deploy=false` on that server's folder, shown as "Deploy the website alone", and "Somewhere else…"
+   * `deploy=false` on that server's folder, shown as "Publish the website alone", and "Somewhere else…"
    * points at the server's real folder. The classifier used to answer this shape with a plan of its
    * own; a bare "false" radio would have been no better a question.
    */
@@ -77,8 +77,8 @@ export class DetectionQuestionComponent implements OnChanges {
   /** The help line: what detection could not decide, or — for the deploy-alone question — why it asks. */
   reasonText(): string {
     return this.isDeployAlone()
-      ? this.ambiguity.reason
-      : `DeployAt could not decide: ${this.ambiguity.reason}.`;
+      ? this.ambiguity.reason.charAt(0).toUpperCase() + this.ambiguity.reason.slice(1)
+      : `DeployAt couldn't tell by itself: ${this.ambiguity.reason}.`;
   }
 
   tooManyToList(): boolean {
@@ -100,8 +100,8 @@ export class DetectionQuestionComponent implements OnChanges {
     switch (this.ambiguity.field) {
       case SpecOverrideField.Deploy:
         return this.isDeployAlone()
-          ? `DeployAt cannot deploy ${unit} yet. What should it do?`
-          : 'Which folder holds the app to deploy?';
+          ? `DeployAt can't run the app in ${unit} yet. What should it do?`
+          : 'Which folder holds the app you want to publish?';
       case SpecOverrideField.Role:
         return `Is ${unit} a website or a server?`;
       case SpecOverrideField.BuildContext:
@@ -111,7 +111,7 @@ export class DetectionQuestionComponent implements OnChanges {
       case SpecOverrideField.OutputDirectory:
         return `Where does the build of ${unit} put the finished site?`;
       case SpecOverrideField.Port:
-        return `Which port does ${unit} listen on?`;
+        return `Which port number does ${unit} use?`;
       case SpecOverrideField.Framework:
         return `Which framework does ${unit} use?`;
       case SpecOverrideField.ReleaseCommand:
@@ -123,7 +123,7 @@ export class DetectionQuestionComponent implements OnChanges {
 
   choiceLabel(candidate: string): string {
     if (this.isDeployAlone() && candidate === SpecOverrideDeployValue.False) {
-      return 'Deploy the website alone';
+      return 'Publish the website alone';
     }
     if (this.ambiguity.field === SpecOverrideField.Role) {
       switch (candidate.toLowerCase()) {
@@ -172,5 +172,5 @@ export function isDeployAloneQuestion(ambiguity: Pick<DeploymentPlanAmbiguity, '
 }
 
 function folderLabel(path: string): string {
-  return path === '' ? 'the repository root' : path;
+  return path === '' ? 'the main folder' : path;
 }

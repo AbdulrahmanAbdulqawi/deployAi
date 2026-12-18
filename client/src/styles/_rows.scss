@@ -33,7 +33,8 @@
   color: var(--text-link);
   font-size: var(--font-size-base);
   font-weight: 700;
-  line-height: var(--control-height);
+  line-height: 1.4;
+  padding: calc((var(--control-height) - 1.4em) / 2) 0;
   cursor: pointer;
 }
 
@@ -100,6 +101,7 @@
   margin: 0;
   color: var(--text-secondary);
   font-size: var(--font-size-base);
+  overflow-wrap: anywhere;
 
   &--problem {
     color: var(--status-danger);
@@ -163,7 +165,7 @@
   }
 
   &--good {
-    border-color: var(--status-emerald-border);
+    border-color: var(--status-success-border);
     background: var(--status-success-bg);
   }
 
@@ -300,6 +302,41 @@
   }
 }
 
+// A form opened inside a section: parted from what it belongs to by a line, not put in a box of its own.
+.ui-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: var(--space-4);
+  padding-top: var(--space-5);
+  border-top: 2px solid var(--border-subtle);
+
+  h3 {
+    margin: 0;
+    font-size: var(--font-size-md);
+  }
+
+  .ui-text,
+  .ui-note {
+    max-width: 44rem;
+  }
+
+  .ui-field,
+  details {
+    width: 100%;
+    max-width: 32rem;
+  }
+}
+
+.ui-form__steps {
+  display: grid;
+  gap: var(--space-2);
+  max-width: 44rem;
+  margin: 0;
+  padding-left: var(--space-5);
+  color: var(--text-secondary);
+}
+
 // A box to tick, for choosing things from a list rather than turning one on.
 .ui-tick {
   display: inline-flex;
@@ -315,6 +352,60 @@
     height: 1.25rem;
     margin: 0;
     accent-color: var(--btn-primary-bg);
+  }
+}
+
+// One thing picked out of several. The whole board is the button; the picked one is outlined in ink.
+.ui-choices {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: var(--space-3);
+}
+
+.ui-choice {
+  display: grid;
+  align-content: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: var(--control-height);
+  padding: var(--space-3) var(--space-4);
+  border: 2px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-interactive);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+
+  strong {
+    color: var(--text-primary);
+    font-size: var(--font-size-md);
+    font-weight: 700;
+  }
+
+  &:hover:not(:disabled) {
+    border-color: var(--border-strong);
+    background: var(--surface-hover);
+  }
+
+  &:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
+
+  &[aria-pressed='true']:enabled,
+  &[aria-checked='true']:enabled,
+  &:has(input:checked):has(input) {
+    border-color: var(--border-ink);
+    background: var(--status-accent-bg);
+    color: var(--text-primary);
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
   }
 }
 

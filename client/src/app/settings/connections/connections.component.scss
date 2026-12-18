@@ -2,22 +2,3 @@
   height: 12rem;
   border-radius: var(--radius-lg);
 }
-
-// A form opened inside a section: parted from what it belongs to by a line, not put in a box of its own.
-.connection-form {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: start;
-  gap: var(--space-4);
-  padding-top: var(--space-5);
-  border-top: 2px solid var(--border-subtle);
-
-  .ui-text {
-    max-width: 44rem;
-  }
-
-  .ui-field {
-    width: 100%;
-    max-width: 32rem;
-  }
-}

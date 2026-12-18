@@ -8,6 +8,8 @@ export class ConnectionsStore {
 
   readonly credentials = signal<CredentialSummary[]>([]);
   readonly providers = signal<ProviderInfo[]>([]);
+  /** Whether this person can publish to DeployAt's own servers, which makes a server of their own optional. */
+  readonly platformServers = signal(false);
   readonly loading = signal(false);
   readonly error = signal<string | null>(null);
 
@@ -20,6 +22,7 @@ export class ConnectionsStore {
         // Settings lists the connections the user brought. DeployAt's own servers (plan item 6.1) are
         // not one: counting them would show Coolify as "connected" to a user who connected nothing.
         this.credentials.set(response.credentials.filter(c => !c.isPlatform));
+        this.platformServers.set(response.credentials.some(c => c.isPlatform && c.isValid));
         this.loading.set(false);
       },
       error: (err) => {

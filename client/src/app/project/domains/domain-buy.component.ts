@@ -1,9 +1,16 @@
 import { Component, EventEmitter, Input, Output, computed, inject, signal } from '@angular/core';
-import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { ApiService } from '../../core/services/api.service';
 import { ButtonComponent } from '../../shared/ui/button/button.component';
 import { DomainAvailability, DomainSearchResult } from '../../core/models/api.models';
+
+/** The errors this screen answers differently. Values match the API. */
+enum BuyError {
+  NoSeller = 'domain_registrar_not_connected',
+  /** The seller did not answer, which on a purchase leaves open whether it went through. */
+  Unreachable = 'dns_provider_unreachable',
+}
 
 /**
  * Finding a domain and buying it, without leaving the product.
@@ -17,7 +24,7 @@ import { DomainAvailability, DomainSearchResult } from '../../core/models/api.mo
 @Component({
   selector: 'app-domain-buy',
   standalone: true,
-  imports: [CommonModule, FormsModule, ButtonComponent],
+  imports: [FormsModule, RouterLink, ButtonComponent],
   templateUrl: './domain-buy.component.html',
   styleUrl: './domain-buy.component.scss',
 })
@@ -37,6 +44,12 @@ export class DomainBuyComponent {
   readonly error = signal<string | null>(null);
   readonly confirming = signal<DomainSearchResult | null>(null);
   readonly purchased = signal<string | null>(null);
+  /** Bought, but not put on this app: the server says so by leaving out the address it would have made. */
+  readonly purchasedUnattached = signal(false);
+  /** No connected company sells domains, so the next step is on another page. */
+  readonly needsSeller = signal(false);
+  /** Nobody knows whether the money was spent. */
+  readonly unsure = signal(false);
 
   readonly Availability = DomainAvailability;
 
@@ -49,6 +62,9 @@ export class DomainBuyComponent {
 
     this.searching.set(true);
     this.error.set(null);
+    this.needsSeller.set(false);
+    this.unsure.set(false);
+    this.confirming.set(null);
     this.result.set(null);
     this.purchased.set(null);
 
@@ -64,9 +80,8 @@ export class DomainBuyComponent {
         },
         error: (response) => {
           this.searching.set(false);
-          this.error.set(
-            response?.error?.error?.message ?? 'That search could not be run. Try again.'
-          );
+          this.needsSeller.set(response?.error?.error?.code === BuyError.NoSeller);
+          this.error.set(response?.error?.error?.message ?? 'We could not look that name up. Try again in a moment.');
         },
       });
   }
@@ -106,14 +121,21 @@ export class DomainBuyComponent {
           this.result.set(null);
           this.typed.set('');
           this.purchased.set(response.hostname);
+          this.purchasedUnattached.set(!response.domainId);
           this.bought.emit(response.hostname);
         },
         error: (response) => {
           this.buying.set(false);
           this.confirming.set(null);
-          this.error.set(
-            response?.error?.error?.message ?? 'That purchase could not be completed.'
-          );
+          const code = response?.error?.error?.code;
+          if (!code || code === BuyError.Unreachable) {
+            // No answer is not a refusal. "Could not be completed" invited a second purchase of something
+            // that may already be paid for, so the offer goes away until somebody has looked.
+            this.result.set(null);
+            this.unsure.set(true);
+            return;
+          }
+          this.error.set(response.error.error.message ?? 'The domain was not bought.');
         },
       });
   }

@@ -219,8 +219,8 @@ public sealed class PorkbunRegistrar : IDomainRegistrar
                                    !cancellationToken.IsCancellationRequested)
         {
             throw new PorkbunRegistrarException(
-                "We could not reach Porkbun, so nothing was bought. Check before trying again — " +
-                "if the order did go through, buying again would charge you twice.",
+                "Porkbun did not answer, so we do not know if that went through. If you were buying, look in " +
+                "your Porkbun account before you try again, so you do not pay twice.",
                 DnsErrorCodes.Unreachable);
         }
 

@@ -18,7 +18,7 @@
               }
             </span>
           } @else {
-            <span class="evidence__unknown">could not tell</span>
+            <span class="evidence__unknown">{{ row.value ? 'our best guess' : 'could not tell' }}</span>
           }
         </li>
       }

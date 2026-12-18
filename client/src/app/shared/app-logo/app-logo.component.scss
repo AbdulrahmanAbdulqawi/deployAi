@@ -9,12 +9,6 @@
   object-fit: contain;
   pointer-events: none;
   user-select: none;
-}
-
-:host(.app-logo-host--orb) .app-logo {
-  filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.28));
-}
-
-:host(.app-logo-host--picker) .app-logo {
-  filter: drop-shadow(0 1px 1px rgba(15, 23, 42, 0.18));
+  // The pictures are drawn in white. On the light tiles they sit on, they have to be ink to be seen at all.
+  filter: brightness(0);
 }

@@ -2,6 +2,13 @@ import { ProjectTarget } from '../models/api.models';
 import { isFreeAddress, pickDomainTargetId } from './domain-target';
 
 describe('pickDomainTargetId', () => {
+  it('never puts an address on a database or a file store', () => {
+    const part = (id: string, role: string) => ({ id, providerName: 'coolify', config: JSON.stringify({ role }) }) as ProjectTarget;
+
+    expect(pickDomainTargetId([part('db', 'database'), part('api', 'server')])).toBe('api');
+    expect(pickDomainTargetId([part('db', 'database'), part('files', 'storage')])).toBeNull();
+  });
+
   const target = (overrides: Partial<ProjectTarget>): ProjectTarget => ({
     id: 'target-id',
     providerName: 'vercel',

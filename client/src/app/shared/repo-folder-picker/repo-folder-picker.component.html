@@ -1,35 +1,41 @@
 <div class="picker">
-  <nav class="breadcrumb" aria-label="Folder path">
+  <nav class="picker__path" aria-label="Folder path">
     @for (segment of breadcrumbs(); track segment.path; let last = $last) {
       @if (!last) {
-        <button type="button" class="crumb" (click)="openPath(segment.path)">{{ segment.label }}</button>
-        <span class="sep">›</span>
+        <button type="button" class="picker__crumb" (click)="openPath(segment.path)">{{ segment.label }}</button>
+        <span aria-hidden="true">›</span>
       } @else {
-        <span class="current">{{ segment.label }}</span>
+        <strong>{{ segment.label }}</strong>
       }
     }
   </nav>
 
   @if (loading()) {
-    <p class="muted">Loading folders…</p>
+    <p class="ui-text" role="status">Opening the folder…</p>
   } @else if (error()) {
-    <p class="error">{{ error() }}</p>
+    <div class="ui-note ui-note--unknown" role="alert">
+      <p>We couldn't open this folder. {{ error() }}</p>
+      <div class="ui-buttons">
+        <app-ui-button variant="secondary" icon="refresh" (click)="openPath(currentPath())">Try again</app-ui-button>
+      </div>
+    </div>
   } @else {
-    <div class="folders">
+    <div class="picker__folders">
       @for (folder of directories(); track folder.path) {
-        <button type="button" class="folder" (click)="openPath(folder.path)">
+        <button type="button" class="picker__folder" (click)="openPath(folder.path)">
+          <app-ui-icon name="folder" size="sm" />
           {{ folder.name }}
         </button>
       } @empty {
-        <p class="muted">No subfolders here.</p>
+        <p class="ui-text">No folders inside this one.</p>
       }
     </div>
   }
 
-  <div class="actions">
-    <button type="button" class="secondary" (click)="selectCurrent()">Use this folder</button>
+  <div class="ui-buttons">
+    <app-ui-button variant="secondary" icon="check" [disabled]="loading() || !!error()" (click)="selectCurrent()">Use this folder</app-ui-button>
     @if (selectedPath() !== null) {
-      <p class="selected">Publishing from: {{ selectedPath() || 'your app root' }}</p>
+      <span class="ui-text">Chosen: <strong>{{ selectedPath() || 'the main folder' }}</strong></span>
     }
   </div>
 </div>

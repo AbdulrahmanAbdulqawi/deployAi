@@ -102,19 +102,23 @@ public sealed class StorageController : ControllerBase
                 request.AccessKey,
                 request.SecretKey);
         }
-        catch (ArgumentException ex)
+        catch (ArgumentException)
         {
-            throw new DeployAIException("storage_connection_invalid", ex.Message);
+            throw new DeployAIException(
+                "storage_connection_invalid",
+                "That storage address is not complete. It starts with https://, for example https://fsn1.your-objectstorage.com.");
         }
 
         // Validate before persisting anything, mirroring CredentialsController.Create.
-        var isValid = await provider.ValidateCredentialsAsync(
-            new ProviderCredentials(tokenToStore), cancellationToken);
+        var isValid = await ConnectionProbe.AskAsync(
+            () => provider.ValidateCredentialsAsync(new ProviderCredentials(tokenToStore), cancellationToken),
+            $"Nothing answered at {request.Endpoint.Trim()}. Check the storage address for a typing mistake. Nothing was saved.",
+            cancellationToken);
         if (!isValid)
         {
             throw new DeployAIException(
                 "storage_credentials_invalid",
-                $"Couldn't reach {provider.DisplayName} with those keys. Check the endpoint, access key and secret key.");
+                "That storage did not accept those keys. Check the address, the access key and the secret key. Nothing was saved.");
         }
 
         var label = string.IsNullOrWhiteSpace(request.Label) ? "Default" : request.Label.Trim();
@@ -211,11 +215,14 @@ public sealed class StorageController : ControllerBase
 
         // Same rule as a hand-entered connection: prove the keys work before persisting them,
         // so an import can't leave a broken connection behind.
-        if (!await provider.ValidateCredentialsAsync(new ProviderCredentials(tokenToStore), cancellationToken))
+        if (!await ConnectionProbe.AskAsync(
+                () => provider.ValidateCredentialsAsync(new ProviderCredentials(tokenToStore), cancellationToken),
+                "We found that app's storage settings, but its storage did not answer. Nothing was saved. Try again in a moment.",
+                cancellationToken))
         {
             throw new DeployAIException(
                 "storage_credentials_invalid",
-                "Those keys came across but the storage endpoint rejected them. They may have been rotated.");
+                "We found that app's storage keys, but the storage no longer accepts them. Nothing was saved. Enter new keys instead.");
         }
 
         var label = string.IsNullOrWhiteSpace(request.Label) ? "Imported" : request.Label.Trim();

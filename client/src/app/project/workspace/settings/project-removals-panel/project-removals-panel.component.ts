@@ -71,7 +71,7 @@ export class ProjectRemovalsPanelComponent implements OnInit {
         this.loading.set(false);
         // "Could not look" must not read as "nothing to remove": the panel stays, with a retry.
         const detail = this.messageOf(err);
-        this.loadError.set(`Couldn't load what DeployAt proposes to remove${detail ? `: ${detail}` : '.'}`);
+        this.loadError.set(`We could not load what is waiting for you here${detail ? `: ${detail}` : '.'}`);
       }
     });
   }
@@ -79,11 +79,11 @@ export class ProjectRemovalsPanelComponent implements OnInit {
   kindLabel(removal: RemovalProposal): string {
     switch (removal.kind) {
       case RemovalKind.Application:
-        return 'Service';
+        return 'Part';
       case RemovalKind.EnvKey:
         return 'Setting';
       case RemovalKind.Volume:
-        return 'Volume';
+        return 'Kept files';
       default:
         return removal.kind;
     }
@@ -92,13 +92,13 @@ export class ProjectRemovalsPanelComponent implements OnInit {
   statusLabel(removal: RemovalProposal): string {
     switch (removal.status) {
       case RemovalStatus.Dismissed:
-        return 'Dismissed';
+        return 'You kept it';
       case RemovalStatus.Withdrawn:
-        return 'No longer proposed';
+        return 'Still in use';
       case RemovalStatus.Applied:
-        return 'Removed';
+        return 'Deleted';
       case RemovalStatus.Failed:
-        return "Couldn't remove";
+        return 'We could not delete it';
       default:
         return removal.status;
     }
@@ -122,14 +122,15 @@ export class ProjectRemovalsPanelComponent implements OnInit {
         ? `the setting ${removal.subject}`
         : removal.kind === RemovalKind.Volume
           ? // A volume holds the app's files, not configuration: say plainly that they go with it.
-            `the volume ${removal.subject} (this deletes the files in it)`
-          : `the service ${removal.subject}`;
+            `the folder ${removal.subject} and every file in it`
+          : `the part ${removal.subject}`;
     const ok = await this.confirmService.ask({
-      title: `Remove ${removal.subject}?`,
+      title: `Delete ${removal.subject}?`,
       message:
-        `DeployAt will delete ${what} on your next deploy. This cannot be undone. ` +
-        'Nothing is deleted until then.',
-      confirmLabel: 'Approve removal',
+        `We delete ${what} the next time you publish. Nobody can get it back after that. ` +
+        'Until then nothing changes.',
+      confirmLabel: 'Delete it',
+      cancelLabel: 'Keep it',
       destructive: true
     });
     if (!ok) {
@@ -155,7 +156,7 @@ export class ProjectRemovalsPanelComponent implements OnInit {
       },
       error: err => {
         this.setActing(removal.id, false);
-        this.notice.set(this.messageOf(err) ?? "Couldn't save your answer. Try again.");
+        this.notice.set(this.messageOf(err) ?? 'We could not save your answer. Try again in a moment.');
         // 409: the removal moved on since this page loaded (withdrawn, applied, already decided).
         // The list on screen is stale, so read it again rather than leave a button that cannot work.
         if (err instanceof HttpErrorResponse && err.status === 409) {

@@ -98,7 +98,7 @@ public class DnsCheckResultTests
         var result = Combine(Answered("1.1.1.1", ["104.16.132.229", "172.67.74.10"]));
 
         Assert.True(result.IsProxiedByCdn);
-        Assert.Contains(result.Findings, f => f.Contains("DNS-only", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(result.Findings, f => f.Contains("DNS only", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -174,7 +174,7 @@ public class DnsCheckResultTests
         Assert.Contains(result.Findings, f =>
             f.Contains("Could not check", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(result.Findings, f =>
-            f.Contains("has no address records", StringComparison.OrdinalIgnoreCase));
+            f.Contains("does not point anywhere yet", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

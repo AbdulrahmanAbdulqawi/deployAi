@@ -1,10 +1,16 @@
-<app-ui-section heading="What runs in this app" hint="Its site, its server, and any work it does in the background." icon="pulse" tone="mint">
+<app-ui-section heading="What runs in this app" hint="Its website, its server, and any work it does in the background." icon="rocket" tone="mint">
   @if (loading()) {
-    <p class="ui-text">Loading this app's services…</p>
+    <p class="ui-text">Reading what runs in this app</p>
   } @else if (loadError()) {
-    <p class="ui-text ui-text--problem">{{ loadError() }}</p>
+    <div class="ui-note ui-note--unknown" role="alert">
+      <p>We could not read what runs in this app. That says nothing about the app itself.</p>
+      <p class="ui-row__text">{{ loadError() }}</p>
+    </div>
+    <div class="ui-buttons">
+      <app-ui-button variant="secondary" icon="refresh" (click)="load()">Try again</app-ui-button>
+    </div>
   } @else if (services().length === 0) {
-    <p class="ui-text">No services yet: they appear after the first deploy.</p>
+    <p class="ui-text">Nothing yet. It fills in after you publish for the first time.</p>
   } @else {
     <ul class="ui-rows">
       @for (service of services(); track service.id) {
@@ -16,10 +22,10 @@
 
           @if (isDeclared(service)) {
             <p class="ui-row__text">
-              from your Procfile@if (service.processName) {, as <code>{{ service.processName }}</code>}@if (service.startCommand) {: <code>{{ service.startCommand }}</code>}
+              Your code asks for it. It is from your Procfile@if (service.processName) {, as <code>{{ service.processName }}</code>}@if (service.startCommand) {: <code>{{ service.startCommand }}</code>}
             </p>
           } @else if (service.unitPath) {
-            <p class="ui-row__text">The app you deploy, from <code>{{ service.unitPath }}</code></p>
+            <p class="ui-row__text">Its code is in <code>{{ service.unitPath }}</code></p>
           }
 
           @if (service.kindNotice) {
@@ -27,7 +33,13 @@
           }
 
           @if (service.kind === ServiceKind.Cron && service.cronSchedule) {
-            <p class="ui-row__text">Runs on the schedule <code>{{ service.cronSchedule }}</code></p>
+            <p class="ui-row__text">
+              @if (cronInWords(service.cronSchedule); as words) {
+                Runs {{ words }}, by your server's clock (<code>{{ service.cronSchedule }}</code>)
+              } @else {
+                Runs on the timer <code>{{ service.cronSchedule }}</code>
+              }
+            </p>
           }
 
           @if (isDeclared(service)) {
@@ -38,14 +50,14 @@
                   [loading]="isActing(service)"
                   [disabled]="isActing(service)"
                   (click)="unconfirm(service)"
-                >Stop running</app-ui-button>
+                >Stop it</app-ui-button>
               } @else {
                 <app-ui-button
                   [loading]="isActing(service)"
                   [disabled]="isActing(service)"
                   (click)="confirm(service)"
                 >{{ confirmLabel(service) }}</app-ui-button>
-                <span class="ui-row__text">DeployAt runs it from your next deploy.</span>
+                <span class="ui-row__text">It starts the next time you publish.</span>
               }
             </div>
           }
@@ -55,9 +67,8 @@
               <span class="ui-switch__words">
                 <strong>Reachable from the internet</strong>
                 <span>
-                  Turned off, {{ service.name }} is private: it has no public address, and the other
-                  services of this app reach it through <code>PRIVATE_URL</code>. Takes effect on your
-                  next deploy.
+                  Turn this off and {{ service.name }} has no public address. Only the other parts of this
+                  app can reach it, through the setting <code>PRIVATE_URL</code>. It changes the next time you publish.
                 </span>
               </span>
               <input
@@ -76,36 +87,36 @@
 
               @if (isRunsOpen(service)) {
                 @if (runsLoading()[service.id]) {
-                  <p class="ui-text">Reading the runs…</p>
+                  <p class="ui-text">Reading the last runs</p>
                 } @else if (runsError()[service.id]) {
-                  <p class="ui-text ui-text--problem">Couldn't load the runs: {{ runsError()[service.id] }}</p>
+                  <p class="ui-note ui-note--unknown">We could not read the last runs: {{ runsError()[service.id] }}</p>
                 } @else {
                   @if (runsFor(service); as result) {
                     @switch (result.state) {
                       @case (CronRunsState.NotScheduled) {
-                        <p class="ui-text">Not scheduled yet: deploy to schedule it.</p>
+                        <p class="ui-text">Its timer is not set yet. Publish to set it.</p>
                         @if (result.reason) {
                           <p class="ui-row__text">{{ result.reason }}</p>
                         }
                       }
                       @case (CronRunsState.CouldNotRead) {
-                        <p class="ui-text ui-text--problem">
-                          Couldn't reach your server to read the runs@if (result.reason) {: {{ result.reason }}}
+                        <p class="ui-note ui-note--unknown">
+                          We could not reach your server to read the last runs@if (result.reason) {: {{ result.reason }}}
                         </p>
                       }
                       @case (CronRunsState.Found) {
                         @if (result.runs.length === 0) {
-                          <p class="ui-text">It hasn't run yet.</p>
+                          <p class="ui-text">It has not run yet.</p>
                         } @else {
                           <ul class="ui-rows runs">
                             @for (run of result.runs; track $index) {
                               <li class="run">
-                                <span class="run__status">{{ run.status }}</span>
+                                <span class="run__status">{{ runWord(run) }}</span>
                                 <span class="run__when">
                                   @if (run.startedAt) {
                                     {{ run.startedAt | date: 'medium' }}
                                   } @else {
-                                    start time unknown
+                                    we do not know when it started
                                   }
                                 </span>
                                 @if (duration(run); as took) {
@@ -113,7 +124,7 @@
                                 }
                                 @if (run.message) {
                                   <details class="run__message">
-                                    <summary class="ui-fold">Output</summary>
+                                    <summary class="ui-fold">What it said</summary>
                                     <pre>{{ run.message }}</pre>
                                   </details>
                                 }
@@ -123,7 +134,7 @@
                         }
                       }
                       @default {
-                        <p class="ui-text ui-text--problem">DeployAt gave an answer this page does not understand.</p>
+                        <p class="ui-note ui-note--unknown">We got an answer this page cannot read. Reload the page and look again.</p>
                       }
                     }
                   }

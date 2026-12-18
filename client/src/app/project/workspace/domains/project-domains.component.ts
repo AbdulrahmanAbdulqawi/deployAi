@@ -13,8 +13,9 @@ import { pickDomainTargetId } from '../../../core/utils/domain-target';
 export class ProjectDomainsComponent {
   readonly context = inject(ProjectWorkspaceContext);
 
-  readonly deployTargetId = computed(() => {
-    const project = this.context.project();
-    return project ? pickDomainTargetId(project.targets ?? []) : null;
+  readonly target = computed(() => {
+    const targets = this.context.project()?.targets ?? [];
+    const id = pickDomainTargetId(targets);
+    return targets.find((target) => !!id && target.id === id) ?? null;
   });
 }

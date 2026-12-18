@@ -16,4 +16,9 @@ export interface TabBarItem {
 export class TabBarComponent {
   @Input({ required: true }) items: TabBarItem[] = [];
   @Input() ariaLabel = 'Sections';
+
+  /** On a phone the row scrolls, and the open tab could be past its edge. Moves the row only, never the page. */
+  showTab(row: HTMLElement, tab: HTMLElement): void {
+    row.scrollLeft += tab.getBoundingClientRect().left - row.getBoundingClientRect().left - (row.clientWidth - tab.offsetWidth) / 2;
+  }
 }

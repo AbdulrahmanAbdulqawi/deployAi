@@ -155,18 +155,18 @@ describe('ProjectVolumesPanelComponent', () => {
     expect(row('v-wait')!.textContent).toContain('uploads');
     expect(row('v-wait')!.textContent).toContain('/app/uploads');
     expect(row('v-wait')!.textContent).toContain('from docker-compose.yml');
-    expect(row('v-wait')!.textContent).toContain('Created on the next deploy');
-    expect(row('v-next')!.textContent).toContain('added by you');
-    expect(row('v-next')!.textContent).toContain('Created on the next deploy');
-    expect(row('v-made')!.textContent).toContain('created');
-    expect(row('v-made')!.textContent).not.toContain('next deploy');
-    expect(row('v-gone')!.textContent).toContain('removal pending your approval in Removals');
+    expect(row('v-wait')!.textContent).toContain('Made the next time you publish');
+    expect(row('v-next')!.textContent).toContain('Added by you');
+    expect(row('v-next')!.textContent).toContain('Made the next time you publish');
+    expect(row('v-made')!.textContent).toContain('Kept on your server');
+    expect(row('v-made')!.textContent).not.toContain('next time');
+    expect(row('v-gone')!.textContent).toContain('Waiting for your answer under Removals');
   });
 
   it('shows a declared volume not yet created as created on the next deploy, with no Confirm button (D-A)', () => {
     create([waiting, nextDeploy, created, removing]);
 
-    expect(row('v-wait')!.textContent).toContain('Created on the next deploy');
+    expect(row('v-wait')!.textContent).toContain('Made the next time you publish');
     expect(row('v-wait')!.textContent).not.toContain('waiting for your OK');
     for (const id of ['v-wait', 'v-next', 'v-made', 'v-gone']) {
       expect(button(row(id), 'Confirm')).toBeUndefined();
@@ -200,7 +200,7 @@ describe('ProjectVolumesPanelComponent', () => {
       name: 'data',
       mountPath: '/app/data'
     });
-    expect(row('v-new')!.textContent).toContain('Created on the next deploy');
+    expect(row('v-new')!.textContent).toContain('Made the next time you publish');
   });
 
   it("shows the API's 409 message verbatim when the path is taken", () => {
@@ -277,7 +277,7 @@ describe('ProjectVolumesPanelComponent', () => {
     expect(message).toMatch(/only after/i);
     expect(message).toContain('Removals');
     expect(api.removeProjectVolume).toHaveBeenCalledWith('proj-1', 'v-made');
-    expect(row('v-made')!.textContent).toContain('removal pending your approval in Removals');
+    expect(row('v-made')!.textContent).toContain('Waiting for your answer under Removals');
   }));
 
   it('does not remove when the confirmation is declined', fakeAsync(() => {
@@ -310,7 +310,7 @@ describe('ProjectVolumesPanelComponent', () => {
     fixture = TestBed.createComponent(ProjectVolumesPanelComponent);
     fixture.detectChanges();
 
-    expect(text()).toContain("Couldn't load this app's volumes");
+    expect(text()).toContain('We could not load the folders it keeps');
     expect(button(el(), 'Try again')).toBeDefined();
     expect(button(el(), 'Add a folder to keep')).toBeUndefined();
   });

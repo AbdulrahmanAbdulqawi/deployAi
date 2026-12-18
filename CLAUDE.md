@@ -437,6 +437,8 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
   which the code reads with a fallback. Settings' list also has no Generate button for a secret.
 - A deploy job Hangfire requeues after an API restart "succeeds" without running, leaving the deployment
   `in_progress` and blocking that app's deploys for the three-hour stale window; the run gate has no heartbeat.
+- Emails reach almost nobody: sign-in asks GitHub for `repo` only, so a user's address is known only when it is
+  public on their profile, and `docker-compose.coolify.yml` passes no `Email__*`. Notifications says so (2026-12-18).
 - Nothing requires a change to arrive with tests; CI runs the suite but doesn't gate on coverage.
 
 ### Database provisioning — [docs/gaps/database-provisioning.md](docs/gaps/database-provisioning.md)
@@ -496,10 +498,10 @@ here, and the doc it links to. The `curate-project-knowledge` skill is this loop
 - ~~Buying a domain is not implemented~~ — closed; a domain can be bought end to end, verified
   through the UI against Porkbun's sandbox. `DomainSource.Registrar` is still set nowhere, so a
   domain DeployAI sold is indistinguishable from one the user brought.
-- A stored DNS connection holding no zones renders blank — the message explaining why is written at
-  connect time and never persisted.
-- Two DNS connections both default to the label `Default`, so the settings page offers two
-  identical `Remove Default` buttons.
+- ~~A stored DNS connection holding no zones renders blank~~ — closed; Settings shows the reason the
+  zones endpoint was already returning, and says so when it could not check.
+- ~~Two DNS connections both default to the label `Default`, so the settings page offers two
+  identical `Remove Default` buttons~~ — closed; they go by the company's name, and an unnamed one never shows `Default`.
 - ~~The DNS approval flow has no UI~~ — closed; approval is the offered path wherever a provider
   declares `supportsApproval`, with the key form behind "enter keys instead". Round trip completed
   against the live provider: requested, approved, retrieved, validated and stored, nothing pasted.

@@ -1,16 +1,16 @@
-<app-ui-section heading="Files it keeps" hint="Folders on your server that stay when a new version goes out. Hosts call these volumes." icon="upload">
+<app-ui-section heading="Files it keeps" hint="Folders on your server that stay when a new version goes online. Hosts call these volumes." icon="upload">
   @if (loading() && !loaded()) {
-    <p class="ui-text">Loading volumes…</p>
+    <p class="ui-text">Reading the folders it keeps</p>
   } @else if (loadError()) {
     <div class="ui-row">
-      <p class="ui-text ui-text--problem">{{ loadError() }}</p>
+      <p class="ui-note ui-note--unknown">{{ loadError() }}</p>
       <app-ui-button variant="secondary" (click)="load()">Try again</app-ui-button>
     </div>
   } @else if (loaded()) {
     @if (showWarning()) {
       <div class="ui-note ui-note--waiting" data-volume-warning>
         <p>{{ warning() }}</p>
-        <p>Files your users upload belong in object storage, which keeps them across deploys and servers.</p>
+        <p>Files your users upload are safer in object storage, which is kept apart from the server.</p>
       </div>
     }
 
@@ -54,7 +54,7 @@
         </div>
       }
     } @else {
-      <p class="ui-text">This app keeps no files on its servers between deploys.</p>
+      <p class="ui-text">None. Each new version starts with the files that are in your code.</p>
     }
 
     @if (!formOpen()) {
@@ -63,9 +63,9 @@
       </div>
     } @else {
       @if (servicesError()) {
-        <p class="ui-text ui-text--problem">{{ servicesError() }}</p>
+        <p class="ui-note ui-note--unknown">{{ servicesError() }}</p>
       } @else if (services()?.length === 0) {
-        <p class="ui-text">Only a server or worker can have a volume, and this app has neither.</p>
+        <p class="ui-text">Only a server can keep a folder, and this app has no server.</p>
       }
       <form class="ui-fields" (submit)="$event.preventDefault(); add()">
         <label class="ui-field">

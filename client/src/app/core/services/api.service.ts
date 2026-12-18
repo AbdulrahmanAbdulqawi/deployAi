@@ -22,8 +22,6 @@ import {
   DatabaseRequirementProfile,
   DeploymentDetail,
   DeploymentLogLine,
-  DeploymentVerificationResult,
-  DeploymentVerificationScope,
   FleetCheckHistoryEntry,
   FleetHealthResponse,
   DeploymentPlan,
@@ -372,6 +370,11 @@ export class ApiService {
     return this.http.post<ProjectDetail>('/api/projects', payload);
   }
 
+  /** Whose account this is. */
+  getAccount() {
+    return this.http.get<{ gitHubLogin: string }>('/api/account');
+  }
+
   /** Credentials saved once on the account, reused by every app that asks for them. */
   getAccountSecrets() {
     return this.http.get<{ secrets: AccountSecret[] }>('/api/account/secrets');
@@ -592,10 +595,6 @@ export class ApiService {
     return this.http.post<ProjectDetail>(`/api/projects/${projectId}/railway-databases`, payload);
   }
 
-  autoProvisionRailwayDatabases(projectId: string) {
-    return this.http.post<ProjectDetail>(`/api/projects/${projectId}/railway-databases/auto`, {});
-  }
-
   getProjectServices(projectId: string) {
     return this.http.get<ProjectServicesResponse>(`/api/projects/${projectId}/services`);
   }
@@ -686,10 +685,6 @@ export class ApiService {
 
   getDeployment(id: string) {
     return this.http.get<DeploymentDetail>(`/api/deployments/${id}`);
-  }
-
-  verifyDeployment(id: string, scope: DeploymentVerificationScope) {
-    return this.http.post<DeploymentVerificationResult>(`/api/deployments/${id}/verify`, {}, { params: { scope } });
   }
 
   /** Every project's current check state, read from what the last sweep recorded — no live probing. */
@@ -997,12 +992,6 @@ export class ApiService {
     return this.http.post<{ envVar: ProviderEnvVar }>(
       `/api/credentials/${credentialId}/projects/${encodeURIComponent(projectId)}/env`,
       payload
-    );
-  }
-
-  deleteProjectEnvVar(credentialId: string, projectId: string, envVarId: string) {
-    return this.http.delete(
-      `/api/credentials/${credentialId}/projects/${encodeURIComponent(projectId)}/env/${envVarId}`
     );
   }
 

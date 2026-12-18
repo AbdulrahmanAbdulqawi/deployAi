@@ -163,6 +163,42 @@ describe('DnsConnectComponent', () => {
     expect(component.showsFields()).toBe(true);
   });
 
+  it('opens on the company it was asked for, over one that can be approved', () => {
+    const fixture2 = TestBed.createComponent(DnsConnectComponent);
+    fixture2.componentRef.setInput('company', 'cloudflare');
+    fixture2.detectChanges();
+    http.expectOne('/api/dns/providers').flush({
+      providers: [...APPROVABLE.providers, ...PROVIDERS.providers],
+    });
+
+    expect(fixture2.componentInstance.selectedName()).toBe('cloudflare');
+  });
+
+  // Every token that failed here was missing a permission the steps did not name in order.
+  it('walks through making a Cloudflare token, both permissions and where to press', () => {
+    fixture.detectChanges();
+    const steps = (fixture.nativeElement as HTMLElement).querySelector('ol')!;
+    const words = steps.textContent!.replace(/\s+/g, ' ');
+    expect(words).toContain('Edit zone DNS');
+    expect(words).toContain('Zone, then Zone, then Read');
+    expect(words).toContain('All zones');
+    expect(steps.querySelector('a')!.getAttribute('href')).toBe('https://dash.cloudflare.com/profile/api-tokens');
+  });
+
+  it('asks about the company in words, and says what to do when it is not listed', () => {
+    const fixture2 = TestBed.createComponent(DnsConnectComponent);
+    fixture2.detectChanges();
+    http.expectOne('/api/dns/providers').flush({
+      providers: [...PROVIDERS.providers, ...APPROVABLE.providers],
+    });
+    fixture2.detectChanges();
+    const page = fixture2.nativeElement as HTMLElement;
+    const group = page.querySelector('[role="group"]')!;
+    expect(page.querySelector('#' + group.getAttribute('aria-labelledby'))!.textContent).toContain('Which company is your domain with?');
+    expect(group.querySelectorAll('[aria-pressed="true"]').length).toBe(1);
+    expect(page.textContent).toContain('With another company?');
+  });
+
   // Which provider is offered first decides what most users do. One that can be approved has
   // nothing to create or paste, so it leads even when another is listed before it — otherwise the
   // panel opens on a wall of token instructions and the easy path is the one behind a tab.

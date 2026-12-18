@@ -56,7 +56,7 @@ a:not(.live-link):not(.brand) {
 
 code {
   font-family: var(--font-mono);
-  font-size: 0.875em;
+  font-size: max(0.875em, var(--font-size-code-sm));
   background: var(--surface-subtle);
   color: var(--text-primary);
   padding: 0.1em 0.35em;

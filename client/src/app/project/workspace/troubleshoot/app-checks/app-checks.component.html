@@ -1,0 +1,160 @@
+<app-ui-section
+  heading="Is it working?"
+  hint="We open your app the way a visitor would, and look at what it runs on."
+  icon="pulse"
+  tone="mint">
+  <app-ui-button
+    sectionAction
+    variant="secondary"
+    icon="refresh"
+    [disabled]="checking() || state() === LoadState.Loading || neverOnline()"
+    [loading]="checking()"
+    (click)="checkNow()">
+    {{ checking() ? 'Checking' : 'Check it now' }}
+  </app-ui-button>
+
+  @if (checking()) {
+    <div aria-live="polite">
+      <app-operation-progress mode="indeterminate" label="Looking at your app. This can take a minute." />
+    </div>
+  }
+
+  @if (checkFailed()) {
+    <div class="ui-note ui-note--unknown" role="alert">
+      <p>The check did not run. What you see below is from the last one.</p>
+    </div>
+  }
+
+  @switch (state()) {
+    @case (LoadState.Loading) {
+      <div class="u-skeleton checks__skeleton" role="status" aria-label="Loading what we last found"></div>
+    }
+    @case (LoadState.Failed) {
+      <div class="ui-note ui-note--unknown" role="alert">
+        <p>We could not load what we last found. Your app is not affected.</p>
+      </div>
+      <div class="ui-buttons">
+        <app-ui-button variant="secondary" icon="refresh" (click)="load()">Try again</app-ui-button>
+      </div>
+    }
+    @default {
+      <div
+        class="ui-note"
+        data-test="verdict"
+        role="status"
+        [class.ui-note--good]="verdict() === 'good'"
+        [class.ui-note--waiting]="verdict() === 'waiting'"
+        [class.ui-note--bad]="verdict() === 'bad'"
+        [class.ui-note--unknown]="verdict() === 'unknown'">
+        <p><b>{{ headline() }}</b></p>
+        @if (lastLooked(); as when) {
+          <p>{{ when }}@if (outOfDate()) { You have published since then, so check again to see where it stands.}</p>
+        }
+      </div>
+
+      @if (problems().length > 0) {
+        <ul class="ui-rows" data-test="problems">
+          @for (finding of problems(); track finding.check.checkId) {
+            <li class="checks__finding">
+              <h3 class="ui-row__title">
+                {{ finding.words.title }}
+                @if (finding.check.status === 'failed') {
+                  <span class="ui-chip ui-chip--bad">Needs fixing</span>
+                } @else {
+                  <span class="ui-chip ui-chip--waiting">Worth a look</span>
+                }
+              </h3>
+              <p class="ui-text">
+                {{ finding.words.meaning }}
+                {{ finding.since }}
+              </p>
+
+              @if (remedyLink(finding); as link) {
+                <div class="ui-buttons">
+                  <a class="u-link checks__link" [routerLink]="link.path" [fragment]="link.fragment">{{ link.label }}</a>
+                </div>
+              } @else if (finding.remedy) {
+                <div class="ui-buttons">
+                  <app-ui-button
+                    variant="secondary"
+                    [disabled]="busy() !== null || context.publishing()"
+                    [loading]="busy() === finding.check.checkId"
+                    (click)="apply(finding)">
+                    {{ remedyLabel(finding) }}
+                  </app-ui-button>
+                </div>
+              }
+
+              @if (claudeRunners().get(finding.check.checkId); as run) {
+                @if (finding.remedy) {
+                  <p class="ui-text">If that does not help, Claude can look at your code and suggest a change. Nothing is published until you say so.</p>
+                } @else {
+                  <p class="ui-text">Claude can look at your code and suggest a change. Nothing is published until you say so.</p>
+                }
+                <app-deployment-repo-changes-flow
+                  [owner]="owner()"
+                  [repo]="repo()"
+                  [projectId]="context.projectId()"
+                  [baseBranch]="context.project()!.defaultBranch"
+                  mergeMode="fix"
+                  buttonVariant="secondary"
+                  [compact]="true"
+                  [contextLines]="claudeLines(finding)"
+                  generateLabel="Fix it with Claude"
+                  mergeSuccessMessage="The change is in your project. Publish again, then check again."
+                  [runGenerate]="run" />
+              }
+
+              @if (finding.words.exact || finding.check.url) {
+                <details>
+                  <summary class="ui-fold">See the exact message</summary>
+                  <div class="checks__exact">
+                    @if (finding.words.exact; as exact) {
+                      <p>{{ exact }}</p>
+                    }
+                    @if (finding.check.url; as url) {
+                      <a class="u-link" [href]="url" target="_blank" rel="noopener">{{ url }}</a>
+                    }
+                  </div>
+                </details>
+              }
+            </li>
+          }
+        </ul>
+      }
+
+      @if (unchecked().length > 0 && !neverOnline()) {
+        <div class="checks__group" data-test="unchecked">
+          <h3 class="ui-rows__heading">What we could not check</h3>
+          <ul class="ui-rows">
+            @for (finding of unchecked(); track finding.check.checkId) {
+              <li class="checks__finding">
+                <h4 class="ui-row__title">
+                  {{ finding.words.title }}
+                  <span class="ui-chip ui-chip--unknown">Could not check</span>
+                </h4>
+                <p class="ui-text">
+                  {{ finding.words.meaning }}
+                  {{ finding.since }}
+                </p>
+              </li>
+            }
+          </ul>
+        </div>
+      }
+
+      @if (fine().length > 0) {
+        <details data-test="fine">
+          <summary class="ui-fold">
+            {{ fine().length === 1 ? 'See the one thing that is fine' : 'See the ' + fine().length + ' things that are fine' }}
+          </summary>
+          <ul class="checks__fine">
+            @for (finding of fine(); track finding.check.checkId) {
+              <li>{{ finding.words.title }}</li>
+            }
+          </ul>
+        </details>
+      }
+    }
+  }
+</app-ui-section>

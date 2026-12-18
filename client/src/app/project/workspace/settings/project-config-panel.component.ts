@@ -28,6 +28,7 @@ import { SectionComponent } from '../../../shared/ui/section/section.component';
 import { DetectionEvidenceComponent, EvidenceSubject } from '../../detection-evidence/detection-evidence.component';
 import { partName } from '../../../core/utils/part-name';
 import { uploadIdOf } from '../../../core/utils/uploaded-project';
+import { ProjectWorkspaceContext } from '../project-workspace-context.service';
 
 type TargetConfig = ReturnType<typeof parseTargetConfig> & ProjectTarget;
 
@@ -130,6 +131,9 @@ export class ProjectConfigPanelComponent implements OnInit {
   readonly SpecOverrideField = SpecOverrideField;
   readonly DeploymentPlanKind = DeploymentPlanKind;
   private readonly confirmService = inject(ConfirmService);
+  private readonly context = inject(ProjectWorkspaceContext, { optional: true });
+  /** The parts (by {@link targetKey}) whose folders are open to choose from. */
+  private readonly openFolders = signal<Record<string, boolean>>({});
 
   /** True while a switch between one app and two apps is being made. */
   readonly shapeChanging = signal(false);
@@ -157,6 +161,10 @@ export class ProjectConfigPanelComponent implements OnInit {
 
   ngOnInit(): void {
     this.projectId = this.route.snapshot.paramMap.get('id') ?? '';
+    this.load();
+  }
+
+  load(): void {
     this.pageLoading.set(true);
     this.loadError.set(null);
     this.loadProject();
@@ -203,13 +211,13 @@ export class ProjectConfigPanelComponent implements OnInit {
     // The API's app is named after the site's Coolify app; the page knows only the app's own name,
     // which is what the wizard names the Coolify app after.
     const question = toTwoApps
-      ? `DeployAt will create a second Coolify app, ${this.project()?.name ?? 'your app'}-api, for your API, next to the one your site keeps. ` +
-        'Your site keeps its address; the API gets a new one. Continue?'
-      : 'Your API will run inside the site\'s app again. DeployAt will ask before removing the separate API app. Continue?';
+      ? `We create a second app on your host, ${this.project()?.name ?? 'your app'}-api, for your server. ` +
+        'Your website keeps its address and your server gets a new one.'
+      : 'Your server runs inside your website\'s app again, at your website\'s address. We ask before deleting the separate server app.';
     const ok = await this.confirmService.ask({
       title: toTwoApps ? 'Run as two apps?' : 'Run as one app?',
       message: this.hasUnsavedChanges()
-        ? `${question} Your unsaved changes on this page will be lost; save them first to keep them.`
+        ? `${question} Your unsaved changes on this page are lost if you go on, so save them first to keep them.`
         : question,
       confirmLabel: toTwoApps ? 'Run as two apps' : 'Run as one app'
     });
@@ -228,13 +236,13 @@ export class ProjectConfigPanelComponent implements OnInit {
       },
       error: (err) => {
         this.shapeChanging.set(false);
-        this.shapeError.set(err?.error?.error?.message ?? 'Could not change how this app runs.');
+        this.shapeError.set(err?.error?.error?.message ?? 'We could not change how this app runs.');
       }
     });
   }
 
   /** True when something typed on this page differs from what was loaded or last saved. */
-  private hasUnsavedChanges(): boolean {
+  hasUnsavedChanges(): boolean {
     const project = this.project();
     if (!project) {
       return false;
@@ -248,6 +256,11 @@ export class ProjectConfigPanelComponent implements OnInit {
       return true;
     }
 
+    return this.partsChanged();
+  }
+
+  /** True when a folder or a command differs from what is stored; those reach the app when it is published. */
+  partsChanged(): boolean {
     // buildTargetConfig sends only what differs from what was loaded, plus the role.
     if (this.editableTargets().some(target =>
       Object.keys(JSON.parse(this.buildTargetConfig(target))).some(key => key !== 'role'))) {
@@ -256,6 +269,37 @@ export class ProjectConfigPanelComponent implements OnInit {
 
     return Object.keys(this.overrideDrafts).some(key =>
       (this.overrideDrafts[key] ?? '').trim() !== (this.overrideBaselines[key]?.value ?? ''));
+  }
+
+  /** Puts back what is stored, for someone who changed something by accident. */
+  undo(): void {
+    this.message.set(null);
+    this.overrideErrors.set({});
+    this.detectionNotes.set({});
+    this.openFolders.set({});
+    this.loadProject();
+  }
+
+  isFolderOpen(target: TargetIdentity & Pick<TargetConfig, 'rootDirectory' | 'serviceDirectory'>): boolean {
+    // Without a folder the part cannot be published, so the choice is already open.
+    return this.openFolders()[this.targetKey(target)] ?? !this.hasTargetPath(target as TargetConfig);
+  }
+
+  toggleFolder(target: TargetConfig): void {
+    const open = !this.isFolderOpen(target);
+    this.openFolders.update(state => ({ ...state, [this.targetKey(target)]: open }));
+  }
+
+  folderName(target: TargetConfig): string {
+    const path = this.targetFolderPath(target);
+    if (path === null) {
+      return 'not chosen';
+    }
+    return path === '' || path === '.' || path === '/' ? 'the top folder' : path;
+  }
+
+  hasOverrideProblem(target: TargetConfig): boolean {
+    return this.releaseOverrideFields(target).some(field => this.overrideKey(target, field) in this.overrideErrors());
   }
 
   private loadProject(): void {
@@ -288,7 +332,7 @@ export class ProjectConfigPanelComponent implements OnInit {
         this.pageLoading.set(false);
       },
       error: (err) => {
-        this.loadError.set(err?.error?.error?.message ?? 'Could not load that app.');
+        this.loadError.set(err?.error?.error?.message ?? 'Try again in a moment.');
         this.pageLoading.set(false);
       }
     });
@@ -444,7 +488,7 @@ export class ProjectConfigPanelComponent implements OnInit {
       next: (profile) => {
         const folder = profile.serviceDirectory ?? profile.rootDirectory;
         if (!folder && !profile.framework) {
-          this.message.set('No server folder found in this repo.');
+          this.message.set('We found no server in your code.');
           this.isError.set(true);
           return;
         }
@@ -456,13 +500,13 @@ export class ProjectConfigPanelComponent implements OnInit {
         );
         this.message.set(
           folder
-            ? `Detected server folder: ${folder}${profile.framework ? ` (${profile.framework})` : ''}.`
-            : 'Build settings updated.'
+            ? `We found your server in ${folder}${profile.framework ? ` (${profile.framework})` : ''}.`
+            : 'We read the folder again.'
         );
         this.isError.set(false);
       },
       error: (err) => {
-        this.message.set(err?.error?.error?.message ?? 'Could not detect server folder.');
+        this.message.set(err?.error?.error?.message ?? 'We could not look for your server. Try again in a moment.');
         this.isError.set(true);
       },
       complete: () => {
@@ -529,12 +573,12 @@ export class ProjectConfigPanelComponent implements OnInit {
         );
         this.detectionNotes.update(notes => ({ ...notes, [key]: this.noteFor(role, profile) }));
         if (showSuccessMessage && profile.detection?.source !== DeploymentPlanSource.Unread) {
-          this.message.set('Build settings updated.');
+          this.message.set('We read the folder again.');
           this.isError.set(false);
         }
       },
       error: (err) => {
-        this.message.set(err?.error?.error?.message ?? 'Could not detect build settings.');
+        this.message.set(err?.error?.error?.message ?? 'We could not read that folder. Try again in a moment.');
         this.isError.set(true);
         this.detectingTarget.set(null);
       },
@@ -625,10 +669,21 @@ export class ProjectConfigPanelComponent implements OnInit {
     }).subscribe({
       next: () => {
         this.loadedConfigs = new Map(savedTargets.map(target => [this.targetKey(target), target]));
+        // What was typed is what is stored now. Without this the page kept saying it was unsaved, and the
+        // name at the top of the page stayed the old one until it was reloaded.
+        const saved = {
+          name: this.name,
+          defaultBranch: this.defaultBranch,
+          autoDeployEnabled: this.autoDeployEnabled,
+          waitForChecksBeforeDeploy: this.waitForChecksBeforeDeploy,
+          previewsEnabled: this.previewsEnabled
+        };
+        this.project.update(current => (current ? { ...current, ...saved } : current));
+        this.context?.project.update(current => (current ? { ...current, ...saved } : current));
         this.saveOverrides();
       },
       error: (err) => {
-        this.message.set(err?.error?.error?.message ?? 'Could not save those changes.');
+        this.message.set(err?.error?.error?.message ?? 'We could not save those changes. Try again in a moment.');
         this.isError.set(true);
         this.saving.set(false);
       }
@@ -660,13 +715,13 @@ export class ProjectConfigPanelComponent implements OnInit {
   }
 
   overrideLabel(field: ReleaseOverrideField): string {
-    return field === SpecOverrideField.ReleaseCommand ? 'Release command' : 'Health check path';
+    return field === SpecOverrideField.ReleaseCommand ? 'Run this before each new version' : 'Page that says it is ready';
   }
 
   overrideHelp(field: ReleaseOverrideField): string {
     return field === SpecOverrideField.ReleaseCommand
-      ? 'Runs before the new version starts, for example npx prisma migrate deploy. If it fails, the new version does not start.'
-      : 'A path your app answers with 200 when it is ready. DeployAt switches traffic only after it answers.';
+      ? 'A command, often one that updates the database. If it fails, the new version does not start.'
+      : 'An address inside your app that answers with 200 when it is ready. Visitors reach the new version only after it answers.';
   }
 
   overridePlaceholder(field: ReleaseOverrideField): string {
@@ -808,7 +863,7 @@ export class ProjectConfigPanelComponent implements OnInit {
       map((): OverrideSaveFailure | null => null),
       catchError(err => of<OverrideSaveFailure>({
         key: change.key,
-        message: err?.error?.error?.message ?? 'Could not save this setting.',
+        message: err?.error?.error?.message ?? 'We could not save this setting.',
         inline: err?.error?.error?.code === 'invalid_override'
       }))
     ))).subscribe(outcomes => {
@@ -828,7 +883,7 @@ export class ProjectConfigPanelComponent implements OnInit {
       return;
     }
     const general = failures.find(f => !f.inline);
-    this.message.set(general?.message ?? 'Some settings were not saved. See the message under each one.');
+    this.message.set(general?.message ?? 'Some of it was not saved. See the message under each one.');
     this.isError.set(true);
   }
 

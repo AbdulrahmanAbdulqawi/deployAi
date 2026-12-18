@@ -14,28 +14,26 @@
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: var(--space-2);
-  font-size: var(--font-size-sm);
+  gap: var(--space-1) var(--space-2);
   color: var(--text-secondary);
+  font-size: var(--font-size-sm);
 }
 
 .evidence__label {
-  min-width: 6rem;
-  color: var(--text-muted);
+  min-width: 6.5rem;
 }
 
 .evidence__value {
-  font-weight: 500;
   color: var(--text-primary);
+  font-weight: 700;
 }
 
-.evidence__because code {
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-sm);
-  background: var(--surface-inset);
-  color: var(--text-primary);
+.evidence__because,
+.evidence__value {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .evidence__unknown {
-  color: var(--status-warning);
+  color: var(--status-unknown);
 }

@@ -86,4 +86,21 @@ describe('DeploymentSetupPanelComponent', () => {
     }
     expect(generate).toHaveBeenCalledTimes(2);
   });
+
+  // It opened shut on the page people are sent to in order to see which files are missing.
+  it('is open while a file is missing and shut when none is', () => {
+    fixture.componentRef.setInput('readiness', readiness(false));
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('docker-compose.coolify.yml');
+
+    fixture.componentRef.setInput('readiness', { ...readiness(false), isReady: true, missingFiles: [] });
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('They are all there.');
+    expect(fixture.componentInstance.collapsed()).toBeTrue();
+
+    fixture.nativeElement.querySelector('.setup-panel__header').click();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('There is nothing to do here.');
+    expect(fixture.nativeElement.textContent).not.toContain('with AI');
+  });
 });

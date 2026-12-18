@@ -1,16 +1,16 @@
 @mixin operation-progress-bar {
   position: relative;
-  height: 4px;
+  height: 14px;
+  border: 2px solid var(--border-ink);
   border-radius: var(--radius-pill);
-  background: var(--surface-inset);
+  background: var(--surface-card);
   overflow: hidden;
 }
 
 @mixin operation-progress-fill {
   position: absolute;
   inset: 0;
-  border-radius: inherit;
-  background: var(--brand-bar-gradient);
+  background: var(--mk-open);
   transform-origin: left center;
   transition: width var(--motion-fast) var(--motion-ease);
 }
@@ -68,5 +68,14 @@
 
   100% {
     transform: translateX(320%);
+  }
+}
+
+// Still says it is busy, without anything moving.
+@media (prefers-reduced-motion: reduce) {
+  .operation-progress--indeterminate .operation-progress__fill {
+    width: 100%;
+    animation: none;
+    opacity: 0.45;
   }
 }

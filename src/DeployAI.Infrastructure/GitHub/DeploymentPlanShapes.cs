@@ -171,12 +171,12 @@ public static class DeploymentPlanShapes
         {
             var site = DescribeFrontend(websiteFramework);
             var api = DescribeServer(serverFramework);
-            return $"Looks like an app with {site} and {api}. We'll deploy everything to your Coolify server.{databaseNote}";
+            return $"Looks like an app with {site} and {api}. We'll run it all on one server.{databaseNote}";
         }
 
         if (preferCoolify && hasServer && ShouldUseCoolifyForServer(serverFramework, serverDockerfilePath, preferCoolify: true))
         {
-            return $"Looks like {DescribeServer(serverFramework)}. We'll run it on your Coolify server.{databaseNote}";
+            return $"Looks like {DescribeServer(serverFramework)}. We'll run it on one server.{databaseNote}";
         }
 
         if (hasWebsite && hasServer)

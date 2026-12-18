@@ -1,3 +1,10 @@
+// Not the grid of the other blocks: in a grid the save bar can only stick inside its own row.
+.edit {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
 .edit__skeleton {
   height: 10rem;
   border-radius: var(--radius-lg);
@@ -42,13 +49,53 @@
   padding-left: var(--space-5);
 }
 
+.edit__folder {
+  justify-content: flex-start;
+  padding: 0;
+
+  code {
+    overflow-wrap: anywhere;
+  }
+}
+
+.edit__developers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  padding-top: var(--space-2);
+}
+
 .edit__save {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: space-between;
   gap: var(--space-3) var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  border: 2px solid var(--border-ink);
+  border-radius: var(--radius-lg);
+  background: var(--surface-card);
+}
 
-  .ui-note {
-    flex: 1 1 100%;
+// Stays in sight while there is something to save, and settles under its sections once there is not.
+.edit__save--waiting {
+  position: sticky;
+  bottom: var(--space-4);
+  z-index: 5;
+}
+
+.edit__answer {
+  flex: 1 1 14rem;
+  margin: 0;
+}
+
+.edit__answer--bad {
+  color: var(--status-danger);
+}
+
+// Above the app's own bar along the bottom of a phone.
+@media (max-width: 640px) {
+  .edit__save--waiting {
+    bottom: calc(5rem + env(safe-area-inset-bottom));
   }
 }

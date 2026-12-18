@@ -84,8 +84,11 @@ export class ProjectOverviewComponent {
       return 'Our last check could not use it. Open it yourself to see, or let us find out why.';
     }
     if (this.context.published()) {
-      return this.address()
-        ? 'This is the address to share.'
+      if (this.address()) {
+        return 'This is the address to share.';
+      }
+      return this.context.deploymentsState() === LoadState.Failed
+        ? 'We could not read its address. Reload the page to try again.'
         : 'It has no address to open. That is normal for an app that only works in the background.';
     }
     if (this.context.deploymentsState() === LoadState.Failed) {

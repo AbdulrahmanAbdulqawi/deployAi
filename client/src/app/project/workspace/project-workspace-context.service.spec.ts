@@ -1,9 +1,9 @@
 import { TestBed } from '@angular/core/testing';
-import { Subject, of } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { ApiService } from '../../core/services/api.service';
 import { ProjectsStore } from '../../core/stores/projects.store';
 import { ToastService } from '../../shared/ui/toast/toast.service';
-import { ProjectWorkspaceContext } from './project-workspace-context.service';
+import { LoadState, ProjectWorkspaceContext } from './project-workspace-context.service';
 
 describe('ProjectWorkspaceContext', () => {
   let context: ProjectWorkspaceContext;
@@ -126,5 +126,17 @@ describe('ProjectWorkspaceContext', () => {
     slow.next(project('proj-1'));
 
     expect(context.project()?.id).toBe('proj-2');
+  });
+
+  it('tells files that could not be read from files that are all there, and can ask again', () => {
+    api.getProjectDeploymentReadiness.and.returnValue(throwError(() => new Error('down')));
+    context.load('proj-1');
+    expect(context.readinessState()).toBe(LoadState.Failed);
+
+    api.getProjectDeploymentReadiness.and.returnValue(
+      of({ isReady: true, usesSplitOrigin: true, missingFiles: [], warnings: [] }) as any
+    );
+    context.loadDeploymentReadiness();
+    expect(context.readinessState()).toBe(LoadState.Ready);
   });
 });

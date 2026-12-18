@@ -88,8 +88,8 @@ public static class DomainTransitions
             return lastConclusiveState is null
                 ? new DomainTransition(
                     DomainLifecycleState.DnsUnverifiable,
-                    "Could not check where this domain points. Nothing is known to be wrong with it — " +
-                    "this is worth retrying.",
+                    "We could not check where this address leads. Nothing is known to be wrong with it. " +
+                    "Press \"Check again\" in a while.",
                     IsTerminal: true)
                 : new DomainTransition(
                     DomainLifecycleState.DnsFailed, Describe(check), IsTerminal: true, lastConclusiveState);
@@ -127,7 +127,7 @@ public static class DomainTransitions
         return inspection.IsInconclusive
             ? new DomainTransition(
                 DomainLifecycleState.CertificateUnverifiable,
-                "Could not reach this domain over HTTPS to see whether its certificate was issued.",
+                "We could not open this address to see if its certificate is there. Press \"Check again\" in a while.",
                 IsTerminal: true)
             : new DomainTransition(
                 DomainLifecycleState.CertificateFailed,

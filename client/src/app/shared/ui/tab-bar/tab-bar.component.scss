@@ -31,3 +31,14 @@
   background: var(--mk-butter);
   color: var(--text-primary);
 }
+
+// Room for three tabs side by side on a phone, so none is cut off at the edge.
+@media (max-width: 480px) {
+  .tab-bar {
+    gap: 0;
+  }
+
+  .tab-bar a {
+    padding: 0 var(--space-3);
+  }
+}

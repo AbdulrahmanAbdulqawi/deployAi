@@ -3,7 +3,12 @@ import { NotificationPreferencesResponse } from '../../core/models/api.models';
 import { ApiService } from '../../core/services/api.service';
 import { ButtonComponent } from '../../shared/ui/button/button.component';
 import { SectionComponent } from '../../shared/ui/section/section.component';
-import { ToastService } from '../../shared/ui/toast/toast.service';
+
+/** The emails a person can turn on and off. */
+export enum EmailChoice {
+  Live = 'emailOnComplete',
+  Problem = 'emailOnFailure'
+}
 
 @Component({
   selector: 'app-notifications',
@@ -12,56 +17,55 @@ import { ToastService } from '../../shared/ui/toast/toast.service';
   templateUrl: './notifications.component.html'
 })
 export class NotificationsComponent implements OnInit {
+  readonly Choice = EmailChoice;
   readonly prefs = signal<NotificationPreferencesResponse | null>(null);
-  readonly loading = signal(true);
   readonly saving = signal(false);
+  readonly saved = signal(false);
+  /** Why the last change was not kept. Said beside the switches, where the change was made. */
+  readonly problem = signal<string | null>(null);
   /** The saved choices could not be read, so no switch is shown: a made-up position would be a wrong answer. */
   readonly loadFailed = signal(false);
 
-  constructor(
-    private readonly api: ApiService,
-    private readonly toast: ToastService
-  ) {}
+  constructor(private readonly api: ApiService) {}
 
   ngOnInit(): void {
     this.load();
   }
 
   load(): void {
-    this.loading.set(true);
     this.loadFailed.set(false);
     this.api.getNotificationPreferences().subscribe({
-      next: (prefs) => {
-        this.prefs.set(prefs);
-        this.loading.set(false);
-      },
-      error: () => {
-        this.loading.set(false);
-        this.loadFailed.set(true);
-      }
+      next: (prefs) => this.prefs.set(prefs),
+      error: () => this.loadFailed.set(true)
     });
   }
 
-  setPref(key: 'emailOnComplete' | 'emailOnFailure', value: boolean): void {
-    const current = this.prefs();
-    if (this.saving() || !current) {
-      return;
+  /** Holds a switch still while the last change is saved. Disabling it would throw the keyboard off the page. */
+  hold(event: Event): void {
+    if (this.saving()) {
+      event.preventDefault();
     }
+  }
 
-    const next = {
-      emailOnSuccess: key === 'emailOnComplete' ? value : current.emailOnSuccess,
-      emailOnFailure: key === 'emailOnFailure' ? value : current.emailOnFailure
-    };
-
+  setPref(choice: EmailChoice, box: HTMLInputElement): void {
+    const current = this.prefs()!;
     this.saving.set(true);
-    this.api.updateNotificationPreferences(next).subscribe({
+    this.saved.set(false);
+    this.problem.set(null);
+    this.api.updateNotificationPreferences({
+      emailOnSuccess: choice === EmailChoice.Live ? box.checked : current.emailOnComplete,
+      emailOnFailure: choice === EmailChoice.Problem ? box.checked : current.emailOnFailure
+    }).subscribe({
       next: (prefs) => {
         this.prefs.set(prefs);
         this.saving.set(false);
+        this.saved.set(true);
       },
-      error: (err) => {
+      error: () => {
+        // The browser has already moved the switch, and nothing else would move it back.
+        box.checked = current[choice];
         this.saving.set(false);
-        this.toast.error(err?.error?.error?.message ?? 'Could not save notification preferences.');
+        this.problem.set('That change was not saved, so the switch is back where it was. Try again in a moment.');
       }
     });
   }

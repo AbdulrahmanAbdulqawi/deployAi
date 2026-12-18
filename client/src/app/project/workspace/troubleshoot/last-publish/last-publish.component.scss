@@ -1,0 +1,22 @@
+.publish__skeleton {
+  height: 8rem;
+  border-radius: var(--radius-md);
+}
+
+.publish__part {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+  padding: var(--space-4) 0;
+
+  h3 {
+    margin: 0;
+    font: inherit;
+  }
+}
+
+.publish__open {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+}

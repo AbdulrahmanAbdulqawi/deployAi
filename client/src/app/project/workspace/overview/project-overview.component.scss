@@ -50,6 +50,9 @@ b {
 
 .front .front__address {
   max-width: 100%;
+  // Big enough for a thumb, without pushing the words around it apart.
+  margin-block: calc(-1 * var(--space-2));
+  padding-block: var(--space-2);
   color: var(--text-link);
   font-size: var(--font-size-lg);
   font-weight: 700;

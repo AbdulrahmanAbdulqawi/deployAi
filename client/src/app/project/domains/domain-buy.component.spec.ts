@@ -1,5 +1,6 @@
 import { TestBed } from '@angular/core/testing';
 import { provideHttpClient } from '@angular/common/http';
+import { provideRouter } from '@angular/router';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { DomainBuyComponent } from './domain-buy.component';
 import { DomainAvailability, DomainSearchResult } from '../../core/models/api.models';
@@ -26,7 +27,7 @@ describe('DomainBuyComponent', () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [DomainBuyComponent],
-      providers: [provideHttpClient(), provideHttpClientTesting()],
+      providers: [provideRouter([]), provideHttpClient(), provideHttpClientTesting()],
     });
 
     fixture = TestBed.createComponent(DomainBuyComponent);
@@ -162,7 +163,7 @@ describe('DomainBuyComponent', () => {
     expect(text).toContain('$1.99');
     expect(text).toContain('$34.99');
     expect(text).toContain('Every year after');
-    expect(text).toContain('promotional');
+    expect(text).toContain('special price');
   });
 
   it('says when a purchase would not spend real money', () => {
@@ -182,5 +183,62 @@ describe('DomainBuyComponent', () => {
 
     const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
     expect(text).toContain("can't be refunded");
+  });
+
+  const text = () => (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
+
+  function buyAndFail(body: object | null, status: number): void {
+    searchAndFlush();
+    component.askToBuy(component.result()!);
+    component.confirmBuy();
+    http.expectOne('/api/projects/project-1/domains/purchase').flush(body, { status, statusText: 'x' });
+    fixture.detectChanges();
+  }
+
+  // "Could not be completed" invited a second purchase of something that may already be paid for.
+  it('does not call a purchase failed when nobody answered', () => {
+    for (const [body, status] of [[null, 504], [{ error: { code: 'dns_provider_unreachable', message: 'x' } }, 503]] as const) {
+      buyAndFail(body, status);
+      expect(text()).toContain('We do not know if the domain was bought.');
+      expect(text()).not.toContain('Buy for');
+      expect(component.error()).toBeNull();
+    }
+  });
+
+  it('says why when the purchase was refused', () => {
+    buyAndFail({ error: { code: 'domain_quote_expired', message: 'That price expired.' } }, 400);
+    expect(text()).toContain('That price expired.');
+    expect(text()).not.toContain('We do not know');
+  });
+
+  it('shows the way to Connections when no company to buy from is connected', () => {
+    component.typed.set('yemenconnect.com');
+    component.search();
+    http
+      .expectOne('/api/projects/project-1/domains/search')
+      .flush({ error: { code: 'domain_registrar_not_connected', message: 'Connect Porkbun first.' } }, { status: 400, statusText: 'x' });
+    fixture.detectChanges();
+
+    expect(text()).toContain('Connect Porkbun first.');
+    expect(fixture.nativeElement.querySelector('a[href="/settings/connections"]')).not.toBeNull();
+  });
+
+  it('does not promise to set up a bought domain that could not be put on the app', () => {
+    searchAndFlush();
+    component.askToBuy(component.result()!);
+    component.confirmBuy();
+    http.expectOne('/api/projects/project-1/domains/purchase').flush({
+      succeeded: true, hostname: 'yemenconnect.com', message: 'yours', chargedCents: 1108, orderId: '1', domainId: null,
+    });
+    fixture.detectChanges();
+
+    expect(text()).toContain('is yours, but we could not put it on this app');
+  });
+
+  it('closes an open confirmation when another name is looked up', () => {
+    searchAndFlush();
+    component.askToBuy(component.result()!);
+    searchAndFlush(offer({ hostname: 'other.com' }));
+    expect(component.confirming()).toBeNull();
   });
 });

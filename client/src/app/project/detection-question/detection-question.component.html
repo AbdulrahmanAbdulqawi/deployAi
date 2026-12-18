@@ -1,11 +1,11 @@
 <fieldset class="question">
   <legend class="question__prompt">{{ prompt() }}</legend>
-  <p class="question__reason">{{ reasonText() }}</p>
+  <p class="ui-row__text">{{ reasonText() }}</p>
 
   @if (choices().length > 0) {
-    <div class="question__choices">
+    <div class="ui-choices">
       @for (candidate of choices(); track candidate) {
-        <label class="question__choice" [class.question__choice--selected]="selected() === candidate && !picking()">
+        <label class="ui-choice question__choice">
           <input
             type="radio"
             [name]="name"
@@ -16,7 +16,7 @@
         </label>
       }
       @if (offersPicker()) {
-        <label class="question__choice" [class.question__choice--selected]="picking() || answeredElsewhere()">
+        <label class="ui-choice question__choice">
           <input
             type="radio"
             [name]="name"
@@ -28,7 +28,7 @@
       }
     </div>
   } @else if (tooManyToList()) {
-    <p class="question__hint">
+    <p class="ui-row__text">
       There are {{ ambiguity.candidates.length }} possible folders. Choose the one that holds your app.
     </p>
   }
@@ -44,10 +44,10 @@
   }
 
   @if (checking) {
-    <p class="question__hint">Reading <code>{{ selected() || '/' }}</code>…</p>
+    <p class="ui-row__text" role="status">Reading <code>{{ selected() || 'the main folder' }}</code>…</p>
   } @else if (problem) {
-    <p class="question__problem" role="alert">{{ problem }}</p>
+    <p class="ui-note ui-note--waiting" role="alert">{{ problem }}</p>
   } @else if (answeredElsewhere()) {
-    <p class="question__hint">You chose <code>{{ selected() || '/' }}</code>.</p>
+    <p class="ui-row__text">You chose <code>{{ selected() || 'the main folder' }}</code>.</p>
   }
 </fieldset>

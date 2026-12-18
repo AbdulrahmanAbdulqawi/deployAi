@@ -1,5 +1,12 @@
-<nav class="tab-bar" [attr.aria-label]="ariaLabel">
+<nav #row class="tab-bar" [attr.aria-label]="ariaLabel">
   @for (item of items; track item.path) {
-    <a [routerLink]="item.path" routerLinkActive="active" ariaCurrentWhenActive="page">{{ item.label }}</a>
+    <a
+      #tab
+      [routerLink]="item.path"
+      routerLinkActive="active"
+      ariaCurrentWhenActive="page"
+      (isActiveChange)="$event && showTab(row, tab)"
+      >{{ item.label }}</a
+    >
   }
 </nav>

@@ -21,17 +21,8 @@ body {
   background-attachment: fixed;
 }
 
-.u-glass-panel,
-.u-card,
-.card {
+.u-card {
   @include card-surface;
-}
-
-.u-brand-text {
-  background: var(--brand-text-gradient);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
 }
 
 section > h1 {

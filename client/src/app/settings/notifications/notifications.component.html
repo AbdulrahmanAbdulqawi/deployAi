@@ -1,37 +1,49 @@
-<app-ui-section
-  heading="Emails"
-  hint="Sent to the address on your GitHub account."
-  icon="info">
+<app-ui-section heading="Emails" hint="What we write to you about." icon="info">
   @if (prefs(); as current) {
+    @if (!current.canSendEmail) {
+      <div class="ui-note ui-note--waiting">
+        <p>No emails go out at the moment: this DeployAt is not set up to send them. Your choices are kept for when it
+          is. Until then, look at <strong>Your apps</strong> and <strong>Health</strong>.</p>
+      </div>
+    } @else if (!current.emailAddress) {
+      <div class="ui-note ui-note--waiting">
+        <p><strong>We have no email address for you, so you get no emails.</strong> GitHub only gives us your address if
+          you show it on your profile, where anyone can see it. If that is fine with you, choose a public email in
+          <a class="u-link" href="https://github.com/settings/profile" target="_blank" rel="noopener">your GitHub profile
+            settings</a>. Then sign out here and sign in again.</p>
+      </div>
+    } @else {
+      <p class="ui-text">They go to <strong>{{ current.emailAddress }}</strong>, the address on your GitHub
+        profile.</p>
+    }
+
     <div class="ui-rows">
       <label class="ui-switch">
         <span class="ui-switch__words">
           <strong>When an app is live</strong>
-          <span>Every part of it was published.</span>
+          <span>Each time a new version is published.</span>
         </span>
-        <input
-          type="checkbox"
-          [checked]="current.emailOnComplete"
-          [disabled]="saving()"
-          (change)="setPref('emailOnComplete', $any($event.target).checked)"
-        />
+        <input #live type="checkbox" role="switch" [checked]="current.emailOnComplete" (click)="hold($event)"
+          (change)="setPref(Choice.Live, live)" />
       </label>
       <label class="ui-switch">
         <span class="ui-switch__words">
-          <strong>When something went wrong</strong>
-          <span>Publishing failed, or only some of its parts went live.</span>
+          <strong>When something goes wrong</strong>
+          <span>Publishing fails, only part of an app goes live, or one of our regular checks finds a problem. We also
+            write when a check works again.</span>
         </span>
-        <input
-          type="checkbox"
-          [checked]="current.emailOnFailure"
-          [disabled]="saving()"
-          (change)="setPref('emailOnFailure', $any($event.target).checked)"
-        />
+        <input #wrong type="checkbox" role="switch" [checked]="current.emailOnFailure" (click)="hold($event)"
+          (change)="setPref(Choice.Problem, wrong)" />
       </label>
     </div>
+
+    @if (problem()) {
+      <p class="ui-note ui-note--bad" role="alert">{{ problem() }}</p>
+    }
+    <p class="ui-text" role="status">{{ saving() ? 'Saving…' : saved() ? 'Saved.' : 'Changes are saved right away.' }}</p>
   } @else if (loadFailed()) {
     <div class="ui-note ui-note--unknown" role="alert">
-      <p>We could not load your choices, so we are not showing them. Emails go out as before.</p>
+      <p>We could not load your choices, so we are not showing them. Nothing about them has changed.</p>
     </div>
     <div class="ui-buttons">
       <app-ui-button variant="secondary" icon="refresh" (click)="load()">Try again</app-ui-button>

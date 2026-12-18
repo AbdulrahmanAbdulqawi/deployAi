@@ -104,13 +104,12 @@ public sealed class SslStreamCertificateInspector : ICertificateInspector
         DateTimeOffset notAfter) => outcome switch
         {
             CertificateOutcome.ProxyDefault =>
-                $"{hostname} is served the proxy's own fallback certificate, which means the " +
-                "certificate request ran and failed. The site is reachable but every browser will " +
-                "warn on it.",
+                $"{hostname} opens, but the server has no certificate for it, so every browser warns " +
+                "people who visit. The server asked for one and did not get it.",
             CertificateOutcome.SelfSigned =>
-                $"{hostname} is served a self-signed certificate ({issuer}).",
+                $"{hostname} uses a certificate nobody vouches for ({issuer}), so browsers warn people who visit.",
             CertificateOutcome.HostnameMismatch =>
-                $"The certificate served for {hostname} does not cover that name.",
+                $"The server answers for {hostname} with a certificate made for another name, so browsers warn people who visit.",
             CertificateOutcome.Expired =>
                 $"The certificate for {hostname} expired on {notAfter:u}.",
             _ => $"{hostname} is served a valid certificate from {issuer}, good until {notAfter:u}."

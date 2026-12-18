@@ -21,6 +21,12 @@ import { InputComponent } from '../ui/input/input.component';
 import { ButtonComponent } from '../ui/button/button.component';
 import { DnsZoneListComponent } from './dns-zone-list.component';
 
+/** The companies whose own pages need walking through. Any other shows just its fields. */
+export enum DomainCompany {
+  Cloudflare = 'cloudflare',
+  Porkbun = 'porkbun',
+}
+
 /**
  * Connecting a DNS account. Used both in Settings and inline in the domain panel, so the offer can
  * appear where it pays off without the two copies drifting apart.
@@ -45,12 +51,16 @@ export class DnsConnectComponent implements OnInit, OnDestroy {
   /** Every three seconds: the user is watching this, and it is DeployAI's own endpoint being asked. */
   private static readonly PollIntervalMs = 3000;
 
-  /** Compact drops the explainer, for the inline case where the surrounding text already says why. */
-  @Input() compact = false;
+  /** The company to open on, when an account there has to be connected again. */
+  @Input() company: string | null = null;
 
   @Output() connected = new EventEmitter<DnsZone[]>();
 
   private readonly api = inject(ApiService);
+  private static count = 0;
+
+  readonly Company = DomainCompany;
+  readonly questionId = `domain-company-${++DnsConnectComponent.count}`;
 
   readonly providers = signal<DnsProviderInfo[]>([]);
   readonly selectedName = signal<string | null>(null);
@@ -96,11 +106,12 @@ export class DnsConnectComponent implements OnInit, OnDestroy {
         if (response.providers.length && !this.selectedName()) {
           // Whichever provider opens first is the one most people will use, so it is the one with
           // nothing to create, scope or paste — not merely the first the server happened to list.
-          const approvable = response.providers.find((p) => p.supportsApproval);
-          this.select((approvable ?? response.providers[0]).name);
+          const wanted = response.providers.find((p) => p.name === this.company)
+            ?? response.providers.find((p) => p.supportsApproval);
+          this.select((wanted ?? response.providers[0]).name);
         }
       },
-      error: () => this.error.set('Could not load the list of DNS providers.'),
+      error: () => this.error.set('We could not load the companies you can connect. Reload this page to try again.'),
     });
   }
 
@@ -147,7 +158,7 @@ export class DnsConnectComponent implements OnInit, OnDestroy {
       next: (start) => {
         this.approvalUrl.set(start.approvalUrl);
         this.approvalMessage.set(
-          `Approve DeployAt in the ${provider.displayName} tab that just opened. This link is good for ten minutes.`
+          `Waiting for your yes in the ${provider.displayName} tab. It works for ten minutes, and this page goes on by itself.`
         );
         // Opened rather than only shown: the whole point is that the user does not have to go
         // and find anything. The link stays on screen for a popup blocker or a closed tab.

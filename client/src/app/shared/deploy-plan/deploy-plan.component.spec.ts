@@ -88,7 +88,7 @@ describe('DeployPlanComponent', () => {
     expect(fixture.nativeElement.textContent).toContain(plan.plainSummary);
   });
 
-  it('shows Coolify full-stack branding when planKind is coolify-fullstack', () => {
+  it('says what each part is in words, with nothing the scan did not find', () => {
     const fullStackPlan: DeploymentPlan = {
       parts: [
         { role: 'website', providerName: 'coolify' },
@@ -103,11 +103,14 @@ describe('DeployPlanComponent', () => {
     fixture.componentRef.setInput('activeParts', fullStackPlan.parts);
     fixture.detectChanges();
 
-    expect(fixture.nativeElement.textContent).toContain('Coolify full-stack setup');
-    expect(fixture.nativeElement.textContent).toContain('Coolify · Static site on Coolify');
+    const text = fixture.nativeElement.textContent;
+    expect(text).toContain('What your visitors see.');
+    expect(text).toContain('The part that works behind your website.');
+    // The card used to print "Node.js 20.x" for every project, Python ones included; no scan said so.
+    expect(text).not.toContain('Node.js');
   });
 
-  it('describes services rather than separate apps when planKind is coolify-compose', () => {
+  it('does not call a part of a one-address app a site of its own', () => {
     const composePlan: DeploymentPlan = {
       parts: [
         { role: 'website', providerName: 'coolify' },
@@ -123,8 +126,8 @@ describe('DeployPlanComponent', () => {
     fixture.detectChanges();
 
     const text = fixture.nativeElement.textContent;
-    expect(text).toContain('Single-origin Coolify setup');
-    expect(text).toContain('served from a single domain');
+    expect(text).toContain("Here's the plan");
+    expect(text).not.toContain('Single-origin');
     // "Static site on Coolify" implies a second URL that a compose deployment does not have.
     expect(text).not.toContain('Static site on Coolify');
   });

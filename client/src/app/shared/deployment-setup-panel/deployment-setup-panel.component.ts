@@ -1,4 +1,4 @@
-import { Component, inject, input, output, signal } from '@angular/core';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { ApiService } from '../../core/services/api.service';
 import {
   DeploymentPlanPart,
@@ -26,14 +26,16 @@ export class DeploymentSetupPanelComponent {
   readonly readiness = input<DeploymentReadinessResult | null>(null);
   readonly setupComplete = output<void>();
 
-  readonly collapsed = signal(true);
+  private readonly toggled = signal<boolean | null>(null);
+  /** Open while something is missing: it opened shut, so the files the page was about were one more press away. */
+  readonly collapsed = computed(() => this.toggled() ?? !this.hasMissingFiles());
   readonly mergeResult = signal<DeploymentSetupMergeResult | null>(null);
   readonly error = signal<string | null>(null);
 
   private readonly api = inject(ApiService);
 
   toggleCollapsed(): void {
-    this.collapsed.update(value => !value);
+    this.toggled.set(!this.collapsed());
   }
 
   /**
@@ -46,9 +48,12 @@ export class DeploymentSetupPanelComponent {
   }
 
   summary(): string {
+    if (!this.hasMissingFiles()) {
+      return 'They are all there.';
+    }
     return this.readiness()?.usesSingleOriginCompose
-      ? 'DeployAt prepares the compose file, a Dockerfile for each part, and the settings that serve your site and its server from one address.'
-      : 'DeployAt prepares the files your website and your server each need, and the settings that let them talk to each other.';
+      ? 'DeployAt can write them for you. They run your website and its server together, from one address.'
+      : 'DeployAt can write them for you. They start your website and your server, and let them talk to each other.';
   }
 
   /**
@@ -75,11 +80,11 @@ export class DeploymentSetupPanelComponent {
   severityLabel(severity: MissingDeploymentFile['severity']): string {
     switch (severity) {
       case 'blocking':
-        return 'Required';
+        return 'Missing';
       case 'recommended':
-        return 'Recommended';
+        return 'Nice to have';
       case 'warning':
-        return 'Warning';
+        return 'Worth a look';
       default:
         return severity;
     }

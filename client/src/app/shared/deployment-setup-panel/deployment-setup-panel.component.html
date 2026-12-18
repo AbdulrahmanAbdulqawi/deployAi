@@ -20,7 +20,7 @@
     @if (readiness()) {
       @if (hasMissingFiles()) {
         @if (blockingFiles().length > 0) {
-          <h3 class="ui-rows__heading">Required</h3>
+          <h3 class="ui-rows__heading">Your app cannot go online without these</h3>
           <ul class="ui-rows">
             @for (file of blockingFiles(); track file.path) {
               <li class="ui-row">
@@ -35,7 +35,7 @@
         }
 
         @if (recommendedFiles().length > 0) {
-          <h3 class="ui-rows__heading">Recommended</h3>
+          <h3 class="ui-rows__heading">Nice to have</h3>
           <ul class="ui-rows">
             @for (file of recommendedFiles(); track file.path) {
               <li class="ui-row">
@@ -50,7 +50,7 @@
         }
       } @else {
         <p class="ui-text">
-          Your repository looks deployment-ready. Regenerate only if you've changed the repository or the last run missed something.
+          There is nothing to do here. If your project changed a lot since they were written, DeployAt can write them again.
         </p>
       }
 
@@ -67,8 +67,8 @@
       mergeMode="setup"
       [generateLabel]="generateLabel()"
       [showPrimaryGenerate]="hasMissingFiles()"
-      [secondaryGenerateLabel]="hasMissingFiles() ? 'Regenerate' : 'Regenerate with AI'"
-      mergeSuccessMessage="Setup merged. Publish again to deploy the updated configuration."
+      [secondaryGenerateLabel]="hasMissingFiles() ? null : 'Write them again'"
+      mergeSuccessMessage="The files are in your project. Publish again to use them."
       [runGenerate]="runGenerate"
       [runRegenerate]="runRegenerate"
       (mergeComplete)="onMergeComplete($event)"
@@ -78,7 +78,7 @@
     @if (mergeResult()) {
       @if (mergeResult()!.envSync === 'completed') {
         <p class="ui-note ui-note--good">
-          Environment variables synced.
+          The settings these files need are in place.
           @if (mergeResult()!.vercelKeysApplied.length) {
             Vercel: {{ mergeResult()!.vercelKeysApplied.join(', ') }}.
           }
@@ -88,7 +88,7 @@
         </p>
       } @else if (mergeResult()!.envSync === 'pending') {
         <p class="ui-note ui-note--waiting">
-          {{ mergeResult()!.envSyncReason ?? 'Environment variables will sync after the first successful deploy.' }}
+          {{ mergeResult()!.envSyncReason ?? 'The settings these files need are added after your first publish.' }}
         </p>
       } @else if (mergeResult()!.envSyncReason) {
         <p class="ui-note ui-note--waiting">{{ mergeResult()!.envSyncReason }}</p>

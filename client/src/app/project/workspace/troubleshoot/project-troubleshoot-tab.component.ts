@@ -1,64 +1,50 @@
-import { Component, OnInit, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import { ActivatedRoute, Router } from '@angular/router';
-import { catchError, forkJoin, map, Observable, of, switchMap } from 'rxjs';
-import { ApiService } from '../../../core/services/api.service';
-import { ToastService } from '../../../shared/ui/toast/toast.service';
-import {
-  DeploymentDetail,
-  DeploymentLogLine,
-  DeploymentPlanPart,
-  DeploymentReadinessResult,
-  DeploymentSummary,
-  ProjectDetail,
-} from '../../../core/models/api.models';
-import { partName } from '../../../core/utils/part-name';
+import { NgTemplateOutlet } from '@angular/common';
+import { Component, computed, inject } from '@angular/core';
+import { ActivatedRoute } from '@angular/router';
+import { DeploymentPlanPart } from '../../../core/models/api.models';
+import { PublishState } from '../../../core/utils/publish-state';
+import { hasSetupRequirements } from '../../../core/utils/setup-requirements';
 import { parseTargetConfig } from '../../../core/utils/target-config';
-import { canSyncEnvironmentUrls } from '../../../core/utils/environment-sync-eligibility';
-import { SectionComponent } from '../../../shared/ui/section/section.component';
 import { DeploymentSetupPanelComponent } from '../../../shared/deployment-setup-panel/deployment-setup-panel.component';
-import { DeploymentVerificationPanelComponent } from '../../../shared/deployment-verification-panel/deployment-verification-panel.component';
-import { ProviderStatusCardComponent } from '../../../shared/provider-status-card/provider-status-card.component';
-import { ActivityLine } from '../../../shared/live-log-panel/live-log-panel.component';
+import { ButtonComponent } from '../../../shared/ui/button/button.component';
+import { SectionComponent } from '../../../shared/ui/section/section.component';
+import { LoadState, ProjectWorkspaceContext } from '../project-workspace-context.service';
+import { AppChecksComponent } from './app-checks/app-checks.component';
+import { LastPublishComponent } from './last-publish/last-publish.component';
 
+/** Where people go when something is wrong: is it working, what did the publish say, is a file missing. */
 @Component({
   selector: 'app-project-troubleshoot-tab',
   standalone: true,
   imports: [
-    FormsModule,
-    SectionComponent,
+    NgTemplateOutlet,
+    AppChecksComponent,
+    ButtonComponent,
     DeploymentSetupPanelComponent,
-    DeploymentVerificationPanelComponent,
-    ProviderStatusCardComponent
+    LastPublishComponent,
+    SectionComponent
   ],
   templateUrl: './project-troubleshoot-tab.component.html',
   styleUrl: './project-troubleshoot-tab.component.scss'
 })
-export class ProjectTroubleshootTabComponent implements OnInit {
-  readonly project = signal<ProjectDetail | null>(null);
-  readonly deploymentReadiness = signal<DeploymentReadinessResult | null>(null);
-  readonly pageLoading = signal(true);
-  readonly loadingReadiness = signal(false);
-  readonly deployment = signal<DeploymentDetail | null>(null);
-  readonly deploymentLogs = signal<DeploymentLogLine[]>([]);
-  readonly expandedLogTargets = signal<Record<string, boolean>>({});
-  readonly loadError = signal<string | null>(null);
-  readonly syncingUrls = signal(false);
-  readonly redeployingTargets = signal<Record<string, boolean>>({});
+export class ProjectTroubleshootTabComponent {
+  readonly context = inject(ProjectWorkspaceContext);
 
-  projectId = '';
+  readonly LoadState = LoadState;
 
-  constructor(
-    private readonly route: ActivatedRoute,
-    private readonly router: Router,
-    private readonly api: ApiService,
-    private readonly toast: ToastService
-  ) {}
+  /** Set by "Find the cause" on a publish that failed. */
+  readonly deploymentId = inject(ActivatedRoute).snapshot.queryParamMap.get('deploymentId');
 
-  ngOnInit(): void {
-    this.projectId = this.route.snapshot.paramMap.get('id') ?? '';
-    this.loadPage();
-  }
+  /** A publish that did not work is why they are here; otherwise it is the app itself. */
+  readonly publishFirst = computed(
+    () =>
+      !!this.deploymentId ||
+      this.context.publishState() === PublishState.Failed ||
+      this.context.publishState() === PublishState.NeedsYou
+  );
+
+  readonly owner = computed(() => this.context.project()?.githubRepoFullName.split('/')[0] ?? '');
+  readonly repo = computed(() => this.context.project()?.githubRepoFullName.split('/')[1] ?? '');
 
   /**
    * Setup for either shape DeployAt writes files for. Who writes them is not offered here (D-L, plan
@@ -66,79 +52,10 @@ export class ProjectTroubleshootTabComponent implements OnInit {
    * switch, a compose app's "Fix setup" (Applyat, 2026-12-10) landed on a page with nothing to fix it
    * with; the switch itself read off on every device that had never touched it.
    */
-  showSetupPanel(): boolean {
-    const readiness = this.deploymentReadiness();
-    return !!readiness && (readiness.usesSplitOrigin || !!readiness.usesSingleOriginCompose);
-  }
+  readonly showSetupPanel = computed(() => hasSetupRequirements(this.context.deploymentReadiness()));
 
-  canShowVerificationPanel(): boolean {
-    const deployment = this.deployment();
-    if (!deployment) {
-      return false;
-    }
-
-    return deployment.targets.some(target => target.status === 'success' && !!target.deployUrl);
-  }
-
-  /** By role: a website and a server on one Coolify were both called "<app> on Coolify". */
-  targetName(target: DeploymentDetail['targets'][number]): string {
-    return partName(target.role, target.providerName);
-  }
-
-  isLogTargetExpanded(targetId: string): boolean {
-    return this.expandedLogTargets()[targetId] ?? false;
-  }
-
-  setLogTargetExpanded(targetId: string, expanded: boolean): void {
-    this.expandedLogTargets.update(state => ({
-      ...state,
-      [targetId]: expanded
-    }));
-  }
-
-  linesForProvider(providerName: string): ActivityLine[] {
-    return this.deploymentLogs().filter(line => line.providerName === providerName);
-  }
-
-  canRedeployTarget(target: DeploymentDetail['targets'][number]): boolean {
-    return target.status === 'failed' && !!target.deployTargetId;
-  }
-
-  isRedeploying(targetId: string): boolean {
-    return this.redeployingTargets()[targetId] ?? false;
-  }
-
-  canSyncUrls(): boolean {
-    return canSyncEnvironmentUrls(this.deployment());
-  }
-
-  repoOwner(): string | null {
-    const project = this.project();
-    if (!project) {
-      return null;
-    }
-
-    const [owner] = project.githubRepoFullName.split('/');
-    return owner || null;
-  }
-
-  repoName(): string | null {
-    const project = this.project();
-    if (!project) {
-      return null;
-    }
-
-    const parts = project.githubRepoFullName.split('/');
-    return parts[1] || null;
-  }
-
-  planParts(): DeploymentPlanPart[] {
-    const project = this.project();
-    if (!project) {
-      return [];
-    }
-
-    return project.targets.flatMap(target => {
+  readonly planParts = computed((): DeploymentPlanPart[] =>
+    (this.context.project()?.targets ?? []).flatMap((target) => {
       const config = parseTargetConfig(target.config);
       const part: DeploymentPlanPart = {
         role: config.role ?? target.providerName,
@@ -158,166 +75,17 @@ export class ProjectTroubleshootTabComponent implements OnInit {
       }
       // One compose target hosts the API too; setup needs both halves, as DeployTargetPlanParts
       // rebuilds them on the server from the same stored fields.
-      return [part, {
-        role: 'server',
-        providerName: target.providerName,
-        rootDirectory: config.composeServerRootDirectory ?? config.composeServerDirectory,
-        serviceDirectory: config.composeServerDirectory,
-        framework: config.composeServerFramework,
-        composeFileLocation: config.composeFileLocation
-      } as DeploymentPlanPart];
-    });
-  }
-
-  onSetupComplete(): void {
-    this.loadDeploymentReadiness();
-  }
-
-  syncUrls(): void {
-    this.syncingUrls.set(true);
-    this.api.syncEnvironmentUrls(this.projectId).subscribe({
-      next: (result) => {
-        this.syncingUrls.set(false);
-        if (result.skipped) {
-          this.toast.show(result.skipReason ?? 'Reconnection was skipped.', 'info');
-          return;
-        }
-
-        this.toast.success('Your site and app are reconnected.');
-      },
-      error: (err) => {
-        this.syncingUrls.set(false);
-        this.toast.error(err?.error?.error?.message ?? 'Could not reconnect your site and app.');
-      }
-    });
-  }
-
-  redeployTarget(target: DeploymentDetail['targets'][number]): void {
-    const deployment = this.deployment();
-    if (!deployment || !target.deployTargetId) {
-      return;
-    }
-
-    this.redeployingTargets.update(state => ({ ...state, [target.id]: true }));
-    this.api.redeployDeployTarget(this.projectId, target.deployTargetId, deployment.branch).subscribe({
-      next: (response) => {
-        this.redeployingTargets.update(state => ({ ...state, [target.id]: false }));
-        void this.router.navigate(['/projects', this.projectId, 'deploy', response.deploymentId]);
-      },
-      error: (err) => {
-        this.redeployingTargets.update(state => ({ ...state, [target.id]: false }));
-        this.toast.error(err?.error?.error?.message ?? 'Could not redeploy that service.');
-      }
-    });
-  }
-
-  private loadPage(): void {
-    if (!this.projectId) {
-      this.pageLoading.set(false);
-      this.loadError.set('Project not found.');
-      return;
-    }
-
-    this.pageLoading.set(true);
-    this.loadError.set(null);
-
-    this.api
-      .getProject(this.projectId)
-      .pipe(
-        switchMap((project) =>
-          this.loadDeploymentForPage().pipe(
-            switchMap((deployment) =>
-              forkJoin({
-                project: of(project),
-                readiness: this.loadReadinessForPage(project),
-                deployment: of(deployment),
-                logs: deployment
-                  ? this.api.getDeploymentLogs(deployment.id).pipe(
-                      map(response => response.logs),
-                      catchError(() => of([] as DeploymentLogLine[]))
-                    )
-                  : of([] as DeploymentLogLine[])
-              })
-            )
-          )
-        )
-      )
-      .subscribe({
-        next: ({ project, readiness, deployment, logs }) => {
-          this.project.set(project);
-          this.deploymentReadiness.set(readiness);
-          this.deployment.set(deployment);
-          this.deploymentLogs.set(logs);
-          this.expandedLogTargets.set(this.initialExpandedLogTargets(deployment));
-          this.pageLoading.set(false);
-        },
-        error: (err) => {
-          this.pageLoading.set(false);
-          const message = err?.error?.error?.message ?? 'Could not load troubleshooting data.';
-          this.loadError.set(message);
-          this.toast.error(message);
-        }
-      });
-  }
-
-  private loadReadinessForPage(project: ProjectDetail): Observable<DeploymentReadinessResult | null> {
-    return this.api.getProjectDeploymentReadiness(this.projectId, project.defaultBranch).pipe(
-      catchError(() => of(null))
-    );
-  }
-
-  private loadDeploymentForPage(): Observable<DeploymentDetail | null> {
-    const queryDeploymentId = this.route.snapshot.queryParamMap.get('deploymentId');
-    if (queryDeploymentId) {
-      return this.api.getDeployment(queryDeploymentId).pipe(catchError(() => of(null)));
-    }
-
-    return this.api.listDeployments(this.projectId).pipe(
-      switchMap((response) => {
-        const latest = this.pickVerificationDeployment(response.deployments);
-        if (!latest) {
-          return of(null);
-        }
-
-        return this.api.getDeployment(latest.id).pipe(catchError(() => of(null)));
-      }),
-      catchError(() => of(null))
-    );
-  }
-
-  private pickVerificationDeployment(deployments: DeploymentSummary[]): DeploymentSummary | null {
-    return deployments.find(item => item.status === 'success' || item.status === 'partial') ?? deployments[0] ?? null;
-  }
-
-  private initialExpandedLogTargets(deployment: DeploymentDetail | null): Record<string, boolean> {
-    if (!deployment) {
-      return {};
-    }
-
-    const expanded: Record<string, boolean> = {};
-    for (const target of deployment.targets) {
-      expanded[target.id] = target.status === 'failed';
-    }
-
-    return expanded;
-  }
-
-  private loadDeploymentReadiness(): void {
-    const project = this.project();
-    if (!project) {
-      return;
-    }
-
-    this.loadingReadiness.set(true);
-    this.api.getProjectDeploymentReadiness(this.projectId, project.defaultBranch).subscribe({
-      next: (result) => {
-        this.deploymentReadiness.set(result);
-        this.loadingReadiness.set(false);
-      },
-      error: () => {
-        this.deploymentReadiness.set(null);
-        this.loadingReadiness.set(false);
-      }
-    });
-  }
+      return [
+        part,
+        {
+          role: 'server',
+          providerName: target.providerName,
+          rootDirectory: config.composeServerRootDirectory ?? config.composeServerDirectory,
+          serviceDirectory: config.composeServerDirectory,
+          framework: config.composeServerFramework,
+          composeFileLocation: config.composeFileLocation
+        } as DeploymentPlanPart
+      ];
+    })
+  );
 }

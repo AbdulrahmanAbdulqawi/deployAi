@@ -51,7 +51,9 @@ public sealed class DeploymentNotificationService : IDeploymentNotificationServi
         // deserves an email of its own is not decided; until it is, it sends none.
         // A deployment that only needs settings the app named is not a failure either: the deploy page and
         // Settings already say which, and a failure email would send the user looking at their code.
-        if (deployment.Status is DeploymentStatuses.Skipped or DeploymentStatuses.WaitingForYou or DeploymentStatuses.NeedsSettings)
+        // Nor is a cancelled one: the person stopped it, or a newer publish took its place and sends its own.
+        if (deployment.Status is DeploymentStatuses.Skipped or DeploymentStatuses.WaitingForYou
+            or DeploymentStatuses.NeedsSettings or DeploymentStatuses.Cancelled)
         {
             return;
         }
@@ -80,24 +82,32 @@ public sealed class DeploymentNotificationService : IDeploymentNotificationServi
             return;
         }
 
-        var statusLabel = deployment.Status switch
+        var name = deployment.Project.Name;
+        var (subject, what, link) = deployment.Status switch
         {
-            DeploymentStatuses.Success => "succeeded",
-            DeploymentStatuses.Failed => "failed",
-            DeploymentStatuses.Partial => "partially succeeded",
-            DeploymentStatuses.Cancelled => "was cancelled",
-            _ => deployment.Status
+            DeploymentStatuses.Success => (
+                $"{name} is live",
+                "Every part of it was published.",
+                "See it"),
+            DeploymentStatuses.Partial => (
+                $"{name}: only part of it was published",
+                "Some parts went live and some did not.",
+                "See which part, and what to do next"),
+            _ => (
+                $"{name}: publishing failed",
+                "The new version did not go live.",
+                "See what went wrong, and what to do next")
         };
 
-        var subject = $"DeployAt: {deployment.Project.Name} publish {statusLabel}";
         var body =
             $"""
-            Your publish for "{deployment.Project.Name}" {statusLabel}.
+            {what}
 
             Branch: {deployment.Branch}
-            Status: {deployment.Status}
 
-            View details: {_appOptions.FrontendUrl.TrimEnd('/')}/projects/{deployment.ProjectId}/deploy/{deployment.Id}
+            {link}: {_appOptions.FrontendUrl.TrimEnd('/')}/projects/{deployment.ProjectId}/deploy/{deployment.Id}
+
+            You can choose which emails you get: {_appOptions.FrontendUrl.TrimEnd('/')}/settings/notifications
             """;
 
         await _emailSender.SendAsync(email, subject, body, cancellationToken);

@@ -1,530 +1,182 @@
-@use '../../styles/surfaces';
+:host {
+  display: block;
+  min-width: 0;
+}
 
 .wizard {
-  max-width: 50rem;
-  margin: 0 auto;
-  padding-top: var(--space-8);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-5);
+  max-width: 54rem;
 }
 
-.wizard__intro {
-  margin-bottom: var(--space-6);
-}
-
-.wizard__intro h1 {
-  margin: 0 0 var(--space-2);
-}
-
-.wizard__subtitle {
-  margin: 0;
-  font-size: var(--font-size-base);
-  line-height: 1.5;
-  color: var(--text-muted);
-}
-
-.wizard__error {
-  margin: 0 0 var(--space-4);
-  color: var(--status-danger);
-}
-
-// DeployAt's GitHub App is not (or not provably) installed on the repository (plan item 6.7).
-.wizard__install {
+.wizard-stepper {
   display: grid;
   gap: var(--space-2);
-  margin: 0 0 var(--space-4);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
+}
+
+.wizard-stepper__segments {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.wizard-stepper__segment {
+  flex: 1;
+  height: 0.75rem;
+  border: 2px solid var(--border-ink);
+  border-radius: var(--radius-pill);
+  background: var(--surface-card);
+}
+
+.wizard-stepper__segment--filled {
+  background: var(--mk-butter);
+}
+
+.wizard-stepper__caption {
   color: var(--text-secondary);
-
-  p {
-    margin: 0;
-  }
-
-  &--blocking {
-    border-color: var(--status-warning-border);
-    background: var(--status-warning-bg);
-    color: var(--status-warning);
-  }
-}
-
-.wizard__install-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-4);
-}
-
-.wizard__panel {
-  display: grid;
-  gap: var(--space-6);
-  padding: var(--space-6);
-}
-
-.wizard__logo-panel {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4) var(--space-6);
-  margin-bottom: var(--space-3);
-}
-
-.wizard__section-header {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.wizard__section-header h2 {
-  margin: 0;
-  font-size: var(--font-size-title);
-  font-weight: 500;
-  color: var(--brand-indigo);
-}
-
-.wizard__field {
-  display: grid;
-  gap: var(--space-2);
+  font-size: var(--font-size-sm);
+  font-weight: 700;
 }
 
 .wizard__search {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-md);
-  background: var(--surface-interactive);
-
-  input {
-    border: none;
-    background: transparent;
-    padding-left: 0;
-    min-height: calc(var(--control-height) - 2px);
-
-    &:focus {
-      box-shadow: none;
-    }
-  }
-}
-
-.wizard__options {
-  display: grid;
-  gap: var(--space-2);
-  max-height: 18rem;
-  overflow: auto;
-}
-
-.wizard__option {
-  @include surfaces.tile-surface;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  text-align: left;
-  padding: var(--space-3) var(--space-4);
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: border-color var(--motion-fast) var(--motion-ease);
-
-  &:hover {
-    border-color: var(--border-accent);
-  }
-
-  &--selected {
-    border-color: var(--border-accent);
-    background: linear-gradient(
-      135deg,
-      color-mix(in srgb, var(--brand-indigo) 12%, transparent),
-      color-mix(in srgb, var(--brand-cyan) 8%, transparent)
-    );
-  }
-}
-
-.wizard__mode-grid {
-  display: grid;
-  gap: var(--space-3);
-
-  @media (min-width: 640px) {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.wizard__mode {
-  @include surfaces.tile-surface;
-  display: grid;
-  gap: var(--space-1);
-  text-align: left;
-  padding: var(--space-4);
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: border-color var(--motion-fast) var(--motion-ease);
-
-  strong {
-    font-weight: 500;
-  }
-
-  span {
-    color: var(--text-muted);
-    font-size: var(--font-size-sm);
-  }
-
-  &:hover {
-    border-color: var(--border-accent);
-  }
-
-  &--selected {
-    border-color: var(--border-accent);
-  }
-}
-
-.wizard__folder {
-  display: grid;
-  gap: var(--space-2);
-}
-
-.wizard__host-block {
-  @include surfaces.tile-surface;
-  display: grid;
-  gap: var(--space-4);
-  padding: var(--space-4);
-}
-
-.wizard__host-title {
-  margin: 0;
-  font-size: var(--font-size-base);
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.wizard__callout {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-}
-
-.wizard__mode-toggle {
-  display: inline-flex;
-  gap: var(--space-1);
-  padding: var(--space-1);
-  border: 1px solid var(--border-faint);
-  border-radius: var(--radius-md);
-  background: var(--surface-interactive);
-  width: fit-content;
-}
-
-.wizard__toggle {
-  border: none;
-  border-radius: var(--radius-sm);
-  padding: var(--space-2) var(--space-3);
-  background: transparent;
-  color: var(--text-muted);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  cursor: pointer;
-
-  &--active {
-    background: color-mix(in srgb, var(--brand-indigo) 20%, transparent);
-    color: var(--text-primary);
-  }
-}
-
-.wizard__summary {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: grid;
-  gap: var(--space-3);
-}
-
-.wizard__summary li {
-  display: grid;
-  gap: var(--space-1);
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--border-faint);
-  border-radius: var(--radius-md);
-  background: var(--surface-interactive);
-}
-
-.wizard__env {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.wizard__env-row {
-  display: grid;
-  gap: var(--space-2);
-
-  @media (min-width: 640px) {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.wizard__link {
-  justify-self: start;
-  border: none;
-  background: transparent;
-  color: var(--text-link);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  cursor: pointer;
-  padding: 0;
-
-  &:hover {
-    text-decoration: underline;
-  }
-}
-
-.wizard__actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-  padding-top: var(--space-4);
-  border-top: 1px solid var(--border-default);
-}
-
-.wizard__hint,
-.wizard__muted {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--text-muted);
-}
-
-.wizard__default-choice {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  margin: 0;
-  color: var(--text-primary);
-}
-
-.wizard__link {
-  margin-left: auto;
-  border: none;
-  background: transparent;
-  color: var(--text-link);
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  cursor: pointer;
-  padding: var(--space-1) var(--space-2);
-
-  &:hover {
-    text-decoration: underline;
-  }
-}
-
-.wizard__detected {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--status-accent-strong);
-}
-
-// ---- Env collection step -------------------------------------------------------------------
-.wizard__env-field {
+  position: relative;
   display: block;
-  margin-bottom: var(--space-3);
-}
 
-.wizard__env-source {
-  display: block;
-  margin-top: var(--space-1);
-  font-size: 0.75rem;
-  color: var(--text-muted);
-}
-
-/* Says what accepting a prefilled credential grants. Muted would hide it; danger would read as
-   an error when it is a choice the user is allowed to make. */
-.wizard__env-exposure {
-  display: block;
-  margin-top: var(--space-1);
-  font-size: 0.75rem;
-  line-height: 1.5;
-  color: var(--status-warning);
-}
-
-.wizard__env-name {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-size: 0.8125rem;
-  letter-spacing: 0.02em;
-  color: var(--text-muted);
-  font-family: var(--font-mono, monospace);
-  margin-bottom: var(--space-1);
-
-  em {
-    font-style: normal;
-    font-size: 0.6875rem;
-    text-transform: uppercase;
-    padding: 0 var(--space-1);
-    border-radius: 4px;
-    background: var(--status-warning-bg);
-    color: var(--status-warning);
-  }
-}
-
-.wizard__env-row {
-  display: flex;
-  gap: var(--space-2);
-
-  input {
-    flex: 1;
-    padding: var(--space-2) var(--space-3);
-    border-radius: var(--radius-sm, 6px);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    background: rgba(255, 255, 255, 0.04);
-    color: var(--text-primary);
-    font: inherit;
-  }
-}
-
-.wizard__env-generate {
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-sm, 6px);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: background var(--motion-fast) var(--motion-ease);
-
-  &:hover {
-    background: rgba(255, 255, 255, 0.12);
-  }
-}
-
-/* Not an error — the deploy can proceed. A caution, because proceeding is a choice here. */
-.wizard__warning {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
-  border-left: 3px solid var(--status-warning-border);
-  border-radius: var(--radius-sm);
-  background: var(--status-warning-bg);
-
-  p {
-    margin: 0;
-  }
-}
-
-.wizard__hint--error {
-  color: var(--status-danger);
-}
-
-// Detection evidence and questions on the plan card (plan item 1.36).
-.wizard__detection {
-  display: grid;
-  gap: var(--space-4);
-
-  &:empty {
-    display: none;
-  }
-}
-
-.wizard__evidence,
-.wizard__questions {
-  display: grid;
-  gap: var(--space-3);
-}
-
-.wizard__evidence > summary {
-  cursor: pointer;
-}
-
-.wizard__evidence-part {
-  display: grid;
-  gap: var(--space-1);
-  padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-}
-
-.wizard__evidence-title {
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
-  margin: 0;
-  font-size: var(--font-size-sm);
-  color: var(--text-primary);
-
-  code {
-    color: var(--text-muted);
-  }
-}
-
-.wizard__detection-inconclusive {
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--status-warning-bg);
-  color: var(--status-warning);
-  font-size: var(--font-size-sm);
-
-  p,
-  ul {
-    margin: 0;
-  }
-
-  ul {
-    padding-left: var(--space-4);
-  }
-}
-
-.wizard__notices {
-  margin: 0;
-  padding-left: var(--space-4);
-  font-size: var(--font-size-sm);
-  color: var(--text-secondary);
-}
-
-// Declared workers and cron jobs, confirmed per row before the first deploy (plan item 3.28).
-.wizard__processes {
-  display: grid;
-  gap: var(--space-3);
-
-  p {
-    margin: 0;
-    font-size: var(--font-size-sm);
+  app-ui-icon {
+    position: absolute;
+    top: 50%;
+    left: var(--space-4);
+    display: flex;
+    transform: translateY(-50%);
     color: var(--text-secondary);
   }
+
+  input {
+    width: 100%;
+    padding-left: calc(var(--space-4) * 2 + 1rem);
+  }
 }
 
-.wizard__processes-list {
+// Long lists scroll inside their board, so Continue stays within reach.
+.wizard__list {
   display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
+  // Without this, a full list squeezes a two-line name into one line's height.
+  grid-auto-rows: max-content;
   gap: var(--space-2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
+  max-height: 23rem;
+  margin: calc(-1 * var(--space-1));
+  padding: var(--space-1);
+  overflow-y: auto;
+}
+
+.wizard__name {
+  max-width: 30rem;
+}
+
+.wizard__either {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.wizard__detection,
+.wizard__questions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.wizard__folder,
+.wizard__processes,
+.wizard__evidence-part,
+.wizard__process-facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+// The one thing that holds the plan up, so it stands out from the facts around it.
+.wizard__questions {
+  padding: var(--space-4);
+  border: 2px solid var(--status-warning-border);
+  border-radius: var(--radius-md);
+  background: var(--status-warning-bg);
+}
+
+.wizard__evidence-part,
+.wizard__process-facts {
+  gap: var(--space-1);
 }
 
 .wizard__process {
+  padding: var(--space-2) 0;
+}
+
+.wizard__process-facts {
+  padding-left: calc(1.25rem + var(--space-2));
+}
+
+.wizard__setting {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
+  gap: var(--space-2) var(--space-3);
+
+  .ui-field {
+    flex: 1 1 16rem;
+  }
+
+  // Level with the input, under the setting's name.
+  app-ui-button {
+    margin-top: calc(1.75rem + var(--space-2));
+  }
+}
+
+.wizard__setting-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
-  padding: var(--space-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  font-size: var(--font-size-sm);
-  color: var(--text-primary);
-
-  input {
-    margin-top: var(--space-1);
-  }
-
-  &--disabled {
-    color: var(--text-muted);
-  }
+  min-height: 1.75rem;
+  overflow-wrap: anywhere;
 }
 
-.wizard__process-body {
-  display: grid;
+.wizard__settled {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--control-height);
+  overflow-wrap: anywhere;
+}
+
+.wizard__link {
+  display: inline-flex;
+  align-items: center;
   gap: var(--space-1);
-  min-width: 0;
+  min-height: var(--control-height);
+  padding: 0 var(--space-1);
+  border: none;
+  background: none;
+  color: var(--text-link);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
 
-  code {
-    font-family: var(--font-mono);
-    overflow-wrap: anywhere;
+  &:focus-visible {
+    outline: none;
+    border-radius: var(--radius-sm);
+    box-shadow: var(--focus-ring);
   }
 }
 
-.wizard__process-meta {
-  color: var(--text-secondary);
+@media (max-width: 640px) {
+  .wizard__setting app-ui-button {
+    margin-top: 0;
+  }
 }
