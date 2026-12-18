@@ -24,6 +24,10 @@ const SIGNED_IN_PAGE =
   '<!doctype html><meta charset="utf-8"><title>DeployAI</title>' +
   '<body style="font-family:system-ui;padding:3rem">Signed in to DeployAI. You can close this tab.</body>';
 
+const NOT_SIGNED_IN_PAGE =
+  '<!doctype html><meta charset="utf-8"><title>DeployAI</title>' +
+  '<body style="font-family:system-ui;padding:3rem">Sign-in did not go through. You can close this tab.</body>';
+
 /**
  * Signs in with nothing pasted: listens once on a random port of 127.0.0.1, sends the browser to
  * DeployAI's GitHub login naming that port, and takes the tokens from the one redirect that comes
@@ -37,8 +41,10 @@ export async function signInThroughLoopback(options: LoopbackSignInOptions): Pro
   const callbackPath = `/deployai/${nonce}`;
 
   let resolveTokens!: (tokens: SignedInTokens) => void;
-  const received = new Promise<SignedInTokens>((resolve) => {
+  let rejectSignIn!: (error: Error) => void;
+  const received = new Promise<SignedInTokens>((resolve, reject) => {
     resolveTokens = resolve;
+    rejectSignIn = reject;
   });
 
   const server = createServer((request, response) => {
@@ -47,6 +53,22 @@ export async function signInThroughLoopback(options: LoopbackSignInOptions): Pro
       request.method === 'GET' && url.pathname === callbackPath
         ? parseTokensFromCallbackUrl(url.toString())
         : null;
+
+    // The API sends a refusal back here too (github_incorrect_client_credentials, invalid_state…):
+    // ending now with its reason beats waiting out the whole timeout to say only "timed out".
+    const refusal =
+      request.method === 'GET' && url.pathname === callbackPath ? url.searchParams.get('error') : null;
+    if (refusal) {
+      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }).end(NOT_SIGNED_IN_PAGE);
+      rejectSignIn(
+        new DeployAIApiError(
+          refusal,
+          `Sign-in was refused (${refusal}). If it names DeployAI's own credentials, it is DeployAI's ` +
+            'configuration to fix, not the user\'s; otherwise call mcp_auth again.'
+        )
+      );
+      return;
+    }
 
     if (!tokens) {
       response.writeHead(404, { 'Content-Type': 'text/plain' }).end('Not found');

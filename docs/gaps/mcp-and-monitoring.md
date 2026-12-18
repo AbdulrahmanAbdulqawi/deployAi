@@ -24,6 +24,55 @@ The sign-in itself needed two workarounds, both still open:
 The MCP also has no tool for a DNS connection's zones: whether a domain could be pointed had to be
 asked of the API directly.
 
+## An end-to-end test through the MCP stalled at three steps (closed and run live 2026-12-17)
+
+Planning scenario tests driven entirely through the MCP showed it could read and deploy an app but
+not make one, configure one or remove one: there was no tool for `POST /api/projects/from-plan`, for
+writing a setting, or for `DELETE /api/projects/{id}`. Each stall meant finishing in the UI or in
+Coolify by hand. The API already served all three; only the tools were missing. `create_project`,
+`set_settings` and `delete_project` now exist (`src/tools/project-lifecycle.ts`), with
+`create_coolify_app` (`POST /api/credentials/coolify/projects`) added once it turned out a new Coolify
+project cannot be made without it — see the findings below.
+
+Two choices in them are deliberate:
+
+- **A secret never travels as a value.** `set_settings` refuses a literal for a secret-looking key or
+  a URL with credentials in it, and `generate: true` makes a random value inside the MCP process, so
+  it reaches the provider and DeployAI's encrypted store without passing through the conversation.
+- **A delete names what it deletes.** `delete_project` takes `confirm_name` and compares it with the
+  project before calling the API, so a stale or mistyped id removes nothing.
+
+Still open: a setting cannot be removed (the API has no per-key delete), and the secret check guesses
+from the key name.
+
+### The live run, and what it found
+
+Run on 2026-12-17 against the local API and the Homelab Coolify, on a throwaway app
+(`deployat-test-go`, Coolify project `test`): `create_coolify_app` → `create_project` →
+`set_settings` → `delete_project`. Every step did what it says. A plain setting and a generated secret
+both reached the Coolify app (the secret stored as secret, its value never printed); a literal
+`FOO_TOKEN` was refused with nothing written; a wrong `confirm_name` deleted nothing; the real delete
+removed the Coolify application **and** its database and the DeployAI project, and left the shared
+Coolify project `test` in place. Four findings:
+
+- **On Coolify, "provider project" means an existing application.** `list_provider_projects` lists
+  Coolify *applications*, and `from-plan`'s `providerProjectId` is an application uuid. The wizard
+  makes a new application first and binds that; an agent following the API's naming would bind an app
+  that already runs, and `delete_project` would later tear that app down. `create_coolify_app` exists
+  for this, and both tool descriptions now say it — but the API's own naming still invites the mistake.
+- **Creating a project provisions a real database whether or not it was asked for.**
+  `CreateProjectAsync` calls `EnsureFromRepoAsync`, which provisions every database the repository is
+  detected to need; `includePostgres: false` did not stop a Postgres being made on Coolify and wired
+  into the server (and the server's config then reads `includePostgres: true`). That is the intended
+  "DeployAI does it" behaviour, but the flag looks like an opt-out and is not one; nothing can create a
+  project without its database.
+- **The target config stores the Coolify project uuid under `railwayProjectId`.** A provider-named key
+  holding another provider's value — the kind of name that gets read by the wrong branch.
+- **`POSTGRES_URL` is listed as not secret.** The environment list's masking guess missed a connection
+  string that carries the database password, while `DATABASE_URL` beside it was masked. The same app
+  (Go) also received .NET-style `ConnectionStrings__Default` keys: the guessed key list, recorded under
+  provisioning.
+
 ## `/api/health/db` is public and says too much
 
 Found 2026-12-17 while building `deployai_status`. `HealthController`'s database check answers anyone,

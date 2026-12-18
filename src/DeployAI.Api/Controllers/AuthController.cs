@@ -92,7 +92,21 @@ public sealed class AuthController : ControllerBase
             return Redirect($"{_appOptions.FrontendUrl}/auth/callback?error=invalid_state");
         }
 
-        var accessToken = await _gitHubService.ExchangeCodeForTokenAsync(code, cancellationToken);
+        // A loopback address reaches here only through the state DeployAI issued, already checked.
+        var destination = statePayload?.LoopbackRedirect ?? $"{_appOptions.FrontendUrl}/auth/callback";
+
+        string accessToken;
+        try
+        {
+            accessToken = await _gitHubService.ExchangeCodeForTokenAsync(code, cancellationToken);
+        }
+        catch (GitHubOAuthException refused)
+        {
+            // Sent back with GitHub's reason rather than a 500: app.deployat.com's first sign-in
+            // (2026-12-17) failed here and neither the screen nor the log said why.
+            return Redirect($"{destination}?error=github_{SignInRefusalCode(refused.Error)}");
+        }
+
         var profile = await _gitHubService.GetUserProfileAsync(accessToken, cancellationToken);
 
         var user = await _db.Users.FirstOrDefaultAsync(u => u.GitHubId == profile.Id, cancellationToken);
@@ -126,14 +140,19 @@ public sealed class AuthController : ControllerBase
 
         await _db.SaveChangesAsync(cancellationToken);
 
-        // A loopback address reaches here only through the state DeployAI issued, already checked.
-        var destination = statePayload?.LoopbackRedirect ?? $"{_appOptions.FrontendUrl}/auth/callback";
         var redirect = destination +
                        $"?accessToken={Uri.EscapeDataString(tokenPair.AccessToken)}" +
                        $"&refreshToken={Uri.EscapeDataString(tokenPair.RefreshToken)}" +
                        $"&expiresIn={tokenPair.ExpiresIn}";
         return Redirect(redirect);
     }
+
+    /// <summary>
+    /// GitHub's error code as it may go into a URL: GitHub documents snake_case codes, and anything
+    /// else is reported as a plain refusal rather than echoed into the address bar.
+    /// </summary>
+    private static string SignInRefusalCode(string error) =>
+        System.Text.RegularExpressions.Regex.IsMatch(error, "^[a-z_]{1,64}$") ? error : "refused";
 
     /// <summary>
     /// Exchanges a valid, unexpired refresh token for a new access/refresh token pair. The old

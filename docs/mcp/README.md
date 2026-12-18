@@ -69,6 +69,10 @@ no longer how a person signs in.
 | `service_status` | `GET /api/projects/{id}/services/{targetId}/status` |
 | `runtime_logs` | `GET /api/projects/{id}/services/{targetId}/runtime-logs?lines` |
 | `missing_settings` | `GET /api/projects/{id}/environment/missing?targetId&lines` |
+| `create_coolify_app` | `POST /api/credentials/coolify/projects` (a new, undeployed Coolify application) |
+| `create_project` | `POST /api/projects/from-plan` (deploys nothing; provisions the databases the repo needs) |
+| `set_settings` | `POST /api/projects/{id}/environment/compose?targetId` — secrets only as `generate: true`, made in the MCP process |
+| `delete_project` | `GET /api/projects/{id}` (name check), then `DELETE /api/projects/{id}?force` |
 | `list_deployments` | `GET /api/projects/{id}/deployments?page` |
 | `get_deployment` / `get_deployment_logs` | `GET /api/deployments/{id}`, `/api/deployments/{id}/logs?target` |
 | `verify_deployment` | `POST /api/deployments/{id}/verify?scope` |
@@ -110,6 +114,11 @@ API errors come back as the tool result with `isError: true` and the API's own c
 ```
 
 ## Not yet
+
+- A setting cannot be removed: the API has no delete for one variable, so a "missing setting"
+  scenario can only be staged on a fresh project, never by unsetting a key on a live one.
+- `set_settings` decides "this is a secret" from the key name and from credentials in a URL. A
+  secret under a harmless name (`MY_VALUE`) is still accepted as a literal.
 
 - Railway and a user's own Coolify have no status source in `/api/health/providers`; they report
   `could_not_check`.
