@@ -82,18 +82,30 @@ public sealed class AuthController : ControllerBase
     /// tokens in the query string. Redirects with <c>?error=invalid_state</c> on a bad/expired
     /// state value instead of failing outright.
     /// </summary>
-    /// <param name="code">The GitHub OAuth authorization code.</param>
+    /// <param name="code">The GitHub OAuth authorization code. Absent when GitHub refused.</param>
     /// <param name="state">The anti-CSRF state value issued by <see cref="GitHubLogin"/>.</param>
+    /// <param name="error">GitHub's reason when there is no code, such as <c>access_denied</c> for a pressed Cancel.</param>
     [HttpGet("github/callback")]
-    public async Task<IActionResult> GitHubCallback([FromQuery] string code, [FromQuery] string state, CancellationToken cancellationToken)
+    public async Task<IActionResult> GitHubCallback(
+        [FromQuery] string? code,
+        [FromQuery] string? state,
+        [FromQuery] string? error,
+        CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(code) || !_stateStore.TryValidateAndConsume(state, out var statePayload))
+        if (string.IsNullOrWhiteSpace(state) || !_stateStore.TryValidateAndConsume(state, out var statePayload))
         {
             return Redirect($"{_appOptions.FrontendUrl}/auth/callback?error=invalid_state");
         }
 
         // A loopback address reaches here only through the state DeployAI issued, already checked.
         var destination = statePayload?.LoopbackRedirect ?? $"{_appOptions.FrontendUrl}/auth/callback";
+
+        // Pressing Cancel on GitHub's page comes back with no code. While code was a required
+        // parameter, that person was shown a page of validation JSON.
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return Redirect($"{destination}?error=github_{SignInRefusalCode(error ?? "refused")}");
+        }
 
         string accessToken;
         try

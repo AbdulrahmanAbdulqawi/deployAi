@@ -1,15 +1,15 @@
+// The sign in the window. The word always says it; the colour only helps.
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-1) var(--space-2);
+  gap: 6px;
+  padding: 4px 10px;
+  border: 2px solid currentColor;
   border-radius: var(--radius-pill);
   font-size: var(--font-size-code-sm);
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  border: 1px solid transparent;
-  line-height: 1;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
 
   app-ui-icon {
     color: inherit;
@@ -17,94 +17,63 @@
 }
 
 .live {
-  background: var(--status-emerald-bg);
-  color: var(--status-emerald);
-  border-color: var(--status-emerald-border);
-
-  &::before {
-    content: '';
-    width: 0.375rem;
-    height: 0.375rem;
-    border-radius: 50%;
-    background: currentColor;
-    flex-shrink: 0;
-  }
+  background: var(--status-success-bg);
+  color: var(--status-success);
 }
 
 .working {
-  background: var(--status-accent-bg);
-  color: var(--status-accent);
-  border-color: color-mix(in srgb, var(--status-accent) 35%, transparent);
+  background: var(--mk-ready-bg);
+  color: var(--mk-ready-text);
 }
 
 .failed {
   background: var(--status-danger-bg);
   color: var(--status-danger);
-  border-color: var(--status-danger-border);
 }
 
 .attention {
   background: var(--status-warning-bg);
   color: var(--status-warning);
-  border-color: var(--status-warning-border);
 }
 
 .idle {
   background: var(--surface-interactive);
   color: var(--text-secondary);
-  border-color: var(--border-default);
 }
 
-.badge--dot {
-  padding: 0;
-  gap: 0;
-  background: transparent;
-  border-color: transparent;
-
-  &::before {
-    display: none;
-  }
-}
-
-.badge--dot-label {
-  gap: var(--space-2);
+// Nobody could look: no colour, and the one dashed edge in the app.
+.unknown {
+  border: 2px dashed var(--border-unknown);
+  background: var(--status-unknown-bg);
+  color: var(--status-unknown);
 }
 
 .badge__dot {
+  flex: none;
   width: 0.625rem;
   height: 0.625rem;
   border-radius: 50%;
   background: currentColor;
-  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 16%, transparent);
-  flex-shrink: 0;
 }
 
-.badge__dot-label {
-  font-size: var(--font-size-sm);
-  font-weight: 500;
-  letter-spacing: normal;
-  text-transform: none;
+// The dot alone, where a word would not fit; its name is in the label for everyone who cannot see it.
+.badge--dot:not(.badge--dot-label) {
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 
-.badge--dot.live .badge__dot,
 .badge--dot.working .badge__dot {
-  animation: badge-dot-blink 2.8s ease-in-out infinite;
+  animation: badge-dot-blink 1.8s ease-in-out infinite;
 }
 
 @keyframes badge-dot-blink {
-  0%,
-  100% {
-    opacity: 1;
-    box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 24%, transparent);
-  }
   50% {
     opacity: 0.25;
-    box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 0%, transparent);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .badge--dot.live .badge__dot,
   .badge--dot.working .badge__dot {
     animation: none;
   }

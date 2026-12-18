@@ -43,15 +43,15 @@ describe('DeploymentSetupPanelComponent', () => {
     fixture.detectChanges();
 
     const text = fixture.nativeElement.textContent;
-    expect(text).toContain('Single-origin deployment setup');
-    expect(text).not.toContain('Split-origin deployment setup');
+    expect(text).toContain('from one address');
+    expect(text).not.toContain('let them talk to each other');
   });
 
-  it('still says split-origin for a split-origin deployment', () => {
+  it('says a split-origin app is two parts that talk to each other', () => {
     fixture.componentRef.setInput('readiness', readiness(false));
     fixture.detectChanges();
 
-    expect(fixture.nativeElement.textContent).toContain('Split-origin deployment setup');
+    expect(fixture.nativeElement.textContent).toContain('let them talk to each other');
   });
 
   it('does not promise AI generation for files the graph writes', () => {

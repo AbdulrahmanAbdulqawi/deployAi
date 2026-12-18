@@ -1,0 +1,336 @@
+// The landing page's motion, kept apart from its layout so each stylesheet stays inside the
+// per-component size budget. Everything here is switched off while the page holds still, at the end.
+
+// ── Motion ──────────────────────────────────────────────────────────────────
+// Everything moves with the individual `translate` / `rotate` / `scale` properties rather than
+// `transform`, so an entrance never wipes out an element's resting tilt (the sticker, the note).
+
+$lp-ease: cubic-bezier(0.22, 1, 0.36, 1);
+$lp-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+// The rail fades in; the strings and sign drop from above, then sway.
+.lp-hanger__rail {
+  animation: lp-fade 500ms ease-out both;
+}
+
+.lp-hanger__swing {
+  animation:
+    lp-drop 900ms cubic-bezier(0.34, 1.45, 0.64, 1) 150ms both,
+    lp-sway 6s ease-in-out 1.4s infinite;
+}
+
+// Hero copy, on load.
+.lp-enter {
+  animation: lp-rise 750ms $lp-ease both;
+  animation-delay: var(--d, 0ms);
+}
+
+// The marker stroke under the accent word, drawn after the headline lands.
+.lp-accent--drawn {
+  position: relative;
+  isolation: isolate;
+
+  &::after {
+    content: '';
+    position: absolute;
+    left: -0.04em;
+    right: -0.04em;
+    bottom: 0.06em;
+    height: 0.16em;
+    border-radius: 0.08em;
+    background: var(--mk-butter);
+    z-index: -1;
+    transform-origin: left center;
+    animation: lp-draw 650ms $lp-ease 750ms both;
+  }
+}
+
+// The sign turning round: CLOSED on the front, OPEN on the back.
+.lp-flip {
+  display: grid;
+  width: 100%;
+  max-width: 340px;
+  transform-style: preserve-3d;
+  transition: transform 1000ms $lp-spring;
+
+  &.is-open {
+    transform: rotateY(180deg);
+  }
+
+  &__face {
+    grid-area: 1 / 1;
+    justify-content: center;
+    -webkit-backface-visibility: hidden;
+    backface-visibility: hidden;
+  }
+
+  // CLOSED is two letters longer than OPEN; at the same size it runs off the sign.
+  &__face--closed .lp-sign__word {
+    color: var(--mk-muted);
+    font-size: clamp(46px, 6.4vw, 68px);
+  }
+
+  &__face--open {
+    transform: rotateY(180deg);
+  }
+}
+
+.lp-hanger {
+  perspective: 900px;
+}
+
+// Scroll reveals (see LandingRevealDirective).
+.lp-reveal {
+  opacity: 0;
+  translate: 0 28px;
+  transition:
+    opacity 700ms $lp-ease,
+    translate 700ms $lp-ease,
+    rotate 900ms $lp-spring;
+
+  &.is-in {
+    opacity: 1;
+    translate: 0 0;
+  }
+
+  &--swing {
+    rotate: 5deg;
+
+    &.is-in {
+      rotate: 0deg;
+    }
+  }
+}
+
+// A group whose children come in one after another rather than together.
+.lp-stagger.lp-reveal {
+  opacity: 1;
+  translate: 0 0;
+
+  > * {
+    opacity: 0;
+    translate: 0 24px;
+    transition:
+      opacity 650ms $lp-ease,
+      translate 650ms $lp-ease,
+      transform var(--motion-normal) var(--motion-ease),
+      box-shadow var(--motion-normal) var(--motion-ease);
+  }
+
+  &.is-in > * {
+    opacity: 1;
+    translate: 0 0;
+  }
+
+  @for $i from 2 through 6 {
+    &.is-in > :nth-child(#{$i}) {
+      transition-delay: #{($i - 1) * 110}ms, #{($i - 1) * 110}ms, 0ms, 0ms;
+    }
+  }
+}
+
+// Cards lift off the page under the pointer, like a sign card picked up.
+.lp-cards .lp-card {
+  transition:
+    transform var(--motion-normal) var(--motion-ease),
+    box-shadow var(--motion-normal) var(--motion-ease);
+
+  &:hover {
+    transform: translate(-3px, -3px) rotate(-0.5deg);
+    box-shadow: 9px 9px 0 var(--mk-ink);
+  }
+}
+
+.lp-sticker:hover {
+  animation: lp-wiggle 500ms ease-in-out;
+}
+
+// Demo: each step slides in, its status lines follow, the little sign pops when it changes.
+.lp-demo__step {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 16px;
+  animation: lp-step-in 500ms $lp-ease both;
+}
+
+.lp-line {
+  animation: lp-line-in 450ms $lp-ease both;
+  animation-delay: calc(var(--i, 0) * 280ms + 350ms);
+}
+
+.lp-pop {
+  animation: lp-pop 500ms $lp-spring both;
+}
+
+.lp-stages {
+  margin-bottom: 12px;
+}
+
+.lp-play {
+  margin-left: auto;
+  font: inherit;
+  font-weight: 800;
+  font-size: 14px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 2px dashed var(--mk-ink);
+  background: transparent;
+  color: var(--mk-ink);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--mk-white);
+  }
+}
+
+.lp-progress {
+  height: 4px;
+  margin-bottom: 26px;
+  border-radius: 2px;
+  background: var(--mk-line);
+  overflow: hidden;
+
+  &__bar {
+    display: block;
+    height: 100%;
+    background: var(--mk-tomato);
+    transform-origin: left center;
+    // Same length as DEMO_STEP_MS in landing.component.ts.
+    animation: lp-progress 5500ms linear both;
+  }
+}
+
+// The logbook's pulse: something is watching.
+.lp-live {
+  position: relative;
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 10px;
+  border-radius: 50%;
+  background: var(--mk-open-bg);
+  vertical-align: 1px;
+
+  &::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border-radius: 50%;
+    border: 2px solid var(--mk-open-bg);
+    animation: lp-ping 2s ease-out infinite;
+  }
+}
+
+@keyframes lp-fade {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes lp-rise {
+  from {
+    opacity: 0;
+    translate: 0 22px;
+  }
+}
+
+@keyframes lp-drop {
+  from {
+    opacity: 0;
+    translate: 0 -160px;
+  }
+}
+
+@keyframes lp-sway {
+  0%,
+  100% {
+    rotate: -3deg;
+  }
+  50% {
+    rotate: -1deg;
+  }
+}
+
+@keyframes lp-draw {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes lp-step-in {
+  from {
+    opacity: 0;
+    translate: 18px 0;
+  }
+}
+
+@keyframes lp-line-in {
+  from {
+    opacity: 0;
+    translate: -12px 0;
+  }
+}
+
+@keyframes lp-pop {
+  from {
+    scale: 0.6;
+    opacity: 0;
+  }
+}
+
+@keyframes lp-progress {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@keyframes lp-ping {
+  from {
+    scale: 1;
+    opacity: 0.9;
+  }
+  to {
+    scale: 2.4;
+    opacity: 0;
+  }
+}
+
+@keyframes lp-wiggle {
+  25% {
+    rotate: 3deg;
+  }
+  75% {
+    rotate: -2deg;
+  }
+}
+
+// Holding still (see LandingMotion): everything is simply where it ends up. Nothing is hidden waiting for an animation.
+.lp[data-motion='still'] {
+  .lp-enter,
+  .lp-hanger__swing,
+  .lp-hanger__rail,
+  .lp-accent--drawn::after,
+  .lp-demo__step,
+  .lp-line,
+  .lp-pop,
+  .lp-live::after,
+  .lp-progress__bar,
+  .lp-sticker:hover {
+    animation: none;
+  }
+
+  .lp-reveal,
+  .lp-stagger.lp-reveal > * {
+    opacity: 1;
+    translate: 0 0;
+    rotate: 0deg;
+    transition: none;
+  }
+
+  .lp-flip,
+  .lp-btn,
+  .lp-cards .lp-card {
+    transition: none;
+  }
+}

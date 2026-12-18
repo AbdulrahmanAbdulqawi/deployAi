@@ -701,7 +701,7 @@ public sealed class DeploymentJobRunner
         run.CompletedAt = now;
         _db.DeploymentLogs.Add(new DeploymentLog { DeploymentTargetId = run.Id, Sequence = 0, Line = $"Skipped: {reason}", LoggedAt = now });
         await _db.SaveChangesAsync(cancellationToken);
-        await BroadcastStatusAsync(run.DeploymentId, run.ProviderName, run.Status);
+        await BroadcastStatusAsync(run);
         await FinalizeDeploymentAsync(run.DeploymentId, cancellationToken);
     }
 
@@ -746,7 +746,7 @@ public sealed class DeploymentJobRunner
             target.CompletedAt = DateTimeOffset.UtcNow;
             await _db.SaveChangesAsync(cancellationToken);
             await RecordInLedgerAsync(target.Id, "promote", ct => _releaseLedger.PromoteAsync(target.Id, ct), cancellationToken);
-            await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
+            await BroadcastStatusAsync(target);
             await FinalizeDeploymentAsync(deployment.Id, cancellationToken);
             return;
         }
@@ -764,7 +764,7 @@ public sealed class DeploymentJobRunner
         deployment.Status = DeploymentStatuses.InProgress;
         deployment.StartedAt ??= DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(cancellationToken);
-        await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
+        await BroadcastStatusAsync(target);
         await ReportReleaseStartedAsync(target, deployment, project, cancellationToken);
 
         // Set once the provider said this release's container started -- whatever the container
@@ -2001,7 +2001,7 @@ public sealed class DeploymentJobRunner
                 target.Id, "stage failed", ct => _releaseLedger.MarkStageAsync(target.Id, ServiceReleaseStage.Failed, ct), cancellationToken);
         }
 
-        await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
+        await BroadcastStatusAsync(target);
         await FinalizeDeploymentAsync(deployment.Id, cancellationToken);
     }
 
@@ -2555,7 +2555,7 @@ public sealed class DeploymentJobRunner
                 await PersistDeploymentTargetStateAsync(target, cancellationToken);
                 await RecordInLedgerAsync(
                     target.Id, "stage failed", ct => _releaseLedger.MarkStageAsync(target.Id, ServiceReleaseStage.Failed, ct), cancellationToken);
-                await BroadcastStatusAsync(deployment.Id, target.ProviderName, target.Status);
+                await BroadcastStatusAsync(target);
                 await FinalizeDeploymentAsync(deployment.Id, cancellationToken);
                 return false;
             }
@@ -4697,13 +4697,17 @@ public sealed class DeploymentJobRunner
             cancellationToken);
 
         await _hub.Clients.Group(deploymentId.ToString())
-            .SendAsync("LogLine", deploymentId, target.ProviderName, sequence, line, cancellationToken);
+            .SendAsync("LogLine", deploymentId, target.ProviderName, sequence, line, target.Id, cancellationToken);
     }
 
-    private async Task BroadcastStatusAsync(Guid deploymentId, string providerName, string status, CancellationToken cancellationToken = default)
+    /// <remarks>
+    /// Carries the target's id. A website and a server on one Coolify both say "coolify", and with the provider
+    /// name alone the page marked both online the moment the first one was.
+    /// </remarks>
+    private async Task BroadcastStatusAsync(DeploymentTarget target, CancellationToken cancellationToken = default)
     {
-        await _hub.Clients.Group(deploymentId.ToString())
-            .SendAsync("StatusChanged", deploymentId, providerName, status, cancellationToken);
+        await _hub.Clients.Group(target.DeploymentId.ToString())
+            .SendAsync("StatusChanged", target.DeploymentId, target.ProviderName, target.Status, target.Id, cancellationToken);
     }
 
     private async Task<int> NextSequenceAsync(Guid deploymentTargetId, CancellationToken cancellationToken)

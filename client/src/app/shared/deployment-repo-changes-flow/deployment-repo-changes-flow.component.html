@@ -1,6 +1,6 @@
 <div class="repo-changes" [class.repo-changes--compact]="compact()">
   @if (!compact() && (contextLines().length > 0 || contextSummary())) {
-    <details class="repo-changes__context" [open]="!compact()">
+    <details class="repo-changes__context">
       <summary class="repo-changes__context-summary">
         <app-ui-icon name="log" size="sm" statusClass="muted" />
         <span>{{ contextTitle() }}</span>
@@ -16,7 +16,7 @@
             [readOnly]="true"
             [showToggle]="false"
             [showProviderPrefix]="false"
-            [title]="contextTitle()"
+            title="From the log"
             [lines]="contextLines()" />
         } @else if (contextSummary()) {
           <p class="repo-changes__context-text">{{ contextSummary() }}</p>
@@ -42,7 +42,7 @@
     <div class="repo-changes__activity">
       <div class="repo-changes__activity-label">
         <app-ui-icon name="code" size="sm" statusClass="accent" />
-        <span class="u-label-caps">Claude activity</span>
+        <span>What Claude is doing</span>
       </div>
       <app-live-log-panel
         [embedded]="true"
@@ -57,20 +57,14 @@
 
   @if (changeResult()) {
     <div class="repo-changes__result">
-      @if (generateDurationLabel(); as duration) {
-        <p class="repo-changes__duration u-text-muted">Generated in {{ duration }}</p>
-      }
       <p>
         @if (recoveredExistingChanges()) {
-          DeployAt already prepared these changes on branch
+          DeployAt already prepared this change. It is not in your project yet.
         } @else {
-          Changes are on branch
+          The change is ready. It is not in your project yet.
         }
-        <code class="u-code-sm">{{ changeResult()!.branchName }}</code>.
-        @if (!isUpload()) {
-          <a class="repo-changes__link" [href]="changeResult()!.pullRequestUrl" target="_blank" rel="noopener">
-            Review pull request
-          </a>
+        @if (!isUpload() && changeResult()!.pullRequestUrl; as url) {
+          <a class="repo-changes__link" [href]="url" target="_blank" rel="noopener">See the change on GitHub</a>
         }
       </p>
       <div class="repo-changes__result-actions">
@@ -80,7 +74,7 @@
           [disabled]="usingBranch() || merging() || !projectId()"
           [loading]="usingBranch()"
           (click)="useBranchAndDeploy()">
-          Use branch &amp; deploy
+          Publish with this change
         </app-ui-button>
         <app-ui-button
           variant="secondary"

@@ -1,0 +1,47 @@
+<section class="questions">
+  <div class="wrap questions__row">
+    <h2>Questions people ask first</h2>
+    <div>
+      <details>
+        <summary>Do I need to know about servers?</summary>
+        <p>No. You need your project on GitHub and a few minutes to answer what only you can, such as the key for a service you use.</p>
+      </details>
+      <details>
+        <summary>Will it change my code?</summary>
+        <p>DeployAt adds the files that tell a server how to build and run your app, and keeps those files up to date. When it suggests a fix to your own code, it puts it in a pull request for you to accept or ignore.</p>
+      </details>
+      <details>
+        <summary>Why does GitHub ask for read and write access?</summary>
+        <p>Reading is how DeployAt finds out what your app needs. Writing is how it adds those files. GitHub offers this as one permission for all of your projects; DeployAt works on the ones you add.</p>
+      </details>
+      <details>
+        <summary>Will it work with my project?</summary>
+        <p>The quickest way to know is to pick it. You see the plan, including anything DeployAt could not work out, before anything is published.</p>
+      </details>
+      <details>
+        <summary>What if I want to leave?</summary>
+        <p>Your code stays in your GitHub, with the files DeployAt added. They are ordinary Docker files that other hosts can use.</p>
+      </details>
+    </div>
+  </div>
+</section>
+
+<section class="stories" id="stories">
+  <div class="wrap">
+    <h2>Prefer to see it as a story?</h2>
+    <p class="lead">The same product, shown through three made-up people. Pick the one most like you.</p>
+    <ul>
+      @for (story of stories; track story.id) {
+        <li>
+          <a class="story" [routerLink]="['/for', story.id]">
+            <app-landing-character [story]="story.id" [decorative]="true" />
+            <span>
+              <b>{{ story.label }}</b>
+              {{ story.audience }}
+            </span>
+          </a>
+        </li>
+      }
+    </ul>
+  </div>
+</section>

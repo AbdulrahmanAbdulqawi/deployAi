@@ -5,12 +5,13 @@ import { ApiService } from '../../core/services/api.service';
 import { AuthService } from '../../core/services/auth.service';
 import { SessionStore } from '../../core/stores/session.store';
 import { ButtonComponent } from '../../shared/ui/button/button.component';
+import { SectionComponent } from '../../shared/ui/section/section.component';
 import { StatusBadgeComponent } from '../../shared/status-badge/status-badge.component';
 
 @Component({
   selector: 'app-account',
   standalone: true,
-  imports: [FormsModule, ButtonComponent, StatusBadgeComponent],
+  imports: [FormsModule, ButtonComponent, SectionComponent, StatusBadgeComponent],
   templateUrl: './account.component.html',
   styleUrl: './account.component.scss'
 })

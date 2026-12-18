@@ -1,4 +1,4 @@
-import { Component, computed, DestroyRef, effect, inject, input, output, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, input, output, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { ApiService } from '../../core/services/api.service';
 import {
@@ -13,6 +13,7 @@ import { ElapsedTimer, ElapsedTimerService } from '../../core/services/elapsed-t
 import { formatDurationMs } from '../../core/utils/duration';
 import { ButtonComponent } from '../ui/button/button.component';
 import { IconComponent } from '../ui/icon/icon.component';
+import { SectionComponent } from '../ui/section/section.component';
 import { ToastService } from '../ui/toast/toast.service';
 import { DeploymentRepoChangesFlowComponent } from '../deployment-repo-changes-flow/deployment-repo-changes-flow.component';
 import { ActivityLine } from '../live-log-panel/live-log-panel.component';
@@ -24,7 +25,7 @@ type CheckGroup = { key: 'website' | 'server' | 'connection'; label: string; che
 @Component({
   selector: 'app-deployment-verification-panel',
   standalone: true,
-  imports: [DatePipe, ButtonComponent, IconComponent, DeploymentRepoChangesFlowComponent, OperationProgressComponent],
+  imports: [DatePipe, ButtonComponent, IconComponent, SectionComponent, DeploymentRepoChangesFlowComponent, OperationProgressComponent],
   templateUrl: './deployment-verification-panel.component.html',
   styleUrl: './deployment-verification-panel.component.scss'
 })
@@ -45,7 +46,7 @@ export class DeploymentVerificationPanelComponent {
 
   readonly verifying = signal(false);
   readonly verificationResult = signal<DeploymentVerificationResult | null>(null);
-  readonly verificationScope = signal<DeploymentVerificationScope>('both');
+  private readonly chosenScope = signal<DeploymentVerificationScope | null>(null);
   readonly verifyError = signal<string | null>(null);
   readonly checkDurationMs = signal<number | null>(null);
 
@@ -101,6 +102,15 @@ export class DeploymentVerificationPanelComponent {
     return 'server';
   });
 
+  /**
+   * What the user picked while the app still has it, else what fits the app. This was an effect writing
+   * the signal it read, which Angular refuses (NG0600), so an app with one part kept "Website & API".
+   */
+  readonly verificationScope = computed((): DeploymentVerificationScope => {
+    const chosen = this.chosenScope();
+    return chosen && this.scopeOptions().some(option => option.value === chosen) ? chosen : this.defaultScope();
+  });
+
   readonly plannedCheckGroups = computed((): CheckGroup[] => {
     const groups: CheckGroup[] = [
       { key: 'website', label: 'Website', checks: [] },
@@ -108,9 +118,7 @@ export class DeploymentVerificationPanelComponent {
       { key: 'connection', label: 'Connection', checks: [] }
     ];
 
-    const scope = this.scopeOptions().some(option => option.value === this.verificationScope())
-      ? this.verificationScope()
-      : this.defaultScope();
+    const scope = this.verificationScope();
 
     if (scope === 'website' || scope === 'both') {
       groups[0].checks = [
@@ -154,14 +162,6 @@ export class DeploymentVerificationPanelComponent {
   constructor(elapsedTimerService: ElapsedTimerService) {
     this.verifyTimer = elapsedTimerService.create();
     inject(DestroyRef).onDestroy(() => this.verifyTimer.destroy());
-
-    effect(() => {
-      const options = this.scopeOptions();
-      const current = this.verificationScope();
-      if (!options.some(option => option.value === current)) {
-        this.verificationScope.set(this.defaultScope());
-      }
-    });
   }
 
   readonly resultStats = computed(() => {
@@ -170,7 +170,8 @@ export class DeploymentVerificationPanelComponent {
       passed: checks.filter(check => check.status === 'passed').length,
       failed: checks.filter(check => check.status === 'failed').length,
       warning: checks.filter(check => check.status === 'warning').length,
-      skipped: checks.filter(check => check.status === 'skipped').length
+      skipped: checks.filter(check => check.status === 'skipped').length,
+      unknown: checks.filter(check => check.status === 'inconclusive').length
     };
   });
 
@@ -187,7 +188,7 @@ export class DeploymentVerificationPanelComponent {
   readonly hasRepoContext = computed(() => !!(this.repoOwner() && this.repo() && this.branch()));
 
   setScope(scope: DeploymentVerificationScope): void {
-    this.verificationScope.set(scope);
+    this.chosenScope.set(scope);
   }
 
   runChecks(): void {
@@ -195,11 +196,9 @@ export class DeploymentVerificationPanelComponent {
       return;
     }
 
-    const scope = this.scopeOptions().some(option => option.value === this.verificationScope())
-      ? this.verificationScope()
-      : this.defaultScope();
+    const scope = this.verificationScope();
 
-    this.verificationScope.set(scope);
+    this.chosenScope.set(scope);
     this.verifying.set(true);
     this.verifyError.set(null);
     this.checkDurationMs.set(null);

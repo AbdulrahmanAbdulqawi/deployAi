@@ -1,137 +1,108 @@
-<section class="history">
-  <header class="history__header">
-    <div class="history__header-copy">
-      <h1 class="u-headline-md">Activity</h1>
-      <p class="history__intro u-text-secondary">
-        Past deploys for this app. Open any run to review logs and status.
-      </p>
+<div class="ui-blocks">
+  <header class="ui-page-head">
+    <div>
+      <h1>Activity</h1>
+      <p>Every time this app was published. Open one to see what happened.</p>
     </div>
     @if (!loading() && deployments().length > 0) {
-      <div class="history__search u-glass-panel">
+      <label class="history__search">
+        <span class="u-visually-hidden">Search by change or branch</span>
         <app-ui-icon name="search" size="sm" statusClass="muted" />
         <input
           type="search"
-          class="history__search-input"
-          placeholder="Search branch or commit…"
+          placeholder="Search by change or branch"
           [value]="searchQuery()"
           (input)="onSearch($event)"
         />
-      </div>
+      </label>
     }
   </header>
 
   @if (projectId) {
-    <app-release-history [projectId]="projectId" (rolledBack)="onRolledBack()" />
-  }
-
-  @if (!loading() && deployments().length > 0) {
-    <section class="history__overview" aria-label="Deployment summary">
-      <div class="history__stats">
-        <div class="history__stat u-glass-panel">
-          <span class="history__stat-value">{{ deployCount() }}</span>
-          <span class="history__stat-label u-label-caps">Total deploys</span>
-        </div>
-        <div class="history__stat u-glass-panel">
-          <span class="history__stat-value">{{ successRate() }}%</span>
-          <span class="history__stat-label u-label-caps">Success rate</span>
-        </div>
-        <div class="history__stat u-glass-panel">
-          <span class="history__stat-value">{{ lastDeployRelative() }}</span>
-          <span class="history__stat-label u-label-caps">Last deploy</span>
-        </div>
-      </div>
-    </section>
+    <app-release-history [projectId]="projectId" (rolledBack)="onRolledBack($event)" />
   }
 
   @if (loading()) {
-    <div class="history__list">
-      <div class="u-skeleton history__skeleton-row"></div>
-      <div class="u-skeleton history__skeleton-row"></div>
-      <div class="u-skeleton history__skeleton-row"></div>
-    </div>
+    <div class="u-skeleton history__skeleton" role="status" aria-label="Loading past publishes"></div>
+  } @else if (loadFailed() && deployments().length === 0) {
+    <app-ui-section heading="Past publishes" icon="clock">
+      <div class="ui-note ui-note--unknown" role="alert">
+        <p>We could not load your past publishes. Your app is not affected.</p>
+      </div>
+      <div class="ui-buttons">
+        <app-ui-button variant="secondary" icon="refresh" (click)="loadDeployments()">Try again</app-ui-button>
+      </div>
+    </app-ui-section>
   } @else if (filteredDeployments().length === 0) {
-    <app-empty-state [title]="searchQuery() ? 'No matching deploys' : 'No deploys yet'" />
+    <app-empty-state
+      [title]="searchQuery() ? 'Nothing matches' : 'Not published yet'"
+      [message]="searchQuery()
+        ? hasOlder() ? 'We looked at the newest ' + deployments().length + '. Older ones may match.' : 'Try another word from the change, or the branch.'
+        : 'Each time you publish, it shows up here.'" />
   } @else {
-    <div class="history__groups">
+    <app-ui-section heading="Past publishes" icon="clock">
+      @if (!searchQuery() && record(); as summary) {
+        <p class="ui-text">{{ summary }}</p>
+      }
+
       @for (group of groupedDeployments(); track group.key) {
-        <section class="history__group">
-          <h2 class="section__label u-label-caps">{{ group.label }}</h2>
-          <div class="history__list">
+        <div class="history__day">
+          <h3 class="ui-rows__heading">{{ group.label }}</h3>
+          <ul class="ui-rows">
             @for (item of group.items; track item.id) {
-              <button
-                type="button"
-                class="history__row u-glass-panel"
-                [class.history__row--quiet]="isNothingToDeploy(item)"
-                (click)="open(item.id)">
-                <span class="history__row-icon" [class]="'history__row-icon--' + item.status" aria-hidden="true">
-                  <app-ui-icon [name]="statusIcon(item.status)" size="sm" [statusClass]="statusIconClass(item.status)" />
-                </span>
-                <div class="history__row-body">
-                  <h3 class="history__branch u-title-lg">{{ item.branch }}</h3>
-                  @if (item.gitCommitMessage) {
-                    <p class="history__commit u-text-secondary">{{ item.gitCommitMessage }}</p>
-                  }
-                  <div class="history__row-meta">
-                    <span [title]="formatWhen(item.completedAt || item.startedAt)">
-                      {{ relativeTime(item.completedAt || item.startedAt) }}
-                    </span>
+              <li class="ui-row history__row" [class.history__row--quiet]="isNothingToDeploy(item)">
+                <div class="ui-row__main">
+                  <button type="button" class="history__open" (click)="open(item.id)">
+                    {{ title(item) }}
+                  </button>
+                  <div class="history__facts">
+                    <span [title]="formatWhen(item.completedAt || item.startedAt)">{{ relativeTime(item.completedAt || item.startedAt) }}</span>
                     @if (formatDuration(item.durationSeconds); as dur) {
-                      <span class="history__row-sep" aria-hidden="true">·</span>
-                      <span>{{ dur }}</span>
+                      <span>took {{ dur }}</span>
                     }
+                    <span>from {{ item.branch }}</span>
                     @if (item.gitCommitSha) {
-                      <span class="history__sha u-code-sm">{{ item.gitCommitSha.slice(0, 7) }}</span>
+                      <code>{{ item.gitCommitSha.slice(0, 7) }}</code>
                     }
                     @if (item.triggeredBy === 'webhook') {
-                      <span class="history__auto u-code-sm">Auto</span>
-                    }
-                    @if (!isNothingToDeploy(item)) {
-                      @for (target of item.targets; track target.providerName) {
-                        <span class="history__provider u-code-sm">{{ providerLabel(target.providerName) }}</span>
-                      }
-                    }
-                    @for (target of waitingTargets(item); track $index) {
-                      <span class="history__waiting u-code-sm">
-                        <app-ui-icon name="clock" size="sm" statusClass="warning" />
-                        {{ targetLabel(target) }}: Waiting for you
-                      </span>
+                      <span>by itself, after a push</span>
+                    } @else if (item.triggeredBy === 'rollback') {
+                      <span>you went back to this version</span>
                     }
                   </div>
+                  @for (target of waitingTargets(item); track $index) {
+                    <span class="ui-chip ui-chip--waiting history__waiting">{{ targetLabel(target) }}: waiting for you</span>
+                  }
                   @if (isNothingToDeploy(item)) {
                     <ul class="history__skips">
                       @for (target of item.targets; track $index) {
-                        <li class="history__skip u-text-secondary">
-                          <span class="history__skip-service">{{ targetLabel(target) }}</span>
-                          @if (target.skipReason) {
-                            <span>: {{ target.skipReason }}</span>
-                          }
+                        <li>
+                          <b>{{ targetLabel(target) }}</b>@if (target.skipReason) {: {{ target.skipReason }}}
                         </li>
                       }
                     </ul>
                   }
                 </div>
-                <div class="history__row-end">
-                  @if (canRestore(item)) {
-                    <app-ui-button
-                      variant="secondary"
-                      icon="refresh"
-                      [disabled]="isRestoring(item.id)"
-                      [loading]="isRestoring(item.id)"
-                      (click)="restoreDeployment(item, $event)">
-                      {{ isRestoring(item.id) ? 'Restoring…' : 'Restore' }}
-                    </app-ui-button>
-                  }
-                  <app-status-badge
-                    [status]="item.status"
-                    kind="deployment"
-                    [labelOverride]="statusLabel(item.status)" />
-                  <app-ui-icon name="arrow-right" size="sm" statusClass="muted" class="history__row-arrow" />
+                <div class="ui-row__end">
+                  <app-status-badge [status]="item.status" kind="deployment" [labelOverride]="statusLabel(item.status)" />
+                  <app-ui-icon name="arrow-right" size="sm" statusClass="muted" class="history__arrow" />
                 </div>
-              </button>
+              </li>
             }
-          </div>
-        </section>
+          </ul>
+        </div>
+      }
+    </app-ui-section>
+  }
+
+  @if (hasOlder()) {
+    <div class="history__older">
+      <app-ui-button variant="secondary" [disabled]="loadingOlder()" [loading]="loadingOlder()" (click)="loadOlder()">
+        {{ loadingOlder() ? 'Loading' : 'Show older ones' }}
+      </app-ui-button>
+      @if (olderFailed()) {
+        <p class="ui-text" role="alert">We could not load older ones. Try again.</p>
       }
     </div>
   }
-</section>
+</div>

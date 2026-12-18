@@ -1,17 +1,41 @@
-:host {
+h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: var(--font-size-headline-md);
+  font-weight: 400;
+  line-height: 1.2;
+}
+
+p {
+  margin: var(--space-2) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-md);
+}
+
+.again {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 100vh;
-  color: var(--text-muted);
-}
+  min-height: 52px;
+  margin-top: var(--space-5);
+  border: 2px solid var(--border-ink);
+  border-radius: var(--radius-md);
+  background: var(--btn-primary-bg);
+  font-size: var(--font-size-lg);
+  font-weight: 700;
+  text-decoration: none;
+  box-shadow: 4px 4px 0 var(--border-ink);
 
-.callback {
-  max-width: 28rem;
-  padding: 0 1.5rem;
-  text-align: center;
-}
+  // The site-wide link colour is more specific than a lone class.
+  &:any-link {
+    color: var(--btn-primary-text) !important;
+  }
 
-a {
-  color: var(--text-link);
+  &:hover {
+    background: var(--btn-primary-hover);
+  }
+
+  &:focus-visible {
+    box-shadow: var(--focus-ring);
+  }
 }

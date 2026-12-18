@@ -1,0 +1,40 @@
+main {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  box-sizing: border-box;
+  min-height: 100vh;
+  padding: var(--space-6) var(--space-4);
+}
+
+.front {
+  box-sizing: border-box;
+  width: min(100%, 27rem);
+  border: 2px solid var(--border-ink);
+  border-radius: var(--radius-lg);
+  background: var(--surface-card);
+  overflow: hidden;
+}
+
+.front__inside {
+  padding: var(--space-6);
+}
+
+.front__logo {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-bottom: var(--space-6);
+  font-size: 1.625rem;
+  text-decoration: none;
+}
+
+.front__mark {
+  width: 2rem;
+}
+
+@media (max-width: 400px) {
+  .front__inside {
+    padding: var(--space-5) var(--space-4);
+  }
+}

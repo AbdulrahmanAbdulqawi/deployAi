@@ -2,6 +2,7 @@ import { Component, EventEmitter, Input, Output, computed, inject, signal } from
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { ApiService } from '../../core/services/api.service';
+import { ButtonComponent } from '../../shared/ui/button/button.component';
 import { DomainAvailability, DomainSearchResult } from '../../core/models/api.models';
 
 /**
@@ -16,7 +17,7 @@ import { DomainAvailability, DomainSearchResult } from '../../core/models/api.mo
 @Component({
   selector: 'app-domain-buy',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, ButtonComponent],
   templateUrl: './domain-buy.component.html',
   styleUrl: './domain-buy.component.scss',
 })

@@ -1,60 +1,47 @@
 @if (pageLoading()) {
-  <section class="troubleshoot" aria-busy="true" aria-label="Loading troubleshooting">
-    <div class="u-skeleton troubleshoot-skeleton__title"></div>
-    <div class="u-skeleton troubleshoot-skeleton__panel"></div>
-    <div class="u-skeleton troubleshoot-skeleton__panel"></div>
-    <div class="u-skeleton troubleshoot-skeleton__panel"></div>
-  </section>
+  <div class="ui-blocks" role="status" aria-label="Loading troubleshooting">
+    <div class="u-skeleton troubleshoot__skeleton"></div>
+    <div class="u-skeleton troubleshoot__skeleton"></div>
+  </div>
 } @else if (loadError()) {
-  <section class="troubleshoot troubleshoot--error">
-    <div class="troubleshoot__error u-glass-panel">
-      <app-ui-icon name="alert" size="sm" statusClass="danger" />
-      <div>
-        <h1 class="u-display-lg">Could not load troubleshooting</h1>
-        <p class="troubleshoot__intro detail__muted">{{ loadError() }}</p>
-      </div>
-    </div>
-  </section>
+  <app-ui-section heading="We could not open this page" [hint]="loadError()" icon="alert" />
 } @else if (project()) {
-  <section class="troubleshoot">
-    <header class="troubleshoot__header">
-      <div class="troubleshoot__header-copy">
-        <h1 class="u-headline-md">Troubleshoot</h1>
-        <p class="troubleshoot__intro u-text-secondary">
-          Review setup files, inspect deploy logs, run health checks, and apply AI-suggested fixes for this app.
-        </p>
+  <div class="ui-blocks">
+    <header class="ui-page-head">
+      <div>
+        <h1>Troubleshoot</h1>
+        <p>When something is wrong, look here: is it working right now, what did the last publish say, and does your code have what it needs.</p>
       </div>
     </header>
 
-    @if (loadingReadiness()) {
-      <section class="troubleshoot__section">
-        <div class="troubleshoot__loading u-glass-panel">
-          <p class="detail__muted">Checking deployment setup…</p>
-        </div>
-      </section>
-    } @else if (showSetupPanel()) {
-      <section class="troubleshoot__section">
-        <h2 class="section__label u-label-caps">{{ setupSectionLabel() }}</h2>
-        @if (repoOwner() && repoName()) {
-          <app-deployment-setup-panel
-            [owner]="repoOwner()!"
-            [repo]="repoName()!"
-            [gitRef]="project()!.defaultBranch"
-            [parts]="planParts()"
-            [projectId]="projectId"
-            [readiness]="deploymentReadiness()"
-            (setupComplete)="onSetupComplete()" />
-        }
-      </section>
+    @if (canShowVerificationPanel() && deployment() && repoOwner() && repoName()) {
+      <app-deployment-verification-panel
+        [deploymentId]="deployment()!.id"
+        [projectId]="projectId"
+        [repoOwner]="repoOwner()"
+        [repo]="repoName()"
+        [branch]="deployment()!.branch"
+        [targets]="deployment()!.targets"
+        [deploymentComplete]="true"
+        [canReconnect]="canSyncUrls()"
+        [reconnecting]="syncingUrls()"
+        [redeploying]="redeployingTargets()"
+        (reconnect)="syncUrls()"
+        (redeploy)="redeployTarget($event)" />
+    } @else {
+      <app-ui-section
+        heading="Is it working?"
+        hint="Publish this app at least once to run live health checks against your website and API."
+        icon="pulse"
+        tone="mint" />
     }
 
-    <section class="troubleshoot__section">
-      <h2 class="section__label u-label-caps">Deployment logs</h2>
-      @if (deployment()) {
+    <app-ui-section heading="What the last publish said" icon="log" [hint]="deployment() ? 'Open a part to read every line your host wrote while building and starting it.' : 'Publish this app at least once to review build and deploy output from your hosting.'">
+      @if (deployment(); as run) {
         <div class="troubleshoot__logs">
-          @for (target of deployment()!.targets; track target.id) {
+          @for (target of run.targets; track target.id) {
             <app-provider-status-card
-              [roleLabel]="roleLabel(target.providerName)"
+              [roleLabel]="targetName(target)"
               [providerName]="target.providerName"
               [status]="target.status"
               [deployUrl]="target.deployUrl"
@@ -71,36 +58,20 @@
               (redeploy)="redeployTarget(target)" />
           }
         </div>
-      } @else {
-        <div class="troubleshoot__empty u-glass-panel">
-          <app-ui-icon name="log" size="sm" statusClass="muted" />
-          <p class="detail__muted">Publish this app at least once to review build and deploy output from your hosting.</p>
-        </div>
       }
-    </section>
+    </app-ui-section>
 
-    <section class="troubleshoot__section">
-      <h2 class="section__label u-label-caps">Deployment health checks</h2>
-      @if (canShowVerificationPanel() && deployment() && repoOwner() && repoName()) {
-        <app-deployment-verification-panel
-          [deploymentId]="deployment()!.id"
-          [projectId]="projectId"
-          [repoOwner]="repoOwner()"
-          [repo]="repoName()"
-          [branch]="deployment()!.branch"
-          [targets]="deployment()!.targets"
-          [deploymentComplete]="true"
-          [canReconnect]="canSyncUrls()"
-          [reconnecting]="syncingUrls()"
-          [redeploying]="redeployingTargets()"
-          (reconnect)="syncUrls()"
-          (redeploy)="redeployTarget($event)" />
-      } @else {
-        <div class="troubleshoot__empty u-glass-panel">
-          <app-ui-icon name="info" size="sm" statusClass="muted" />
-          <p class="detail__muted">Publish this app at least once to run live health checks against your website and API.</p>
-        </div>
-      }
-    </section>
-  </section>
+    @if (loadingReadiness()) {
+      <div class="u-skeleton troubleshoot__skeleton" role="status" aria-label="Checking what your code needs"></div>
+    } @else if (showSetupPanel() && repoOwner() && repoName()) {
+      <app-deployment-setup-panel
+        [owner]="repoOwner()!"
+        [repo]="repoName()!"
+        [gitRef]="project()!.defaultBranch"
+        [parts]="planParts()"
+        [projectId]="projectId"
+        [readiness]="deploymentReadiness()"
+        (setupComplete)="onSetupComplete()" />
+    }
+  </div>
 }

@@ -4,6 +4,7 @@ import { ActivatedRoute } from '@angular/router';
 import { ApiService } from '../../../../core/services/api.service';
 import { AppService, ProjectVolume, ProjectVolumeOrigin, ServiceKind } from '../../../../core/models/api.models';
 import { ButtonComponent } from '../../../../shared/ui/button/button.component';
+import { SectionComponent } from '../../../../shared/ui/section/section.component';
 import { ConfirmService } from '../../../../shared/ui/confirm/confirm.service';
 import { ProjectWorkspaceContext } from '../../project-workspace-context.service';
 
@@ -26,7 +27,7 @@ export interface VolumeGroup {
 @Component({
   selector: 'app-project-volumes-panel',
   standalone: true,
-  imports: [ButtonComponent],
+  imports: [ButtonComponent, SectionComponent],
   templateUrl: './project-volumes-panel.component.html',
   styleUrl: './project-volumes-panel.component.scss'
 })

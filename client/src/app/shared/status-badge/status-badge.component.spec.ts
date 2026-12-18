@@ -41,10 +41,10 @@ describe('StatusBadgeComponent', () => {
 
   // Plan item 3.46: a push that changed nothing a service builds from is recorded as skipped. Before,
   // the badge fell through to 'Draft', which reads as a publish nobody started.
-  it('shows a skipped deployment as Skipped in a neutral colour', () => {
+  it('says a publish with nothing to publish was nothing new, in a neutral colour', () => {
     fixture.componentRef.setInput('status', DeploymentStatus.Skipped);
     fixture.detectChanges();
-    expect(fixture.componentInstance.label).toBe('Skipped');
+    expect(fixture.componentInstance.label).toBe('Nothing new');
     expect(fixture.componentInstance.statusClass).toBe('idle');
   });
 
@@ -55,5 +55,21 @@ describe('StatusBadgeComponent', () => {
     fixture.detectChanges();
     expect(fixture.componentInstance.label).toBe('Waiting for you');
     expect(fixture.componentInstance.statusClass).toBe('attention');
+  });
+
+  // Every button says Publish; a sign beside it saying Deploying reads as something else going on.
+  it('calls a running publish Publishing, the word the buttons use', () => {
+    fixture.componentRef.setInput('status', DeploymentStatus.InProgress);
+    fixture.detectChanges();
+    expect(fixture.componentInstance.label).toBe('Publishing');
+  });
+
+  // It read "…" and pulsed like something in progress, for a part nobody could ask about.
+  it('says a part whose state is unknown could not be checked, in no colour of its own', () => {
+    fixture.componentRef.setInput('kind', 'service');
+    fixture.componentRef.setInput('status', 'unknown');
+    fixture.detectChanges();
+    expect(fixture.componentInstance.label).toBe('Could not check');
+    expect(fixture.componentInstance.statusClass).toBe('unknown');
   });
 });

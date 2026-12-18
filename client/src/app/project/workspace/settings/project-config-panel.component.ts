@@ -24,8 +24,9 @@ import { isCoolifyProvider } from '../../../core/utils/provider-branding';
 import { RepoFolderPickerComponent } from '../../../shared/repo-folder-picker/repo-folder-picker.component';
 import { ButtonComponent } from '../../../shared/ui/button/button.component';
 import { ConfirmService } from '../../../shared/ui/confirm/confirm.service';
-import { IconComponent } from '../../../shared/ui/icon/icon.component';
+import { SectionComponent } from '../../../shared/ui/section/section.component';
 import { DetectionEvidenceComponent, EvidenceSubject } from '../../detection-evidence/detection-evidence.component';
+import { partName } from '../../../core/utils/part-name';
 import { uploadIdOf } from '../../../core/utils/uploaded-project';
 
 type TargetConfig = ReturnType<typeof parseTargetConfig> & ProjectTarget;
@@ -88,7 +89,7 @@ interface OverrideSaveFailure {
 @Component({
   selector: 'app-project-config-panel',
   standalone: true,
-  imports: [FormsModule, RepoFolderPickerComponent, ButtonComponent, IconComponent, DetectionEvidenceComponent],
+  imports: [FormsModule, RepoFolderPickerComponent, ButtonComponent, SectionComponent, DetectionEvidenceComponent],
   templateUrl: './project-config-panel.component.html',
   styleUrl: './project-config-panel.component.scss'
 })
@@ -310,24 +311,13 @@ export class ProjectConfigPanelComponent implements OnInit {
     return this.project()?.githubRepoFullName.split('/')[1] ?? null;
   }
 
-  targetLabel(target: TargetConfig): string {
-    if (target.role === 'website') return 'Website folder';
-    if (target.role === 'server') return 'Server folder';
-    return 'Folder';
-  }
-
+  /** By role: a website and a server on one Coolify were both called "Coolify app". */
   targetSectionTitle(target: TargetConfig): string {
-    if (target.providerName === ProviderName.Vercel) return 'Website';
-    if (target.providerName === ProviderName.Railway) return 'API';
-    if (target.providerName === ProviderName.Coolify) return 'Coolify app';
-    return this.targetLabel(target);
+    return this.isComposeTarget(target) ? 'Website and server' : partName(target.role, target.providerName);
   }
 
   targetSectionSubtitle(target: TargetConfig): string {
-    if (target.providerName === ProviderName.Vercel) return 'Vercel Deployment';
-    if (target.providerName === ProviderName.Railway) return 'Railway Infrastructure';
-    if (target.providerName === ProviderName.Coolify) return 'Self-hosted on Coolify';
-    return providerLabel(target.providerName);
+    return `on ${providerLabel(target.providerName)}`;
   }
 
   hasTargetPath(target: TargetConfig): boolean {
@@ -348,7 +338,7 @@ export class ProjectConfigPanelComponent implements OnInit {
     if (coolifyBranch && this.defaultBranch && coolifyBranch !== this.defaultBranch) {
       // Since plan 0.3 every deploy sends Coolify the branch and commit, so a different branch stored
       // there is stale until the next publish, not what gets built.
-      return `Coolify is still set to "${coolifyBranch}"; the next publish switches it to "${this.defaultBranch}".`;
+      return `Coolify still points at the branch "${coolifyBranch}". Your next publish moves it to "${this.defaultBranch}". There is nothing you need to do.`;
     }
 
     return null;

@@ -1,46 +1,47 @@
 <div class="shell" [class.shell--collapsed]="sidebarCollapsed()">
   <aside class="sidebar">
-    <div class="sidebar__top">
-      <a routerLink="/dashboard" class="brand">
-        <span class="brand__mark" aria-hidden="true"></span>
-        <span class="brand__label">DeployAt</span>
-      </a>
+    <a routerLink="/dashboard" class="brand" aria-label="DeployAt, your apps">
+      <app-brand-logo class="brand__mark" variant="mark" />
+      <app-brand-logo class="brand__label" />
+    </a>
 
-      <nav aria-label="Primary">
-        <a routerLink="/dashboard" routerLinkActive="active" title="Your apps">
-          <app-ui-icon name="folder" size="sm" />
-          <span class="nav-label">Your apps</span>
-        </a>
-        <a routerLink="/fleet" routerLinkActive="active" title="Health">
-          <app-ui-icon name="check" size="sm" />
-          <span class="nav-label">Health</span>
-        </a>
-        <a routerLink="/settings" routerLinkActive="active" title="Settings">
-          <app-ui-icon name="settings" size="sm" />
-          <span class="nav-label">Settings</span>
-        </a>
-      </nav>
-    </div>
+    <nav aria-label="Primary">
+      <a routerLink="/dashboard" routerLinkActive="active" ariaCurrentWhenActive="page" title="Your apps">
+        <app-ui-icon name="shop" />
+        <span class="nav-label">Your apps</span>
+      </a>
+      <a routerLink="/fleet" routerLinkActive="active" ariaCurrentWhenActive="page" title="Health">
+        <app-ui-icon name="pulse" />
+        <span class="nav-label">Health</span>
+      </a>
+      <a routerLink="/settings" routerLinkActive="active" ariaCurrentWhenActive="page" title="Settings">
+        <app-ui-icon name="settings" />
+        <span class="nav-label">Settings</span>
+      </a>
+    </nav>
 
     <div class="sidebar__bottom">
       <button
         type="button"
         class="collapse-toggle"
         (click)="toggleSidebar()"
-        [attr.aria-label]="sidebarCollapsed() ? 'Expand sidebar' : 'Collapse sidebar'"
+        [attr.aria-label]="sidebarCollapsed() ? 'Show the menu names' : 'Hide the menu names'"
       >
-        <app-ui-icon [name]="sidebarCollapsed() ? 'arrow-right' : 'arrow-left'" size="sm" statusClass="muted" />
-        <span class="nav-label">Collapse</span>
+        <app-ui-icon [name]="sidebarCollapsed() ? 'arrow-right' : 'arrow-left'" />
+        <span class="nav-label">Make smaller</span>
       </button>
 
-      <button type="button" class="sign-out-btn" (click)="signOut()" title="Sign out">
-        <span class="avatar" aria-hidden="true"></span>
+      <button type="button" class="sign-out-btn" (click)="signOut()" title="Sign out" aria-label="Sign out">
+        <app-ui-icon name="sign-out" />
         <span class="nav-label">Sign out</span>
       </button>
     </div>
   </aside>
 
-  <main>
-    <router-outlet />
-  </main>
+  <div class="shell__page">
+    <app-awning />
+    <main>
+      <router-outlet />
+    </main>
+  </div>
 </div>

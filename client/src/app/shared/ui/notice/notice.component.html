@@ -1,0 +1,10 @@
+<div class="notice" [class.notice--warning]="warning()" role="status">
+  <app-ui-icon class="notice__icon" [name]="warning() ? 'alert' : 'info'" size="sm" aria-hidden="true" />
+  <div class="notice__copy">
+    @if (title(); as text) {
+      <h2>{{ text }}</h2>
+    }
+    <ng-content />
+  </div>
+  <ng-content select="[noticeAction]" />
+</div>

@@ -16,3 +16,15 @@ export function pickDomainTargetId(targets: ProjectTarget[]): string | null {
 
   return website?.id ?? targets[0]?.id ?? null;
 }
+
+/** Addresses that come with the hosting, as opposed to a name the user bought. */
+const FREE_ADDRESS_ENDINGS = ['deployat.com', 'sslip.io', 'nip.io', 'vercel.app', 'railway.app'];
+
+export function isFreeAddress(url: string): boolean {
+  try {
+    const host = new URL(url.includes('://') ? url : `https://${url}`).hostname;
+    return FREE_ADDRESS_ENDINGS.some((ending) => host === ending || host.endsWith(`.${ending}`));
+  } catch {
+    return false;
+  }
+}

@@ -1,7 +1,6 @@
 import { Component, OnInit, inject, input, output, signal } from '@angular/core';
 import { ApiService } from '../../../../core/services/api.service';
 import {
-  DeploymentPartRole,
   ReleaseRestoreKind,
   ReleaseSummary,
   ServiceReleases
@@ -9,10 +8,17 @@ import {
 import { ButtonComponent } from '../../../../shared/ui/button/button.component';
 import { ConfirmService } from '../../../../shared/ui/confirm/confirm.service';
 import { ToastService } from '../../../../shared/ui/toast/toast.service';
+import { SectionComponent } from '../../../../shared/ui/section/section.component';
+import { changeTitle } from '../../../../core/utils/change-title';
+import { partName } from '../../../../core/utils/part-name';
+import { timeAgo } from '../../../../core/utils/publish-state';
 import { GO_BACK_CAVEATS, GO_BACK_SETTINGS_UNDONE } from '../../../../core/utils/go-back-warning';
 
-/** How many releases per service the list shows; doc 14's "one click returns to any of the last N". */
+/** How many releases per service the list can show; doc 14's "one click returns to any of the last N". */
 const RELEASES_SHOWN = 10;
+
+/** Shown until asked for more: ten each for a website and a server pushed the history off the screen. */
+const RELEASES_AT_FIRST = 3;
 
 /**
  * Each service's recent releases, with one click back to any of them (plan 4.8 over 4.7's API).
@@ -23,18 +29,19 @@ const RELEASES_SHOWN = 10;
 @Component({
   selector: 'app-release-history',
   standalone: true,
-  imports: [ButtonComponent],
+  imports: [ButtonComponent, SectionComponent],
   templateUrl: './release-history.component.html',
   styleUrl: './release-history.component.scss'
 })
 export class ReleaseHistoryComponent implements OnInit {
   readonly projectId = input.required<string>();
-  /** Emitted after a rollback was accepted, so the parent can refresh what it shows. */
-  readonly rolledBack = output<void>();
+  /** The publish a going back started, so the parent can show it. */
+  readonly rolledBack = output<string>();
 
   readonly services = signal<ServiceReleases[]>([]);
   readonly loading = signal(true);
   readonly failedToLoad = signal(false);
+  readonly expanded = signal<ReadonlySet<string>>(new Set());
   readonly rollingBackId = signal<string | null>(null);
 
   private readonly api = inject(ApiService);
@@ -46,6 +53,7 @@ export class ReleaseHistoryComponent implements OnInit {
   }
 
   load(): void {
+    this.loading.set(true);
     this.api.getReleases(this.projectId()).subscribe({
       next: (response) => {
         this.services.set(response.services ?? []);
@@ -61,26 +69,38 @@ export class ReleaseHistoryComponent implements OnInit {
   }
 
   shown(service: ServiceReleases): ReleaseSummary[] {
-    return service.releases.slice(0, RELEASES_SHOWN);
+    return service.releases.slice(0, this.expanded().has(service.deployTargetId) ? RELEASES_SHOWN : RELEASES_AT_FIRST);
+  }
+
+  hiddenCount(service: ServiceReleases): number {
+    return Math.min(service.releases.length, RELEASES_SHOWN) - this.shown(service).length;
+  }
+
+  showAll(service: ServiceReleases): void {
+    this.expanded.update(ids => new Set(ids).add(service.deployTargetId));
+  }
+
+  hasEarlier(service: ServiceReleases): boolean {
+    return service.releases.some(release => !release.isCurrent);
+  }
+
+  /** Why an earlier version has no button; it used to have none and say nothing. */
+  whyNot(release: ReleaseSummary): string | null {
+    return !release.isCurrent && !this.canGoBack(release)
+      ? release.restoreReason ?? 'We cannot go back to this one.'
+      : null;
+  }
+
+  title(release: ReleaseSummary): string {
+    return changeTitle(release.commitMessage) ?? (release.commitSha ? `Version ${this.shortSha(release)}` : 'A version without a name');
   }
 
   serviceLabel(service: ServiceReleases): string {
-    switch (service.role) {
-      case DeploymentPartRole.Website:
-        return 'Website';
-      case DeploymentPartRole.Server:
-        return 'Server';
-      case DeploymentPartRole.Database:
-        return 'Database';
-      case DeploymentPartRole.Storage:
-        return 'Storage';
-      default:
-        return 'Service';
-    }
+    return partName(service.role, service.providerName ?? '', 'App');
   }
 
   shortSha(release: ReleaseSummary): string {
-    return release.commitSha ? release.commitSha.slice(0, 7) : 'unknown commit';
+    return release.commitSha?.slice(0, 7) ?? '';
   }
 
   canGoBack(release: ReleaseSummary): boolean {
@@ -92,9 +112,15 @@ export class ReleaseHistoryComponent implements OnInit {
   }
 
   confirmationMessage(service: ServiceReleases, release: ReleaseSummary): string {
-    const warning = `${this.serviceLabel(service)} goes back to ${this.shortSha(release)}. ${GO_BACK_CAVEATS}`;
-    const settings = release.hasEnvSnapshot ? ` ${GO_BACK_SETTINGS_UNDONE}` : '';
-    return `${warning}${settings} ${this.restoreSentence(release.restoreKind)}`;
+    const part = this.serviceLabel(service).toLowerCase();
+    return [
+      `The ${part} goes back to “${this.title(release)}”, published ${this.relativeTime(release.createdAt)}.`,
+      // Each part goes back by itself, and two parts of different ages can stop understanding each other.
+      this.services().length > 1 ? 'The other parts stay on the version they have now.' : null,
+      release.hasEnvSnapshot ? GO_BACK_SETTINGS_UNDONE : null,
+      GO_BACK_CAVEATS,
+      this.restoreSentence(release.restoreKind)
+    ].filter(Boolean).join('\n');
   }
 
   async goBack(service: ServiceReleases, release: ReleaseSummary): Promise<void> {
@@ -112,11 +138,10 @@ export class ReleaseHistoryComponent implements OnInit {
 
     this.rollingBackId.set(release.deploymentTargetId);
     this.api.rollbackRelease(release.deploymentTargetId).subscribe({
-      next: () => {
+      next: (response) => {
         this.rollingBackId.set(null);
-        this.toast.success(`${this.serviceLabel(service)} is going back to ${this.shortSha(release)}.`);
-        this.load();
-        this.rolledBack.emit();
+        this.toast.success(`Going back to “${this.title(release)}”.`);
+        this.rolledBack.emit(response.deploymentId);
       },
       error: (err) => {
         this.rollingBackId.set(null);
@@ -126,26 +151,7 @@ export class ReleaseHistoryComponent implements OnInit {
   }
 
   relativeTime(value?: string | null): string {
-    if (!value) {
-      return 'just now';
-    }
-    const seconds = Math.round((Date.now() - new Date(value).getTime()) / 1000);
-    if (seconds < 45) {
-      return 'just now';
-    }
-    const minutes = Math.round(seconds / 60);
-    if (minutes < 60) {
-      return `${minutes}m ago`;
-    }
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) {
-      return `${hours}h ago`;
-    }
-    const days = Math.round(hours / 24);
-    if (days < 7) {
-      return `${days}d ago`;
-    }
-    return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    return timeAgo(value) ?? 'just now';
   }
 
   formatWhen(value?: string | null): string {
@@ -155,11 +161,11 @@ export class ReleaseHistoryComponent implements OnInit {
   private restoreSentence(kind: ReleaseRestoreKind): string {
     switch (kind) {
       case ReleaseRestoreKind.Instant:
-        return 'Coolify still has this version, so it is instant.';
+        return 'We still have this version, so it only takes a moment.';
       case ReleaseRestoreKind.Rebuild:
-        return 'This version is rebuilt from its commit, which takes as long as a deploy.';
+        return 'This version has to be built again, so it takes as long as a publish.';
       default:
-        return 'DeployAt could not check whether Coolify kept this version.';
+        return 'We could not check whether this version was kept, so it may have to be built again.';
     }
   }
 }

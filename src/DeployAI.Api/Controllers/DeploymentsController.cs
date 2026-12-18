@@ -262,6 +262,7 @@ public sealed class DeploymentsController : ControllerBase
             .OrderBy(l => l.Sequence)
             .Join(_db.DeploymentTargets, l => l.DeploymentTargetId, t => t.Id, (l, t) => new
             {
+                targetId = t.Id,
                 providerName = t.ProviderName,
                 sequence = l.Sequence,
                 line = l.Line,

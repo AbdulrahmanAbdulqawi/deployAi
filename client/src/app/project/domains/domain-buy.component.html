@@ -1,51 +1,50 @@
 <div class="buy">
-  <p class="buy__lead">Don't own one yet? Find a domain and buy it here.</p>
-
-  <div class="buy__search">
-    <label class="buy__field">
-      <span class="u-visually-hidden">Domain to look for</span>
+  <div class="ui-fields">
+    <label class="ui-field">
+      Name you would like
       <input
         type="text"
         [ngModel]="typed()"
         (ngModelChange)="typed.set($event)"
         (keyup.enter)="search()"
         placeholder="yourname.com"
+        autocapitalize="off"
+        spellcheck="false"
         [disabled]="searching() || buying()" />
     </label>
-    <button type="button" class="buy__go" (click)="search()" [disabled]="!canSearch()">
-      {{ searching() ? 'Checking…' : 'Check' }}
-    </button>
+    <app-ui-button variant="secondary" icon="search" (click)="search()" [disabled]="!canSearch()" [loading]="searching()">
+      {{ searching() ? 'Checking…' : 'See if it is free' }}
+    </app-ui-button>
   </div>
 
   @if (error()) {
-    <p class="buy__error" role="alert">{{ error() }}</p>
+    <p class="ui-note ui-note--bad" role="alert">{{ error() }}</p>
   }
 
   @if (purchased(); as name) {
-    <p class="buy__bought">
-      <strong>{{ name }}</strong> is yours. Setting it up now — it'll appear below and go live on
-      its own.
+    <p class="ui-note ui-note--good" role="status">
+      <span><b>{{ name }}</b> is yours. We are setting it up now: it appears under “Your address” and goes live on its own.</span>
     </p>
   }
 
   @if (result(); as offer) {
-    <div class="buy__result" [attr.data-available]="offer.availability === Availability.Available">
-      <div class="buy__result-head">
-        <span class="buy__name">{{ offer.hostname }}</span>
-        @if (offer.isSandbox) {
-          <!-- No money here is real. Said everywhere it appears, so a test can never be mistaken
-               for a purchase. -->
-          <span class="buy__badge">Test mode</span>
+    <div class="ui-note" [class.ui-note--good]="offer.availability === Availability.Available">
+      <div class="ui-row buy__offer">
+        <div class="ui-row__main">
+          <span class="ui-row__title">
+            {{ offer.hostname }}
+            @if (offer.isSandbox) {
+              <!-- No money here is real. Said everywhere it appears, so a test can never be mistaken
+                   for a purchase. -->
+              <span class="ui-chip ui-chip--waiting">Test mode</span>
+            }
+          </span>
+          <span class="ui-row__text">{{ offer.message }}</span>
+        </div>
+        @if (offer.availability === Availability.Available && offer.quoteId) {
+          <app-ui-button (click)="askToBuy(offer)" [disabled]="buying()">Buy for {{ money(offer.firstYearCents) }}</app-ui-button>
         }
       </div>
-
-      <p class="buy__message">{{ offer.message }}</p>
-
-      @if (offer.availability === Availability.Available && offer.quoteId) {
-        <button type="button" class="buy__primary" (click)="askToBuy(offer)" [disabled]="buying()">
-          Buy for {{ money(offer.firstYearCents) }}
-        </button>
-      }
     </div>
   }
 
@@ -55,9 +54,9 @@
   -->
   @if (confirming(); as offer) {
     <div class="buy__confirm" role="alertdialog" aria-label="Confirm domain purchase">
-      <p class="buy__confirm-title">Buy {{ offer.hostname }}?</p>
+      <h3 class="ui-rows__heading">Buy {{ offer.hostname }}?</h3>
 
-      <dl class="buy__prices">
+      <dl class="ui-facts buy__prices">
         <div>
           <dt>Today</dt>
           <dd>{{ money(offer.firstYearCents) }}</dd>
@@ -69,31 +68,29 @@
       </dl>
 
       @if (offer.isFirstYearPromotional) {
-        <p class="buy__warn">
+        <p class="ui-note ui-note--waiting">
           The first year is a promotional price. It renews at {{ money(offer.renewalCents) }}.
         </p>
       }
 
       @if (offer.isPremium) {
-        <p class="buy__warn">This is a premium name, priced by the registry.</p>
+        <p class="ui-note ui-note--waiting">This is a premium name, priced by the registry.</p>
       }
 
-      <p class="buy__terms">
+      <p class="ui-text">
         @if (offer.isSandbox) {
-          This is a test purchase — no real money will be charged.
+          This is a test purchase: no real money will be charged.
         } @else {
           This charges your registrar account now, and domains can't be refunded. Buying it also
           accepts the registrar's registration agreement.
         }
       </p>
 
-      <div class="buy__confirm-actions">
-        <button type="button" class="buy__primary" (click)="confirmBuy()" [disabled]="buying()">
+      <div class="ui-buttons">
+        <app-ui-button (click)="confirmBuy()" [disabled]="buying()" [loading]="buying()">
           {{ buying() ? 'Buying…' : 'Yes, buy it' }}
-        </button>
-        <button type="button" class="buy__cancel" (click)="cancel()" [disabled]="buying()">
-          Cancel
-        </button>
+        </app-ui-button>
+        <app-ui-button variant="secondary" (click)="cancel()" [disabled]="buying()">Cancel</app-ui-button>
       </div>
     </div>
   }

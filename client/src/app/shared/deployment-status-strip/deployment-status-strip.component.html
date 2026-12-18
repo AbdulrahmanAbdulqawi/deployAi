@@ -1,20 +1,14 @@
-@if (state() !== 'hidden') {
-  <div class="deployment-status-strip u-glass-panel" role="status">
-    @if (loading()) {
-      <p class="deployment-status-strip__loading detail__muted">Checking deployment setup…</p>
-    } @else {
-      <div class="deployment-status-strip__icon" aria-hidden="true">
-        <app-ui-icon name="alert" size="sm" [statusClass]="iconStatus()" />
-      </div>
-      <div class="deployment-status-strip__copy">
-        <p class="deployment-status-strip__title">{{ title() }}</p>
-        <p class="deployment-status-strip__desc">{{ description() }}</p>
-      </div>
-      <a
-        class="deployment-status-strip__action u-label-caps"
-        [routerLink]="['/projects', projectId(), 'troubleshoot']">
-        {{ ctaLabel() }}
-      </a>
-    }
-  </div>
+@switch (state()) {
+  @case (State.Blocking) {
+    <app-ui-notice title="Your project is missing some setup files">
+      They tell the website and the server how to find each other. When you press Publish, DeployAt names the ones it can add and asks you first.
+      <a noticeAction class="u-link link" [routerLink]="['/projects', projectId(), 'troubleshoot']">See which files</a>
+    </app-ui-notice>
+  }
+  @case (State.Recommended) {
+    <app-ui-notice [title]="optionalTitle()" [warning]="false">
+      Nothing is broken. Adding the suggested setup files makes publishing more dependable.
+      <a noticeAction class="u-link link" [routerLink]="['/projects', projectId(), 'troubleshoot']">Take a look</a>
+    </app-ui-notice>
+  }
 }

@@ -14,6 +14,8 @@ import {
 } from './log-line-style';
 
 export interface ActivityLine {
+  /** Which part of the app it is about, when the API says. */
+  targetId?: string;
   providerName: string;
   sequence: number;
   line: string;
@@ -103,7 +105,7 @@ export class LiveLogPanelComponent implements AfterViewChecked {
         this.copyLabel = 'Copy';
       }, 2000);
     } catch {
-      this.copyLabel = 'Failed';
+      this.copyLabel = 'Could not copy';
       window.setTimeout(() => {
         this.copyLabel = 'Copy';
       }, 2000);

@@ -1,6 +1,7 @@
 import { Component, Input } from '@angular/core';
 import { IconComponent, IconName, IconStatusClass } from '../ui/icon/icon.component';
 import { DeploymentStatus } from '../../core/models/api.models';
+import { publishWord } from '../../core/utils/publish-state';
 
 export type StatusBadgeKind = 'deployment' | 'service';
 
@@ -33,40 +34,25 @@ export class StatusBadgeComponent {
           return 'Failed';
         case 'not_deployed':
           return 'Stopped';
-        case 'unknown':
-          return '…';
         default:
-          return '…';
+          return 'Could not check';
       }
     }
 
     switch (this.status) {
-      case 'success':
+      case DeploymentStatus.Success:
         return 'Live';
-      case 'in_progress':
-        return 'Deploying';
-      case 'failed':
-        return 'Failed';
-      case 'partial':
-        return 'Partial';
-      case 'cancelled':
-        return 'Cancelled';
-      case DeploymentStatus.Skipped:
-        return 'Skipped';
-      case DeploymentStatus.WaitingForYou:
-        return 'Waiting for you';
-      case DeploymentStatus.NeedsSettings:
-        return 'Needs settings';
-      case 'pending':
-        return 'Pending';
       case 'idle':
         return 'New';
       default:
-        return 'Draft';
+        return publishWord(this.status) ?? 'Draft';
     }
   }
 
   get statusClass(): string {
+    if (this.status === 'unknown') {
+      return 'unknown';
+    }
     if (this.kind === 'service') {
       switch (this.status) {
         case 'running':
@@ -78,7 +64,7 @@ export class StatusBadgeComponent {
         case 'not_deployed':
           return 'idle';
         default:
-          return 'working';
+          return 'unknown';
       }
     }
 

@@ -69,4 +69,34 @@ public class GitHubSignInCallbackTests : IClassFixture<DeployAIWebApplicationFac
 
         Assert.EndsWith("/auth/callback?error=github_refused", response.Headers.Location!.ToString());
     }
+
+    /// <summary>
+    /// Pressing Cancel on GitHub's page comes back with <c>error</c> and no <c>code</c>. A required
+    /// <c>code</c> answered that with a page of validation JSON instead of a way back.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "/auth/callback?error=github_access_denied")]
+    [InlineData("http://127.0.0.1:53123/callback", "http://127.0.0.1:53123/callback?error=github_access_denied")]
+    public async Task CancellingAtGitHub_GoesBackToWhereSignInStarted(string? loopback, string expectedEnd)
+    {
+        var (client, states) = Host(new InvalidOperationException("There is no code to exchange."));
+        var state = states.CreateState(new OAuthStatePayload(LoopbackRedirect: loopback));
+
+        var response = await client.GetAsync(
+            $"/api/auth/github/callback?error=access_denied&error_description=The+user+has+denied+access&state={state}");
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.EndsWith(expectedEnd, response.Headers.Location!.ToString());
+    }
+
+    [Fact]
+    public async Task AVisitWithNothingInIt_GoesBackToSignIn()
+    {
+        var (client, _) = Host(new InvalidOperationException("There is no code to exchange."));
+
+        var response = await client.GetAsync("/api/auth/github/callback");
+
+        Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
+        Assert.EndsWith("/auth/callback?error=invalid_state", response.Headers.Location!.ToString());
+    }
 }

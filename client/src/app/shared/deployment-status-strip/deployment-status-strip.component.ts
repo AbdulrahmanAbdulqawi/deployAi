@@ -1,81 +1,45 @@
 import { Component, computed, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { DeploymentReadinessResult } from '../../core/models/api.models';
-import { IconComponent, IconStatusClass } from '../ui/icon/icon.component';
+import { NoticeComponent } from '../ui/notice/notice.component';
 
-export type DeploymentStatusStripState = 'blocking' | 'recommended' | 'hidden';
+export enum DeploymentStatusStripState {
+  Blocking = 'blocking',
+  Recommended = 'recommended',
+  Hidden = 'hidden'
+}
 
+/** Says when files the app needs, or would do better with, are missing from its repository. */
 @Component({
   selector: 'app-deployment-status-strip',
   standalone: true,
-  imports: [RouterLink, IconComponent],
+  imports: [RouterLink, NoticeComponent],
   templateUrl: './deployment-status-strip.component.html',
   styleUrl: './deployment-status-strip.component.scss'
 })
 export class DeploymentStatusStripComponent {
   readonly readiness = input<DeploymentReadinessResult | null>(null);
   readonly projectId = input.required<string>();
-  readonly loading = input(false);
+  readonly State = DeploymentStatusStripState;
 
-  readonly state = computed((): DeploymentStatusStripState => {
+  private readonly optionalCount = computed(
+    () =>
+      this.readiness()?.missingFiles.filter((file) => file.severity === 'recommended' || file.severity === 'warning')
+        .length ?? 0
+  );
+
+  readonly state = computed(() => {
     const readiness = this.readiness();
     if (!readiness?.usesSplitOrigin) {
-      return 'hidden';
+      return DeploymentStatusStripState.Hidden;
     }
-
     if (!readiness.isReady) {
-      return 'blocking';
+      return DeploymentStatusStripState.Blocking;
     }
-
-    const optionalCount = readiness.missingFiles.filter(
-      file => file.severity === 'recommended' || file.severity === 'warning'
-    ).length;
-
-    if (optionalCount > 0) {
-      return 'recommended';
-    }
-
-    return 'hidden';
+    return this.optionalCount() > 0 ? DeploymentStatusStripState.Recommended : DeploymentStatusStripState.Hidden;
   });
 
-  readonly title = computed(() => {
-    switch (this.state()) {
-      case 'blocking':
-        return 'Setup required before publish';
-      case 'recommended': {
-        const count = this.readiness()?.missingFiles.filter(
-          file => file.severity === 'recommended' || file.severity === 'warning'
-        ).length ?? 0;
-        return count === 1 ? '1 optional improvement' : `${count} optional improvements`;
-      }
-      default:
-        return '';
-    }
-  });
-
-  readonly description = computed(() => {
-    switch (this.state()) {
-      case 'blocking':
-        return 'Split-origin deployment files are missing or need updating.';
-      case 'recommended':
-        return 'Review recommended setup files to improve deployment reliability.';
-      default:
-        return '';
-    }
-  });
-
-  readonly iconStatus = computed((): IconStatusClass => {
-    switch (this.state()) {
-      case 'blocking':
-        return 'warning';
-      case 'recommended':
-        return 'accent';
-      default:
-        return 'muted';
-    }
-  });
-
-  readonly ctaLabel = computed(() =>
-    this.state() === 'blocking' ? 'Open troubleshooting' : 'Review'
+  readonly optionalTitle = computed(() =>
+    this.optionalCount() === 1 ? 'One thing could be better' : `${this.optionalCount()} things could be better`
   );
 }

@@ -22,7 +22,7 @@
   padding: var(--space-6);
   color: var(--text-primary);
   background: var(--surface-card);
-  border: 1px solid var(--border-default);
+  border: 2px solid var(--border-ink);
   border-radius: var(--radius-lg);
   box-shadow:
     0 24px 60px rgba(2, 6, 23, 0.35),
@@ -37,20 +37,18 @@
 }
 
 .dialog__icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
   width: 2.75rem;
   height: 2.75rem;
   flex-shrink: 0;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--status-accent) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--status-accent) 30%, transparent);
+  border: 2px solid var(--border-ink);
+  border-radius: var(--radius-md);
+  background: var(--status-success-bg);
 }
 
 .dialog--destructive .dialog__icon {
-  background: color-mix(in srgb, var(--status-danger) 12%, transparent);
-  border-color: color-mix(in srgb, var(--status-danger) 30%, transparent);
+  background: var(--status-danger-bg);
 }
 
 .dialog__body {
@@ -58,17 +56,24 @@
 }
 
 .dialog__title {
-  margin: 0 0 var(--space-1);
-  font-size: var(--font-size-lg);
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  margin: 0 0 var(--space-3);
+  font-family: var(--font-display);
+  font-size: var(--font-size-xl);
+  font-weight: 400;
+  line-height: 1.25;
 }
 
 .dialog__message {
   margin: 0;
-  color: var(--text-secondary);
-  font-size: var(--font-size-sm);
-  line-height: 1.55;
+  color: var(--text-primary);
+  font-size: var(--font-size-base);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+// One consequence, one line.
+.dialog__message + .dialog__message {
+  margin-top: var(--space-2);
 }
 
 .actions {
@@ -76,15 +81,6 @@
   justify-content: flex-end;
   gap: var(--space-3);
   flex-wrap: wrap;
-}
-
-.actions ::ng-deep .ui-btn {
-  min-height: var(--control-height);
-  padding: var(--space-2) var(--space-4);
-  font-size: var(--font-size-base);
-  font-weight: 500;
-  letter-spacing: normal;
-  text-transform: none;
 }
 
 @keyframes confirm-backdrop-in {

@@ -1,0 +1,171 @@
+// How the scene moves. Each animation says only where a shape came from, so with motion off every
+// shape is simply in place. Own keyframes: Angular scopes keyframe names to the stylesheet.
+
+$ease: cubic-bezier(0.22, 1, 0.36, 1);
+$spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+[class*='a-'],
+.s-doorsign,
+.s-tag,
+.s-bob,
+.s-ping,
+.s-confetti {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.a-drop { animation: drop 750ms $spring var(--d, 0ms) both; }
+.a-pop { animation: pop 450ms $spring var(--d, 0ms) both; }
+.a-fade { animation: fade 400ms ease var(--d, 0ms) both; }
+.a-draw { animation: draw 800ms $ease var(--d, 0ms) both; }
+.a-grow { transform-origin: 50% 100%; animation: grow 800ms $spring both; }
+.a-spark { animation: spark 500ms ease-out var(--d, 0ms) both; opacity: 0; }
+
+.s-flow.a-fade {
+  animation:
+    fade 400ms ease var(--d, 0ms) both,
+    flow 700ms linear infinite;
+}
+
+.s-doorsign {
+  transform-origin: 50% 0;
+  animation: swing 1100ms ease-out;
+}
+
+// The way in. The picture moves in on the doorway; STEP_IN_MS in landing.component.ts waits for it.
+:host(.is-entering) svg {
+  transform-origin: 75% 68%;
+  animation: move-in 800ms cubic-bezier(0.6, 0, 0.3, 1) both;
+}
+
+.a-ajar { transform-origin: 0 50%; animation: ajar 260ms $ease both; }
+
+// Hangs from the door's corner, so it swings from there.
+.s-tag { transform-origin: 0 100%; rotate: 5deg; animation: beckon 2.4s ease-in-out 1200ms infinite; }
+
+.s-bob { animation: bob 420ms ease-in-out infinite alternate; }
+
+// Customers: in from the right, through the door. At rest, one waits outside and the others are in.
+.s-walker {
+  &--2,
+  &--3 {
+    opacity: 0;
+  }
+
+  &--1 { animation: walk-in 4.8s linear 900ms infinite backwards; }
+  &--2 { animation: walk-in 4.8s linear 2500ms infinite backwards; }
+  &--3 { animation: walk-in 4.8s linear 4100ms infinite backwards; }
+}
+
+// Before opening: someone walks up, wonders, and gives up.
+.a-visit { animation: visit 5.2s ease-in-out 400ms infinite both; }
+.a-ask { transform-origin: 50% 100%; animation: ask 5.2s $ease 400ms infinite both; }
+.a-visit-left { animation: visit-left 1100ms $ease 700ms both; }
+
+.s-screen { animation: glow 1.8s ease-in-out infinite alternate; }
+.a-search { animation: search 3.4s ease-in-out 600ms both; }
+
+.a-stamp { animation: stamp 420ms cubic-bezier(0.5, 0, 0.9, 0.4) 1500ms both; }
+.a-thump { animation: thump 320ms ease-out 1900ms; }
+
+.s-confetti { opacity: 0; animation: confetti 2.2s ease-in var(--d, 0ms) 2 both; }
+
+.a-lower { animation: lower 1100ms $spring both; }
+.a-shackle { animation: shackle 350ms $spring 2100ms both; }
+
+// Four seconds to the hour. The tick and the ping land as the hand comes round.
+.s-hand {
+  transform-box: view-box;
+  transform-origin: 84px 158px;
+
+  &--minute { animation: turn 2.6s cubic-bezier(0.6, 0, 0.4, 1) infinite; }
+  &--hour { animation: turn 31.2s linear infinite; }
+}
+
+.a-hourly { animation: hourly 2.6s ease-out infinite; }
+.s-ping { animation: ping 2.6s ease-out infinite; }
+
+.a-bounce { transform-origin: 50% 100%; animation: bounce 1300ms ease-in both; }
+.a-turnback { animation: turnback 1200ms $ease both; }
+.a-park { animation: park 900ms $ease 300ms both; }
+.a-return { animation: return 900ms $spring 900ms both; }
+
+@keyframes drop { from { opacity: 0; translate: 0 -90px; } }
+@keyframes pop { from { opacity: 0; scale: 0.2; } }
+@keyframes fade { from { opacity: 0; } }
+@keyframes draw { from { stroke-dashoffset: 1; opacity: 0; } 5% { opacity: 1; } to { stroke-dashoffset: 0; } }
+@keyframes grow { from { opacity: 0; scale: 0.7 0; } }
+@keyframes flow { from { stroke-dashoffset: 18; } to { stroke-dashoffset: 0; } }
+@keyframes spark { from { opacity: 0; scale: 0.3; } 10% { opacity: 1; } to { opacity: 0; scale: 1.5; } }
+@keyframes swing { 0% { rotate: 0deg; } 20% { rotate: 14deg; } 45% { rotate: -9deg; } 70% { rotate: 5deg; } 100% { rotate: 0deg; } }
+@keyframes move-in { 20% { scale: 1; } to { scale: 5; } }
+@keyframes ajar { from { scale: 0 1; } }
+@keyframes beckon { 0%, 60%, 100% { rotate: 5deg; } 15% { rotate: -3deg; } 30% { rotate: 9deg; } 45% { rotate: 2deg; } }
+@keyframes bob { to { translate: 0 -3px; } }
+@keyframes glow { from { fill: var(--mk-open-bg); } to { fill: var(--mk-ready-bg); } }
+
+@keyframes walk-in {
+  0% { translate: 60px 0; opacity: 1; }
+  55% { translate: -83px 0; opacity: 1; scale: 1; }
+  66%, 100% { translate: -83px 0; opacity: 0; scale: 0.9; }
+}
+
+@keyframes visit {
+  0% { translate: 60px 0; }
+  25%, 72% { translate: 0 0; }
+  100% { translate: 60px 0; }
+}
+
+@keyframes ask {
+  0%, 27% { scale: 0; }
+  34%, 68% { scale: 1; }
+  74%, 100% { scale: 0; }
+}
+
+@keyframes visit-left { from { translate: -170px 0; } }
+
+@keyframes search {
+  0% { translate: -10px -98px; }
+  25% { translate: 34px -98px; }
+  40% { translate: -10px -64px; }
+  60% { translate: 34px -42px; }
+  80% { translate: -6px -20px; }
+}
+
+@keyframes stamp { from { opacity: 0; scale: 2.6; translate: 10px -70px; } 30% { opacity: 1; } }
+@keyframes thump { 35% { translate: 0 6px; } }
+
+@keyframes confetti {
+  0% { opacity: 1; translate: 0 -50px; rotate: 0deg; }
+  85% { opacity: 1; }
+  100% { opacity: 0; translate: 14px 240px; rotate: 420deg; }
+}
+
+@keyframes lower { from { translate: 0 -190px; } }
+@keyframes shackle { from { translate: 0 -12px; } }
+@keyframes turn { to { rotate: 360deg; } }
+@keyframes hourly { 0% { scale: 0.3; opacity: 0; } 14%, 70% { scale: 1; opacity: 1; } 100% { scale: 0.8; opacity: 0; } }
+@keyframes ping { 0% { scale: 0.5; opacity: 0.9; } 60%, 100% { scale: 1.8; opacity: 0; } }
+
+@keyframes bounce {
+  0% { translate: -130px 0; }
+  55% { translate: 66px 0; rotate: 0deg; }
+  62% { translate: 60px 0; rotate: 5deg; }
+  85% { translate: -6px 0; rotate: -7deg; }
+  100% { translate: 0 0; rotate: 0deg; }
+}
+
+@keyframes turnback { from { opacity: 0; rotate: 360deg; } }
+@keyframes park { from { translate: 76px -6px; rotate: 10deg; } }
+@keyframes return { from { opacity: 0; translate: -10px -110px; } }
+
+:host(.is-paused) * {
+  animation-play-state: paused !important;
+}
+
+:host-context([data-motion='still']) {
+  * {
+    animation: none !important;
+    transition: none !important;
+  }
+}

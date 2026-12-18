@@ -1,30 +1,34 @@
 @if (environments(); as list) {
-  <section class="environments u-glass-panel">
-    <h2 class="environments__label u-label-caps">Environments</h2>
+  <app-ui-section
+    heading="Copies of this app"
+    hint="The live one, and a separate copy for each pull request you preview."
+    icon="copy">
     @if (list.length > 0) {
-      <ul class="environments__list">
+      <ul class="ui-rows">
         @for (environment of list; track environment.id) {
-          <li class="environment" [attr.data-environment-id]="environment.id">
-            <span class="environment__name">{{ label(environment) }}</span>
-            @if (isPreview(environment)) {
-              @if (environment.stateReason) {
-                <span class="environment__meta environment__reason">{{ environment.stateReason }}</span>
-              } @else if (environment.previewUrl) {
-                <a class="environment__link" [href]="environment.previewUrl" target="_blank" rel="noopener">{{ environment.previewUrl }}</a>
+          <li class="ui-row" [attr.data-environment-id]="environment.id">
+            <div class="ui-row__main">
+              <span class="ui-row__title">{{ label(environment) }}</span>
+              @if (isPreview(environment)) {
+                @if (environment.stateReason) {
+                  <span class="ui-row__text">{{ environment.stateReason }}</span>
+                } @else if (environment.previewUrl) {
+                  <a class="environment__link" [href]="environment.previewUrl" target="_blank" rel="noopener">{{ environment.previewUrl }}</a>
+                } @else {
+                  <span class="ui-row__text">No address yet; it gets one on its first deploy</span>
+                }
               } @else {
-                <span class="environment__meta">No address yet; it gets one on its first deploy</span>
+                <span class="ui-row__text">{{ coolify(environment) }}</span>
               }
-              @if (expiry(environment); as until) {
-                <span class="environment__meta">{{ until }}</span>
-              }
-            } @else {
-              <span class="environment__meta">{{ coolify(environment) }}</span>
+            </div>
+            @if (isPreview(environment) && expiry(environment); as until) {
+              <span class="ui-chip">{{ until }}</span>
             }
           </li>
         }
       </ul>
     } @else {
-      <p class="environments__muted">Production is set up on the next deploy.</p>
+      <p class="ui-text">The live one is set up the next time you publish.</p>
     }
-  </section>
+  </app-ui-section>
 }

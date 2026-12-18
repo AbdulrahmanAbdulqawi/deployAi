@@ -29,7 +29,9 @@ export class ConnectionsStore {
     });
 
     this.api.getProviders().subscribe({
-      next: (response) => this.providers.set(response.providers)
+      next: (response) => this.providers.set(response.providers),
+      // Only nicer display names; without them a provider is shown by its plain name.
+      error: () => undefined
     });
   }
 

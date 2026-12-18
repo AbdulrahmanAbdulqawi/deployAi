@@ -1,0 +1,11 @@
+@switch (story().id) {
+  @case (Story.Maker) {
+    <app-inside-flowers [address]="story().demo.address" (leave)="leave.emit()" />
+  }
+  @case (Story.VibeCoder) {
+    <app-inside-rota [address]="story().demo.address" (leave)="leave.emit()" />
+  }
+  @default {
+    <app-inside-bookings [address]="story().demo.address" (leave)="leave.emit()" />
+  }
+}

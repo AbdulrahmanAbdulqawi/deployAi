@@ -1,336 +1,128 @@
-.history {
-  width: 100%;
-  font-family: var(--font-sans);
-}
-
-.history__header {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
-  margin-bottom: var(--space-6);
-}
-
-@media (min-width: 768px) {
-  .history__header {
-    flex-direction: row;
-    align-items: flex-end;
-    justify-content: space-between;
-  }
-}
-
-.history__header-copy h1 {
-  margin: 0;
-  line-height: 1.15;
-}
-
-.history__intro {
-  margin: var(--space-2) 0 0;
-  max-width: 42rem;
-  font-size: var(--font-size-base);
-  line-height: 1.55;
-}
-
 .history__search {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  max-width: 20rem;
-  padding: var(--space-2) var(--space-3);
+  position: relative;
+  flex: 0 1 20rem;
 
-  &:focus-within {
-    border-color: var(--border-accent);
+  app-ui-icon {
+    position: absolute;
+    top: 50%;
+    left: var(--space-3);
+    transform: translateY(-50%);
+    pointer-events: none;
+  }
+
+  input {
+    padding-left: var(--space-8);
   }
 }
 
-.history__search-input {
-  width: 100%;
-  min-height: auto;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--text-primary);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-sm);
-
-  &::placeholder {
-    color: var(--text-muted);
-  }
-
-  &:focus {
-    outline: none;
-    box-shadow: none;
-  }
+.history__skeleton {
+  height: 16rem;
+  border-radius: var(--radius-lg);
 }
 
-.history__overview {
-  margin-bottom: var(--space-6);
-}
-
-.history__stats {
+.history__day {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
-}
-
-.history__stat {
-  display: grid;
-  gap: var(--space-1);
-  padding: var(--space-4) var(--space-5);
-}
-
-.history__stat-value {
-  font-size: var(--font-size-headline-sm);
-  font-weight: 700;
-  color: var(--text-primary);
-  line-height: 1.1;
-}
-
-.history__stat-label {
-  color: var(--text-muted);
-  letter-spacing: 0.1em;
-}
-
-.history__groups {
-  display: grid;
-  gap: var(--space-6);
-}
-
-.history__group {
-  display: grid;
-  gap: var(--space-4);
-}
-
-.section__label {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  margin: 0;
-  color: var(--text-muted);
-  letter-spacing: 0.1em;
-
-  &::after {
-    content: '';
-    flex: 1;
-    height: 1px;
-    background: var(--border-default);
-  }
-}
-
-.history__list {
-  display: grid;
-  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 2px solid var(--border-subtle);
 }
 
 .history__row {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: flex-start;
-  gap: var(--space-4);
-  width: 100%;
-  padding: var(--space-4) var(--space-5);
-  border: 1px solid var(--border-default);
-  border-radius: var(--radius-lg);
-  background: transparent;
-  color: inherit;
+  position: relative;
+
+  &:hover .history__open {
+    text-decoration: underline;
+  }
+
+  &:hover .history__arrow {
+    transform: translateX(3px);
+  }
+}
+
+.history__open {
+  justify-self: start;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-primary);
+  font-size: var(--font-size-md);
+  font-weight: 700;
+  line-height: 1.4;
   text-align: left;
+  overflow-wrap: anywhere;
   cursor: pointer;
-  transition:
-    border-color var(--motion-fast) var(--motion-ease),
-    background var(--motion-fast) var(--motion-ease);
 
-  &:hover {
-    border-color: var(--border-accent);
-    background: var(--surface-hover);
+  // The whole row opens it.
+  &::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
 
-    .history__row-arrow {
-      color: var(--brand-indigo);
-      transform: translateX(2px);
+  &:focus-visible {
+    box-shadow: none;
+
+    &::after {
+      border-radius: var(--radius-md);
+      box-shadow: var(--focus-ring);
     }
   }
 }
 
-.history__row-body {
-  display: grid;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.history__branch {
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.history__commit {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  line-height: 1.45;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.history__row-meta {
+.history__older {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
-  font-size: var(--font-size-sm);
-  color: var(--text-muted);
-}
-
-.history__row-sep {
-  opacity: 0.45;
-}
-
-.history__sha,
-.history__provider {
-  padding: 2px var(--space-2);
-  border-radius: var(--radius-sm);
-  background: var(--surface-inset);
-  border: 1px solid var(--border-default);
-  color: var(--text-secondary);
-}
-
-.history__provider {
-  border-radius: var(--radius-pill);
-  text-transform: capitalize;
-}
-
-.history__row-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border-subtle);
-  background: color-mix(in srgb, var(--surface-raised) 50%, transparent);
-  flex-shrink: 0;
-}
-
-.history__row-icon--success {
-  background: var(--status-emerald-bg);
-  border-color: var(--status-emerald-border);
-}
-
-.history__row-icon--failed {
-  background: var(--status-danger-bg);
-  border-color: var(--status-danger-border);
-}
-
-.history__row-icon--in_progress {
-  position: relative;
-  overflow: hidden;
-
-  &::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: var(--status-accent-bg);
-    animation: history-pulse 2s ease-in-out infinite;
-  }
-}
-
-@keyframes history-pulse {
-  0%,
-  100% {
-    opacity: 0.4;
-  }
-
-  50% {
-    opacity: 1;
-  }
-}
-
-.history__row-end {
-  display: flex;
-  align-items: center;
   gap: var(--space-3);
-  align-self: center;
-  flex-shrink: 0;
 }
 
-.history__row-arrow {
-  transition:
-    transform var(--motion-fast) var(--motion-ease),
-    color var(--motion-fast) var(--motion-ease);
-}
-
-.history__skeleton-row {
-  height: 5.5rem;
-  border-radius: var(--radius-lg);
-}
-
-.history__sha {
-  color: var(--text-muted);
-}
-
-.history__auto {
-  padding: 0.1rem 0.45rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--border-subtle);
-  background: var(--surface-interactive);
+.history__facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-4);
   color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+}
+
+.history__waiting {
+  justify-self: start;
 }
 
 // Plan item 4.30 (D-B): a push with nothing to deploy is history, not an event. Lighter than a deploy.
-.history__row--quiet {
-  padding-block: var(--space-3);
-  border-style: dashed;
-  background: transparent;
-
-  .history__branch {
-    color: var(--text-secondary);
-  }
-}
-
-.history__skips {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin: var(--space-2) 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.8125rem;
-}
-
-.history__skip-service {
+.history__row--quiet .history__open {
+  color: var(--text-secondary);
   font-weight: 500;
 }
 
-// Plan item 4.30 (D-C): a service waiting on the user's merge; something to do, not a failure.
-.history__waiting {
-  display: inline-flex;
-  align-items: center;
+.history__skips {
+  display: grid;
   gap: var(--space-1);
-  padding: 0.1rem 0.45rem;
-  border-radius: var(--radius-sm);
-  border: 1px solid var(--status-warning-border);
-  background: var(--status-warning-bg);
-  color: var(--status-warning);
+  margin: var(--space-1) 0 0;
+  padding: 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  list-style: none;
+}
+
+.history__arrow {
+  transition: transform var(--motion-fast) var(--motion-ease);
 }
 
 @media (max-width: 640px) {
-  .history__row {
-    grid-template-columns: auto 1fr auto;
-    gap: var(--space-3);
-    padding: var(--space-4);
+  .history__search {
+    flex: 1 1 100%;
   }
 
-  .history__row-end {
-    align-self: center;
-  }
-
-  .history__row-arrow {
+  .history__arrow {
     display: none;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .history__row-icon--in_progress::before {
-    animation: none;
+  .history__arrow {
+    transition: none;
   }
 }

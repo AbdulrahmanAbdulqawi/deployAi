@@ -1,0 +1,83 @@
+:host {
+  display: block;
+}
+
+svg {
+  display: block;
+  width: 100%;
+}
+
+.line {
+  stroke: var(--mk-ink);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.none {
+  fill: none;
+}
+
+.sky {
+  fill: var(--surface-chip);
+
+  .is-open & {
+    fill: var(--mk-open-bg);
+  }
+}
+
+.paper {
+  fill: var(--mk-cream);
+}
+
+.glass {
+  fill: var(--mk-ready-bg);
+}
+
+.door {
+  fill: var(--mk-open);
+}
+
+.knob {
+  fill: var(--mk-butter);
+  stroke-width: 2;
+}
+
+.shutter {
+  fill: var(--surface-chip);
+}
+
+.slat {
+  stroke: var(--border-strong);
+  stroke-width: 2;
+}
+
+.awning {
+  fill: var(--mk-tomato);
+}
+
+.white {
+  fill: var(--mk-white);
+}
+
+.board {
+  fill: var(--mk-ink);
+}
+
+.name {
+  fill: var(--mk-white);
+  font-family: var(--font-display);
+  font-size: 17px;
+  text-anchor: middle;
+}
+
+.word {
+  fill: var(--mk-ink);
+  font-size: 13px;
+  font-weight: 800;
+  text-anchor: middle;
+
+  .is-open & {
+    fill: var(--mk-open-text);
+  }
+}

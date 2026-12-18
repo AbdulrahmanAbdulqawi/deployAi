@@ -1,0 +1,47 @@
+<app-landing-room [address]="address()" [awning]="Awning.Butter" [parts]="parts()" (leave)="leave.emit()">
+  <h3 class="title">flat rota<span> / this week</span></h3>
+  <div class="rota">
+    <section class="panel">
+      <h4>Chores</h4>
+      @for (chore of chores(); track chore.what; let i = $index) {
+        <button type="button" class="chore" [class.is-done]="chore.done" [attr.aria-pressed]="chore.done" (click)="toggle(i)">
+          <span class="chore__box">
+            <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8 L7 12 L13 4" /></svg>
+          </span>
+          <span class="chore__what">{{ chore.what }}</span>
+          <span class="chore__who">{{ chore.who }}</span>
+        </button>
+      }
+    </section>
+
+    <section class="panel">
+      <h4>Who owes what</h4>
+      <dl>
+        @for (balance of balances(); track balance.who) {
+          <div>
+            <dt>{{ balance.who }}</dt>
+            <dd [class.owes]="balance.owes">{{ balance.says }}</dd>
+          </div>
+        }
+      </dl>
+    </section>
+
+    <section class="panel receipt">
+      <svg viewBox="0 0 112 160" aria-hidden="true" focusable="false">
+        <path class="receipt__paper" d="M8 4 H104 V152 L96 146 L88 152 L80 146 L72 152 L64 146 L56 152 L48 146 L40 152 L32 146 L24 152 L16 146 L8 152 Z" />
+        <text x="56" y="28" text-anchor="middle">CORNER SHOP</text>
+        <path class="receipt__lines" d="M20 44 H60 M20 60 H68 M20 76 H54 M82 44 H92 M82 60 H92 M82 76 H92" />
+        <path class="receipt__cut" d="M20 94 H92" />
+        <text class="receipt__small" x="18" y="112">TOTAL</text>
+        <text class="receipt__total" x="94" y="132" text-anchor="end">€18.60</text>
+      </svg>
+      <div class="receipt__copy">
+        <div aria-live="polite">
+          <h4>{{ split() ? 'Split three ways.' : 'Add a receipt' }}</h4>
+          <p>{{ split() ? 'Corner shop, €18.60. That’s €6.20 each.' : 'Take a photo. It reads the total and splits it.' }}</p>
+        </div>
+        <button type="button" class="receipt__go" (click)="split.set(!split())">{{ split() ? 'Take it back' : 'Read this one' }}</button>
+      </div>
+    </section>
+  </div>
+</app-landing-room>

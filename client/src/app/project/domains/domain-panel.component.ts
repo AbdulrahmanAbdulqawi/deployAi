@@ -9,6 +9,8 @@ import {
   DnsZoneUsability,
   ProjectDomain,
 } from '../../core/models/api.models';
+import { ButtonComponent } from '../../shared/ui/button/button.component';
+import { SectionComponent } from '../../shared/ui/section/section.component';
 import { DnsConnectComponent } from '../../shared/dns-connect/dns-connect.component';
 import { DomainBuyComponent } from './domain-buy.component';
 
@@ -21,7 +23,7 @@ interface StatusPresentation {
 @Component({
   selector: 'app-domain-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule, DnsConnectComponent, DomainBuyComponent],
+  imports: [CommonModule, FormsModule, ButtonComponent, SectionComponent, DnsConnectComponent, DomainBuyComponent],
   templateUrl: './domain-panel.component.html',
   styleUrl: './domain-panel.component.scss',
 })
@@ -168,7 +170,7 @@ export class DomainPanelComponent implements OnInit {
       case DomainStatus.DnsPending:
         return { label: 'Waiting for the domain to point here', tone: 'working' };
       case DomainStatus.DnsVerified:
-        return { label: 'Domain found — setting it up', tone: 'working' };
+        return { label: 'Domain found, setting it up', tone: 'working' };
       case DomainStatus.Assigned:
         return { label: 'Restarting the app', tone: 'working' };
       case DomainStatus.CertificatePending:

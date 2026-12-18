@@ -940,6 +940,8 @@ export interface ReleaseSummary {
   /** Whether the release recorded the settings it ran with; going back writes them back when it did. */
   hasEnvSnapshot?: boolean;
   restoreKind: ReleaseRestoreKind;
+  /** Why it cannot be gone back to, or why it has to be built again; null when neither. */
+  restoreReason?: string | null;
 }
 
 /** One target's outcome of `POST /api/deployments/{id}/restore` (`RestoreTargetStatusValues`). */
@@ -956,6 +958,7 @@ export enum RestoreTargetStatus {
 export interface ServiceReleases {
   deployTargetId: string;
   role?: DeploymentPartRole | null;
+  providerName?: string;
   releases: ReleaseSummary[];
 }
 
@@ -1065,6 +1068,8 @@ export interface DeploymentDetail {
     skipReason?: string | null;
     /** A link the user must act on before this target can go further (D-C); null when nothing is asked. */
     actionUrl?: string | null;
+    /** How far the release has come; absent on targets recorded before the release ledger. */
+    stage?: ServiceReleaseStage | null;
   }[];
 }
 
@@ -1101,6 +1106,8 @@ export interface DeploymentVerificationResult {
 }
 
 export interface DeploymentLogLine {
+  /** Which target's run wrote it. Two services on one Coolify share the provider name. */
+  targetId?: string;
   providerName: string;
   sequence: number;
   line: string;

@@ -20,6 +20,8 @@ export class InputComponent implements ControlValueAccessor {
   @Input() placeholder = '';
   @Input() disabled = false;
   @Input() id = '';
+  /** For a field with no visible label. A placeholder is not one: it is gone as soon as someone types. */
+  @Input() ariaLabel = '';
 
   value = '';
   private onChange: (value: string) => void = () => {};

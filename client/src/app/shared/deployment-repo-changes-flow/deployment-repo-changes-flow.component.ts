@@ -9,7 +9,6 @@ import {
 } from '../../core/models/api.models';
 import { ApiService } from '../../core/services/api.service';
 import { ElapsedTimer, ElapsedTimerService } from '../../core/services/elapsed-timer.service';
-import { formatDurationMs } from '../../core/utils/duration';
 import { uploadIdOf } from '../../core/utils/uploaded-project';
 import { ButtonComponent } from '../ui/button/button.component';
 import { IconComponent } from '../ui/icon/icon.component';
@@ -36,10 +35,10 @@ export class DeploymentRepoChangesFlowComponent {
   readonly contextSummary = input('');
   readonly contextHint = input<string | null>(null);
   readonly contextLines = input<ActivityLine[]>([]);
-  readonly generateLabel = input('Generate fix with Claude');
+  readonly generateLabel = input('Fix it with Claude');
   readonly showPrimaryGenerate = input(true);
   readonly secondaryGenerateLabel = input<string | null>(null);
-  readonly mergeSuccessMessage = input('Changes merged. Publish again to deploy the updated code.');
+  readonly mergeSuccessMessage = input('The change is in your project. Publish again to put it online.');
   readonly buttonVariant = input<'primary' | 'secondary'>('primary');
   readonly compact = input(false);
   readonly runGenerate = input.required<() => Observable<RepoChangesStreamEvent>>();
@@ -74,10 +73,6 @@ export class DeploymentRepoChangesFlowComponent {
 
   readonly showGenerateProgress = computed(() => this.generating() || this.generateDurationMs() !== null);
 
-  readonly generateDurationLabel = computed(() => {
-    const durationMs = this.generateDurationMs();
-    return durationMs === null ? null : formatDurationMs(durationMs);
-  });
 
   readonly generateElapsedMs = computed(() => this.generateTimer.elapsedMs());
 
@@ -85,7 +80,7 @@ export class DeploymentRepoChangesFlowComponent {
 
   readonly mergeButtonLabel = computed(() => {
     const base = this.baseBranch();
-    return base ? `Merge into ${base}` : 'Merge pull request';
+    return base ? `Only add it to ${base}` : 'Only add it to my project';
   });
 
   private readonly destroyRef = inject(DestroyRef);
@@ -176,7 +171,7 @@ export class DeploymentRepoChangesFlowComponent {
     this.generateProgressValue.set(0);
     this.generateTimer.start();
 
-    this.pushClaudeLine('Sending context to Claude:');
+    this.pushClaudeLine('Sending this to Claude:');
     for (const line of this.contextLines().slice(0, 12)) {
       this.pushClaudeLine(`  ${line.line.trimEnd()}`);
     }
@@ -213,9 +208,9 @@ export class DeploymentRepoChangesFlowComponent {
           for (const file of event.committedFiles) {
             this.pushClaudeLine(`Updated ${file}`);
           }
-          this.pushClaudeLine(`Created branch ${event.branchName}`);
+          this.pushClaudeLine('Saved the change next to your project, not in it');
           if (!this.isUpload()) {
-            this.pushClaudeLine(`Opened pull request #${event.pullRequestNumber}`);
+            this.pushClaudeLine('Put it on GitHub for you to look at');
           }
           this.changeResult.set({
             branchName: event.branchName,
@@ -241,8 +236,8 @@ export class DeploymentRepoChangesFlowComponent {
         const errorMessage =
           err?.error?.error?.message ??
           (err?.name === 'TimeoutError'
-            ? 'Generation timed out. Try again — large repositories can take several minutes.'
-            : 'Could not complete the request with Claude.');
+            ? 'It took too long. Try again: a big project can need several minutes.'
+            : 'Claude could not finish. Try again in a few minutes.');
         this.pushClaudeLine(errorMessage, true);
         this.error.set(errorMessage);
       }
@@ -265,7 +260,7 @@ export class DeploymentRepoChangesFlowComponent {
     const projectId = this.projectId();
     const result = this.changeResult();
     if (!projectId || !result) {
-      this.error.set('Project context is required to deploy from this branch.');
+      this.error.set('We do not know which app this belongs to. Open it from its own page and try again.');
       return;
     }
 
@@ -274,7 +269,7 @@ export class DeploymentRepoChangesFlowComponent {
     this.api.useBranchAndDeploy(projectId, result.branchName, true).subscribe({
       next: (response) => {
         this.usingBranch.set(false);
-        this.message.set(response.message ?? `Deploying from ${response.branch} without merging.`);
+        this.message.set(response.message ?? 'Publishing with this change.');
         if (response.deploymentId) {
           this.deployStarted.emit(response.deploymentId);
           void this.router.navigate(['/projects', projectId, 'deploy', response.deploymentId]);
@@ -283,7 +278,7 @@ export class DeploymentRepoChangesFlowComponent {
       },
       error: (err) => {
         this.usingBranch.set(false);
-        this.error.set(err?.error?.error?.message ?? 'Could not deploy from this branch.');
+        this.error.set(err?.error?.error?.message ?? 'Publishing did not start. Try again.');
       }
     });
   }
@@ -320,7 +315,10 @@ export class DeploymentRepoChangesFlowComponent {
       },
       error: (err) => {
         this.merging.set(false);
-        this.error.set(err?.error?.error?.message ?? (this.isUpload() ? 'Could not add the change to your files.' : 'Could not merge pull request.'));
+        this.error.set(err?.error?.error?.message ??
+          (this.isUpload()
+            ? 'We could not add the change to your project. Try again in a moment.'
+            : 'We could not add the change to your project. Try again, or add it on GitHub.'));
       }
     });
   }

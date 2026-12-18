@@ -41,6 +41,12 @@ describe('AuthCallbackComponent', () => {
     expect(text).toContain('took too long');
   });
 
+  it('does not treat a pressed Cancel as something going wrong', () => {
+    const { text } = render({ error: 'github_access_denied' });
+    expect(text).toContain('You pressed Cancel on GitHub');
+    expect(text).not.toContain('did not go through');
+  });
+
   it('keeps the reason on screen with a way back instead of bouncing to the login page', () => {
     jasmine.clock().install();
     try {

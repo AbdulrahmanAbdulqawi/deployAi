@@ -8,6 +8,7 @@ import {
   ProjectDatastoreOrigin
 } from '../../../../core/models/api.models';
 import { ButtonComponent } from '../../../../shared/ui/button/button.component';
+import { SectionComponent } from '../../../../shared/ui/section/section.component';
 import { ProjectWorkspaceContext } from '../../project-workspace-context.service';
 import {
   COOLIFY_ONLY_ENGINES,
@@ -23,7 +24,7 @@ import {
 @Component({
   selector: 'app-project-datastores-panel',
   standalone: true,
-  imports: [ButtonComponent],
+  imports: [ButtonComponent, SectionComponent],
   templateUrl: './project-datastores-panel.component.html',
   styleUrl: './project-datastores-panel.component.scss'
 })
@@ -88,7 +89,7 @@ export class ProjectDatastoresPanelComponent implements OnInit {
   }
 
   version(datastore: ProjectDatastore): string {
-    return datastore.version ? datastore.version : "Coolify's default version";
+    return datastore.version ? `Version ${datastore.version}` : "Coolify's default version";
   }
 
   isActing(datastore: ProjectDatastore): boolean {

@@ -1,0 +1,152 @@
+// Drawn like the rest of the landing page: thick ink outlines and the sign's printed edge.
+
+section {
+  padding: 80px 0;
+  border-top: 3px solid var(--mk-ink);
+}
+
+.wrap {
+  box-sizing: border-box;
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+
+h2 {
+  margin: 0;
+  color: var(--mk-ink);
+  font-family: var(--mk-font-display);
+  font-size: clamp(34px, 5vw, 54px);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.02;
+  text-wrap: balance;
+}
+
+p {
+  margin: 0;
+  color: var(--mk-text);
+}
+
+.questions {
+  background: var(--mk-paper);
+
+  &__row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+    gap: 28px 56px;
+  }
+}
+
+details {
+  border: 3px solid var(--mk-ink);
+  border-radius: 18px;
+  background: var(--mk-white);
+
+  + details {
+    margin-top: 14px;
+  }
+
+  &[open] {
+    box-shadow: var(--mk-offset-sm);
+  }
+
+  p {
+    max-width: 62ch;
+    padding: 0 20px 18px;
+  }
+}
+
+summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 56px;
+  padding: 4px 20px;
+  border-radius: 14px;
+  color: var(--mk-ink);
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1.35;
+  list-style: none;
+  cursor: pointer;
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+
+  &::after {
+    content: '+';
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border: 2px solid var(--mk-ink);
+    border-radius: 50%;
+    background: var(--mk-butter);
+    line-height: 1;
+  }
+}
+
+details[open] summary::after {
+  content: '\2212';
+}
+
+:focus-visible {
+  outline: 3px solid var(--mk-ink);
+  outline-offset: 3px;
+}
+
+.lead {
+  margin-top: 16px;
+  font-size: 19px;
+}
+
+ul {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 24px;
+  margin: 32px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+// Two classes deep, because the site-wide link colour is more specific than one.
+.stories .story {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  box-sizing: border-box;
+  height: 100%;
+  padding: 14px 20px 14px 14px;
+  border: 3px solid var(--mk-ink);
+  border-radius: 24px;
+  background: var(--mk-white);
+  color: var(--mk-text);
+  box-shadow: var(--mk-offset);
+  text-decoration: none;
+
+  &:hover {
+    background: var(--mk-ready-bg);
+  }
+
+  app-landing-character {
+    flex: none;
+    width: 96px;
+  }
+
+  b {
+    display: block;
+    color: var(--mk-ink);
+    font-size: 18px;
+    line-height: 1.3;
+  }
+}
+
+@media (max-width: 860px) {
+  .questions__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

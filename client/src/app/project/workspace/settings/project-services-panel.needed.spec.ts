@@ -1,6 +1,6 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, Router } from '@angular/router';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { ApiService } from '../../../core/services/api.service';
 import { ProjectsStore } from '../../../core/stores/projects.store';
 import { ProjectServicesPanelComponent } from './project-services-panel.component';
@@ -102,5 +102,24 @@ describe('ProjectServicesPanelComponent settings the app needs', () => {
     expect(targetId).toBe('target-server');
     expect(variables.map(v => [v.key, v.isSecret])).toEqual([['ADMIN_EMAIL', false], ['ADMIN_PASSWORD', true]]);
     expect(store.triggerDeploy).toHaveBeenCalledWith('p1');
+  });
+
+  // "No settings yet" over a failed read tells someone their secrets are gone.
+  it('says the settings and parts could not be loaded, and loads them on the next try', () => {
+    api.getEnvironment.and.returnValue(throwError(() => ({ status: 500 })));
+    api.getProjectServices.and.returnValue(throwError(() => ({ status: 500 })));
+    fixture = TestBed.createComponent(ProjectServicesPanelComponent);
+    fixture.detectChanges();
+    const text = () => (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
+
+    expect(text()).toContain("We could not load this app's settings");
+    expect(text()).toContain("We could not load this app's parts and databases");
+    expect(text()).not.toContain('No settings yet');
+    expect((fixture.nativeElement as HTMLElement).querySelector('.u-skeleton')).toBeNull();
+
+    api.getEnvironment.and.returnValue(of({ variables: [], unreadable: [] }) as never);
+    fixture.componentInstance.loadManagedEnv();
+    fixture.detectChanges();
+    expect(text()).toContain('No settings yet');
   });
 });

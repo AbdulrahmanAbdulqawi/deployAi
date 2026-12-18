@@ -5,14 +5,15 @@ import { DeploymentStatus, ProviderName } from '../models/api.models';
  * on Coolify, "Restore" run the same release rollback: migrations stay applied, new pushes are held, and the
  * settings the earlier version ran with are written back. One wording, so the two buttons cannot drift.
  */
-export const GO_BACK_CAVEATS = 'Database migrations are not undone. New pushes will be held until you resume.';
+export const GO_BACK_CAVEATS =
+  'Changes a newer version made to your database are not undone.\nNew changes are not published by themselves until you turn that back on.';
 
 /** Said when the version being gone back to recorded the settings it ran with; they replace newer ones. */
-export const GO_BACK_SETTINGS_UNDONE = 'Setting changes made since then are undone.';
+export const GO_BACK_SETTINGS_UNDONE = 'Settings you changed since then go back too.';
 
 /** The confirmation for Restore when it goes back through the release rollback. */
 export const RESTORE_GO_BACK_MESSAGE =
-  `Your Coolify services go back to the version that was live before this update. ${GO_BACK_SETTINGS_UNDONE} ${GO_BACK_CAVEATS}`;
+  `The parts that failed go back to the version that was live before this publish.\n${GO_BACK_SETTINGS_UNDONE}\n${GO_BACK_CAVEATS}`;
 
 /**
  * Whether restoring this deployment goes back through the release rollback: some failed target is on

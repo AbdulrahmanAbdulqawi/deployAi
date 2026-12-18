@@ -1,19 +1,30 @@
 import { Injectable, computed, inject, signal } from '@angular/core';
 import { ApiService } from '../../core/services/api.service';
 import { ProjectsStore } from '../../core/stores/projects.store';
-import { ToastService } from '../../shared/ui/toast/toast.service';
 import {
+  DeploymentPartRole,
   DeploymentReadinessResult,
   DeploymentSummary,
+  DeploymentStatus,
   ProjectDetail,
+  ProjectHealthStatus,
   ProjectServicesResponse,
   ProviderName
 } from '../../core/models/api.models';
+import { PublishState, publishState } from '../../core/utils/publish-state';
 import { parseTargetConfig } from '../../core/utils/target-config';
 
 export interface LiveUrl {
   label: string;
   url: string;
+}
+
+/** Where one piece of the page stands. "Nothing there" and "could not look" are different answers. */
+export enum LoadState {
+  Loading = 'loading',
+  Ready = 'ready',
+  NotFound = 'not-found',
+  Failed = 'failed'
 }
 
 /**
@@ -24,26 +35,41 @@ export interface LiveUrl {
 @Injectable()
 export class ProjectWorkspaceContext {
   private readonly api = inject(ApiService);
-  private readonly toast = inject(ToastService);
   private readonly projectsStore = inject(ProjectsStore);
 
   readonly projectId = signal<string | null>(null);
   readonly project = signal<ProjectDetail | null>(null);
   readonly services = signal<ProjectServicesResponse | null>(null);
-  readonly latestDeployment = signal<DeploymentSummary | null>(null);
+  /** The most recent publishes, newest first. */
+  readonly deployments = signal<DeploymentSummary[]>([]);
+  readonly latestDeployment = computed(() => this.deployments()[0] ?? null);
   readonly deploymentReadiness = signal<DeploymentReadinessResult | null>(null);
-  readonly loadingDeploymentReadiness = signal(false);
-  readonly loading = signal(false);
+  readonly projectState = signal(LoadState.Loading);
+  readonly servicesState = signal(LoadState.Loading);
+  readonly deploymentsState = signal(LoadState.Loading);
 
-  readonly overallStatus = computed(() => this.latestDeployment()?.status ?? 'idle');
+  readonly publishState = computed(() =>
+    this.publishing() ? PublishState.Working : publishState(this.latestDeployment()?.status)
+  );
+  /**
+   * Whether some version of the app has gone online. Not the same as the last publish working: one
+   * that fails leaves the version before it up.
+   */
+  readonly published = computed(() => {
+    const health = this.project()?.health?.status;
+    return (
+      health === ProjectHealthStatus.Healthy ||
+      health === ProjectHealthStatus.Degraded ||
+      this.deployments().some(
+        (d) =>
+          d.status === DeploymentStatus.Success ||
+          d.status === DeploymentStatus.Partial ||
+          d.targets.some((t) => t.isCurrent)
+      )
+    );
+  });
   readonly hasSplitOrigin = computed(() => this.deploymentReadiness()?.usesSplitOrigin ?? false);
   readonly publishing = computed(() => this.projectsStore.deployingProjectId() === this.projectId());
-
-  readonly lastDeployedLabel = computed<string | null>(() => {
-    const deployment = this.latestDeployment();
-    const when = deployment?.completedAt ?? deployment?.startedAt;
-    return when ? this.relativeTime(when) : null;
-  });
 
   readonly coolifyBranchMismatch = computed<string | null>(() => {
     const project = this.project();
@@ -59,7 +85,7 @@ export class ProjectWorkspaceContext {
       const coolifyBranch = config.coolifyGitBranch;
       if (coolifyBranch && coolifyBranch !== project.defaultBranch) {
         // Stale until the next publish, which sends Coolify the branch and commit (plan 0.3).
-        return `Coolify is still set to "${coolifyBranch}"; the next publish switches it to "${project.defaultBranch}".`;
+        return `Coolify still points at the branch "${coolifyBranch}". Your next publish moves it to "${project.defaultBranch}". There is nothing you need to do.`;
       }
     }
     return null;
@@ -68,34 +94,41 @@ export class ProjectWorkspaceContext {
   // Deployment-target URLs only — the Settings tab additionally polls live per-service status
   // (getProjectServiceStatus) and can surface a service's URL even without a deployment record;
   // that fallback stays local to the Settings tab rather than duplicating polling here.
+  //
+  // Read from the newest publish that worked, part by part. Reading only the latest one made a failed
+  // publish take the address off the page while the version before it was still online.
   readonly liveUrls = computed<LiveUrl[]>(() => {
-    const urls: LiveUrl[] = [];
+    if (!this.published()) {
+      return [];
+    }
     const sync = this.project()?.environmentSync;
-    const deployment = this.latestDeployment();
+    const targets = this.deployments().flatMap((d) => d.targets.filter((t) => t.deployUrl && !t.removed));
+    const serving = targets.filter((t) => t.isCurrent || t.status === DeploymentStatus.Success);
+    const find = (matches: (target: DeploymentSummary['targets'][number]) => boolean) =>
+      (serving.find(matches) ?? targets.find(matches))?.deployUrl;
+    const byRole = (role: DeploymentPartRole) => find((t) => t.role?.toLowerCase() === role);
 
-    const byRole = (role: string) =>
-      deployment?.targets.find((t) => t.role?.toLowerCase() === role)?.deployUrl;
-
+    const urls: LiveUrl[] = [];
     const websiteUrl =
       sync?.resolvedWebsiteUrl ||
-      byRole('website') ||
-      deployment?.targets.find((t) => t.providerName === ProviderName.Vercel)?.deployUrl;
+      byRole(DeploymentPartRole.Website) ||
+      find((t) => t.providerName === ProviderName.Vercel);
     if (websiteUrl) {
       urls.push({ label: 'Website', url: websiteUrl });
     }
 
     const apiUrl =
       sync?.resolvedApiUrl ||
-      byRole('server') ||
-      deployment?.targets.find((t) => t.providerName === ProviderName.Railway)?.deployUrl;
+      byRole(DeploymentPartRole.Server) ||
+      find((t) => t.providerName === ProviderName.Railway);
     if (apiUrl && apiUrl !== websiteUrl) {
-      urls.push({ label: 'API', url: apiUrl });
+      urls.push({ label: 'Server', url: apiUrl });
     }
 
     if (urls.length === 0) {
-      const coolifyUrl = deployment?.targets.find((t) => t.providerName === ProviderName.Coolify)?.deployUrl;
+      const coolifyUrl = find((t) => t.providerName === ProviderName.Coolify);
       if (coolifyUrl) {
-        urls.push({ label: 'Live site', url: coolifyUrl });
+        urls.push({ label: 'Website', url: coolifyUrl });
       }
     }
 
@@ -110,32 +143,46 @@ export class ProjectWorkspaceContext {
     this.projectId.set(projectId);
     this.project.set(null);
     this.services.set(null);
-    this.latestDeployment.set(null);
+    this.deployments.set([]);
     this.deploymentReadiness.set(null);
-    this.loading.set(true);
+    this.projectState.set(LoadState.Loading);
+    this.servicesState.set(LoadState.Loading);
+    this.deploymentsState.set(LoadState.Loading);
+    // An answer for the app the user has already left must not land on the one they opened after it.
+    const current = () => this.projectId() === projectId;
 
     this.api.getProject(projectId).subscribe({
       next: (project) => {
+        if (!current()) {
+          return;
+        }
         this.project.set(project);
-        this.loading.set(false);
+        this.projectState.set(LoadState.Ready);
         // Read for every app: it was gated on the AI switch (removed, D-L), which left the drift banner
         // and the setup strip blind to split origin on every device that had never turned it on.
         this.loadDeploymentReadiness(projectId, project.defaultBranch);
       },
-      error: (err) => {
-        this.loading.set(false);
-        this.toast.error(err?.error?.error?.message ?? 'Could not load that app.');
-      }
+      error: (err) => current() && this.projectState.set(err?.status === 404 ? LoadState.NotFound : LoadState.Failed)
     });
 
     this.api.getProjectServices(projectId).subscribe({
-      next: (response) => this.services.set(response),
-      error: (err) => this.toast.error(err?.error?.error?.message ?? 'Could not load services.')
+      next: (response) => {
+        if (current()) {
+          this.services.set(response);
+          this.servicesState.set(LoadState.Ready);
+        }
+      },
+      error: () => current() && this.servicesState.set(LoadState.Failed)
     });
 
     this.api.listDeployments(projectId).subscribe({
-      next: (response) => this.latestDeployment.set(response.deployments[0] ?? null),
-      error: () => this.latestDeployment.set(null)
+      next: (response) => {
+        if (current()) {
+          this.deployments.set(response.deployments);
+          this.deploymentsState.set(LoadState.Ready);
+        }
+      },
+      error: () => current() && this.deploymentsState.set(LoadState.Failed)
     });
   }
 
@@ -160,39 +207,10 @@ export class ProjectWorkspaceContext {
     void this.projectsStore.triggerDeploy(projectId);
   }
 
-  private relativeTime(value: string): string {
-    const then = new Date(value).getTime();
-    const diffMs = Date.now() - then;
-    const seconds = Math.round(diffMs / 1000);
-    if (seconds < 60) {
-      return 'just now';
-    }
-    const minutes = Math.round(seconds / 60);
-    if (minutes < 60) {
-      return `${minutes}m ago`;
-    }
-    const hours = Math.round(minutes / 60);
-    if (hours < 24) {
-      return `${hours}h ago`;
-    }
-    const days = Math.round(hours / 24);
-    if (days < 30) {
-      return `${days}d ago`;
-    }
-    return new Date(value).toLocaleDateString();
-  }
-
   private loadDeploymentReadiness(projectId: string, defaultBranch: string): void {
-    this.loadingDeploymentReadiness.set(true);
     this.api.getProjectDeploymentReadiness(projectId, defaultBranch).subscribe({
-      next: (result) => {
-        this.deploymentReadiness.set(result);
-        this.loadingDeploymentReadiness.set(false);
-      },
-      error: () => {
-        this.deploymentReadiness.set(null);
-        this.loadingDeploymentReadiness.set(false);
-      }
+      next: (result) => this.projectId() === projectId && this.deploymentReadiness.set(result),
+      error: () => undefined
     });
   }
 }

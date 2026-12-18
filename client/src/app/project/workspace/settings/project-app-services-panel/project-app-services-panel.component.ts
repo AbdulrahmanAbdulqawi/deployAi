@@ -13,6 +13,7 @@ import {
 } from '../../../../core/models/api.models';
 import { parseTargetConfig } from '../../../../core/utils/target-config';
 import { ButtonComponent } from '../../../../shared/ui/button/button.component';
+import { SectionComponent } from '../../../../shared/ui/section/section.component';
 import { ConfirmService } from '../../../../shared/ui/confirm/confirm.service';
 import { ToastService } from '../../../../shared/ui/toast/toast.service';
 import { ProjectWorkspaceContext } from '../../project-workspace-context.service';
@@ -25,7 +26,7 @@ import { ProjectWorkspaceContext } from '../../project-workspace-context.service
 @Component({
   selector: 'app-project-app-services-panel',
   standalone: true,
-  imports: [DatePipe, ButtonComponent],
+  imports: [DatePipe, ButtonComponent, SectionComponent],
   templateUrl: './project-app-services-panel.component.html',
   styleUrl: './project-app-services-panel.component.scss'
 })

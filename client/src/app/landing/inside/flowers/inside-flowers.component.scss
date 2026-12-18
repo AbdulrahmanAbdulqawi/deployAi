@@ -1,0 +1,220 @@
+@use '../inside' as inside;
+
+@include inside.focus;
+
+h3,
+h4 {
+  margin: 0;
+  color: inherit;
+  font-family: var(--mk-font-display);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+}
+
+p {
+  margin: 0;
+  color: var(--mk-muted);
+}
+
+.shop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 22px 28px;
+
+  &__list {
+    flex: 999 1 560px;
+    min-width: 0;
+  }
+
+  &__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px 16px;
+    margin-bottom: 14px;
+
+    h3 {
+      font-size: clamp(28px, 3.4vw, 36px);
+    }
+
+    p {
+      font-weight: 600;
+    }
+  }
+
+  ul {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+}
+
+.flower {
+  overflow: hidden;
+  background: var(--mk-white);
+  border: 2px solid var(--mk-ink);
+  border-radius: 16px;
+
+  &__art {
+    --petal: var(--mk-tomato);
+    --middle: var(--mk-butter);
+
+    padding: 12px 10px 0;
+    background: var(--mk-open-bg);
+
+    &--pink {
+      background: var(--mk-needs-bg);
+    }
+
+    &[data-kind='butter'] {
+      --petal: var(--mk-butter);
+      --middle: var(--mk-ink);
+    }
+
+    &[data-kind='petal'] {
+      --petal: var(--mk-petal);
+    }
+
+    &[data-kind='white'] {
+      --petal: var(--mk-white);
+    }
+
+    svg {
+      display: block;
+      width: 100%;
+      height: 92px;
+    }
+  }
+
+  &__copy {
+    padding: 12px;
+
+    h4 {
+      font-family: var(--mk-font-body);
+      font-size: 17px;
+      font-weight: 800;
+      letter-spacing: 0;
+      line-height: 1.4;
+    }
+
+    p {
+      margin-bottom: 8px;
+      font-size: 14px;
+    }
+  }
+
+  button {
+    @include inside.button;
+
+    width: 100%;
+    padding: 8px 6px;
+  }
+}
+
+.stem {
+  fill: none;
+  stroke: var(--mk-open);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+
+.petal,
+.middle {
+  fill: var(--petal);
+  stroke: var(--mk-ink);
+  stroke-width: 2.6;
+}
+
+.middle {
+  fill: var(--middle);
+}
+
+.basket {
+  @include inside.panel;
+
+  flex: 1 1 270px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+
+  h4 {
+    margin-bottom: 8px;
+    font-size: 25px;
+    overflow-wrap: anywhere;
+  }
+
+  p {
+    min-height: 46px;
+  }
+
+  &__tick {
+    display: block;
+    width: 52px;
+    margin-bottom: 10px;
+
+    circle {
+      fill: var(--mk-open);
+      stroke: var(--mk-ink);
+      stroke-width: 3;
+    }
+
+    path {
+      fill: none;
+      stroke: var(--mk-white);
+      stroke-width: 5;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+  }
+
+  label {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 15px;
+    font-weight: 700;
+  }
+
+  input {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    padding: 9px 12px;
+    border: 2px solid var(--mk-ink);
+    border-radius: 10px;
+    background: var(--mk-white);
+    color: var(--mk-ink);
+    font: inherit;
+    font-size: 16px; // smaller makes iPhones zoom the page in
+
+    &::placeholder {
+      color: var(--mk-muted);
+      opacity: 0.8;
+    }
+  }
+
+  &__go {
+    @include inside.button(var(--mk-tomato));
+
+    border-width: 3px;
+    box-shadow: var(--mk-offset-sm);
+
+    &--again {
+      background: var(--mk-white);
+      color: var(--mk-ink);
+    }
+  }
+}
+
+@media (max-width: 760px) {
+  .shop ul {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+}

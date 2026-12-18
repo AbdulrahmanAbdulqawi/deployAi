@@ -2,7 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import { Component } from '@angular/core';
 import { provideRouter } from '@angular/router';
 import { RouterTestingHarness } from '@angular/router/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
+import { longDate } from '../../core/utils/publish-state';
 import { ApiService } from '../../core/services/api.service';
 import { ProjectsStore } from '../../core/stores/projects.store';
 import { ToastService } from '../../shared/ui/toast/toast.service';
@@ -89,6 +90,64 @@ describe('ProjectWorkspaceComponent routing', () => {
     expect(api.getProject).toHaveBeenCalledWith('proj-2');
   });
 
+  describe('header', () => {
+    const open = async () => {
+      const harness = await RouterTestingHarness.create();
+      await harness.navigateByUrl('/projects/proj-1/overview');
+      harness.detectChanges();
+      const root = harness.fixture.nativeElement as HTMLElement;
+      return { root, labels: () => Array.from(root.querySelectorAll('.workspace__actions button')).map((b) => b.textContent!.trim()) };
+    };
+    const publishes = (...statuses: string[]) =>
+      api.listDeployments.and.returnValue(of({ deployments: statuses.map((status, i) => ({ id: 'd' + i, status, targets: [] })) }) as any);
+
+    it('says a failed publish left the version before it alone, and leads with what happened', async () => {
+      publishes('failed', 'success');
+      const { root, labels } = await open();
+
+      expect(root.textContent).toContain('did not work. The version before it was not replaced.');
+      expect(labels()).toEqual(['See what happened', 'Try again']);
+    });
+
+    it('does not mention a version before it when there never was one', async () => {
+      publishes('failed');
+
+      expect((await open()).root.textContent).not.toContain('version before it');
+    });
+
+    it('offers to watch a publish that is running, not to start another', async () => {
+      publishes('in_progress');
+
+      expect((await open()).labels()).toEqual(['Watch it']);
+    });
+
+    it('does not call an app new when its history could not be read', async () => {
+      api.listDeployments.and.returnValue(throwError(() => ({ status: 500 })));
+      const { root } = await open();
+
+      expect(root.textContent).toContain('We could not read when this app was last published.');
+      expect(root.textContent).not.toContain('Not published yet');
+      expect(root.querySelector('app-status-badge')).toBeNull();
+    });
+
+    // The page used to stay a grey skeleton for ever, with a toast that had already gone.
+    it('says so when the app does not exist', async () => {
+      api.getProject.and.returnValue(throwError(() => ({ status: 404 })));
+
+      expect((await open()).root.textContent).toContain('We could not find this app');
+    });
+
+    it('offers another try when the app did not load', async () => {
+      api.getProject.and.returnValue(throwError(() => ({ status: 500 })));
+      const { root } = await open();
+      expect(root.textContent).toContain('We could not load this app');
+
+      root.querySelector<HTMLButtonElement>('.workspace__note button')!.click();
+
+      expect(api.getProject).toHaveBeenCalledTimes(2);
+    });
+  });
+
   describe('auto-deploy held by a rollback (plan 4.8)', () => {
     let paused: boolean;
 
@@ -118,10 +177,10 @@ describe('ProjectWorkspaceComponent routing', () => {
       const shown = banner(harness);
       expect(shown).not.toBeNull();
       expect(shown!.textContent).toContain(
-        'Automatic deploys are held because you went back to an earlier version on'
+        'New changes are not published by themselves, because you went back to an earlier version on'
       );
-      expect(shown!.textContent).toContain(new Date('2026-12-08T10:00:00Z').toLocaleDateString());
-      expect(shown!.textContent).toContain('Resume');
+      expect(shown!.textContent).toContain(longDate('2026-12-08T10:00:00Z'));
+      expect(shown!.textContent).toContain('Turn that back on');
     });
 
     it('does not show the banner when deploys are not held', async () => {

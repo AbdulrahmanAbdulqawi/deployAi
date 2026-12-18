@@ -1,0 +1,57 @@
+// Size comes from the parent: the wordmark follows font-size, the mark fills its box.
+
+:host {
+  display: inline-block;
+}
+
+.wordmark {
+  font-family: var(--logo-font);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  color: var(--logo-ink);
+  white-space: nowrap;
+
+  // Hangs a little crooked, like the sign.
+  &__at {
+    display: inline-block;
+    margin-left: 0.03em;
+    color: var(--logo-at);
+    rotate: -8deg;
+    transition: rotate 600ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+
+  &:hover .wordmark__at {
+    rotate: 352deg;
+  }
+}
+
+.mark {
+  display: block;
+  width: 100%;
+  height: auto;
+
+  &__board {
+    fill: var(--logo-at);
+    stroke: var(--logo-ink);
+    stroke-width: 5;
+  }
+
+  &__at {
+    fill: none;
+    stroke: var(--white);
+    stroke-width: 5.5;
+    stroke-linecap: round;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wordmark__at {
+    transition: none;
+  }
+
+  // The landing page's Start button brings motion back for that page.
+  :host-context([data-motion='on']) .wordmark__at {
+    transition: rotate 600ms cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+}

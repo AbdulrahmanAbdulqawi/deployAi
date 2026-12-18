@@ -47,6 +47,7 @@ import { IconComponent } from '../shared/ui/icon/icon.component';
 import { AppLogoPickerComponent } from '../shared/app-logo-picker/app-logo-picker.component';
 import { ProjectsStore } from '../core/stores/projects.store';
 import { WizardDatastoresComponent } from './wizard-datastores/wizard-datastores.component';
+import { LEGACY_PROVIDERS_ENABLED } from '../core/feature-flags';
 import { dataOwnerPart, rendersOnServer } from '../core/utils/target-config';
 import { ProjectUploadComponent } from '../shared/project-upload/project-upload.component';
 import { ProjectUpload } from '../core/models/api.models';
@@ -520,6 +521,17 @@ export class ProjectWizardComponent implements OnInit {
     void this.router.navigate(['/settings/connections'], {
       queryParams: { returnUrl: '/projects/new', step: 3 }
     });
+  }
+
+  /**
+   * Site only, API only and site-and-API-separately are the Vercel/Railway paths. Hidden while DeployAt is
+   * Coolify-only, unless the user already connected one of them or the plan itself chose that path.
+   */
+  offerLegacyModes(): boolean {
+    return LEGACY_PROVIDERS_ENABLED
+      || this.vercelCredentials().length > 0
+      || this.railwayCredentials().length > 0
+      || this.deploymentMode === 'website' || this.deploymentMode === 'server' || this.deploymentMode === 'both';
   }
 
   isCoolifyFullStack(): boolean {

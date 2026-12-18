@@ -1,0 +1,295 @@
+// The shopfront details: awning, turnable sign, bell, hours sticker, card icons. Its own stylesheet
+// for the same reason as landing-motion.scss: the per-component style budget.
+
+// Striped awning under the header. One SVG pattern, so it repeats cleanly at any width.
+.lp-awning {
+  display: block;
+  width: 100%;
+  height: 46px;
+  transform-origin: top center;
+  animation: lp-unroll 800ms cubic-bezier(0.22, 1, 0.36, 1) both;
+
+  path {
+    stroke: var(--mk-ink);
+    stroke-width: 3;
+  }
+
+  &__red {
+    fill: var(--mk-tomato);
+  }
+
+  &__white {
+    fill: var(--mk-white);
+  }
+}
+
+.lp-hanger {
+  position: relative;
+}
+
+// The sign is a button: visitors can turn it over themselves.
+.lp-turn {
+  display: block;
+  width: 100%;
+  max-width: 340px;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  perspective: 900px;
+  border-radius: 20px;
+
+  &:focus-visible {
+    outline: 3px solid var(--mk-ink);
+    outline-offset: 6px;
+  }
+}
+
+.lp-hint {
+  margin: 22px 0 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--mk-muted);
+}
+
+// The shop bell at the end of the rail.
+.lp-bell {
+  position: absolute;
+  top: 8px;
+  right: 2px;
+  width: 42px;
+  transform-origin: 50% 0;
+
+  svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    overflow: visible;
+  }
+
+  path,
+  circle {
+    stroke: var(--mk-ink);
+    stroke-width: 3;
+    stroke-linejoin: round;
+  }
+
+  &__body {
+    fill: var(--mk-butter);
+  }
+
+  &__clapper {
+    fill: var(--mk-tomato);
+  }
+
+  &--ring {
+    animation: lp-ring 1100ms ease-in-out both;
+  }
+}
+
+// The hours sticker from a shop door.
+.lp-hours {
+  display: inline-block;
+  box-sizing: border-box;
+  width: min(100%, 320px);
+  margin-top: 32px;
+  padding: 18px 22px;
+  rotate: -2deg;
+  background: var(--mk-cream);
+  color: var(--mk-ink);
+  border: 3px solid var(--mk-white);
+  outline: 3px solid var(--mk-tomato);
+  border-radius: 18px;
+
+  &__title {
+    margin: 0 0 8px;
+    font-family: var(--mk-font-display);
+    font-size: 26px;
+    line-height: 1.1;
+  }
+
+  dl {
+    margin: 0;
+  }
+
+  div {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 6px 0;
+    border-top: 2px solid var(--mk-line);
+  }
+
+  dt {
+    color: var(--mk-text);
+  }
+
+  dd {
+    margin: 0;
+    font-weight: 800;
+  }
+}
+
+.lp-card__icon {
+  margin-bottom: 4px;
+}
+
+.lp-card:hover .lp-card__icon {
+  animation: lp-icon-hop 450ms ease-in-out;
+}
+
+// Room for the longest step, so the page below stays put and the buttons stay under the pointer
+// while the demo plays. On one column the picture comes first, then the buttons, then the words.
+.lp-demo__step {
+  min-height: 475px;
+}
+
+@media (max-width: 1010px) {
+  .lp-demo {
+    gap: 28px;
+  }
+
+  .lp-demo__panel {
+    order: -1;
+    flex-basis: 100%;
+  }
+
+  .lp-demo__nav {
+    order: -1;
+    margin: 0 0 8px;
+  }
+
+  .lp-demo__step {
+    width: 100%;
+    min-height: 400px;
+  }
+}
+
+// Start animation, offered only to visitors whose computer asks for less motion.
+.lp .lp-start {
+  gap: 8px;
+  white-space: nowrap;
+
+  svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  path {
+    fill: var(--mk-tomato);
+    stroke: var(--mk-ink);
+    stroke-width: 1.6;
+    stroke-linejoin: round;
+  }
+}
+
+.lp .lp-top__nav .lp-btn {
+  white-space: nowrap;
+}
+
+// Room for both buttons in the header: the word the play sign already says goes first.
+@media (max-width: 860px) {
+  // A scroll away on the same page, and the header is short of room.
+  .lp .lp-top__extra {
+    display: none;
+  }
+
+  .lp .lp-top__nav {
+    gap: 14px;
+
+    .lp-btn {
+      padding: 9px 12px;
+    }
+  }
+
+  .lp-start__more {
+    display: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .lp .lp-logo {
+    font-size: 26px;
+  }
+
+  .lp .lp-top__nav {
+    gap: 12px;
+  }
+}
+
+@media (max-width: 640px) {
+  .lp-demo__panel {
+    padding: 18px 16px;
+  }
+
+  .lp-demo__step {
+    min-height: 510px;
+  }
+
+  // Back, Next step and Step inside share one line, so the words below never jump.
+  .lp .lp-demo__nav {
+    gap: 8px;
+
+    .lp-btn {
+      padding: 9px 12px;
+      white-space: nowrap;
+    }
+  }
+
+  // Two lines each, whether or not this step needs them.
+  .lp-panel-head {
+    min-height: 52px;
+  }
+
+  .lp-panel-foot {
+    min-height: 3.2em;
+  }
+}
+
+// The step you are on hops as it takes its turn.
+.lp-stage-tab.is-active .lp-stage-tab__n {
+  animation: lp-icon-hop 450ms ease-in-out;
+}
+
+@keyframes lp-unroll {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+@keyframes lp-ring {
+  0%,
+  100% {
+    rotate: 0deg;
+  }
+  15% {
+    rotate: 22deg;
+  }
+  35% {
+    rotate: -18deg;
+  }
+  55% {
+    rotate: 11deg;
+  }
+  75% {
+    rotate: -6deg;
+  }
+}
+
+@keyframes lp-icon-hop {
+  40% {
+    translate: 0 -6px;
+    rotate: -6deg;
+  }
+}
+
+.lp[data-motion='still'] {
+  .lp-awning,
+  .lp-bell--ring,
+  .lp-stage-tab.is-active .lp-stage-tab__n,
+  .lp-card:hover .lp-card__icon {
+    animation: none;
+  }
+}

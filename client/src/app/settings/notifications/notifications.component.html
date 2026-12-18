@@ -1,42 +1,42 @@
-<section class="settings-page">
-  <p class="page-intro">Choose when DeployAt notifies you about deploy activity.</p>
-
-  <article class="settings-panel u-glass-panel">
-    <header class="settings-panel__header">
-      <div>
-        <h2>Email</h2>
-        <p class="settings-panel__desc">Sent to the address linked to your GitHub account</p>
-      </div>
-    </header>
-
-    <div class="settings-toggle-list">
-      <label class="settings-toggle">
-        <span class="settings-toggle__text">
-          <strong>Deploy succeeded</strong>
-          <span class="settings-toggle__hint">When all targets finish successfully</span>
+<app-ui-section
+  heading="Emails"
+  hint="Sent to the address on your GitHub account."
+  icon="info">
+  @if (prefs(); as current) {
+    <div class="ui-rows">
+      <label class="ui-switch">
+        <span class="ui-switch__words">
+          <strong>When an app is live</strong>
+          <span>Every part of it was published.</span>
         </span>
         <input
           type="checkbox"
-          [checked]="prefs().emailOnComplete"
-          [disabled]="loading() || saving()"
+          [checked]="current.emailOnComplete"
+          [disabled]="saving()"
           (change)="setPref('emailOnComplete', $any($event.target).checked)"
         />
       </label>
-
-      <label class="settings-toggle">
-        <span class="settings-toggle__text">
-          <strong>Deploy failed</strong>
-          <span class="settings-toggle__hint">When a target fails or the deploy is partial</span>
+      <label class="ui-switch">
+        <span class="ui-switch__words">
+          <strong>When something went wrong</strong>
+          <span>Publishing failed, or only some of its parts went live.</span>
         </span>
         <input
           type="checkbox"
-          [checked]="prefs().emailOnFailure"
-          [disabled]="loading() || saving()"
+          [checked]="current.emailOnFailure"
+          [disabled]="saving()"
           (change)="setPref('emailOnFailure', $any($event.target).checked)"
         />
       </label>
     </div>
-
-    <p class="settings-panel__footnote u-text-muted">Push and Slack notifications are coming soon.</p>
-  </article>
-</section>
+  } @else if (loadFailed()) {
+    <div class="ui-note ui-note--unknown" role="alert">
+      <p>We could not load your choices, so we are not showing them. Emails go out as before.</p>
+    </div>
+    <div class="ui-buttons">
+      <app-ui-button variant="secondary" icon="refresh" (click)="load()">Try again</app-ui-button>
+    </div>
+  } @else {
+    <p class="ui-text" role="status">Loading…</p>
+  }
+</app-ui-section>

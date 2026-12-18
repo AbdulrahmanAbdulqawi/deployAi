@@ -112,11 +112,11 @@ describe('ProjectEnvironmentsPanelComponent', () => {
     expect(text()).toContain('comes from a fork');
   });
 
-  it('says production is set up on the next deploy when the API lists none', () => {
+  it('says the live one is set up on the next publish when the API lists none', () => {
     project.set(withEnvironments([]));
     fixture.detectChanges();
 
     expect(fixture.nativeElement.querySelectorAll('[data-environment-id]').length).toBe(0);
-    expect(text()).toContain('next deploy');
+    expect(text()).toContain('next time you publish');
   });
 });

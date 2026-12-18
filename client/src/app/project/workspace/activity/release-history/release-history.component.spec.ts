@@ -43,7 +43,7 @@ describe('ReleaseHistoryComponent', () => {
         release('r-instant', 'bbbbbbb2222', ReleaseRestoreKind.Instant),
         release('r-rebuild', 'ccccccc3333', ReleaseRestoreKind.Rebuild),
         release('r-unknown', 'ddddddd4444', ReleaseRestoreKind.Unknown),
-        release('r-gone', 'eeeeeee5555', ReleaseRestoreKind.Unavailable)
+        { ...release('r-gone', 'eeeeeee5555', ReleaseRestoreKind.Unavailable), restoreReason: 'Going back to an earlier version is available for Coolify apps.' }
       ]
     },
     {
@@ -74,6 +74,8 @@ describe('ReleaseHistoryComponent', () => {
     fixture = TestBed.createComponent(ReleaseHistoryComponent);
     fixture.componentRef.setInput('projectId', 'p-1');
     fixture.detectChanges();
+    fixture.componentInstance.showAll(services[0]);
+    fixture.detectChanges();
   });
 
   const el = (): HTMLElement => fixture.nativeElement as HTMLElement;
@@ -90,7 +92,7 @@ describe('ReleaseHistoryComponent', () => {
     expect(row('bbbbbbb2222').textContent).toContain('bbbbbbb');
     expect(row('bbbbbbb2222').textContent).not.toContain('bbbbbbb2222');
     expect(row('bbbbbbb2222').textContent).toContain('Commit r-instant');
-    expect(row('bbbbbbb2222').textContent).toContain('3h ago');
+    expect(row('bbbbbbb2222').textContent).toContain('3 hours ago');
   });
 
   it('marks the current release live and offers no way back to it or to an unavailable one', () => {
@@ -98,12 +100,13 @@ describe('ReleaseHistoryComponent', () => {
     expect(row('bbbbbbb2222').textContent).not.toContain('Live now');
     expect(goBack('aaaaaaa1111')).toBeNull();
     expect(goBack('eeeeeee5555')).toBeNull();
+    expect(row('eeeeeee5555').textContent).withContext('it had no button and no reason').toContain('available for Coolify apps');
     expect(goBack('bbbbbbb2222')).not.toBeNull();
     expect(goBack('ccccccc3333')).not.toBeNull();
     expect(goBack('ddddddd4444')).not.toBeNull();
   });
 
-  it('shows at most ten releases per service', () => {
+  it('shows three versions per service until asked, and ten at most', () => {
     const many: ServiceReleases = {
       deployTargetId: 't-server',
       role: DeploymentPartRole.Server,
@@ -112,6 +115,11 @@ describe('ReleaseHistoryComponent', () => {
     };
     api.getReleases.and.returnValue(of({ services: [many] }) as any);
     fixture.componentInstance.load();
+    fixture.detectChanges();
+    fixture.componentInstance.expanded.set(new Set());
+    fixture.detectChanges();
+    expect(el().querySelectorAll('.releases__row').length).toBe(3);
+    Array.from(el().querySelectorAll('button')).find(b => b.textContent!.includes('Show 7 more'))!.click();
     fixture.detectChanges();
     expect(el().querySelectorAll('.releases__row').length).toBe(10);
   });
@@ -126,36 +134,36 @@ describe('ReleaseHistoryComponent', () => {
   it('warns that migrations are not undone and pushes are held, and says an instant return is instant', async () => {
     const message = await confirmedMessageFor('bbbbbbb2222');
     expect(message).toContain(
-      'Server goes back to bbbbbbb. Database migrations are not undone. New pushes will be held until you resume.'
+      'The server goes back to “Commit r-instant”, published 3 hours ago.\nThe other parts stay on the version they have now.'
     );
-    expect(message).toContain('Coolify still has this version, so it is instant');
+    expect(message).toContain('New changes are not published by themselves until you turn that back on.');
+    expect(message).toContain('We still have this version, so it only takes a moment');
   });
 
   it('says a rebuild takes as long as a deploy', async () => {
     const message = await confirmedMessageFor('ccccccc3333');
-    expect(message).toContain('Database migrations are not undone.');
-    expect(message).toContain('This version is rebuilt from its commit, which takes as long as a deploy');
-    expect(message).not.toContain('so it is instant');
+    expect(message).toContain('Changes a newer version made to your database are not undone.');
+    expect(message).toContain('This version has to be built again, so it takes as long as a publish');
+    expect(message).not.toContain('only takes a moment');
   });
 
   it('says when DeployAt could not check whether the version was kept', async () => {
     const message = await confirmedMessageFor('ddddddd4444');
-    expect(message).toContain('Database migrations are not undone.');
-    expect(message).toContain('DeployAt could not check whether Coolify kept this version');
-    expect(message).not.toContain('so it is instant');
-    expect(message).not.toContain('rebuilt from its commit');
+    expect(message).toContain('Changes a newer version made to your database are not undone.');
+    expect(message).toContain('We could not check whether this version was kept');
+    expect(message).not.toContain('only takes a moment');
+    expect(message).not.toContain('has to be built again, so it takes');
   });
 
-  it('rolls back the chosen release by its deployment target id, toasts, reloads and tells the parent', fakeAsync(() => {
-    let emitted = 0;
-    fixture.componentInstance.rolledBack.subscribe(() => emitted++);
+  it('rolls back the chosen release by its deployment target id, toasts and tells the parent which publish it started', fakeAsync(() => {
+    let started = '';
+    fixture.componentInstance.rolledBack.subscribe(id => (started = id));
     goBack('ccccccc3333')!.click();
     flush();
     fixture.detectChanges();
     expect(api.rollbackRelease).toHaveBeenCalledOnceWith('r-rebuild');
     expect(toast.success).toHaveBeenCalled();
-    expect(api.getReleases).toHaveBeenCalledTimes(2);
-    expect(emitted).toBe(1);
+    expect(started).toBe('d-new');
   }));
 
   // Plan item 4.39 (owner default): going back writes the release's settings snapshot back, so the warning
@@ -169,8 +177,13 @@ describe('ReleaseHistoryComponent', () => {
     fixture.componentInstance.load();
     fixture.detectChanges();
 
-    expect(await confirmedMessageFor('1234567aaaa')).toContain('Setting changes made since then are undone.');
-    expect(await confirmedMessageFor('7654321bbbb')).not.toContain('Setting changes made since then are undone.');
+    expect(await confirmedMessageFor('1234567aaaa')).toContain('Settings you changed since then go back too.');
+    expect(await confirmedMessageFor('7654321bbbb')).not.toContain('Settings you changed since then go back too.');
+  });
+
+  it('says an app with one version has nothing earlier to go back to', () => {
+    const web = Array.from(el().querySelectorAll('.releases__service'))[1];
+    expect(web.textContent).toContain('There is no earlier version yet.');
   });
 
   it('does nothing when the confirmation is declined', fakeAsync(() => {

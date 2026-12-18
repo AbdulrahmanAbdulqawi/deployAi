@@ -1,126 +1,105 @@
 @if (pageLoading()) {
-  <section class="edit" aria-busy="true" aria-label="Loading app configuration">
-    <div class="u-skeleton edit-skeleton__panel"></div>
-    <div class="u-skeleton edit-skeleton__panel"></div>
-  </section>
+  <div class="ui-blocks" role="status" aria-label="Loading your app's settings">
+    <div class="u-skeleton edit__skeleton"></div>
+    <div class="u-skeleton edit__skeleton"></div>
+  </div>
 } @else if (loadError()) {
-  <section class="edit edit--error">
-    <div class="edit__error u-glass-panel">
-      <app-ui-icon name="alert" size="sm" statusClass="danger" />
-      <p class="edit__intro u-text-secondary">{{ loadError() }}</p>
-    </div>
-  </section>
+  <div class="ui-note ui-note--bad" role="alert"><p>{{ loadError() }}</p></div>
 } @else if (project()) {
-  <section class="edit">
-    @if (message()) {
-      <div
-        class="edit__banner u-glass-panel"
-        [class.edit__banner--error]="isError()"
-        role="status">
-        <app-ui-icon [name]="isError() ? 'alert' : 'check'" size="sm" [statusClass]="isError() ? 'danger' : 'success'" />
-        <p>{{ message() }}</p>
+  <div class="ui-blocks">
+    <app-ui-section heading="The basics" hint="What your app is called, and when a new version goes out." icon="shop">
+      <div class="ui-fields">
+        <label class="ui-field">
+          App name
+          <input type="text" [(ngModel)]="name" />
+        </label>
+        <label class="ui-field">
+          Publish from this branch
+          <select [(ngModel)]="defaultBranch">
+            @for (branch of branches(); track branch.name) {
+              <option [value]="branch.name">{{ branch.name }}</option>
+            }
+          </select>
+        </label>
       </div>
-    }
 
-    <section class="edit__section">
-      <h2 class="section__label u-label-caps">General</h2>
-      <div class="edit__panel u-glass-panel">
-        <div class="edit__grid">
-          <label class="edit__field">
-            <span class="u-label-caps">App name</span>
-            <input class="edit__input" type="text" [(ngModel)]="name" />
-          </label>
-          <label class="edit__field">
-            <span class="u-label-caps">Version branch</span>
-            <div class="edit__select-wrap">
-              <select class="edit__input edit__select" [(ngModel)]="defaultBranch">
-                @for (branch of branches(); track branch.name) {
-                  <option [value]="branch.name">{{ branch.name }}</option>
-                }
-              </select>
-              <app-ui-icon class="edit__select-icon" name="chevron-down" size="sm" statusClass="muted" />
-            </div>
-          </label>
-          <div class="edit__field edit__field--full">
-            <span class="u-label-caps">Repository</span>
-            <div class="edit__readonly">
-              <app-ui-icon name="link" size="sm" statusClass="muted" />
-              <span class="u-code-md">{{ isUpload() ? 'Uploaded from your computer' : 'github.com/' + project()!.githubRepoFullName + '.git' }}</span>
-            </div>
-          </div>
-          <!-- All three act on what GitHub sends; an uploaded project has no repository to send it. -->
-          @if (!isUpload()) {
-            <label class="edit__field edit__field--full edit__toggle">
-              <span class="edit__toggle-copy">
-                <span class="u-label-caps">Auto-deploy on push</span>
-                <span class="edit__toggle-hint u-text-secondary">Publish automatically when you push to the version branch</span>
-              </span>
-              <input type="checkbox" [(ngModel)]="autoDeployEnabled" />
-            </label>
-            <label class="edit__field edit__field--full edit__toggle" data-wait-for-checks>
-              <span class="edit__toggle-copy">
-                <span class="u-label-caps">Wait for my GitHub checks to pass before deploying</span>
-                <span class="edit__toggle-hint u-text-secondary">A push is published only once its tests and other checks on GitHub pass. Deploying from here never waits.</span>
-              </span>
-              <input type="checkbox" [(ngModel)]="waitForChecksBeforeDeploy" />
-            </label>
-            <label class="edit__field edit__field--full edit__toggle" data-previews>
-              <span class="edit__toggle-copy">
-                <span class="u-label-caps">Preview every pull request</span>
-                <span class="edit__toggle-hint u-text-secondary">Each pull request gets its own address to try it at, on your server, without your secrets or your database. It is removed when the pull request closes, or 7 days after its last push.</span>
-              </span>
-              <input type="checkbox" [(ngModel)]="previewsEnabled" />
-            </label>
-          }
+      <dl class="ui-facts">
+        <div>
+          <dt>Its code</dt>
+          <dd>{{ isUpload() ? 'Uploaded from your computer' : 'github.com/' + project()!.githubRepoFullName }}</dd>
         </div>
-      </div>
-    </section>
+      </dl>
+
+      <!-- All three act on what GitHub sends; an uploaded project has no repository to send it. -->
+      @if (!isUpload()) {
+        <div class="ui-rows edit__switches">
+          <label class="ui-switch edit__toggle">
+            <span class="ui-switch__words">
+              <strong>Publish by itself when I push</strong>
+              <span>Every push to the branch above goes live without you pressing Publish.</span>
+            </span>
+            <input type="checkbox" [(ngModel)]="autoDeployEnabled" />
+          </label>
+          <label class="ui-switch edit__toggle" data-wait-for-checks>
+            <span class="ui-switch__words">
+              <strong>Wait for my GitHub checks to pass before deploying</strong>
+              <span>A push is published only once its tests and other checks on GitHub pass. Publishing from here never waits.</span>
+            </span>
+            <input type="checkbox" [(ngModel)]="waitForChecksBeforeDeploy" />
+          </label>
+          <label class="ui-switch edit__toggle" data-previews>
+            <span class="ui-switch__words">
+              <strong>Preview every pull request</strong>
+              <span>Each pull request gets its own address to try it at, on your server, without your secrets or your database. It is removed when the pull request closes, or 7 days after its last push.</span>
+            </span>
+            <input type="checkbox" [(ngModel)]="previewsEnabled" />
+          </label>
+        </div>
+      }
+    </app-ui-section>
 
     @if (currentShape(); as shape) {
-      <section class="edit__section" data-shape-switch>
-        <h2 class="section__label u-label-caps">How it runs</h2>
-        <div class="edit__panel u-glass-panel edit__shape">
-          @if (shape === DeploymentPlanKind.CoolifyCompose) {
-            <p class="edit__shape-now">Your site and API run as one app on Coolify, from one compose file, at one address.</p>
-            <p class="edit__readonly-note">
-              As two apps, the API gets a Coolify application and an address of its own, on the same server.
-              DeployAt creates it for you; nothing is deleted.
-            </p>
-          } @else {
-            <p class="edit__shape-now">Your site and API run as two apps on Coolify, each with its own application and address.</p>
-            <p class="edit__readonly-note">
-              As one app, both run from one compose file at the site's address. DeployAt keeps the API's
-              application and asks you in Removals before deleting it.
-            </p>
-          }
-          <div class="edit__target-actions">
-            <app-ui-button
-              variant="secondary"
-              icon="refresh"
-              [disabled]="shapeChanging()"
-              [loading]="shapeChanging()"
-              (click)="changeShape()">
-              {{ shape === DeploymentPlanKind.CoolifyCompose ? 'Run as two apps' : 'Run as one app' }}
-            </app-ui-button>
-          </div>
+      <app-ui-section heading="How it runs" icon="globe" tone="mint" data-shape-switch>
+        @if (shape === DeploymentPlanKind.CoolifyCompose) {
+          <p class="ui-text">
+            <b>Your site and API run as one app on Coolify, from one compose file, at one address.</b>
+            As two apps, the API gets a Coolify application and an address of its own, on the same server.
+            DeployAt creates it for you; nothing is deleted.
+          </p>
+        } @else {
+          <p class="ui-text">
+            <b>Your site and API run as two apps on Coolify, each with its own application and address.</b>
+            As one app, both run from one compose file at the site's address. DeployAt keeps the API's
+            application and asks you in Removals before deleting it.
+          </p>
+        }
+        <div class="ui-buttons">
+          <app-ui-button
+            variant="secondary"
+            icon="refresh"
+            [disabled]="shapeChanging()"
+            [loading]="shapeChanging()"
+            (click)="changeShape()">
+            {{ shape === DeploymentPlanKind.CoolifyCompose ? 'Run as two apps' : 'Run as one app' }}
+          </app-ui-button>
         </div>
-      </section>
+      </app-ui-section>
     }
 
     @if (shapeError(); as error) {
-      <p class="edit__warning" role="alert">{{ error }}</p>
+      <p class="ui-note ui-note--bad" role="alert">{{ error }}</p>
     }
 
     @if (shapeResult(); as result) {
-      <div class="edit__panel u-glass-panel edit__shape" role="status">
-        <ul class="edit__shape-list">
+      <div class="ui-note ui-note--good" role="status">
+        <ul class="edit__list">
           @for (line of result.changes; track line) {
             <li data-shape-change>{{ line }}</li>
           }
         </ul>
         @if (result.stillNeedsYou.length > 0) {
-          <h3 class="u-label-caps">Still needs you</h3>
-          <ul class="edit__shape-list">
+          <h3 class="ui-rows__heading">Still needs you</h3>
+          <ul class="edit__list">
             @for (line of result.stillNeedsYou; track line) {
               <li data-shape-todo>{{ line }}</li>
             }
@@ -129,193 +108,164 @@
       </div>
     }
 
-    <section class="edit__section">
-      <h2 class="section__label u-label-caps">Deployment targets</h2>
-      <div class="edit__targets">
+    <app-ui-section heading="Its parts" hint="Where each part lives in your code, and how it starts." icon="folder" tone="peach">
+      <div class="ui-rows">
         @for (target of editableTargets(); track targetKey(target)) {
-          <article class="edit__target u-glass-panel">
-            <div class="edit__target-header">
-              <div class="edit__target-brand">
-                <div class="edit__target-logo" [class.edit__target-logo--vercel]="target.providerName === 'vercel'" [class.edit__target-logo--railway]="target.providerName === 'railway'" [class.edit__target-logo--coolify]="target.providerName === 'coolify'">
-                  @if (target.providerName === 'vercel') {
-                    <svg width="18" height="16" viewBox="0 0 20 18" fill="none" aria-hidden="true">
-                      <path d="M10 0L20 17.5H0L10 0Z" fill="currentColor"/>
-                    </svg>
-                  } @else if (target.providerName === 'coolify') {
-                    <span aria-hidden="true">C</span>
-                  } @else {
-                    <app-ui-icon name="link" size="sm" statusClass="accent" />
-                  }
-                </div>
-                <div>
-                  <h3 class="u-title-lg">{{ targetSectionTitle(target) }}</h3>
-                  <p class="edit__target-subtitle u-text-secondary">{{ targetSectionSubtitle(target) }}</p>
-                </div>
-              </div>
-              <span class="edit__target-badge" [class.edit__target-badge--active]="hasTargetPath(target)">
-                {{ hasTargetPath(target) ? 'Active' : 'Standby' }}
-              </span>
+          <article class="edit__part">
+            <div class="ui-row__title">
+              <h3>{{ targetSectionTitle(target) }}</h3>
+              <span class="ui-chip">{{ targetSectionSubtitle(target) }}</span>
+              @if (!hasTargetPath(target)) {
+                <span class="ui-chip ui-chip--waiting">No folder chosen</span>
+              }
             </div>
 
             @if (target.providerName === 'coolify') {
-              <p class="edit__readonly-note">
-                Publish tells Coolify to rebuild application <span class="u-code-md">{{ target.providerProjectId }}</span>
+              <p class="ui-row__text">
+                Publish tells Coolify to rebuild application <code>{{ target.providerProjectId }}</code>
                 from this app's version branch, at the commit being published.
               </p>
               @if (coolifyBranchMismatch(target); as branchWarning) {
-                <p class="edit__warning">{{ branchWarning }}</p>
+                <p class="ui-note ui-note--waiting">{{ branchWarning }}</p>
               }
             }
 
             @if (isComposeTarget(target)) {
-              <p class="edit__readonly-note">
+              <p class="ui-row__text">
                 This app deploys from a compose file; its folders are set in the compose file.
               </p>
             } @else if (repoOwner() && repoName()) {
-              <label class="edit__field">
-                <span class="u-label-caps">Folder path</span>
-                <div class="edit__folder-row">
-                  <app-repo-folder-picker
-                    [owner]="repoOwner()!"
-                    [repo]="repoName()!"
-                    [gitRef]="defaultBranch"
-                    [initialPath]="target.serviceDirectory ?? target.rootDirectory ?? ''"
-                    [confirmedSelection]="targetFolderPath(target)"
-                    (pathSelected)="onFolderSelected(target, $event)"
-                  />
-                  @if (target.providerName === 'railway') {
-                    <app-ui-button
-                      variant="primary"
-                      icon="refresh"
-                      [disabled]="autoDetectingServer() || isDetecting(target)"
-                      [loading]="autoDetectingServer()"
-                      (click)="autoDetectServerFolder()">
-                      Auto-detect
-                    </app-ui-button>
-                  } @else {
-                    <app-ui-button
-                      variant="secondary"
-                      icon="refresh"
-                      [disabled]="isDetecting(target) || !hasTargetPath(target) || !canRedetect(target)"
-                      [loading]="isDetecting(target)"
-                      (click)="redetectBuildSettings(target)">
-                      Re-detect
-                    </app-ui-button>
-                  }
-                </div>
-              </label>
+              <div class="ui-field">
+                Its folder
+                <app-repo-folder-picker
+                  [owner]="repoOwner()!"
+                  [repo]="repoName()!"
+                  [gitRef]="defaultBranch"
+                  [initialPath]="target.serviceDirectory ?? target.rootDirectory ?? ''"
+                  [confirmedSelection]="targetFolderPath(target)"
+                  (pathSelected)="onFolderSelected(target, $event)"
+                />
+              </div>
+
+              <div class="ui-buttons">
+                @if (target.providerName === 'railway') {
+                  <app-ui-button
+                    variant="secondary"
+                    icon="search"
+                    [disabled]="autoDetectingServer() || isDetecting(target)"
+                    [loading]="autoDetectingServer()"
+                    (click)="autoDetectServerFolder()">
+                    Find the folder for me
+                  </app-ui-button>
+                }
+                @if (target.providerName !== 'railway' || hasTargetPath(target)) {
+                  <app-ui-button
+                    variant="secondary"
+                    icon="refresh"
+                    [disabled]="isDetecting(target) || !hasTargetPath(target) || !canRedetect(target)"
+                    [loading]="isDetecting(target)"
+                    (click)="redetectBuildSettings(target)">
+                    Look at the folder again
+                  </app-ui-button>
+                }
+              </div>
 
               @if (detectionNote(target); as note) {
                 @if (note.unreadReason) {
-                  <p class="edit__warning">DeployAt could not detect this folder: {{ note.unreadReason }}</p>
+                  <p class="ui-note ui-note--unknown">DeployAt could not detect this folder: {{ note.unreadReason }}</p>
                 } @else if (note.subject) {
-                  <div class="edit__evidence">
-                    <app-detection-evidence [part]="note.subject" />
-                  </div>
+                  <app-detection-evidence [part]="note.subject" />
                 }
               }
             }
 
             @if (releaseOverrideFields(target).length > 0) {
-              <div class="edit__release">
-                @if (boundUnitPath(target) === null) {
-                  <p class="edit__readonly-note">Deploy once so DeployAt can find this app, then set these.</p>
-                } @else {
-                  @if (overridesUnreadable()) {
-                    <p class="edit__field-note" role="status">Could not read your release settings; what you type here replaces them.</p>
-                  }
+              @if (boundUnitPath(target) === null) {
+                <p class="ui-row__text">Deploy once so DeployAt can find this app, then set these.</p>
+              } @else {
+                @if (overridesUnreadable()) {
+                  <p class="ui-note ui-note--unknown" role="status">Could not read your release settings; what you type here replaces them.</p>
+                }
+                <div class="ui-fields edit__fields">
                   @for (field of releaseOverrideFields(target); track field) {
-                    <label class="edit__field">
-                      <span class="u-label-caps">{{ overrideLabel(field) }}</span>
+                    <label class="ui-field">
+                      {{ overrideLabel(field) }}
                       <input
-                        class="edit__input edit__input--code"
+                        class="edit__code"
                         type="text"
                         [attr.data-override-field]="field"
                         [placeholder]="overridePlaceholder(field)"
                         [(ngModel)]="overrideDrafts[overrideKey(target, field)]" />
-                      <span class="edit__toggle-hint u-text-secondary">{{ overrideHelp(field) }}</span>
+                      <span class="ui-field__help">{{ overrideHelp(field) }}</span>
                       @if (overrideErrors()[overrideKey(target, field)]; as error) {
-                        <span class="edit__field-error" role="alert" [attr.data-override-error]="field">{{ error }}</span>
+                        <span class="ui-field__problem" role="alert" [attr.data-override-error]="field">{{ error }}</span>
                       }
                       @if (storedOverride(target, field); as stored) {
                         @if (stored.repositoryChangedSinceChosen) {
-                          <span class="edit__field-note">Your repository changed since you chose this</span>
+                          <span class="edit__heads-up">Your repository changed since you chose this</span>
                         }
                         @if (stored.stillApplies === false && stored.notAppliedReason) {
-                          <span class="edit__field-note">{{ stored.notAppliedReason }}</span>
+                          <span class="edit__heads-up">{{ stored.notAppliedReason }}</span>
                         }
                         @if (stored.detectionUnavailableReason) {
-                          <span class="edit__field-note">Could not check this against your repository: {{ stored.detectionUnavailableReason }}</span>
+                          <span class="edit__heads-up">Could not check this against your repository: {{ stored.detectionUnavailableReason }}</span>
                         }
                       }
                     </label>
                   }
-                }
-              </div>
+                </div>
+              }
             }
 
             @if (target.providerName === 'railway' && isMisconfiguredRailwayTarget(target)) {
-              <p class="edit__warning">Looks like a frontend folder. Pick your API folder.</p>
-            }
-
-            @if (target.providerName === 'railway' && hasTargetPath(target)) {
-              <div class="edit__target-actions">
-                <app-ui-button
-                  variant="secondary"
-                  icon="refresh"
-                  [disabled]="isDetecting(target) || !canRedetect(target)"
-                  [loading]="isDetecting(target)"
-                  (click)="redetectBuildSettings(target)">
-                  Re-detect
-                </app-ui-button>
-              </div>
+              <p class="ui-note ui-note--waiting">This looks like your website's folder. Pick the one your server lives in.</p>
             }
           </article>
         }
       </div>
-    </section>
 
-    @if (buildSummaryRows().length > 0) {
-      <section class="edit__section">
-        <h2 class="section__label u-label-caps">Build summary</h2>
-        <div class="edit__panel u-glass-panel edit__panel--table">
-          <div class="edit__table-wrap">
-            <table class="edit__table">
+      @if (buildSummaryRows().length > 0) {
+        <details>
+          <summary class="ui-fold">How each part is built</summary>
+          <div class="ui-table-wrap" tabindex="0" role="region" aria-label="How each part is built">
+            <table class="ui-table">
               <thead>
                 <tr>
-                  <th class="u-label-caps">Component</th>
-                  <th class="u-label-caps">Framework</th>
-                  <th class="u-label-caps">Build command</th>
-                  <th class="u-label-caps">Start command</th>
+                  <th>Part</th>
+                  <th>Made with</th>
+                  <th>Build command</th>
+                  <th>Start command</th>
                 </tr>
               </thead>
-              <tbody class="u-code-sm">
-                @for (row of buildSummaryRows(); track row.component) {
+              <tbody>
+                @for (row of buildSummaryRows(); track $index) {
                   <tr>
                     <td>{{ row.component }}</td>
-                    <td class="edit__table-accent">{{ row.framework || '—' }}</td>
-                    <td class="edit__table-success">{{ row.buildCommand || '—' }}</td>
-                    <td class="edit__table-success">{{ row.startCommand || '—' }}</td>
+                    <td>{{ row.framework || 'Not recorded' }}</td>
+                    <td>@if (row.buildCommand) { <code>{{ row.buildCommand }}</code> } @else { Not set }</td>
+                    <td>@if (row.startCommand) { <code>{{ row.startCommand }}</code> } @else { Not set }</td>
                   </tr>
                 }
               </tbody>
             </table>
           </div>
-        </div>
-      </section>
-    }
+        </details>
+      }
+    </app-ui-section>
 
-    <section class="edit__section edit__section--actions">
-      <div class="edit__actions u-glass-panel">
-        <app-ui-button
-          variant="primary"
-          icon="check"
-          [disabled]="saving() || !name || !defaultBranch"
-          [loading]="saving()"
-          (click)="save()">
-          Save changes
-        </app-ui-button>
-      </div>
-    </section>
-  </section>
+    <!-- The answer sits by the button: it used to appear at the top of the page, a screen away. -->
+    <div class="edit__save">
+      @if (message()) {
+        <p class="ui-note" [class.ui-note--bad]="isError()" [class.ui-note--good]="!isError()" role="status">{{ message() }}</p>
+      }
+      <app-ui-button
+        icon="check"
+        [disabled]="saving() || !name || !defaultBranch"
+        [loading]="saving()"
+        (click)="save()">
+        Save changes
+      </app-ui-button>
+      <p class="ui-row__text">Saves everything above. Changes to its parts reach your app the next time you publish.</p>
+    </div>
+  </div>
 }

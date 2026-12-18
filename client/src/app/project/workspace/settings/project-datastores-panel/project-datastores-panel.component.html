@@ -1,20 +1,18 @@
-<section class="datastores u-glass-panel">
-  <h2 class="datastores__label u-label-caps">Databases</h2>
-
+<app-ui-section heading="Other databases" hint="MySQL, MariaDB and MongoDB. PostgreSQL and Redis are under Databases, further down." icon="folder" tone="peach">
   @if (loading() && !loaded()) {
-    <p class="datastores__muted">Loading databases…</p>
+    <p class="ui-text">Loading databases…</p>
   } @else if (loadError()) {
-    <div class="datastores__retry">
-      <p class="datastores__error">{{ loadError() }}</p>
+    <div class="ui-row">
+      <p class="ui-text ui-text--problem">{{ loadError() }}</p>
       <app-ui-button variant="secondary" (click)="load()">Try again</app-ui-button>
     </div>
   } @else if (loaded()) {
     @if (!canProvision()) {
-      <p class="datastores__muted">{{ reason() || "DeployAt can't create databases for this app." }}</p>
+      <p class="ui-text">{{ reason() || "DeployAt can't create databases for this app." }}</p>
     }
 
     @if (notice()) {
-      <p class="datastores__error" role="alert">{{ notice() }}</p>
+      <p class="ui-note ui-note--bad" role="alert">{{ notice() }}</p>
     }
 
     @if (lines().length > 0) {
@@ -26,23 +24,24 @@
     }
 
     @if (datastores().length > 0) {
-      <ul class="datastores__list">
+      <ul class="ui-rows">
         @for (datastore of datastores(); track datastore.id) {
-          <li class="datastore" [attr.data-datastore-id]="datastore.id">
-            <div class="datastore__head">
-              <span class="datastore__engine">{{ engineLabel(datastore.engine) }}</span>
-              <code class="datastore__name">{{ datastore.name }}</code>
-              <span class="datastore__meta">{{ version(datastore) }}</span>
-              <span class="datastore__meta">{{ origin(datastore) }}</span>
+          <li class="ui-row" [attr.data-datastore-id]="datastore.id">
+            <div class="ui-row__main">
+              <span class="ui-row__title">
+                {{ engineLabel(datastore.engine) }}
+                <code>{{ datastore.name }}</code>
+              </span>
+              <span class="ui-row__text">{{ version(datastore) }} · {{ origin(datastore) }}</span>
             </div>
-            <div class="datastore__state">
+            <div class="ui-row__end">
               @if (datastore.provisioned) {
-                <span class="datastore__status datastore__status--running">running</span>
+                <span class="ui-chip ui-chip--good">running</span>
               } @else if (!canProvision()) {
                 <!-- A request cannot be honoured with nowhere to create it; do not promise the next deploy. -->
-                <span class="datastore__status">not created</span>
+                <span class="ui-chip">not created</span>
               } @else if (datastore.requested) {
-                <span class="datastore__status">will be created on the next deploy</span>
+                <span class="ui-chip ui-chip--waiting">will be created on the next deploy</span>
               } @else {
                 <app-ui-button
                   variant="secondary"
@@ -56,27 +55,27 @@
         }
       </ul>
     } @else if (canProvision()) {
-      <p class="datastores__muted">This app has no databases besides the ones set up automatically.</p>
+      <p class="ui-text">This app has no databases besides the ones set up automatically.</p>
     }
 
     @if (canProvision()) {
-      <form class="datastores__add" (submit)="$event.preventDefault(); add()">
-        <label class="datastores__field">
-          <span>Engine</span>
+      <form class="ui-fields" (submit)="$event.preventDefault(); add()">
+        <label class="ui-field">
+          Which one
           <select name="datastoreEngine" (change)="setEngine($any($event.target).value)">
             @for (engine of engines; track engine) {
               <option [value]="engine" [selected]="engine === newEngine()">{{ engineLabel(engine) }}</option>
             }
           </select>
         </label>
-        <label class="datastores__field">
-          <span>Version (optional)</span>
+        <label class="ui-field">
+          Version (optional)
           <input name="datastoreVersion" type="text" placeholder="Coolify's default"
             [value]="newVersion()"
             (input)="newVersion.set($any($event.target).value)" />
         </label>
-        <app-ui-button type="submit" [loading]="adding()" [disabled]="adding()">Add database</app-ui-button>
+        <app-ui-button type="submit" variant="secondary" icon="plus" [loading]="adding()" [disabled]="adding()">Add database</app-ui-button>
       </form>
     }
   }
-</section>
+</app-ui-section>

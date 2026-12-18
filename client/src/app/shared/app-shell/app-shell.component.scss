@@ -1,10 +1,9 @@
 .shell {
   display: flex;
   min-height: 100vh;
-  position: relative;
 
-  --sidebar-width: 14rem;
-  --sidebar-width-collapsed: 4.5rem;
+  --sidebar-width: 14.5rem;
+  --sidebar-width-collapsed: 5rem;
 }
 
 .sidebar {
@@ -17,55 +16,40 @@
   z-index: 50;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
   gap: var(--space-6);
   padding: var(--space-5) var(--space-4);
-  background: var(--surface-subtle);
-  border-right: 1px solid var(--border-default);
+  background: var(--surface-card);
+  border-right: 2px solid var(--border-ink);
   overflow-y: auto;
   transition: width var(--motion-normal) var(--motion-ease);
-}
-
-.shell--collapsed .sidebar {
-  width: var(--sidebar-width-collapsed);
-}
-
-.sidebar__top,
-.sidebar__bottom {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4);
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  text-decoration: none;
   padding: var(--space-1) var(--space-2);
-  margin-bottom: var(--space-2);
+  text-decoration: none;
 }
 
 .brand__mark {
   flex: none;
-  width: 1.75rem;
-  height: 1.75rem;
-  border-radius: var(--radius-md);
-  background: var(--brand-bar-gradient, var(--brand-indigo));
+  width: 2rem;
 }
 
 .brand__label {
-  font-weight: 700;
-  font-size: var(--font-size-headline-sm);
-  color: var(--text-primary);
-  letter-spacing: -0.02em;
-  white-space: nowrap;
+  font-size: 1.625rem;
 }
 
-nav {
+nav,
+.sidebar__bottom {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: var(--space-2);
+}
+
+.sidebar__bottom {
+  margin-top: auto;
 }
 
 nav a,
@@ -74,33 +58,38 @@ nav a,
   display: flex;
   align-items: center;
   gap: var(--space-3);
-  padding: var(--space-2) var(--space-2);
-  border-radius: var(--radius-md);
-  color: var(--text-muted);
-  text-decoration: none;
-  font-weight: 500;
-  font-size: var(--font-size-md);
-  border: none;
-  background: transparent;
-  cursor: pointer;
+  box-sizing: border-box;
   width: 100%;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  border: 2px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--font-size-md);
+  font-weight: 700;
   text-align: left;
-  transition:
-    color var(--motion-fast) var(--motion-ease),
-    background var(--motion-fast) var(--motion-ease);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.collapse-toggle,
+.sign-out-btn {
+  font-size: var(--font-size-base);
+  font-weight: 600;
 }
 
 nav a:hover,
 .collapse-toggle:hover,
 .sign-out-btn:hover {
-  color: var(--brand-indigo);
-  background: var(--surface-interactive);
+  background: var(--surface-hover);
+  color: var(--text-primary);
 }
 
 nav a.active {
-  color: var(--brand-indigo);
-  font-weight: 700;
-  background: var(--status-accent-bg);
+  border-color: var(--border-ink);
+  background: var(--mk-butter);
+  color: var(--text-primary);
 }
 
 .nav-label {
@@ -109,70 +98,109 @@ nav a.active {
   text-overflow: ellipsis;
 }
 
-.avatar {
-  flex: none;
-  width: 1.5rem;
-  height: 1.5rem;
-  border-radius: var(--radius-pill);
-  background: var(--surface-chip);
-}
-
-.sidebar__bottom {
-  border-top: 1px solid var(--border-default);
-  padding-top: var(--space-4);
-}
-
-.shell--collapsed {
-  .brand__label,
-  .nav-label {
-    display: none;
-  }
-
-  .brand {
-    justify-content: center;
-  }
-
-  nav a,
-  .collapse-toggle,
-  .sign-out-btn {
-    justify-content: center;
-  }
+.shell__page {
+  flex: 1;
+  min-width: 0;
 }
 
 main {
-  position: relative;
-  z-index: 1;
-  flex: 1;
-  min-width: 0;
-  max-width: 90rem;
+  box-sizing: border-box;
+  max-width: 82rem;
   margin: 0 auto;
-  padding: var(--space-8);
+  padding: var(--space-6) var(--space-8) var(--space-10);
 }
 
+@media (min-width: 641px) {
+  .shell--collapsed {
+    .sidebar {
+      width: var(--sidebar-width-collapsed);
+    }
+
+    .brand__label,
+    .nav-label {
+      display: none;
+    }
+
+    .brand,
+    nav a,
+    .collapse-toggle,
+    .sign-out-btn {
+      justify-content: center;
+      padding-inline: 0;
+    }
+  }
+}
+
+// On a phone: the logo and Sign out across the top, the three places to go along the bottom, where a
+// thumb is. It used to be a strip of icons with no names down the side, which took a fifth of the
+// screen and left people to guess what a tick and a cog were for.
 @media (max-width: 640px) {
-  main {
-    padding: var(--space-4);
+  .shell {
+    flex-direction: column;
   }
 
-  // A collapse toggle nobody can reach isn't a control — on a narrow viewport the sidebar stays
-  // an icon rail so Settings and sign-out are always one tap away, the same fix the old topbar
-  // needed when its nav briefly disappeared below 768px with no replacement.
   .sidebar {
-    width: var(--sidebar-width-collapsed) !important;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    width: auto;
+    height: auto;
+    align-self: stretch;
+    padding: var(--space-2) var(--space-3);
+    border-right: 0;
+    border-bottom: 2px solid var(--border-ink);
+    overflow: visible;
   }
 
-  .brand__label,
-  .nav-label {
+  .sidebar__bottom {
+    margin: 0;
+  }
+
+  .collapse-toggle {
     display: none;
   }
 
-  .brand {
-    justify-content: center;
+  nav {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 60;
+    flex-direction: row;
+    justify-content: space-around;
+    gap: var(--space-1);
+    padding: 6px var(--space-2) calc(6px + env(safe-area-inset-bottom));
+    border-top: 2px solid var(--border-ink);
+    background: var(--surface-card);
   }
 
-  nav a,
-  .collapse-toggle,
-  .sign-out-btn {
+  nav a {
+    flex: 1;
+    flex-direction: column;
     justify-content: center;
+    gap: 2px;
+    min-height: 54px;
+    padding: var(--space-1);
+    font-size: var(--font-size-code-sm);
+  }
+
+  // Room for the bar along the bottom, so it never covers the last button on a page.
+  main {
+    padding: var(--space-4) var(--space-4) calc(6rem + env(safe-area-inset-bottom));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sidebar {
+    transition: none;
+  }
+}
+
+// The smallest phones: the word beside the logo and "Sign out" together are a few pixels too wide.
+@media (max-width: 340px) {
+  .sidebar {
+    padding-inline: var(--space-2);
+  }
+
+  .sidebar__bottom button {
+    padding-inline: var(--space-1);
   }
 }

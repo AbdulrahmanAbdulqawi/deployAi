@@ -99,7 +99,13 @@ public sealed class TargetRemovalKeepsHistoryTests : IClassFixture<DeployAIWebAp
 
         var logs = await client.GetAsync($"/api/deployments/{seeded.FirstDeploymentId}/logs");
         Assert.Equal(HttpStatusCode.OK, logs.StatusCode);
-        Assert.Contains("website built", await logs.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        using (var body = JsonDocument.Parse(await logs.Content.ReadAsStringAsync()))
+        {
+            var line = Assert.Single(body.RootElement.GetProperty("logs").EnumerateArray(),
+                l => l.GetProperty("line").GetString()!.Contains("website built", StringComparison.Ordinal));
+            // Which run wrote it: two services on one Coolify share the provider name.
+            Assert.NotEqual(Guid.Empty, line.GetProperty("targetId").GetGuid());
+        }
 
         // The project list no longer shows the removed target's provider.
         var listed = await client.GetAsync("/api/projects");

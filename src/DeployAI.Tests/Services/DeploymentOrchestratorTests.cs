@@ -1421,6 +1421,31 @@ public class DeploymentOrchestratorTests
         Assert.Equal(ReleaseFailureReasonValues.MigrationFailed, reason.GetString());
     }
 
+    // A website and a server on one Coolify share the provider name, which was all a live update carried:
+    // the page marked both online when the first one was, and mixed their logs.
+    [Fact]
+    public async Task RunAsync_LiveUpdates_SayWhichTargetTheyAreAbout()
+    {
+        await using var harness = await DeploymentJobRunnerBuildConfigSyncTests.Harness.CreateAsync(
+            new FakeCoolify(deploymentStatus: "failed"),
+            NodeServerOn3000,
+            provider => new ScriptedDeploy(provider, DeploymentStatusKind.Failed, "Build failed."));
+        var proxy = new Mock<Microsoft.AspNetCore.SignalR.IClientProxy>();
+        var sent = new List<(string Method, object?[] Args)>();
+        proxy
+            .Setup(p => p.SendCoreAsync(It.IsAny<string>(), It.IsAny<object?[]>(), It.IsAny<CancellationToken>()))
+            .Callback((string method, object?[] args, CancellationToken _) => sent.Add((method, args)))
+            .Returns(Task.CompletedTask);
+        harness.Hub.Setup(h => h.Clients.Group(It.IsAny<string>())).Returns(proxy.Object);
+
+        await harness.Runner.RunAsync(harness.DeploymentTargetId, CancellationToken.None);
+
+        var updates = sent.Where(s => s.Method is "StatusChanged" or "LogLine").ToList();
+        Assert.Contains(updates, s => s.Method == "StatusChanged");
+        Assert.Contains(updates, s => s.Method == "LogLine");
+        Assert.All(updates, s => Assert.Contains(harness.DeploymentTargetId, s.Args.OfType<Guid>()));
+    }
+
     // A RUN step that starts a test server during the build is not the app announcing its port: only a
     // release whose container started and never became healthy is read for one.
     [Fact]

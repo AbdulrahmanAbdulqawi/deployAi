@@ -98,10 +98,11 @@ describe('FleetHealthComponent inconclusive styling', () => {
   });
 
   it('marks an inconclusive check with the unknown border token', () => {
-    const item: HTMLElement = fixture.nativeElement.querySelector('.checks__item--muted');
-    expect(item).withContext('an inconclusive check row should be rendered').toBeTruthy();
+    const item: HTMLElement = fixture.nativeElement.querySelector('.checks__item--muted .ui-chip');
+    expect(item).withContext('an inconclusive check should be rendered').toBeTruthy();
 
     expect(getComputedStyle(item).borderLeftColor).toBe(asRenderedColour(token('--border-unknown')));
+    expect(getComputedStyle(item).borderLeftStyle).toBe('dashed');
   });
 
   /**
@@ -109,7 +110,7 @@ describe('FleetHealthComponent inconclusive styling', () => {
    * colour, "DeployAI could not look" has become indistinguishable from "your app is broken".
    */
   it('never renders an inconclusive check in the failure colour', () => {
-    const item: HTMLElement = fixture.nativeElement.querySelector('.checks__item--muted');
+    const item: HTMLElement = fixture.nativeElement.querySelector('.checks__item--muted .ui-chip');
     const failureColour = asRenderedColour(token('--status-danger'));
 
     expect(getComputedStyle(item).borderLeftColor).not.toBe(failureColour);

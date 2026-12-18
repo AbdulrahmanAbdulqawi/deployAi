@@ -1,0 +1,15 @@
+<section class="panel" [attr.aria-labelledby]="headingId">
+  <header class="panel__head">
+    @if (icon; as name) {
+      <span class="panel__sign" [attr.data-tone]="tone" aria-hidden="true"><app-ui-icon [name]="name" /></span>
+    }
+    <div class="panel__words">
+      <h2 [id]="headingId">{{ heading }}</h2>
+      @if (hint) {
+        <p>{{ hint }}</p>
+      }
+    </div>
+    <div class="panel__action"><ng-content select="[sectionAction]" /></div>
+  </header>
+  <div class="panel__body"><ng-content /></div>
+</section>

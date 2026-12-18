@@ -6,6 +6,7 @@ import { Observable } from 'rxjs';
 import { ApiService } from '../../../../core/services/api.service';
 import { RemovalKind, RemovalProposal, RemovalStatus } from '../../../../core/models/api.models';
 import { ButtonComponent } from '../../../../shared/ui/button/button.component';
+import { SectionComponent } from '../../../../shared/ui/section/section.component';
 import { ConfirmService } from '../../../../shared/ui/confirm/confirm.service';
 import { ProjectWorkspaceContext } from '../../project-workspace-context.service';
 
@@ -18,7 +19,7 @@ import { ProjectWorkspaceContext } from '../../project-workspace-context.service
 @Component({
   selector: 'app-project-removals-panel',
   standalone: true,
-  imports: [DatePipe, ButtonComponent],
+  imports: [DatePipe, ButtonComponent, SectionComponent],
   templateUrl: './project-removals-panel.component.html',
   styleUrl: './project-removals-panel.component.scss'
 })

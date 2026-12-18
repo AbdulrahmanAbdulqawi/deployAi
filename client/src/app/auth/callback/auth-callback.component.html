@@ -1,6 +1,10 @@
-<div class="callback">
-  <p>{{ message }}</p>
+<app-auth-frame>
   @if (failed) {
-    <a routerLink="/login">Try again</a>
+    <h1>You are not signed in</h1>
+    <p role="alert">{{ message }}</p>
+    <a class="again" routerLink="/login">Try again</a>
+  } @else {
+    <h1>Opening up</h1>
+    <p role="status">{{ message }}</p>
   }
-</div>
+</app-auth-frame>

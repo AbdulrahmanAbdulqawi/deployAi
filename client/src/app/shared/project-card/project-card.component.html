@@ -1,54 +1,40 @@
-<article
-  class="project-card u-card"
-  [class.project-card--deploying]="isDeploying"
-  tabindex="0"
-  role="link"
-  (click)="onCardClick()"
-  (keydown.enter)="onCardClick()"
-  (keydown.space)="$event.preventDefault(); onCardClick()">
-  <div class="project-card__icon">
-    @if (hasLogo) {
-      <app-app-logo [logoKey]="project.logoKey ?? null" variant="picker" />
-    }
-  </div>
-
-  <div class="project-card__body">
-    <h3 class="project-card__title">{{ project.name }}</h3>
-
-    <div class="project-card__status">
-      @if (project.latestDeployment) {
-        <app-status-badge
-          [status]="project.latestDeployment.status"
-          [live]="project.latestDeployment.status === 'in_progress'"
-          [dotWithLabel]="true" />
-      } @else {
-        <app-status-badge status="idle" [dotWithLabel]="true" />
-      }
+<article class="shop" [attr.data-state]="state">
+  <div class="shop__awning" aria-hidden="true"></div>
+  <div class="shop__front">
+    <div class="shop__head">
+      <div class="shop__logo" aria-hidden="true">
+        @if (hasLogo) {
+          <app-app-logo [logoKey]="project.logoKey ?? null" variant="picker" />
+        } @else {
+          {{ initial }}
+        }
+      </div>
+      <app-status-badge
+        [status]="publishing ? 'in_progress' : (project.latestDeployment?.status ?? 'idle')"
+        [dotWithLabel]="true" />
     </div>
 
-    @if (updatedLabel) {
-      <p class="project-card__updated">{{ updatedLabel }}</p>
-    }
-  </div>
+    <!-- The name is the link, stretched over the whole card, so the buttons below are not buttons inside a link. -->
+    <h2 class="shop__name">
+      <button type="button" class="shop__open" (click)="open.emit(project.id)">{{ project.name }}</button>
+    </h2>
+    <p class="shop__story">{{ story }}</p>
 
-  <div class="project-card__footer">
-    <div class="project-card__actions">
-      @if (canFix) {
+    <div class="shop__actions">
+      @if (deploymentLabel; as label) {
+        <app-ui-button [ariaLabel]="label + ', ' + project.name" (click)="openDeployment.emit(project.id)">{{ label }}</app-ui-button>
+      }
+      @if (publishLabel; as label) {
         <app-ui-button
-          variant="secondary"
-          icon="code"
-          (click)="onFixClick($event)">
-          Fix
+          [variant]="state === 'new' ? 'primary' : 'secondary'"
+          [disabled]="publishing"
+          [loading]="publishing"
+          [ariaLabel]="label + ', ' + project.name"
+          [icon]="label === 'Try again' ? undefined : 'upload'"
+          (click)="!publishing && publish.emit(project.id)">
+          {{ label }}
         </app-ui-button>
       }
-      <app-ui-button
-        variant="secondary"
-        [disabled]="publishing"
-        [loading]="publishing"
-        icon="upload"
-        (click)="onPublishClick($event)">
-        Publish
-      </app-ui-button>
     </div>
   </div>
 </article>

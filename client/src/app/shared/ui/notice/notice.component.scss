@@ -1,0 +1,44 @@
+:host {
+  display: block;
+  margin-bottom: var(--space-4);
+}
+
+.notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 2px solid var(--border-ink);
+  border-radius: var(--radius-lg);
+  background: var(--surface-card);
+  color: var(--text-primary);
+
+  &--warning {
+    background: var(--status-warning-bg);
+  }
+}
+
+.notice__icon {
+  flex: none;
+}
+
+// Wide enough to push a button that does not fit under it, rather than squeezing the words.
+.notice__copy {
+  flex: 1 1 16rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+
+  h2 {
+    margin: 0;
+    font-size: var(--font-size-md);
+    font-weight: 800;
+  }
+}
+
+@media (max-width: 480px) {
+  .notice__icon {
+    display: none;
+  }
+}
